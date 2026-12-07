@@ -68,6 +68,12 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   }));
   if(schedulePreview){
     app.get('/v1/mock/schedules',c=>c.json({schedules:api.ledger.mockSchedules(c.get('principal'))}));
+    app.get('/v1/mock/observe-proposals',c=>c.json(api.ledger.mockObserveProposals(c.get('principal'))));
+    app.post('/v1/mock/observe-proposals/:id/dismiss',c=>{
+      const id=z.uuid().safeParse(c.req.param('id'));
+      return id.success&&api.ledger.dismissMockObserveProposal(c.get('principal'),id.data)?
+        c.json({id:id.data,dismissed:true}):c.json({error:'观察提议不存在'},404);
+    });
     app.post('/v1/mock/schedules',async c=>{
       try{
         const saved=api.ledger.createMockSchedule(c.get('principal'),await c.req.json());

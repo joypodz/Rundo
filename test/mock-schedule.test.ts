@@ -82,3 +82,40 @@ test('schedule API requires auth, explicit enablement, and an unspoofable intake
   })});
   assert.equal(injection.status,409);
 });
+
+test('Observe commits proposals atomically across restart, without admitting tasks or exposing another owner',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-observe-')),file=join(dir,'ledger.sqlite');
+  let now=1000,db=new Ledger(file,()=>now);
+  const raw=new DatabaseSync(file);
+  t.after(async()=>{raw.close();db.close();await rm(dir,{recursive:true,force:true});});
+  const observe={...request,mode:'observe' as const,requestId:randomUUID()};
+  const s=db.createMockSchedule(owner,observe).schedule;
+  assert.equal(s.mode,'observe');
+  assert.throws(()=>db.createMockSchedule(owner,{...observe,mode:'readonly'}),/不同请求/);
+  raw.exec(`CREATE TRIGGER fixture_observe_write_error BEFORE UPDATE OF issued_runs ON mock_schedules BEGIN
+    SELECT RAISE(ABORT,'fixture observation failed');END;`);
+  now=6000;
+  assert.throws(()=>db.tickMockSchedules(),/fixture observation failed/);
+  assert.deepEqual(db.mockObserveProposals(owner).proposals,[]);
+  raw.exec('DROP TRIGGER fixture_observe_write_error');
+  assert.equal(db.tickMockSchedules(),1);
+  assert.equal(db.tickMockSchedules(),0);
+  assert.equal(db.mockSchedules(owner)[0].lastTaskId,null);
+  assert.deepEqual(db.receipts(owner,'accepted'),[]);
+  db.close();db=new Ledger(file,()=>now);
+  now=90000;
+  assert.equal(db.tickMockSchedules(),1);
+  assert.equal(db.tickMockSchedules(),0);
+  const proposals=db.mockObserveProposals(owner);
+  assert.equal(proposals.executed,false);
+  assert.equal(proposals.proposals.length,2);
+  assert.ok(proposals.proposals.every(p=>p.scheduleId===s.id&&p.suggestion===observe.prompt));
+  const id=String(proposals.proposals[0].id);
+  const other={...owner,actor:'other'};
+  assert.deepEqual(db.mockObserveProposals(other).proposals,[]);
+  assert.equal(db.dismissMockObserveProposal(other,id),false);
+  assert.equal(db.dismissMockObserveProposal(owner,id),true);
+  assert.equal(db.dismissMockObserveProposal(owner,id),true);
+  assert.equal(db.mockObserveProposals(owner).proposals.length,1);
+  assert.deepEqual(db.receipts(owner,'accepted'),[]);
+});

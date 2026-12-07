@@ -274,6 +274,8 @@ export class Ledger implements Outbox {
     return this.tx(()=>this.schedules.create(who,parsed));
   }
   mockSchedules(who:Principal){return this.schedules.list(who);}
+  mockObserveProposals(who:Principal){return this.schedules.proposals(who);}
+  dismissMockObserveProposal(who:Principal,id:string){return this.tx(()=>this.schedules.dismissProposal(who,id));}
   stopMockSchedule(who:Principal,id:string){return this.tx(()=>this.schedules.stop(who,id));}
   tickMockSchedules(approvalTtlMs?:number){
     return this.tx(()=>this.schedules.tick((who,event)=>

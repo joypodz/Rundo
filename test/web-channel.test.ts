@@ -50,7 +50,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   let confirmRevoke=false,truncateArtifact=false;
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='web-inbox'?inbox:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -351,6 +351,20 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('web-status').textContent,/以后不再触发/);
   now+=5000;
   assert.equal(db.tickMockSchedules(),0);
+  const beforeObserve=db.receipts(who,'accepted').length;
+  element('schedule-mode').value='observe';
+  element('schedule-prompt').value='synthetic observation';
+  await fire('schedule-form','submit');
+  assert.match(element('web-status').textContent,/只生成提议/);
+  now+=5000;
+  assert.equal(db.tickMockSchedules(),1);
+  assert.equal(db.receipts(who,'accepted').length,beforeObserve);
+  await fire('schedule-list');
+  const dismissProposal=buttons.get('忽略这条观察提议');
+  assert.ok(dismissProposal);
+  await dismissProposal({preventDefault(){}});
+  assert.match(element('web-status').textContent,/未执行任务/);
+  assert.deepEqual(db.mockObserveProposals(who).proposals,[]);
   const beforeRouting=driver.starts;
   await fire('route-form','submit');
   assert.deepEqual(JSON.parse(element('route-output').textContent),{execution:'hosted',agentId:'preview-mock',dispatched:false});
