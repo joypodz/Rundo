@@ -1,6 +1,6 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {createHmac,randomBytes,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {agentCommand} from '../apps/cli/src/commands/agent.ts';
+import {sampleWorkbook} from './sample-workbook.ts';
 
 const usage='用法：pnpm demo:web [--project-sample]（仅本机 Mock，退出后清理临时数据）';
 async function seedChannel(origin:string,tokenFile:string,secret:string){
@@ -31,11 +32,13 @@ async function seedChannel(origin:string,tokenFile:string,secret:string){
   return 'CFIXTURE:'+thread;
 }
 const sampleProject='demo-project',sampleName='capsule.txt',sampleAgent='demo-agent';
+const reportName='demo-report.md',reportText='# 合成报告\n\n这里没有用户数据，仅用于练习批注。\n';
 async function seedAgent(root:string,data:string){
   const manifest=join(root,'fixture-agent.json');
   await writeFile(manifest,JSON.stringify({
     name:sampleAgent,displayName:'演练声明',version:'0.1.0',driver:'http-sse',runtime:'cloud',
     entry:'https://example.invalid/never-dispatched',requiredEnv:[],
+    authSchema:{authType:'api-key',fields:[{name:'DEMO_KEY_NAME',kind:'secret',required:true}]},
     capabilities:{tags:['text'],costTier:'low',supportsSteer:false},
   }),{mode:0o600});
   await agentCommand(['add',manifest],root,{RUNDO_DATA_DIR:data});
@@ -52,11 +55,26 @@ async function seedProject(origin:string,tokenFile:string){
   const payload=await task.json() as {task?:{id?:string;projectId?:string;approval?:{state?:string}}};
   if(!payload.task?.id||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(payload.task.id)||
     payload.task.projectId!==sampleProject||payload.task.approval?.state!=='pending')throw Error('合成项目任务未通过隔离检查。');
-  const result=await post('/v1/tasks/'+payload.task.id+'/artifacts',{
-    requestId:randomUUID(),name:sampleName,text:'这是公开样式的本机合成示例，不包含用户数据。',
+  const taskId=payload.task.id;
+  const addArtifact=async(name:string,text:string)=>{
+    const result=await post('/v1/tasks/'+taskId+'/artifacts',{requestId:randomUUID(),name,text});
+    if(result.status!==201)throw Error('无法保存合成项目产物。');
+    return await result.json() as {ref?:string};
+  };
+  await addArtifact(sampleName,'这是公开样式的本机合成示例，不包含用户数据。');
+  const report=await addArtifact(reportName,reportText);
+  const reportId=/^artifact:\/\/([a-f0-9-]{36})$/.exec(report.ref??'')?.[1];
+  if(!reportId)throw Error('合成报告引用无效。');
+  const note=await post('/v1/tasks/'+taskId+'/artifacts/'+reportId+'/annotations',{
+    requestId:randomUUID(),previewDigest:createHash('sha256').update(reportText).digest('hex'),
+    start:2,end:6,note:'合成批注：可显式放入新的 Mock 草稿，先不提交。',
   });
-  if(result.status!==201)throw Error('无法保存合成项目产物。');
-  await result.arrayBuffer();
+  if(note.status!==201)throw Error('无法保存合成报告批注。');
+  await note.arrayBuffer();
+  const plan=await post('/v1/mock/web-plans',{requestId:randomUUID(),prompt:'演练分派：先查看合成项目，再准备和复核示例。'});
+  if(plan.status!==201)throw Error('无法创建待确认的模拟计划。');
+  const draft=await plan.json() as {plan?:{id?:string;state?:string}};
+  if(!draft.plan?.id||draft.plan.state!=='draft')throw Error('演练只允许未执行的计划草案。');
 }
 async function main(){
   if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);return;}
@@ -96,7 +114,11 @@ async function main(){
     if(!ready)throw Error('本机 Mock 演练未启动。现有 Rundo 数据未被使用。');
     const tokenFile=join(data,'local.token'),thread=await seedChannel(origin,tokenFile,fixtureSecret);
     if(stopping)return;
-    if(projectSample){await seedProject(origin,tokenFile);await seedAgent(root,data);}
+    const workbook=join(root,'demo-workbook.xlsx');
+    if(projectSample){
+      await seedProject(origin,tokenFile);await seedAgent(root,data);
+      await writeFile(workbook,sampleWorkbook(),{flag:'wx',mode:0o600});
+    }
     if(stopping)return;
     console.log('Web 演练：'+origin+'/web');
     console.log('本次预览令牌文件：'+tokenFile);
@@ -104,6 +126,8 @@ async function main(){
     if(projectSample){
       console.log('可用 @ 引用的合成产物：'+sampleProject+' / '+sampleName);
       console.log('可用 @ 引用的合成 Agent 声明：'+sampleAgent);
+      console.log('连接后可在收件箱找到一项待确认计划；项目报告 '+reportName+' 自带一条批注。');
+      console.log('可选的本机合成 XLSX：'+workbook);
     }
     console.log('仅本机 Mock；Ctrl+C 退出并清理本次临时数据。');
     const code=await Promise.race([ended,interrupted.promise]);
