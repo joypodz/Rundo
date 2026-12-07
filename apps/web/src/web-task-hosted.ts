@@ -7,13 +7,21 @@ export const webTaskHostedHtml=`
 <button id="hosted-release" disabled>释放模拟预约</button>
 <button id="hosted-seal" disabled>生成加密合成凭据</button>
 <button id="hosted-consume" disabled>验证并一次性消费合成凭据</button>
-<pre id="hosted-output" aria-label="模拟资源状态"></pre></section>`;
+<pre id="hosted-output" aria-label="模拟资源状态"></pre>
+<details><summary>模拟浏览器接管演练</summary>
+<p>仅记录交接状态，不打开浏览器，不接收网页地址、验证码或登录信息，也不改变任务进度。</p>
+<button id="handoff-begin" type="button" disabled>生成模拟接管卡</button>
+<button id="handoff-read" type="button" disabled>读取接管状态</button>
+<button id="handoff-claim" type="button" disabled>确认接管演练</button>
+<button id="handoff-resume" type="button" disabled>确认交还演练</button>
+<p id="handoff-status" aria-live="polite"></p></details></section>`;
 
 export const webTaskHostedScript=String.raw`
 const hostedPath='/v1/mock/hosted';
-let hostedPlan,hostedLease,credentialAvailable=false,credentialState;
+let hostedPlan,hostedLease,credentialAvailable=false,credentialState,hostedResourceReady=false,handoff;
 function resetHosted(){
-  hostedPlan=hostedLease=credentialState=undefined;credentialAvailable=false;by('hosted-output').textContent='';
+  hostedPlan=hostedLease=credentialState=handoff=undefined;credentialAvailable=hostedResourceReady=false;
+  by('hosted-output').textContent=by('handoff-status').textContent='';
 }
 function hostedControls(current){
   const matches=current&&hostedPlan?.taskId===selected?.id;
@@ -27,6 +35,11 @@ function hostedControls(current){
     (selected.approval===null||selected.approval==='approved');
   by('hosted-seal').disabled=!(proofReady&&!credentialState);
   by('hosted-consume').disabled=!(proofReady&&credentialState==='sealed');
+  const leaseReady=matches&&live&&hostedResourceReady&&hostedLease?.state==='active';
+  by('handoff-read').disabled=!(matches&&hostedLease);
+  by('handoff-begin').disabled=!(leaseReady&&!handoff);
+  by('handoff-claim').disabled=!(leaseReady&&handoff?.state==='pending');
+  by('handoff-resume').disabled=!(leaseReady&&handoff?.state==='held');
 }
 by('hosted-plan').addEventListener('click',()=>{
   const taskId=chosenTask();if(!taskId)return;
@@ -69,6 +82,7 @@ by('hosted-provision').addEventListener('click',()=>{
     if(result.providerStarted!==false||result.mockOnly!==true||
       !['starting','ready','review'].includes(resource?.state)||
       (resource.state==='ready'&&!/^fixture_[a-z0-9-]{3,90}$/.test(resource.resourceId)))throw Error('resource');
+    hostedResourceReady=resource.state==='ready';
     by('hosted-output').textContent=JSON.stringify({state:resource.state,
       ...(resource.state==='ready'?{resourceId:resource.resourceId}:{}),providerStarted:false},null,2);
     return '已读取模拟资源状态。';
@@ -78,11 +92,55 @@ by('hosted-release').addEventListener('click',()=>{
   if(!hostedPlan||hostedPlan.taskId!==chosenTask()||hostedLease?.state!=='active')return;
   return act(async run=>{
     hostedLease=leaseView(await request(run,hostedPath+'/leases/'+hostedLease.id+'/release','POST',{}));
+    hostedResourceReady=false;
+    if(handoff){handoff={...handoff,state:'ended'};by('handoff-status').textContent='模拟预约已结束，不能继续接管演练。';}
     by('hosted-output').textContent=JSON.stringify(hostedLease,null,2);
     return '模拟预约已不再有效。';
   });
 });
 
+function handoffEndpoint(lease){return hostedPath+'/leases/'+lease.id+'/browser-rehearsal';}
+function observeHandoff(view,lease,expected){
+  if(hostedLease!==lease||chosenTask()!==lease.taskId||view?.mockOnly!==true||view.browserOpened!==false||
+    view.credentialsAccepted!==false||!uuid.test(view.id)||(expected&&expected!==view.id)||
+    !['pending','held','resumed','ended'].includes(view.state)||!Number.isInteger(view.revision)||
+    view.revision<1||view.revision>3||!Number.isSafeInteger(view.expiresAt))throw Error('Mock handoff');
+  if(view.state!=='ended'&&['pending','held','resumed'].indexOf(view.state)+1!==view.revision)throw Error('Mock revision');
+  if(handoff&&handoff.id===view.id&&view.revision<handoff.revision)throw Error('stale handoff response');
+  handoff={id:view.id,state:view.state,revision:view.revision};
+  by('handoff-status').textContent={pending:'等待接管演练。',held:'已确认模拟接管，等待交还。',
+    resumed:'已确认模拟交还，未改动任务。',ended:'模拟租约或执行资格已结束。'}[view.state];
+}
+by('handoff-begin').addEventListener('click',()=>{
+  const lease=hostedLease;
+  if(!lease||lease.taskId!==chosenTask()||lease.state!=='active'||!hostedResourceReady||handoff)return;
+  return act(async run=>{
+    observeHandoff(await request(run,handoffEndpoint(lease),'POST',{approved:true}),lease);
+    return '已生成接管演练卡，没有打开浏览器。';
+  });
+});
+by('handoff-read').addEventListener('click',()=>{
+  const lease=hostedLease;
+  if(!lease||lease.taskId!==chosenTask())return;
+  return act(async run=>{
+    try{observeHandoff(await request(run,handoffEndpoint(lease)),lease,handoff?.id);}
+    catch(error){
+      if(operation!==run||error.status!==404)throw error;
+      by('handoff-status').textContent='没有模拟接管记录。';
+    }
+    return '已核对模拟接管状态。';
+  });
+});
+for(const [name,action,prior] of [['handoff-claim','claim','pending'],['handoff-resume','resume','held']])
+  by(name).addEventListener('click',()=>{
+    const lease=hostedLease,card=handoff;
+    if(!lease||lease.taskId!==chosenTask()||lease.state!=='active'||!hostedResourceReady||card?.state!==prior)return;
+    return act(async run=>{
+      const updated=await request(run,handoffEndpoint(lease)+'/decision','POST',{handoffId:card.id,revision:card.revision,action});
+      observeHandoff(updated,lease,card.id);
+      return '演练状态已更新，没有打开浏览器。';
+    });
+  });
 for(const [name,consume] of [['hosted-seal',false],['hosted-consume',true]])
   by(name).addEventListener('click',()=>{
     if(!credentialAvailable||!hostedPlan||hostedPlan.taskId!==chosenTask()||hostedLease?.state!=='active'||

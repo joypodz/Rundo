@@ -227,6 +227,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const fixture=JSON.parse(element('hosted-output').textContent);
   assert.equal(fixture.state,'ready');assert.match(fixture.resourceId,/^fixture_/);
   assert.equal(fixture.providerStarted,false);
+  assert.equal(element('handoff-begin').disabled,false);
+  await fire('handoff-begin');
+  assert.match(element('handoff-status').textContent,/等待接管演练/);
+  assert.equal(element('handoff-resume').disabled,true);
+  await fire('handoff-claim');
+  assert.match(element('handoff-status').textContent,/等待交还/);
+  await fire('handoff-resume');
+  assert.match(element('handoff-status').textContent,/未改动任务/);
+  assert.equal(details().state,'queued');
   await fire('hosted-seal');
   assert.deepEqual(JSON.parse(element('hosted-output').textContent),{credentialState:'sealed',providerStarted:false});
   await fire('hosted-consume');
@@ -234,6 +243,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('hosted-consume').disabled,true);
   await fire('hosted-release');
   assert.equal(JSON.parse(element('hosted-output').textContent).state,'released');
+  assert.equal(element('handoff-claim').disabled,true);
+  await fire('handoff-read');
+  assert.match(element('handoff-status').textContent,/已结束/);
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
