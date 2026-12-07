@@ -8,7 +8,8 @@
     "./mock": "./src/mock.ts",
     "./http-mock": "./src/http-mock.ts",
     "./json-line-rpc": "./src/json-line-rpc.ts",
-    "./acp-probe": "./src/acp-probe.ts"
+    "./acp-probe": "./src/acp-probe.ts",
+    "./codex-probe": "./src/codex-probe.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*"

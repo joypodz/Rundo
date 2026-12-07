@@ -100,3 +100,5 @@ Mock 子任务带持久化五分钟租约，所属操作者可通过 `POST /v1/t
 参照 [ACP stdio 传输说明](https://agentclientprotocol.com/protocol/v1/transports)，`json-line-rpc` 用 UTF-8 和换行分隔 JSON-RPC 消息。限制单帧和并发，超时或断开时不会重放；不接受执行端反向权限或工具请求。本组件不启动进程，测试只连接仓库的合成子进程，不表示已经实现完整 ACP 初始化、会话或真实 Agent 适配。
 
 `acp-probe` 只对调用方已提供的连接执行 [ACP 初始化协商](https://agentclientprotocol.com/protocol/v1/initialization)：预览仅接受 v1，汇报对方声明的能力和是否提供认证选项，不自动授权文件或终端，不创建会话，不登录。v2 或格式不符时关闭连接。验证对象仍是仓库自己的合成子进程。
+
+`codex-probe` 实现 [Codex App Server 初始化](https://developers.openai.com/codex/app-server#initialization)的最小握手：使用无版本字段的 JSONL、先请求初始化再发 `initialized` 通知。不登录、不启动会话或模型任务，也不回显服务器配置路径。消息形状已与云端已有 CLI 生成的协议类型核对，握手只接合成子进程。

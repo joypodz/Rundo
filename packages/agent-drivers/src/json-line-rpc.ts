@@ -7,14 +7,15 @@ const record=(value:unknown):value is Record<string,unknown>=>typeof value==='ob
 export class JsonLineRpc {
   private readonly input:Readable;
   private readonly output:Writable;
+  private readonly wire:'jsonrpc'|'codex-app-server';
   private readonly line=Buffer.alloc(maxFrame);
   private readonly pending=new Map<number,Pending>();
   private used=0;
   private order=0;
   private closed=false;
 
-  constructor(input:Readable,output:Writable){
-    this.input=input;this.output=output;
+  constructor(input:Readable,output:Writable,wire:'jsonrpc'|'codex-app-server'='jsonrpc'){
+    this.input=input;this.output=output;this.wire=wire;
     input.on('data',this.onData);
     input.once('end',this.onEnd);
     input.once('close',this.onEnd);
@@ -40,7 +41,7 @@ export class JsonLineRpc {
     }catch{this.close();}
   };
   private handle(value:unknown){
-    if(!record(value)||value.jsonrpc!=='2.0')throw Error('invalid frame');
+    if(!record(value)||(this.wire==='jsonrpc'?value.jsonrpc!=='2.0':Object.hasOwn(value,'jsonrpc')))throw Error('invalid frame');
     if(Object.hasOwn(value,'method')){
       // No reverse RPC handler exists: fail closed instead of granting permissions or running tools.
       if(Object.hasOwn(value,'id')||typeof value.method!=='string'||Object.hasOwn(value,'result')||Object.hasOwn(value,'error'))
@@ -63,7 +64,7 @@ export class JsonLineRpc {
       !Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30_000)return Promise.reject(Error('模拟 RPC 请求无效'));
     let bytes:Buffer;
     const id=this.order+1;
-    try{bytes=Buffer.from(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n','utf8');}
+    try{bytes=this.encode({id,method,params});}
     catch{return Promise.reject(Error('模拟 RPC 参数不可编码'));}
     if(bytes.length>maxFrame+1)return Promise.reject(Error('模拟 RPC 请求过大'));
     this.order=id;
@@ -73,6 +74,26 @@ export class JsonLineRpc {
       },timeoutMs);
       this.pending.set(id,{resolve,reject,timer});
       try{this.output.write(bytes,error=>{if(error)this.close();});}catch{this.close();}
+    });
+  }
+  private encode(body:Record<string,unknown>){
+    const frame=this.wire==='jsonrpc'?{jsonrpc:'2.0',...body}:body;
+    return Buffer.from(JSON.stringify(frame)+'\n','utf8');
+  }
+  notify(method:string,params:Record<string,unknown>){
+    if(this.closed||this.output.writableNeedDrain||!/^[a-z][A-Za-z0-9_./-]{0,95}$/.test(method)||!record(params))
+      return Promise.reject(Error('模拟 RPC 通知无效'));
+    let bytes:Buffer;
+    try{bytes=this.encode({method,params});}
+    catch{return Promise.reject(Error('模拟 RPC 参数不可编码'));}
+    if(bytes.length>maxFrame+1)return Promise.reject(Error('模拟 RPC 通知过大'));
+    return new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>{this.close();reject(Error('模拟 RPC 通知发送超时'));},3000);
+      const sent=(error?:Error|null)=>{
+        clearTimeout(timer);
+        if(error){this.close();reject(Error('模拟 RPC 通知未发送'));}else resolve();
+      };
+      try{this.output.write(bytes,sent);}catch{sent(Error());}
     });
   }
   close(){
