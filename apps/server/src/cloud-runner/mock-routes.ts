@@ -73,6 +73,33 @@ export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
     const resource=provision.observe(who(c),id.data);
     return resource?c.json({resource,mockOnly:true,providerStarted:false}):c.json({error:'模拟资源不存在'},404);
   });
+  const handoffPath='/v1/mock/hosted/leases/:id/browser-rehearsal';
+  const handoffChoice=z.strictObject({handoffId:z.uuid(),revision:z.number().int().min(1).max(3),action:z.enum(['claim','resume'])});
+  app.get(handoffPath,c=>{
+    const id=z.uuid().safeParse(c.req.param('id'));
+    const result=id.success?leases.mockBrowserHandoff(who(c),id.data):undefined;
+    return result?c.json(result):c.json({error:'没有模拟接管记录'},404);
+  });
+  app.post(handoffPath,async c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id'));
+      z.strictObject({approved:z.literal(true)}).parse(await c.req.json());
+      return c.json(leases.beginMockBrowserHandoff(who(c),id));
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请明确确认演练；不接收浏览器地址或凭据'},400);
+      return c.json({error:'模拟接管只适用仍有效的模拟托管资源'},409);
+    }
+  });
+  app.post(handoffPath+'/decision',async c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id')),input=handoffChoice.parse(await c.req.json());
+      const result=leases.decideMockBrowserHandoff(who(c),id,input);
+      return result?c.json(result):c.json({error:'没有模拟接管记录'},404);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟接管动作格式无效'},400);
+      return c.json({error:'模拟接管状态已变化或租约结束'},409);
+    }
+  });
   if(credential){
     const rehearse=(consume:boolean)=>async(c:Context<E>)=>{
       try{

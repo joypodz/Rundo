@@ -85,3 +85,56 @@ test('task-bound resources require task approval and disappear at cancellation e
   assert.deepEqual(provision.observe(who,lease.id),{state:'review'});
   assert.throws(()=>leases.acquire(who,requested,policy,decision),/许可无法/);
 });
+
+test('Mock browser handoff is scoped, revision-fenced, durable and never opens a browser',async t=>{
+  const {makeApp}=await import('../apps/server/src/app.ts');
+  const {MockDriver}=await import('../packages/agent-drivers/src/mock.ts');
+  const {ControlPlane}=await import('../apps/server/src/control-plane.ts');
+  const root=await mkdtemp(join(tmpdir(),'rundo-browser-rehearsal-')),path=join(root,'ledger.sqlite');
+  const ledger=new Ledger(path);
+  let connection=new DatabaseSync(path);
+  t.after(async()=>{connection.close();ledger.close();await rm(root,{recursive:true,force:true});});
+  let now=Date.now();
+  let leases=new MockHostedLeases(connection,()=>now,true);
+  const app=()=>makeApp(new ControlPlane(ledger,new MockDriver(),'preview-mock'),r=>({...who,actor:r.headers.get('x-fixture-actor')??who.actor}),
+    undefined,undefined,undefined,false,undefined,false,false,undefined,leases);
+  const {task}=ledger.receive(who,{channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'fixture'},'preview-mock',60_000);
+  const requested={...intent,taskId:task.id},approvedPlan=proposeHostedPlan(requested,policy);
+  const decision={actionDigest:approvedPlan.actionDigest,decision:'approve',validUntil:now+30_000};
+  const lease=leases.acquire(who,requested,policy,decision),route='/v1/mock/hosted/leases/'+lease.id+'/browser-rehearsal';
+  const request=(path:string,body?:unknown,actor=who.actor)=>app().request(path,{
+    method:body===undefined?'GET':'POST',headers:{'content-type':'application/json','x-fixture-actor':actor},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  assert.equal((await request(route,{approved:true})).status,409);
+  ledger.decideApproval(who,task.id,{approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
+  assert.equal((await leases.fixedProvision().provision(who,lease.id,requested,policy,decision))?.state,'ready');
+  assert.equal((await request(route,{approved:true,url:'fixture-not-accepted'})).status,400);
+  const first=await request(route,{approved:true});assert.equal(first.status,200);
+  const issued=await first.json() as {id:string;state:string;revision:number;browserOpened:boolean;credentialsAccepted:boolean;mockOnly:boolean};
+  assert.equal(issued.state,'pending');
+  assert.equal(issued.revision,1);
+  assert.equal(issued.browserOpened,false);
+  assert.equal(issued.credentialsAccepted,false);
+  assert.equal(issued.mockOnly,true);
+  assert.equal((await request(route,undefined,'another')).status,404);
+  const claim={handoffId:issued.id,revision:1,action:'claim'};
+  assert.equal((await request(route+'/decision',{...claim,action:'resume'})).status,409);
+  assert.equal((await request(route+'/decision',claim,'another')).status,404);
+  const claimed=await (await request(route+'/decision',claim)).json();
+  assert.deepEqual(await (await request(route+'/decision',claim)).json(),claimed);
+  assert.equal((claimed as {revision:number}).revision,2);
+  connection.close();connection=new DatabaseSync(path);leases=new MockHostedLeases(connection,()=>now,true);
+  assert.deepEqual(await (await request(route)).json(),claimed);
+  const resume={handoffId:issued.id,revision:2,action:'resume'};
+  assert.equal((await request(route+'/decision',{...resume,otp:'synthetic-not-accepted'})).status,400);
+  const resumed=await (await request(route+'/decision',resume)).json();
+  assert.equal((resumed as {state:string}).state,'resumed');
+  assert.equal((await request(route+'/decision',claim)).status,409);
+  assert.equal(ledger.get(who,task.id)?.state,'queued');
+  now=lease.expiresAt+1;
+  const ended=await (await request(route)).json();
+  assert.equal((ended as {state:string}).state,'ended');
+  assert.equal((await request(route+'/decision',resume)).status,409);
+  assert.equal((await request(route,{approved:true})).status,409);
+});

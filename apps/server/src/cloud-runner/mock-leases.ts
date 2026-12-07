@@ -11,6 +11,7 @@ type Lease={
   id:string;taskId:string;workspaceId:string;digest:string;state:'active'|'released'|'expired';
   createdAt:number;expiresAt:number;reservedCredits:number;
 };
+type Handoff={id:string;state:'pending'|'held'|'resumed';revision:number;expiresAt:number};
 const fields='id,task_id AS taskId,workspace_id AS workspaceId,digest,state,created_at AS createdAt,expires_at AS expiresAt,reserved_credits AS reservedCredits';
 const view=(lease:Lease)=>({
   id:lease.id,taskId:lease.taskId,workspaceId:lease.workspaceId,state:lease.state,expiresAt:lease.expiresAt,
@@ -30,7 +31,12 @@ export class MockHostedLeases {
       state TEXT NOT NULL CHECK(state IN ('active','released','expired')),
       UNIQUE(tenant,actor,task_id),CHECK(expires_at>created_at)
     ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS mock_hosted_lease_due ON mock_hosted_leases(expires_at) WHERE state='active';`);
+    CREATE INDEX IF NOT EXISTS mock_hosted_lease_due ON mock_hosted_leases(expires_at) WHERE state='active';
+    CREATE TABLE IF NOT EXISTS mock_hosted_browser_handoffs (
+      lease_id TEXT PRIMARY KEY REFERENCES mock_hosted_leases(id),id TEXT NOT NULL UNIQUE,
+      state TEXT NOT NULL CHECK(state IN ('pending','held','resumed')),
+      revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 3),expires_at INTEGER NOT NULL
+    ) WITHOUT ROWID;`);
   }
   fixedProvision(){
     // The route is always wired to this inert fixture, never a vendor transport.
@@ -106,6 +112,51 @@ export class MockHostedLeases {
       if(!record||now<record.createdAt)return undefined;
       this.db.prepare("UPDATE mock_hosted_leases SET state='released' WHERE id=? AND state='active'").run(record.id);
       return view(this.lookup(who,id)!);
+    });
+  }
+  private handoffData(who:Principal,id:string,now:number){
+    if(!this.taskBound)return;
+    const lease=this.lookup(who,id);
+    if(!lease||now<lease.createdAt)return;
+    const row=this.db.prepare('SELECT id,state,revision,expires_at AS expiresAt FROM mock_hosted_browser_handoffs WHERE lease_id=?')
+      .get(id) as Handoff|undefined;
+    const active=lease.state==='active'&&lease.expiresAt>now&&mockTaskCanHoldLease(this.db,who,lease.taskId,true);
+    const end=active?this.db.prepare("SELECT resource_until AS until FROM mock_hosted_provisions WHERE lease_id=? AND state='ready'")
+      .get(id)?.until:undefined;
+    const expiresAt=typeof end==='number'?Math.min(end,lease.expiresAt):0;
+    return {row,expiresAt,live:expiresAt>now};
+  }
+  private handoffView(row:Handoff,live:boolean){
+    return {id:row.id,state:live?row.state:'ended' as const,revision:row.revision,expiresAt:row.expiresAt,
+      mockOnly:true as const,browserOpened:false as const,credentialsAccepted:false as const};
+  }
+  mockBrowserHandoff(who:Principal,id:string){
+    const z=this.handoffData(who,id,this.clock());
+    return z?.row?this.handoffView(z.row,z.live):undefined;
+  }
+  beginMockBrowserHandoff(who:Principal,id:string){
+    return this.transaction(()=>{
+      const data=this.handoffData(who,id,this.clock());
+      if(!data?.live)throw deny();
+      if(data.row)return this.handoffView(data.row,true);
+      const row:Handoff={id:randomUUID(),state:'pending',revision:1,expiresAt:data.expiresAt};
+      this.db.prepare('INSERT INTO mock_hosted_browser_handoffs VALUES(?,?,?,?,?)')
+        .run(id,row.id,row.state,row.revision,row.expiresAt);
+      return this.handoffView(row,true);
+    });
+  }
+  decideMockBrowserHandoff(who:Principal,id:string,input:{handoffId:string;revision:number;action:'claim'|'resume'}){
+    return this.transaction(()=>{
+      const data=this.handoffData(who,id,this.clock()),row=data?.row;
+      if(!row||row.id!==input.handoffId)return undefined;
+      if(!data.live)throw deny();
+      const target=input.action==='claim'?'held':'resumed';
+      if(row.state===target&&input.revision===row.revision-1)return this.handoffView(row,true);
+      if(input.revision!==row.revision||row.state!==(input.action==='claim'?'pending':'held'))throw deny();
+      row.state=target;row.revision++;
+      this.db.prepare('UPDATE mock_hosted_browser_handoffs SET state=?,revision=? WHERE lease_id=?')
+        .run(row.state,row.revision,id);
+      return this.handoffView(row,true);
     });
   }
   reap(){
