@@ -3,7 +3,30 @@ import {DatabaseSync} from 'node:sqlite';
 import type {RemoteStatus} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from './index.ts';
 
-const completionMs=1000,cancellationMs=120;
+export const mockExecutionTiming=Object.freeze({completionMs:1000,cancellationMs:120});
+export const mockExecutionFingerprint=(runId:string,prompt:string)=>
+  createHash('sha256').update(JSON.stringify([runId,prompt])).digest('hex');
+const {completionMs,cancellationMs}=mockExecutionTiming;
+const applicationId=0x52554e4d; // RUNM, distinct from the main task ledger.
+const schema=`CREATE TABLE mock_executions(
+  idempotency_key TEXT PRIMARY KEY,id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('running','succeeded','cancelled')),
+  finish_at INTEGER NOT NULL,cancel_at INTEGER
+) WITHOUT ROWID`;
+const compact=(sql:string)=>sql.replace(/\s+/g,'');
+function inspect(db:DatabaseSync){
+  const marker=Number(db.prepare('PRAGMA application_id').get()?.application_id);
+  const version=Number(db.prepare('PRAGMA user_version').get()?.user_version);
+  if(marker===applicationId&&version===1)return 'ready';
+  const existing=db.prepare("SELECT type,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
+  if(marker===0&&version===0){
+    if(existing.length===0)return 'empty';
+    // The first preview release created this exact table without a marker.
+    if(existing.length===1&&existing[0].type==='table'&&typeof existing[0].sql==='string'&&
+      compact(existing[0].sql)===compact(schema))return 'legacy';
+  }
+  throw Error('此文件不是 Rundo 模拟执行账本');
+}
 type Row={id:string;fingerprint:string;state:'running'|'succeeded'|'cancelled'};
 
 /** Independent synthetic executor store. Never runs a command or stores prompt text. */
@@ -15,17 +38,21 @@ export class DurableMockDriver implements Driver {
     this.now=now;
     this.db=new DatabaseSync(path);
     try{
-      this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS mock_executions(
-          idempotency_key TEXT PRIMARY KEY,id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL,
-          state TEXT NOT NULL CHECK(state IN ('running','succeeded','cancelled')),
-          finish_at INTEGER NOT NULL,cancel_at INTEGER
-        ) WITHOUT ROWID;`);
+      this.db.exec('PRAGMA busy_timeout=5000');
+      // Inspect before changing journaling mode; leave unrelated databases alone.
+      inspect(this.db);
+      this.db.exec('PRAGMA synchronous=FULL; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE');
+      try{
+        const format=inspect(this.db);
+        if(format==='empty')this.db.exec(schema);
+        if(format!=='ready')this.db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=1;`);
+        this.db.exec('COMMIT');
+      }catch(error){this.db.exec('ROLLBACK');throw error;}
     }catch(error){this.db.close();throw error;}
   }
   close(){this.db.close();}
   async start({idempotencyKey,runId,prompt}:StartRequest){
-    const fingerprint=createHash('sha256').update(JSON.stringify([runId,prompt])).digest('hex');
+    const fingerprint=mockExecutionFingerprint(runId,prompt);
     this.db.exec('BEGIN IMMEDIATE');
     try{
       const fresh=randomUUID();

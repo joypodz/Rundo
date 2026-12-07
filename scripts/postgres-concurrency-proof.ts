@@ -5,6 +5,7 @@ import {createRequire} from 'node:module';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
 import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgres-intake.ts';
 import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {PostgresMockDriver,postgresMockExecutionMigration} from '../apps/server/src/postgres-mock-driver.ts';
 
 const dir=process.argv[2],port=Number(process.env.RUNDO_PG_PROOF_PORT),password=process.env.RUNDO_PG_PROOF_PASSWORD;
 if(!dir||!Number.isSafeInteger(port)||port<=1024||port>65535||!password)
@@ -26,6 +27,18 @@ try{
   await first.query(postgresIntakeMigration,[]);
   const owner={tenant:'test',actor:'operator'};
   let now=1_800_000_000_000;
+  await first.query(postgresMockExecutionMigration,[]);
+  let providerNow=1000;
+  const simulators=[new PostgresMockDriver(first,()=>providerNow),new PostgresMockDriver(second,()=>providerNow)];
+  const job={runId:'provider-proof',idempotencyKey:'provider-proof:start',prompt:'synthetic provider input'};
+  const original=await Promise.all(simulators.map(simulator=>simulator.start(job)));
+  assert.deepEqual(original[0],original[1]);
+  await assert.rejects(simulators[1].start({...job,prompt:'different'}),/不同内容/);
+  providerNow=1200;await simulators[0].requestCancel(original[0].externalId);
+  providerNow=2000;
+  assert.deepEqual(await simulators[1].lookup(job.idempotencyKey),original[0]);
+  assert.deepEqual(await simulators[1].getStatus(original[0].externalId),{state:'cancelled'});
+
   const a=new PostgresIntake(first,()=>now),b=new PostgresIntake(second,()=>now);
   const event={channel:'slack',installation:'test',thread:'proof',messageId:'1',text:'synthetic fixture'} as const;
   const received=await Promise.all([a.receive(owner,event,'mock',1000,true),b.receive(owner,event,'mock',1000,true)]);
@@ -78,7 +91,7 @@ try{
     assert.equal(live?.id,receipts.rows[1].id); // A separately locked row must not block this receiver.
     assert.equal(live?.thread,'proof');
   }finally{await first.query('ROLLBACK',[]);}
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、熔断探测与 SKIP LOCKED 回执领取。');
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、熔断探测与 SKIP LOCKED 回执领取。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);

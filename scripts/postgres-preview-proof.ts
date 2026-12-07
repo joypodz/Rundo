@@ -26,22 +26,30 @@ const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32
 const env={...process.env,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
   RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres',
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1'};
-const child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
-const exited=once(child,'exit');
+const start=()=>spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
+let child=start(),exited=once(child,'exit');
+async function stop(){
+  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+  const guard=setTimeout(()=>child.kill('SIGKILL'),3000);
+  try{await exited;}finally{clearTimeout(guard);}
+}
 const exec=promisify(execFile);
 const call=async(path:string,data?:unknown,authorized=true)=>{
   return fetch(origin+path,{method:data===undefined?'GET':'POST',body:data===undefined?undefined:JSON.stringify(data),
     headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json'},signal:AbortSignal.timeout(3000)});
 };
-try{
-  let ready=false;
+async function ready(){
+  let healthy=false;
   for(let i=0;i<100;i++){
     if(child.exitCode!==null)break;
     const health=await call('/health').then(async r=>r.ok&&((await r.json()) as {storage:string}).storage==='postgres').catch(()=>false);
-    if(health){ready=true;break;}
+    if(health){healthy=true;break;}
     await delay(30);
   }
-  assert.equal(ready,true,'PostgreSQL preview ready');
+  assert.equal(healthy,true,'PostgreSQL preview ready');
+}
+try{
+  await ready();
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
   await assert.rejects(exec(process.execPath,[entry,'up','--local'],{env:{...env,PORT:String(await availablePort())},timeout:6000}),
     err=>err instanceof Error&&/已有实例占用 schema/.test(String((err as {stderr?:unknown}).stderr)));
@@ -64,6 +72,16 @@ try{
   const approval=await call('/v1/tasks/'+task.id+'/approval',
     {approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
   assert.equal(approval.status,200);
+  let originalId:string|undefined;
+  for(let i=0;i<100;i++){
+    const status=(await (await call('/v1/tasks/'+task.id)).json() as {task:{state:string;externalId:string}}).task;
+    if(status.state==='running'){originalId=status.externalId;break;}
+    await delay(20);
+  }
+  assert.ok(originalId,'PostgreSQL Mock execution attached before restart');
+  await stop();
+  child=start();exited=once(child,'exit');
+  await ready();
   let states:string[]=[];
   for(let i=0;i<100;i++){
     const data=await (await call('/v1/tasks/'+task.id+'/trace')).json() as {events:Array<{state:string}>};
@@ -72,6 +90,8 @@ try{
     await delay(30);
   }
   assert.deepEqual(states,['queued','pending','approved','submitting','running','succeeded']);
+  const recovered=(await (await call('/v1/tasks/'+task.id)).json() as {task:{externalId:string}}).task;
+  assert.equal(recovered.externalId,originalId);
   const stream=await fetch(origin+'/v1/tasks/'+task.id+'/events',{headers:{
     authorization:'Bearer '+token,'Last-Event-ID':'3',
   },signal:AbortSignal.timeout(2000)});
@@ -106,9 +126,7 @@ try{
   assert.ok(list.artifacts.every(item=>item.text===undefined));
   assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态、私有产物并发和拒绝静默回退。');
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、私有产物并发和拒绝静默回退。');
 }finally{
-  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
-  const guard=setTimeout(()=>child.kill('SIGKILL'),3000);
-  try{await exited;}finally{clearTimeout(guard);await rm(work,{recursive:true,force:true});}
+  try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

@@ -11,7 +11,7 @@ import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import type {Queryable} from '@rundo/db/postgres-outbox';
 import {ApprovalDecision,Inbound} from '@rundo/protocol';
-import {MockDriver} from '@rundo/agent-drivers/mock';
+import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {previewConsole} from './console.ts';
@@ -38,13 +38,13 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(!got.rows[0]?.ok)throw Error('lease required');
     // The verified identifier is fixed before opening the app. No provider schema or user query is accepted.
     await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
-    await lock.query(postgresIntakeMigration+postgresArtifactMigration,[]);
+    await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresMockExecutionMigration,[]);
   }catch{
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
   }
   const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool);
-  const mock=new MockDriver();delete mock.capabilities.mockSteering;
+  const mock=new PostgresMockDriver(pool);
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
@@ -64,7 +64,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:false,devices:false,pairing:false,artifacts:true,channelFixture:false},realProviders:false}));
+    local:{children:false,devices:false,deviceWebSocket:false,pairing:false,artifacts:true,channelFixture:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
@@ -107,7 +107,6 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
   });
   let active:Promise<void>|undefined,cursor='';
-  const pendingFinish=new Map<string,number>();
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?app.fetch(request,...rest):
     new Response('This preview only accepts direct local requests.',{status:403}),hostname:'127.0.0.1',port},
     ()=>console.log('Rundo local PostgreSQL Mock API ready'));
@@ -116,16 +115,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     active=(async()=>{
       const rows=await db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
-      for(const {id,...who} of rows){
-        const task=await worker.tick(who,id);
-        if(!task?.externalId||mock.executions.get(task.externalId)?.state!=='running')continue;
-        const finish=pendingFinish.get(task.externalId)??Date.now()+1000;
-        pendingFinish.set(task.externalId,finish);
-        if(task.state==='cancel_requested'||Date.now()>=finish){
-          mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
-          pendingFinish.delete(task.externalId);
-        }
-      }
+      for(const {id,...who} of rows)await worker.tick(who,id);
     })().catch(()=>{if(!closing)console.error('PostgreSQL 预览暂时无法轮询');}).finally(()=>{active=undefined;});
   },200);
   const stop=()=>{
