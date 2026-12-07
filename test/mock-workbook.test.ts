@@ -82,3 +82,38 @@ test('workbook view creates only literal DOM text and refuses fabricated formula
     ['共享文本','','<svg> & 中','（公式未计算）','42']);
   assert.throws(()=>render({...shape,rows:[{row:1,cells:[{column:'D',value:'fabricated',formula:true}]}]}));
 });
+
+test('Web workbook uses the same authenticated preview with mocked PostgreSQL capabilities',async()=>{
+  const {mockWorkbookRoutes}=await import('../apps/server/src/mock-workbook-routes.ts');
+  const payload=new Uint8Array(zip()),file={name:'sample.xlsx',size:payload.length,arrayBuffer:async()=>payload.buffer};
+  type Handler=(event:{preventDefault():void})=>void|Promise<string>;
+  const events=new Map<string,Handler>();
+  const cells:{textContent:string;entries:unknown[];append(value:unknown):void}={
+    textContent:'',entries:[],append(value){this.entries.push(value);},
+  };
+  const elements=new Map<string,unknown>([['workbook-cells',cells]]);
+  const by=(name:string)=>{
+    if(!elements.has(name))elements.set(name,{textContent:'',files:name==='workbook-file'?[file]:undefined,
+      addEventListener(event:string,handler:Handler){events.set(name+':'+event,handler);}});
+    return elements.get(name);
+  };
+  const node=()=>({textContent:'',append(){},setAttribute(){}});
+  const run=new AbortController(),requests:string[]=[];
+  vm.runInNewContext(webWorkbookScript,{
+    by,document:{createElement:node},chosenTask:()=> 'selected-task',token:'fixture-token',
+    operation:run,act:(work:(run:AbortController)=>Promise<string>)=>work(run),
+    request:async(_run:AbortController,url:string)=>{
+      requests.push(url);return {mode:'mock-only',storage:'postgres',driver:{id:'preview-mock'},realProviders:false};
+    },
+    fetch:(url:string,request:RequestInit)=>{
+      requests.push(url);
+      assert.equal(new Headers(request.headers).get('authorization'),'Bearer fixture-token');
+      assert.equal(request.redirect,'error');assert.equal(request.credentials,'omit');
+      return mockWorkbookRoutes().request(url,request);
+    },
+  });
+  const outcome=await events.get('workbook-form:submit')!({preventDefault(){}});
+  assert.match(outcome!,/没有保存或发送给 Agent/);
+  assert.deepEqual(requests,['/v1/mock/capabilities','/v1/mock/workbook-preview']);
+  assert.equal(cells.entries.length,1);
+});

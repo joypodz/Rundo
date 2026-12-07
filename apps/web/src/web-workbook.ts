@@ -66,7 +66,7 @@ by('workbook-form').addEventListener('submit',event=>{
     if(operation!==run||run.signal.aborted||chosenTask()!==id||selectedWorkbook()!==file||bytes.byteLength!==file.size)
       throw Error('stale workbook');
     const cap=await request(run,'/v1/mock/capabilities');
-    if(cap?.storage!=='sqlite'||cap.driver?.id!=='preview-mock'||cap.realProviders!==false)return '当前实例未开启 XLSX Mock 预览。';
+    if(cap?.mode!=='mock-only'||!['sqlite','postgres'].includes(cap.storage)||cap.driver?.id!=='preview-mock'||cap.realProviders!==false)return '当前实例未开启 XLSX Mock 预览。';
     if(chosenTask()!==id||selectedWorkbook()!==file)throw Error('stale workbook');
     const response=await fetch('/v1/mock/workbook-preview',{method:'POST',signal:run.signal,
       redirect:'error',credentials:'omit',cache:'no-store',

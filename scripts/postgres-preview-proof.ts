@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {sampleWorkbook} from './sample-workbook.ts';
 
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
 if(!password||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)throw Error('请先启动独立回环测试库');
@@ -71,6 +72,13 @@ try{
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
   assert.deepEqual(await fast.json(),{v:1,lane:'mock-text-only',sandboxAllocated:false,modelCalled:false,
     result:{codePoints:5,lines:1,bytes:5}});
+  const upload=await fetch(origin+'/v1/mock/workbook-preview',{
+    method:'POST',signal:AbortSignal.timeout(1500),body:new Uint8Array(sampleWorkbook()),
+    headers:{authorization:'Bearer '+token,'content-type':'application/octet-stream'},
+  });
+  assert.equal(upload.status,200);
+  const workbook=await upload.json() as {sheet:string;workbookSaved:boolean;formulasEvaluated:boolean};
+  assert.equal(workbook.sheet,'合成样表');assert.equal(workbook.workbookSaved,false);assert.equal(workbook.formulasEvaluated,false);
   const message={channel:'cli',installation:'test',thread:'proof',messageId:randomUUID(),text:'synthetic preview'};
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};

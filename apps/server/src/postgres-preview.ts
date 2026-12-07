@@ -20,6 +20,7 @@ import {sessionMcpRoutes} from './session-mcp.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
+import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
 import {previewConsole} from './console.ts';
 import {previewDataDir,listRegisteredAgents} from '@rundo/protocol/local-preview';
 import {mockAgentCatalog} from './web-agent-catalog.ts';
@@ -81,6 +82,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.route('/',webTaskFeed(()=>owner,db));
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'postgres',billing:'not-connected',nodes:null}));
   app.route('/',mockFastTextRoutes());
+  app.route('/',mockWorkbookRoutes());
   app.route('/',mockAgentCatalog(()=>listRegisteredAgents(previewDataDir())));
   app.route('/',mockWorkspaceRisk());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));

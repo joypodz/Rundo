@@ -24,7 +24,7 @@
 
 ### XLSX 预览边界
 
-仅当用户选择文件并点击预览时，将最多 32 KiB 的受支持 XLSX 发送到本机回环服务，返回第一张可见表中有限单元格。不解压到磁盘，不执行宏、公式或缓存计算，不访问工作簿链接。工作表元数据、共享字符串和内联单元格只按受限的 [SpreadsheetML 格式](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document) 读取；压缩数据使用 [Node.js 有输出上限的解压接口](https://nodejs.org/api/zlib.html)。不支持的工作簿会明确报错，可先另存 CSV。
+SQLite 和可选 PostgreSQL 预览共用同一个无账本的本机入口。仅当用户选择文件并点击预览时，将最多 32 KiB 的受支持 XLSX 发送到本机回环服务，返回第一张可见表中有限单元格。不解压到磁盘，不执行宏、公式或缓存计算，不访问工作簿链接。工作表元数据、共享字符串和内联单元格只按受限的 [SpreadsheetML 格式](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document) 读取；压缩数据使用 [Node.js 有输出上限的解压接口](https://nodejs.org/api/zlib.html)。不支持的工作簿会明确报错，可先另存 CSV。已使用 SQLite 预览和模拟文件验证，独立 PostgreSQL 路由验收已写入脚本，未在本轮连接数据库。
 
 ## 先验收什么
 
