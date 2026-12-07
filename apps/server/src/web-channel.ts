@@ -103,6 +103,9 @@ main{max-width:110rem;margin:auto;padding:2rem 1rem}
 .workspace-tools{margin-top:1rem}
 .workspace-tools>summary{margin-bottom:1rem}
 .canvas>h2{margin:0 0 .75rem}
+#markdown-body p,#markdown-body blockquote{white-space:pre-wrap}
+#markdown-body blockquote{margin-inline:0;border-inline-start:3px solid #888c;padding-inline-start:.75rem}
+#markdown-body h4,#markdown-body h5,#markdown-body h6{margin:.8rem 0 .4rem}
 @media(min-width:74rem){
   .workspace-grid{grid-template-columns:minmax(13rem,1fr) minmax(19rem,1.45fr) minmax(25rem,2fr)}
 }

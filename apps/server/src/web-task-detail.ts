@@ -1,3 +1,5 @@
+import {webMarkdownPreviewHtml,webMarkdownPreviewScript} from './web-markdown-preview.ts';
+
 export const webTaskDetailHtml=`
 <section aria-labelledby="tree-heading"><h2 id="tree-heading">子任务与产物</h2>
 <p id="detail-task">先打开一个任务。点击任务节点可切换。</p>
@@ -11,6 +13,7 @@ export const webTaskDetailHtml=`
 <button id="child-submit" type="submit" disabled>创建子任务</button></form>
 <button id="artifact-list" disabled>列出当前任务的产物</button>
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
+${webMarkdownPreviewHtml}
 <section id="report-notes" hidden aria-labelledby="report-notes-heading">
 <h3 id="report-notes-heading">本机报告批注（SQLite Mock）</h3>
 <p>在下方选中最多 512 个字符。批注仅保存到这个本机报告，不发送给 Agent。</p>
@@ -41,12 +44,12 @@ export const webTaskDetailHtml=`
 <button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
 
-export const webTaskDetailScript=String.raw`
+export const webTaskDetailScript=webMarkdownPreviewScript+String.raw`
 let diffSelectionStale=false,reportFocus,reportDraft;
 let detailId,childDraft,artifactDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
@@ -162,7 +165,7 @@ async function showArtifactList(run,id){
       return act(async active=>{
         const text=await readPrivateArtifactText(active,resource,item.name,item.bytes);
         if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
-        diffReview=undefined;clearReportNotes();by('artifact-output').textContent=text;
+        diffReview=undefined;clearReportNotes();clearMarkdownPreview();by('artifact-output').textContent=text;
         return '已读取完整的本机私有产物，没有外发。';
       });
     });
@@ -211,11 +214,12 @@ async function readPrivateArtifactText(run,id,name,bytes){
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 async function showArtifactPreview(run,resource,name){
-  clearReportNotes();
+  clearReportNotes();clearMarkdownPreview();
   const payload=await request(run,'/v1/artifacts/'+resource+'/preview');
   if(payload?.kind!=='artifact_preview'||payload.name!==name||typeof payload.text!=='string'||
     payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
   by('artifact-output').textContent=payload.text;
+  if(name.endsWith('.md'))renderMarkdownPreview(payload.text);
   return payload;
 }
 const reviewPath=(id,artifact)=>path(id)+'/artifacts/'+artifact+'/mock-review';

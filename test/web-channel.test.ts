@@ -70,13 +70,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const topologyList={set textContent(_value:string){topology.length=0;},append(item:DomNode){topology.push(item);}};
   let confirmRevoke=false,truncateArtifact=false,corruptTree=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
+  const markdownBody=node('fixture-markdown-container');
+  const markdownPanel={hidden:true};
   const noteItems:string[]=[];
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -252,6 +254,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.deepEqual(noteItems,['「Mock」：只阅读，不外发']);
   await fire('report-notes-read');
   assert.deepEqual(noteItems,['「Mock」：只阅读，不外发']);
+  const report='# 合成报告\n\n- 测试行';
+  db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'notes.md',text:report});
+  await fire('artifact-list');
+  const openReport=buttons.get('notes.md');assert.ok(openReport);
+  await openReport({preventDefault(){}});
+  assert.equal(markdownPanel.hidden,false);
+  assert.equal(markdownBody.children.at(-2)?.textContent,'合成报告');
+  assert.equal(markdownBody.children.at(-1)?.children[0].textContent,'测试行');
+  assert.equal(element('report-selection').value,report);
   const longText='合成日志\n'.repeat(1100);
   db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'large.log',text:longText});
   await fire('artifact-list');
@@ -259,6 +270,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.ok(openPreview&&openFull);
   await openPreview({preventDefault(){}});
   assert.equal(element('report-note-save').disabled,true);
+  assert.equal(markdownPanel.hidden,true);
   assert.deepEqual(noteItems,[]);
   assert.notEqual(element('artifact-output').textContent,longText);
   assert.match(element('web-status').textContent,/截断/);
