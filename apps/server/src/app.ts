@@ -13,7 +13,7 @@ import {sessionMcpRoutes} from './session-mcp.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {previewConsole} from './console.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.route('/',previewConsole());
@@ -36,7 +36,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.get('/v1/mock/capabilities',c=>c.json({
     v:1,mode:'mock-only',
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
-    local:{children:api.allowMockChildren,devices:Boolean(mockDevices),pairing:Boolean(mockPairing),
+    local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),pairing:Boolean(mockPairing),
       artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
     realProviders:false,
   }));

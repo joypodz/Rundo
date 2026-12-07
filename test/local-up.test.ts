@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -21,6 +21,7 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   const env:NodeJS.ProcessEnv={...process.env,PORT:String(port),RUNDO_DATA_DIR:join(dir,'state'),RUNDO_STORAGE_BACKEND:'sqlite'};
   delete env.RUNDO_PREVIEW_TOKEN;
   delete env.RUNDO_MOCK_CHANNEL_SECRET;
+  delete env.RUNDO_MOCK_DEVICE_WS;
   await assert.rejects(exec(process.execPath,[entry,'up','--remote'],{env,timeout:5_000}),/up --local/);
   await assert.rejects(stat(env.RUNDO_DATA_DIR!));
   const proc=spawn(process.execPath,[entry,'up','--local'],{env,stdio:['ignore','pipe','pipe']});
@@ -35,6 +36,10 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   assert.deepEqual(await request('doctor'),{ok:true,mode:'mock'});
   assert.ok((await request('submit','preview task')).task.id);
   assert.equal((await stat(join(env.RUNDO_DATA_DIR!,'local.token'))).mode&0o777,0o600);
+  const authorization='Bearer '+(await readFile(join(env.RUNDO_DATA_DIR!,'local.token'),'utf8')).trim();
+  const capabilities=await fetch('http://127.0.0.1:'+port+'/v1/mock/capabilities',{headers:{authorization}});
+  assert.equal(capabilities.status,200);
+  assert.equal((await capabilities.json() as {local:{deviceWebSocket:boolean}}).local.deviceWebSocket,false);
   proc.kill('SIGTERM');
   assert.deepEqual(await exited,[0,null]);
   await assert.rejects(fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(1000)}));

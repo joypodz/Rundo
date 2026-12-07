@@ -19,5 +19,5 @@ test('capabilities require local authentication and reflect enabled features, no
   const enabled=await (await makeApp(plane,auth,devices).request(path,options)).json();
   assert.deepEqual(enabled,{v:1,mode:'mock-only',
     driver:{id:'mock',protocolVersion:1,recovery:true,cancellation:true,steering:true},
-    local:{children:true,devices:true,pairing:false,artifacts:true,channelFixture:false},realProviders:false});
+    local:{children:true,devices:true,deviceWebSocket:false,pairing:false,artifacts:true,channelFixture:false},realProviders:false});
 });

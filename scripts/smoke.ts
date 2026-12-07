@@ -7,6 +7,7 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import WebSocket from 'ws';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const localEntry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
@@ -18,7 +19,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -48,13 +49,29 @@ async function post(path:string,payload:object,headers:Record<string,string>={})
     headers:{authorization:'Bearer '+token,'content-type':'application/json',...headers}});
 }
 const device='/v1/mock/devices',channel='/v1/mock/channel';
+async function probeDeviceSocket(payload:object){
+  const client=new WebSocket('ws://127.0.0.1:'+port+device+'/ws',{
+    headers:{authorization:'Bearer '+token},handshakeTimeout:2000,
+  });
+  const timeout=setTimeout(()=>client.terminate(),3000);
+  try{
+    await once(client,'open');
+    const next=Promise.race([
+      once(client,'message').then(([body])=>JSON.parse(String(body))),
+      once(client,'close').then(()=>{throw new Error('设备 WebSocket 提前断开');}),
+    ]);
+    client.send(JSON.stringify(payload));
+    return await next;
+  }finally{clearTimeout(timeout);client.terminate();}
+}
 try{
   await start();
   const res=await get('/v1/mock/capabilities');
   assert.equal(res.status,200);
-  const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean}};
+  const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean;deviceWebSocket:boolean}};
   assert.equal(capabilities.realProviders,false);
   assert.equal(capabilities.local.pairing,true);
+  assert.equal(capabilities.local.deviceWebSocket,true);
   const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
   assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
@@ -104,8 +121,10 @@ try{
   assert.equal((await post('/v1/mock/pair',redeem)).status,200);
   assert.equal((await post('/v1/mock/pair',redeem)).status,409);
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:true});
-  assert.deepEqual(await (await post(device,{...base,leaseId,op:'resume',after:0})).json(),
-    {v:1,nextAfter:1,events:[{seq:1,state:'busy'}]});
+  const resume={...base,leaseId,op:'resume',after:0};
+  const snapshot={v:1,nextAfter:1,events:[{seq:1,state:'busy'}]};
+  assert.deepEqual(await (await post(device,resume)).json(),snapshot);
+  assert.deepEqual(await probeDeviceSocket(resume),snapshot);
 
   const message={sender:'mock-sender',id:randomUUID(),thread:'smoke',text:'synthetic loopback task'};
   const timestamp=String(Date.now());
@@ -237,7 +256,7 @@ try{
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

@@ -11,6 +11,7 @@ import {makeProtocolFixture} from './protocol-fixture.ts';
 import { makeMockIngress } from './mock-channel.ts';
 import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
+import { attachMockDeviceSocket } from './mock-device-socket.ts';
 
 const storage=readStorageConfig();
 process.umask(0o077);
@@ -34,13 +35,17 @@ if(storage.kind==='postgres'){
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
   const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(plane,mockChannelSecret);
-  const app=makeApp(plane,request=>{
-    const got=Buffer.from(request.headers.get('authorization')||'');
+  const authenticate=(authorization:string|undefined)=>{
+    const got=Buffer.from(authorization||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-  },devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture);
+  };
+  const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
+  const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
+  const stopDeviceSocket=webSocketEnabled?attachMockDeviceSocket(server,devices,port,authenticate):undefined;
   let active:Promise<void>|undefined;
   let cursor='';
   const finishAt=new Map<string,number>();
@@ -71,7 +76,7 @@ if(storage.kind==='postgres'){
   },200);
   const stop=()=>{
     if(closing)return;
-    closing=true;clearInterval(timer);
+    closing=true;clearInterval(timer);stopDeviceSocket?.();
     server.close(async()=>{await active;pairing.close();devices.close();db.close();});
   };
   process.once('SIGTERM',stop);
