@@ -149,3 +149,5 @@ Slack 解析器按官方[请求验证](https://docs.slack.dev/authentication/ver
 两种协议替身可从各自的 receipts 路径按原线程拉取状态，并以 ack 确认固定回执 ID。错误渠道、安装实例、线程和操作者不能确认别处的回执；重复确认幂等。仍只在回环 Mock 内完成，没有 Slack／飞书 API 消息发送。
 
 Slack 和飞书的出站格式器只生成原线程的状态回复，不持有凭据、不执行网络请求。Slack 依据 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 传 thread_ts，不假定重试幂等；飞书依据 [ReplyMessage 请求定义](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/im/v1/model.go) 绑定原消息并生成固定 uuid。飞书去重只在平台规定的一小时内有效，真实发送前仍需单独证明恢复和重试窗口。
+
+回执持久化首次领取时间。若未来启用的提供商只承诺有限期去重，分发器在窗口边界前为请求保留超时余量；窗口已过、时钟异常或旧记录缺失首次时间时，转人工待核对，不重发。SQLite 与 PostgreSQL 均保存该时间，领取接管不会把它刷新。

@@ -4,7 +4,7 @@ import type { Principal } from '@rundo/protocol';
 
 type Destination=Readonly<Pick<ExternalScope,'channel'|'installation'>&{thread:string}>;
 export type Reply={id:string; destination:Destination; text:string};
-export type DeliveryClaim=ExternalScope&{id:string;token:string;taskId:string;actor:string;thread:string;taskState:TerminalRunState;attempts:number};
+export type DeliveryClaim=ExternalScope&{id:string;token:string;taskId:string;actor:string;thread:string;taskState:TerminalRunState;attempts:number;firstAttemptAt?:number};
 export type DeliverySettlement=
   | {state:'sent';receipt:string}
   | {state:'ready';dueAt:number}
@@ -21,6 +21,7 @@ const providerReply=z.discriminatedUnion('outcome',[
 ]);
 type ProviderReply=z.infer<typeof providerReply>;
 export interface ReplyProvider {
+  readonly retryWindowMs?:number;
   // Replaying one ID must not publish twice, even if a lease expired while a call was in flight.
   sendOnce(reply:Reply,signal:AbortSignal):Promise<ProviderReply>;
 }
@@ -35,6 +36,8 @@ export class ExternalDispatcher {
   private readonly provider:ReplyProvider;
   constructor(outbox:Outbox,scope:ExternalScope,authorize:Authorize,provider:ReplyProvider){
     this.outbox=outbox;this.scope=ExternalScope.parse(scope);this.authorize=authorize;this.provider=provider;
+    const window=provider.retryWindowMs;
+    if(window!==undefined&&(!Number.isSafeInteger(window)||window<=0))throw Error('回执重试窗口无效');
   }
   async deliverOne(now=Date.now()){
     const claim=await this.outbox.claimDelivery(this.scope,now,30_000,5);
@@ -45,6 +48,13 @@ export class ExternalDispatcher {
     try{
       if(!await this.authorize({tenant:claim.tenant,actor:claim.actor},destination)){
         return await settle({state:'blocked'})?'blocked':'idle';
+      }
+      const window=this.provider.retryWindowMs;
+      const at=Math.max(Date.now(),now);
+      if(window!==undefined&&(!Number.isSafeInteger(claim.firstAttemptAt)||at<claim.firstAttemptAt!||
+        at+10_000>=claim.firstAttemptAt!+window)){
+        // Leave room for the provider call; no resend once its proven idempotency window is uncertain.
+        return await settle({state:'review'})?'review':'idle';
       }
       // External notices carry status only. Model summaries, prompts, and local paths stay private.
       const reply={id:claim.id,destination,text:`Rundo 任务 ${claim.taskId}：${LABELS[claim.taskState]}。`};

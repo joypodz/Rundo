@@ -17,6 +17,7 @@ export const postgresOutboxMigration=`
     due_at bigint NOT NULL, lease_until bigint, token uuid, attempts integer NOT NULL DEFAULT 0 CHECK(attempts>=0),
     receipt text, UNIQUE(tenant,channel,installation,task_id)
   );
+  ALTER TABLE rundo_outbox ADD COLUMN IF NOT EXISTS first_attempt_at bigint;
   CREATE INDEX IF NOT EXISTS rundo_outbox_lookup ON rundo_outbox(tenant,channel,installation,state,due_at,id);
 `;
 
@@ -27,7 +28,7 @@ export class PostgresOutbox implements Outbox {
   async claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number){
     const {tenant,channel,installation}=scope;
     // Claim one eligible row atomically. A locked candidate does not block another worker.
-    const {rows}=await this.database.query<DeliveryClaim>(`
+    const {rows}=await this.database.query<Omit<DeliveryClaim,'firstAttemptAt'>&{firstAttemptAt:string|number|null}>(`
       WITH exhausted AS (
         UPDATE rundo_outbox SET state='review',token=NULL,lease_until=NULL
         WHERE tenant=$1 AND channel=$2 AND installation=$3 AND state='leased' AND lease_until<=$4 AND attempts>=$5
@@ -37,12 +38,14 @@ export class PostgresOutbox implements Outbox {
           AND ((state='ready' AND due_at<=$4) OR (state='leased' AND lease_until<=$4))
         ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
-      UPDATE rundo_outbox o SET state='leased',token=$6,lease_until=$7,attempts=o.attempts+1
+      UPDATE rundo_outbox o SET state='leased',token=$6,lease_until=$7,
+        first_attempt_at=CASE WHEN o.attempts=0 THEN $4 ELSE o.first_attempt_at END,attempts=o.attempts+1
       FROM next WHERE o.id=next.id
       RETURNING o.id,o.token::text AS token,o.task_id AS "taskId",o.tenant,o.actor,o.channel,o.installation,o.thread,
-        o.task_state AS "taskState",o.attempts
+        o.task_state AS "taskState",o.attempts,o.first_attempt_at AS "firstAttemptAt"
     `,[tenant,channel,installation,now,maxAttempts,randomUUID(),now+leaseMs]);
-    return rows[0];
+    const row=rows[0];
+    return row?{...row,firstAttemptAt:row.firstAttemptAt===null?undefined:Number(row.firstAttemptAt)}:undefined;
   }
 
   async settleDelivery(id:string,token:string,settlement:DeliverySettlement){

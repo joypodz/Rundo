@@ -384,15 +384,15 @@ export class Ledger implements Outbox {
       this.db.prepare(`UPDATE deliveries SET state='review',token=NULL,lease_until=NULL
         WHERE task_id IN (SELECT id FROM tasks WHERE tenant=? AND channel=? AND installation=?)
         AND state='leased' AND lease_until<=? AND attempts>=?`).run(...bind,now,maxAttempts);
-      const row=this.db.prepare(`SELECT d.id,d.attempts,t.id AS taskId,t.tenant,t.actor,t.channel,t.installation,t.thread,o.state AS taskState
+      const row=this.db.prepare(`SELECT d.id,d.attempts,d.first_attempt_at AS firstAttemptAt,t.id AS taskId,t.tenant,t.actor,t.channel,t.installation,t.thread,o.state AS taskState
         FROM deliveries d JOIN tasks t ON t.id=d.task_id JOIN outbox o ON o.id=d.id WHERE t.tenant=? AND t.channel=? AND t.installation=?
         AND ((d.state='ready' AND d.due_at<=?) OR (d.state='leased' AND d.lease_until<=?))
         ORDER BY d.due_at,d.id LIMIT 1`).get(...bind,now,now) as unknown as Omit<DeliveryClaim,'token'>|undefined;
       if(!row)return undefined;
       const token=randomUUID();
-      this.db.prepare("UPDATE deliveries SET state='leased',lease_until=?,token=?,attempts=attempts+1 WHERE id=?")
-        .run(now+leaseMs,token,row.id);
-      return {...row,token,attempts:row.attempts+1};
+      this.db.prepare("UPDATE deliveries SET state='leased',lease_until=?,token=?,first_attempt_at=CASE WHEN attempts=0 THEN ? ELSE first_attempt_at END,attempts=attempts+1 WHERE id=?")
+        .run(now+leaseMs,token,now,row.id);
+      return {...row,token,attempts:row.attempts+1,firstAttemptAt:row.attempts===0?now:row.firstAttemptAt??undefined};
     });
   }
   settleDelivery(id:string,token:string,settlement:DeliverySettlement){

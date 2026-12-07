@@ -137,3 +137,23 @@ test('dispatcher waits for async claim, authorization and settlement before repo
   settled.done(false);
   assert.equal(await work,'idle'); // A stale claim cannot be reported as a settled delivery.
 });
+
+test('delivery retries stop after a stored provider idempotency window, even after restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-retry-window-')),path=join(dir,'outbox.sqlite');
+  let ledger=new Ledger(path);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(),api=new ControlPlane(ledger,driver,'mock');
+  const {task}=api.receiveExternal(scope,owner,event,()=>true)!;
+  await complete(api,driver,task.id);
+  let attempts=0;
+  const provider={retryWindowMs:3_600_000,async sendOnce(){
+    attempts++;throw Error('provider accepted but response was lost');
+  }};
+  const t0=Date.now()+100;
+  assert.equal(await new ExternalDispatcher(ledger,scope,()=>true,provider).deliverOne(t0),'retry');
+  assert.equal(attempts,1);
+  ledger.close();ledger=new Ledger(path);
+  assert.equal(await new ExternalDispatcher(ledger,scope,()=>true,provider).deliverOne(t0+3_600_000-1000),'review');
+  assert.equal(attempts,1);
+  assert.equal(ledger.deliveryStatus(owner,task.id)?.state,'review');
+});

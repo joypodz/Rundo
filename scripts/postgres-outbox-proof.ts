@@ -23,9 +23,10 @@ try{
   const first=await adapter.claimDelivery(owner,150,100,2);
   assert.equal(first?.id,'a');
   assert.equal(first?.attempts,1);
+  assert.equal(first?.firstAttemptAt,150);
   assert.equal(await adapter.claimDelivery(owner,151,100,2),undefined);
   const newer=await adapter.claimDelivery(owner,260,100,2);
-  assert.equal(newer?.id,'a');assert.equal(newer?.attempts,2);assert.notEqual(newer?.token,first?.token);
+  assert.equal(newer?.id,'a');assert.equal(newer?.attempts,2);assert.notEqual(newer?.token,first?.token);assert.equal(newer?.firstAttemptAt,150);
   assert.equal(await adapter.settleDelivery('a',first!.token,{state:'sent',receipt:'stale'}),false);
   assert.equal(await adapter.settleDelivery('a',newer!.token,{state:'sent',receipt:'ok'}),true);
   const exhausted=await adapter.claimDelivery(owner,260,5,1);
