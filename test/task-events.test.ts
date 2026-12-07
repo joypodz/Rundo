@@ -70,3 +70,48 @@ test('an async terminal update occurring between reads does not drop its final t
   const text=await new Response(result.body).text();
   assert.match(text,/id: 4\nevent: task[\s\S]*event: terminal/);
 });
+
+test('batch cadence spaces durable replay pages rather than bursting through the buffer',async()=>{
+  const {makeTaskEvents,parseEventCadence}=await import('../apps/server/src/task-events.ts');
+  const moments:number[]=[];
+  const owner={tenant:'test',actor:'one'};
+  assert.equal(parseEventCadence(undefined),'normal');
+  assert.equal(parseEventCadence('live'),'live');
+  assert.equal(parseEventCadence('0'),undefined);
+  const run=makeTaskEvents({
+    ownsTask:()=>true,taskState:()=> 'running',
+    trace:(_who,_id,after)=>{
+      moments.push(performance.now());
+      return Array.from({length:Math.max(0,31-after)},(_,i)=>({seq:after+i+1,kind:'state',state:'running'}));
+    },
+  },2000);
+  const stream=await run(owner,'fixture',0,new AbortController().signal,'batch');
+  assert.equal(stream.kind,'stream');
+  if(stream.kind!=='stream')throw Error('missing stream');
+  const reader=stream.body.getReader(),decoder=new TextDecoder();
+  try{
+    const one=await reader.read(),two=await reader.read();
+    assert.match(decoder.decode(one.value),/id: 30\n/);
+    assert.match(decoder.decode(two.value),/id: 31\n/);
+    assert.ok(moments[1]-moments[0]>=350,'second page arrives at the next bounded cadence');
+  }finally{await reader.cancel();}
+});
+
+test('stream slots also cap asynchronous owner checks before the database is queried',async()=>{
+  const {makeTaskEvents}=await import('../apps/server/src/task-events.ts');
+  let reads=0,release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const run=makeTaskEvents({
+    ownsTask:async()=>{reads++;await gate;return false;},taskState:()=>undefined,trace:()=>[],
+  });
+  const who={tenant:'test',actor:'owner'},signal=new AbortController().signal;
+  const first=run(who,'a',0,signal),second=run(who,'b',0,signal);
+  try{
+    assert.equal((await run(who,'c',0,signal)).kind,'busy');
+    assert.equal(reads,2);
+  }finally{release();}
+  assert.equal((await first).kind,'missing');
+  assert.equal((await second).kind,'missing');
+  assert.equal((await run(who,'c',0,signal)).kind,'missing');
+  assert.equal(reads,3);
+});

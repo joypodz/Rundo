@@ -10,30 +10,41 @@ type TaskEvents={
 
 const terminal=new Set(['succeeded','failed','cancelled']);
 const encode=new TextEncoder();
+const pace={normal:160,live:50,batch:400} as const;
+type Cadence=keyof typeof pace;
+export function parseEventCadence(value:string|undefined):Cadence|undefined{
+  if(value===undefined)return 'normal';
+  return Object.hasOwn(pace,value)?value as Cadence:undefined;
+}
 export const parseEventCursor=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&Number.isSafeInteger(Number(value))
   ?Number(value):undefined;
 
 export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
   let total=0;
   const held=new Map<string,number>();
-  return async(who:Principal,id:string,after:number,signal:AbortSignal)=>{
-    if(!await ledger.ownsTask(who,id))return {kind:'missing' as const};
+  return async(who:Principal,id:string,after:number,signal:AbortSignal,cadence:Cadence='normal')=>{
     const key=JSON.stringify([who.tenant,who.actor]);
     if(total>=16||(held.get(key)??0)>=2)return {kind:'busy' as const};
+    // Bound stalled asynchronous ownership checks as well as active streams.
     total++;held.set(key,(held.get(key)??0)+1);
+    const release=()=>{
+      const remain=held.get(key)!-1;
+      if(remain)held.set(key,remain);else held.delete(key);
+      total--;
+    };
+    try{if(!await ledger.ownsTask(who,id)){release();return {kind:'missing' as const};}}
+    catch(error){release();throw error;}
     const local=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;
     let controller:ReadableStreamDefaultController<Uint8Array>;
-    let stopped=false,cursor=after;
+    let stopped=false,cursor=after,nextPoll=0;
     const close=(consumerCancelled=false)=>{
       if(stopped)return;
       stopped=true;
       local.abort();
       if(timer)clearTimeout(timer);
       signal.removeEventListener('abort',onAbort);
-      const remain=held.get(key)!-1;
-      if(remain)held.set(key,remain);else held.delete(key);
-      total--;
+      release();
       if(!consumerCancelled)controller.close();
     };
     const onAbort=()=>close();
@@ -47,6 +58,12 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
       async pull(ctrl){
         try{
           while(!stopped){
+            // Limit both empty polling and back-to-back replay pages. A new cursor
+            // can reconnect without losing any durable event at a window boundary.
+            const remaining=nextPoll-performance.now();
+            if(remaining>0)await delay(Math.ceil(remaining),undefined,{signal:local.signal});
+            if(stopped)return;
+            nextPoll=performance.now()+pace[cadence];
             let rows=(await ledger.trace(who,id,cursor)).slice(0,30);
             const state=await ledger.taskState(who,id);
             if(stopped)return;
@@ -65,7 +82,6 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
               ctrl.enqueue(encode.encode('event: terminal\ndata: '+JSON.stringify({state})+'\n\n'));
               close();return;
             }
-            await delay(160,undefined,{signal:local.signal});
           }
         }catch{
           // Connection loss or storage failure ends the response; clients can reconnect from the last ID.

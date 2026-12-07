@@ -179,3 +179,5 @@ SQLite 预览只有在 `RUNDO_MOCK_SCHEDULES=1` 时才提供 `GET/POST /v1/mock/
 Telegram 替身按 [Bot API](https://core.telegram.org/bots/api#setwebhook) 校验安装专用 secret header，并核对用户、会话、话题及明确的机器人命令；同一更新不允许改绑话题。回执只描述确认状态及原回复，不允许脱离原消息补发。该 secret header 不是原始正文签名；真实部署还需独立验证 HTTPS、安装和授权。没有注册 Bot 或调用 Telegram API。
 
 设置同一个独立模拟渠道密钥时，SQLite 和可选 PostgreSQL 预览共享 Slack／飞书／Telegram 的本地协议接单、拉取和确认接口。PostgreSQL 的模拟确认和真实回执领取互斥：已有发送租约或尝试的记录不能被模拟确认。Telegram 更新键在安装内唯一，原话题不可改绑。两种后端均未发送真实消息。
+
+状态流支持经过鉴权的 `cadence=live`（50 ms）和 `cadence=batch`（400 ms）两种回环观察节奏，未指定时保持普通档。每期保留持久序号，空轮询和翻页均受频率限制；控制台选用实时档。批处理档只验证流式元数据，不代表真实 IM 卡片已接入或已发送。

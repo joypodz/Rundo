@@ -7,7 +7,7 @@ import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
-import {makeTaskEvents,parseEventCursor} from './task-events.ts';
+import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {artifactRoutes} from './artifact-routes.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
@@ -209,10 +209,11 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   const taskEvents=makeTaskEvents(api.ledger);
   app.get('/v1/tasks/:id/events',async c=>{
     const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
-    const after=parseEventCursor(query??replay??'0');
+    const after=parseEventCursor(query??replay??'0'),cadence=parseEventCadence(c.req.query('cadence'));
+    if(!cadence)return c.json({error:'无效刷新频率'},400);
     if(after===undefined||(query!==undefined&&replay!==undefined&&query!==replay))
       return c.json({error:'无效游标'},400);
-    const channel=await taskEvents(c.get('principal'),c.req.param('id'),after,c.req.raw.signal);
+    const channel=await taskEvents(c.get('principal'),c.req.param('id'),after,c.req.raw.signal,cadence);
     if(channel.kind==='missing')return c.json({error:'任务不存在'},404);
     if(channel.kind==='busy')return c.json({error:'状态流连接太多'},429);
     c.header('Content-Type','text/event-stream; charset=utf-8');

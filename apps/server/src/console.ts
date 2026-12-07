@@ -84,7 +84,7 @@ form.addEventListener('submit',async event=>{
     if(!watch){result.textContent='已读取。';return;}
     result.textContent='正在跟随轨迹…';
     for(let connection=0;connection<3&&!run.signal.aborted;connection++){
-      const response=await request('events',{'Last-Event-ID':String(cursor)});
+      const response=await request('events?cadence=live',{'Last-Event-ID':String(cursor)});
       if(!response.headers.get('Content-Type')?.startsWith('text/event-stream')||!response.body)
         throw Error('invalid stream');
       const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
