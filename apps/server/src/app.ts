@@ -81,6 +81,15 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const children=api.ledger.children(c.get('principal'),c.req.param('id'));
     return children?c.json({children}):c.json({error:'任务不存在'},404);
   });
+  app.post('/v1/tasks/:id/lease',c=>{
+    try{
+      const lease=api.ledger.renewChildLease(c.get('principal'),c.req.param('id'));
+      return lease?c.json(lease):c.json({error:'子任务租约不存在'},404);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      return c.json({error:'暂时无法续期'},503);
+    }
+  });
   app.get('/v1/tasks/:id/tree',c=>{
     const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'));
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);

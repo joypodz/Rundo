@@ -31,10 +31,13 @@ const app=makeApp(plane,request=>{
 const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
+let nextLeaseSweep=0;
 let closing=false;
 const timer=setInterval(()=>{
   if(active||closing)return;
   active=(async()=>{
+    const now=Date.now();
+    if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
     const rows=db.runnable(cursor);
     cursor=rows.at(-1)?.id??'';
     for(const {id,...who} of rows){

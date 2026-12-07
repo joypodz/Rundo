@@ -13,11 +13,14 @@ export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
   text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval;
 }
+const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 
 export class Ledger implements Outbox {
   private readonly db:DatabaseSync;
-  constructor(path:string){
+  private readonly now:()=>number;
+  constructor(path:string,now=Date.now){
+    this.now=now;
     this.db=new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
@@ -53,9 +56,18 @@ export class Ledger implements Outbox {
         UNIQUE(parent_id,request_id)
       );
       CREATE INDEX IF NOT EXISTS task_children_root ON task_children(root_id);
+      CREATE TABLE IF NOT EXISTS child_leases(
+        task_id TEXT PRIMARY KEY REFERENCES task_children(task_id),expires_at INTEGER NOT NULL,deadline INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS child_leases_due ON child_leases(expires_at);
       CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
     `);
     this.tx(()=>{
+      // Records from before leases were added get one grace period, only on first migration.
+      const now=this.now();
+      this.db.prepare(`INSERT INTO child_leases SELECT c.task_id,?,? FROM task_children c
+        JOIN tasks t ON t.id=c.task_id WHERE t.state IN ('queued','submitting','running','cancel_requested')
+        AND NOT EXISTS(SELECT 1 FROM child_leases x WHERE x.task_id=c.task_id)`).run(now+childLeaseMs,now+childLifetimeMs);
       // Triggers keep trace entries in the same commit as each state change, even across workers.
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS task_trace(
@@ -154,7 +166,10 @@ export class Ledger implements Outbox {
       }
       const link=this.db.prepare('SELECT root_id,depth FROM task_children WHERE task_id=?').get(parentId);
       const depth=Number(link?.depth??0)+1,rootId=String(link?.root_id??parentId);
-      if(parent.state!=='running'||parent.cancelPending)throw new Conflict('父任务尚未运行或正在停止');
+      const now=this.now();
+      const parentLease=this.db.prepare('SELECT expires_at,deadline FROM child_leases WHERE task_id=?').get(parentId);
+      if(parent.state!=='running'||parent.cancelPending||(parentLease&&Number(parentLease.expires_at)<=now))
+        throw new Conflict('父任务尚未运行、正在停止或租约已到期');
       if(depth>2)throw new Conflict('超过子任务最大深度');
       // A lifetime tree budget, not a live-count limit, prevents unbounded churn.
       const budget=this.db.prepare('SELECT count(*) AS total FROM task_children WHERE root_id=?').get(rootId);
@@ -165,6 +180,9 @@ export class Ledger implements Outbox {
         VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,parent.channel,parent.installation,parent.thread,
           'child:'+id,text,digest,driverId);
       this.db.prepare('INSERT INTO task_children VALUES(?,?,?,?,?)').run(id,parentId,rootId,input.requestId,depth);
+      this.db.prepare('INSERT INTO child_leases VALUES(?,?,?)').run(id,
+        Math.min(now+childLeaseMs,Number(parentLease?.expires_at??Infinity)),
+        Math.min(now+childLifetimeMs,Number(parentLease?.deadline??Infinity)));
       // Approval is task-specific. A parent's grant never authorizes execution of a child.
       const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
       this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
@@ -189,6 +207,29 @@ export class Ledger implements Outbox {
       WHERE t.tenant=? AND t.actor=? ORDER BY s.depth,s.id LIMIT 9`)
       .all(id,who.tenant,who.actor,who.tenant,who.actor);
   }
+  renewChildLease(who:Principal,id:string){
+    return this.tx(()=>{
+      const now=this.now();
+      const lease=this.db.prepare(`SELECT l.expires_at,l.deadline,t.state,t.cancel_pending,p.expires_at AS parent_expires_at
+        FROM child_leases l JOIN tasks t ON t.id=l.task_id JOIN task_children c ON c.task_id=l.task_id
+        LEFT JOIN child_leases p ON p.task_id=c.parent_id WHERE l.task_id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
+      if(!lease)return undefined;
+      if(Number(lease.expires_at)<=now||lease.cancel_pending===1||
+        !['queued','submitting','running'].includes(String(lease.state)))throw new Conflict('子任务租约不可续期');
+      const expiresAt=Math.min(now+childLeaseMs,Number(lease.deadline),Number(lease.parent_expires_at??Infinity));
+      this.db.prepare('UPDATE child_leases SET expires_at=? WHERE task_id=?').run(expiresAt,id);
+      return {expiresAt};
+    });
+  }
+  expireChildLeases(){
+    return this.tx(()=>{
+      const rows=this.db.prepare(`SELECT l.task_id AS id,t.tenant,t.actor FROM child_leases l JOIN tasks t ON t.id=l.task_id
+        WHERE l.expires_at<=? AND t.cancel_pending=0 AND t.state IN ('queued','submitting','running')
+        ORDER BY l.expires_at,l.task_id LIMIT 25`).all(this.now()) as unknown as Array<Principal&{id:string}>;
+      for(const {id,...who} of rows)this.cancelSubtree(who,id,true);
+      return rows.length;
+    });
+  }
   private cancelSubtree(who:Principal,id:string,includeSelf:boolean){
     // Called inside the same write transaction as the parent stop/terminal transition.
     const nodes=this.db.prepare(`WITH RECURSIVE descendants(id) AS (
@@ -210,8 +251,9 @@ export class Ledger implements Outbox {
   // The database is the final approval gate, including concurrent worker ticks.
   begin(who:Principal,id:string){
     return this.db.prepare(`UPDATE tasks SET state='submitting' WHERE id=? AND tenant=? AND actor=? AND state='queued'
-      AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=tasks.id AND state<>'approved')`)
-      .run(id,who.tenant,who.actor).changes===1;
+      AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=tasks.id AND state<>'approved')
+      AND NOT EXISTS(SELECT 1 FROM child_leases WHERE task_id=tasks.id AND expires_at<=?)`)
+      .run(id,who.tenant,who.actor,this.now()).changes===1;
   }
   private closeGate(id:string,state:'rejected'|'expired',now:number,actor:string|null){
     this.db.prepare("UPDATE approvals SET state=?,decided_at=?,decided_by=? WHERE task_id=? AND state='pending'").run(state,now,actor,id);
@@ -238,12 +280,18 @@ export class Ledger implements Outbox {
       if(gate.state!=='pending'||task.state!=='queued')throw new Conflict('审批已关闭，不能更改');
       const now=Date.now();
       if(gate.expiresAt<=now){this.closeGate(id,'expired',now,null);return 'expired' as const;}
+      const lease=this.db.prepare('SELECT expires_at FROM child_leases WHERE task_id=?').get(id);
+      if(lease&&Number(lease.expires_at)<=this.now()){
+        this.cancelSubtree(who,id,true);
+        return 'lease-expired' as const;
+      }
       if(selected==='rejected')this.closeGate(id,selected,now,who.actor);
       else this.db.prepare("UPDATE approvals SET state='approved',decided_at=?,decided_by=? WHERE task_id=?").run(now,who.actor,id);
       return this.get(who,id);
     });
     // Report expiry after COMMIT so the caller’s conflict cannot roll back the cancellation.
     if(result==='expired')throw new Conflict('审批已过期，任务未执行');
+    if(result==='lease-expired')throw new Conflict('子任务租约已过期，任务未执行');
     return result;
   }
   attach(who:Principal,id:string,externalId:string){

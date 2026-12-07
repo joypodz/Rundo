@@ -120,3 +120,45 @@ test('external roots and disabled preview cannot create child tasks',async t=>{
   await enabled.tick(who,external.id);
   assert.equal(enabled.spawnMockChild(who,external.id,childInput('one')),undefined);
 });
+
+test('a child lease expires after restart, prevents a late start and cascades to descendants',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-child-lease-')),filename=join(dir,'ledger.sqlite');
+  let now=1_000_000;
+  let ledger=new Ledger(filename,()=>now);
+  const driver=new MockDriver();
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  let plane=new ControlPlane(ledger,driver,'mock',undefined,true);
+  const root=plane.receive(who,input).task.id;
+  await plane.tick(who,root);
+  const running=plane.spawnMockChild(who,root,childInput('running'))!.id;
+  approve(plane,running);
+  await plane.tick(who,running);
+  now+=50_000;
+  const leaf=plane.spawnMockChild(who,running,childInput('leaf'))!.id;
+  approve(plane,leaf);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='owner'?who:{...who,actor:'other'});
+  const renew=(id:string,authorization='owner')=>app.request('/v1/tasks/'+id+'/lease',{method:'POST',headers:{authorization}});
+  assert.equal((await renew(root)).status,404);
+  assert.equal((await renew(leaf,'other')).status,404);
+  const originalExpiry=1_300_000;
+  assert.deepEqual(await (await renew(leaf)).json(),{expiresAt:originalExpiry});
+  const renewed=await renew(running);
+  assert.deepEqual(await renewed.json(),{expiresAt:1_350_000});
+  assert.deepEqual(await (await renew(leaf)).json(),{expiresAt:1_350_000});
+  now=1_350_000;
+  assert.equal((await renew(running)).status,409);
+
+  ledger.close();ledger=new Ledger(filename,()=>now);plane=new ControlPlane(ledger,driver,'mock',undefined,true);
+  assert.equal(ledger.begin(who,leaf),false);
+  assert.throws(()=>plane.spawnMockChild(who,running,childInput('late')),Conflict);
+  assert.ok(ledger.expireChildLeases()>0);
+  assert.equal(ledger.expireChildLeases(),0);
+  assert.equal(plane.get(who,leaf)?.state,'cancelled');
+  assert.equal(plane.get(who,running)?.state,'cancel_requested');
+  assert.equal(plane.get(who,root)?.state,'running');
+  await plane.tick(who,running);
+  assert.equal(plane.get(who,running)?.state,'cancel_requested');
+  driver.finish(plane.get(who,running)!.externalId!,'cancelled');
+  await plane.tick(who,running);
+  assert.equal(plane.get(who,running)?.state,'cancelled');
+});
