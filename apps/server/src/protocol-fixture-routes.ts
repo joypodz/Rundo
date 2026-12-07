@@ -5,6 +5,8 @@ import {formatMockApprovalCard} from '@rundo/channels/approval-card';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import {ChannelCardAction,ProtocolFixtureSources,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
+import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
+import {parseEventCursor} from './task-events.ts';
 
 type Maybe<T>=T|Promise<T>;
 type Receipts={
@@ -12,7 +14,7 @@ type Receipts={
   reviewMockReceipts(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
   ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope):Maybe<{id:string;duplicate:boolean}|undefined>;
 };
-type Approvals={
+type Approvals=ChannelProgressStore&{
   mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
   get(who:Principal,taskId:string):Maybe<Task|undefined>;
   decideApproval(who:Principal,id:string,input:ApprovalDecision):Maybe<Task|undefined>;
@@ -26,6 +28,22 @@ const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().r
 export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>Principal,
   fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts,approvals:Approvals,fragmentFixture?:ReturnType<typeof makeProtocolFixture>){
   const app=new Hono<E>();
+  const progress=scopedChannelProgress(approvals);
+  app.get('/v1/mock/channels/:provider/tasks/:id/events',async c=>{
+    const name=c.req.param('provider'),sourceThread=c.req.query('thread'),id=z.uuid().safeParse(c.req.param('id'));
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!id.success||!thread(name,sourceThread))return c.json({error:'模拟渠道任务或线程格式无效'},400);
+    const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
+    const after=parseEventCursor(query??replay??'0');
+    if(after===undefined||(query!==undefined&&replay!==undefined&&query!==replay))return c.json({error:'无效游标'},400);
+    const result=await progress(principal(c),ProtocolFixtureSources[name],sourceThread,id.data,after,c.req.raw.signal);
+    if(result.kind==='missing')return c.json({error:'原渠道线程内没有此任务'},404);
+    if(result.kind==='busy')return c.json({error:'模拟状态流连接太多'},429);
+    c.header('Content-Type','text/event-stream; charset=utf-8');
+    c.header('X-Content-Type-Options','nosniff');
+    return c.body(result.body);
+  });
+
   const intake=(handler:ReturnType<typeof makeProtocolFixture>)=>async(c:Context<E>)=>{
     const name=c.req.param('provider')??'';
     if(!provider(name))return c.json({error:'模拟渠道不存在'},404);

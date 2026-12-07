@@ -22,7 +22,7 @@ export const parseEventCursor=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(valu
 export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
   let total=0;
   const held=new Map<string,number>();
-  return async(who:Principal,id:string,after:number,signal:AbortSignal,cadence:Cadence='normal')=>{
+  return async(who:Principal,id:string,after:number,signal:AbortSignal,cadence:Cadence='normal',scope?:()=>Result<boolean>)=>{
     const key=JSON.stringify([who.tenant,who.actor]);
     if(total>=16||(held.get(key)??0)>=2)return {kind:'busy' as const};
     // Bound stalled asynchronous ownership checks as well as active streams.
@@ -32,7 +32,7 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
       if(remain)held.set(key,remain);else held.delete(key);
       total--;
     };
-    try{if(!await ledger.ownsTask(who,id)){release();return {kind:'missing' as const};}}
+    try{if(!await (scope?scope():ledger.ownsTask(who,id))){release();return {kind:'missing' as const};}}
     catch(error){release();throw error;}
     const local=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;

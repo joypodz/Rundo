@@ -1,0 +1,21 @@
+import type {Principal,PreviewReceiptScope} from '@rundo/protocol';
+import type {Task} from '@rundo/db';
+import {makeTaskEvents} from './task-events.ts';
+
+type Maybe<T>=T|Promise<T>;
+export type ChannelProgressStore={
+  get(who:Principal,id:string):Maybe<Task|undefined>;
+  taskState(who:Principal,id:string):Maybe<string|undefined>;
+  ownsTask(who:Principal,id:string):Maybe<boolean>;
+  trace(who:Principal,id:string,after:number):Maybe<Array<{seq:number;kind:string;state:string}>>;
+};
+
+/** Only project status events from the original Mock channel/thread. Never formats or sends a provider message. */
+export function scopedChannelProgress(store:ChannelProgressStore){
+  const events=makeTaskEvents(store);
+  return (who:Principal,source:PreviewReceiptScope,thread:string,id:string,after:number,signal:AbortSignal)=>
+    events(who,id,after,signal,'batch',async()=>{
+      const task=await store.get(who,id);
+      return Boolean(task&&task.channel===source.channel&&task.installation===source.installation&&task.thread===thread);
+    });
+}
