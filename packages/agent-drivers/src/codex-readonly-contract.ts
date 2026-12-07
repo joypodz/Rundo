@@ -18,6 +18,7 @@ export class CodexReadOnlyRun {
   private result:State|undefined;
   private early:{id:string;state:State}|undefined;
   private interruptIssued=false;
+  private statusPending=false;
 
   constructor(approvedDirectory:string){
     if(!isAbsolute(approvedDirectory)||approvedDirectory===parse(approvedDirectory).root||
@@ -71,6 +72,30 @@ export class CodexReadOnlyRun {
     if(this.phase!=='attached'||params.turn.id!==this.turn)return false;
     this.result=result;this.phase='terminal';
     return true;
+  }
+  requestStatus():Request{
+    if(this.phase!=='attached'||!this.thread||!this.turn||this.statusPending)throw failure();
+    this.statusPending=true;
+    // Read the active thread only. An ephemeral thread may no longer exist; an
+    // unavailable read must never be interpreted as permission to create a turn.
+    return {method:'thread/turns/list',params:{threadId:this.thread,limit:3,sortDirection:'desc',itemsView:'notLoaded'}};
+  }
+  acceptStatus(value:unknown){
+    if(!this.statusPending)throw failure();
+    this.statusPending=false;
+    if(!object(value)||!Array.isArray(value.data)||value.data.length>3)throw failure();
+    const rows=value.data.filter(row=>object(row)&&row.id===this.turn);
+    if(rows.length!==1)return undefined;
+    const observed=state(rows[0].status);
+    if(!observed)throw failure();
+    if(this.phase==='terminal')return this.result;
+    if(this.phase!=='attached')throw failure();
+    if(observed!=='running'){this.result=observed;this.phase='terminal';}
+    return this.result;
+  }
+  failStatus(){
+    if(!this.statusPending)throw failure();
+    this.statusPending=false;
   }
   requestInterrupt():Request{
     if(this.phase!=='attached'||!this.thread||!this.turn||this.interruptIssued)throw failure();

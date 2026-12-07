@@ -77,6 +77,8 @@ test('synthetic Codex wire proves matched interrupt acknowledgement without expo
   run.acceptThread(await rpc.invoke(thread.method,thread.params));
   const turn=run.requestTurn(messageId,'only a synthetic fixture');
   run.acceptTurn(await rpc.invoke(turn.method,turn.params));
+  const status=run.requestStatus();
+  assert.equal(run.acceptStatus(await rpc.invoke(status.method,status.params)),'running');
   const stop=run.requestInterrupt();
   assert.equal(run.snapshot().state,'running');
   await rpc.invoke(stop.method,stop.params);
@@ -85,4 +87,25 @@ test('synthetic Codex wire proves matched interrupt acknowledgement without expo
   assert.doesNotMatch(JSON.stringify(run.snapshot()),/fixture private text/);
   rpc.close();
   assert.deepEqual(await exit,[0,null]);
+});
+
+
+test('Codex Mock reconciliation reads bounded metadata for only the known turn, without opening or retrying work',()=>{
+  const run=new CodexReadOnlyRun(cwd);
+  run.requestThread();run.acceptThread(thread);
+  run.requestTurn(messageId,'fixture only');
+  assert.throws(()=>run.requestStatus(),/拒绝/);
+  run.acceptTurn({turn:{id:turnId,status:'inProgress'}});
+  assert.deepEqual(run.requestStatus(),{method:'thread/turns/list',
+    params:{threadId,limit:3,sortDirection:'desc',itemsView:'notLoaded'}});
+  assert.throws(()=>run.requestStatus(),/拒绝/);
+  assert.equal(run.acceptStatus({data:[{id:randomUUID(),status:'completed'}]}),undefined);
+  assert.equal(run.snapshot().state,'running');
+  run.requestStatus();run.failStatus();
+  assert.throws(()=>run.requestTurn(messageId,'never retry'),/拒绝/);
+  run.requestStatus();
+  assert.equal(run.observeCompleted({threadId,turn:{id:turnId,status:'interrupted'}}),true);
+  assert.equal(run.acceptStatus({data:[{id:turnId,status:'inProgress',items:['ignored fixture body']}]}),'cancelled');
+  assert.equal(run.snapshot().state,'cancelled');
+  assert.throws(()=>run.requestStatus(),/拒绝/);
 });

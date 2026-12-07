@@ -28,6 +28,11 @@ for await(const line of createInterface({input:process.stdin})){
     assert.deepEqual(frame.params.input,[{type:'text',text:'only a synthetic fixture',text_elements:[]}]);
     send({id:frame.id,result:{turn:{id:turnId,status:'inProgress'}}});
     send({method:'turn/completed',params:{threadId,turn:{id:randomUUID(),status:'failed'}}});
+    phase='status';
+  }else if(phase==='status'){
+    assert.equal(frame.method,'thread/turns/list');
+    assert.deepEqual(frame.params,{threadId,limit:3,sortDirection:'desc',itemsView:'notLoaded'});
+    send({id:frame.id,result:{data:[{id:turnId,status:'inProgress'}],nextCursor:null}});
     phase='interrupt';
   }else{
     assert.equal(frame.method,'turn/interrupt');

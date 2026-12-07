@@ -220,3 +220,5 @@ Slack 和 Telegram 的 Mock 回执适配器只接受注入的演练传输，并�
 
 
 ACP v2 续连演练按 [协议的会话续连定义](https://agentclientprotocol.com/protocol/v2/session-setup#resuming-sessions) 恢复原会话。续连不重放历史、不授予 MCP 工具，也不能证明未收到确认的提示是否插入；不会因此重发提示或把历史停止原因当成本次完成。当前仅验证合成传输。
+
+Codex App Server 的合成只读探针可对已确认的原回合取少量 [状态元数据](https://developers.openai.com/codex/app-server#list-thread-turns)。取不到结果时保留不确定状态，不创建新回合，也不读取历史正文。临时会话失效后不保证能恢复；没有进行真实模型联调。
