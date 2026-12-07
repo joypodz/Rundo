@@ -50,7 +50,7 @@ export class PostgresOutbox implements Outbox {
     const {rows}=await this.database.query<Omit<DeliveryClaim,'firstAttemptAt'>&{firstAttemptAt:string|number|null}>(`
       WITH exhausted AS (
         UPDATE rundo_outbox SET state='review',token=NULL,lease_until=NULL
-        WHERE tenant=$1 AND channel=$2 AND installation=$3 AND state='leased' AND lease_until<=$4 AND attempts>=$5
+        WHERE tenant=$1 AND channel=$2 AND installation=$3 AND ((state='leased' AND lease_until<=$4) OR (state='ready' AND due_at<=$4)) AND attempts>=$5
       ), next AS (
         SELECT id FROM rundo_outbox
         WHERE tenant=$1 AND channel=$2 AND installation=$3 AND attempts<$5

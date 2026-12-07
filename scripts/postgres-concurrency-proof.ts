@@ -199,6 +199,12 @@ try{
   assert.equal(send?.id,winnerId+':terminal');
   assert.equal(await outboxes[1].ackMockReceipt(owner,winner.value.task.thread,send!.id,telegram),undefined);
   assert.deepEqual(await outboxes[1].mockReceipts(owner,winner.value.task.thread,telegram),[]);
+  const tgScope={tenant:owner.tenant,...telegram};
+  const recovered=await outboxes[1].claimDelivery(tgScope,now+1001,1000,1);
+  assert.equal(recovered,undefined);
+  assert.equal(await outboxes[0].settleDelivery(send!.id,send!.token,{state:'sent',receipt:'too-late'}),false);
+  const reviewed=await first.query<{state:string;attempts:number}>('SELECT state,attempts FROM rundo_outbox WHERE id=$1',[send!.id]);
+  assert.deepEqual(reviewed.rows,[{state:'review',attempts:1}]);
   console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测与 SKIP LOCKED 回执领取。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);

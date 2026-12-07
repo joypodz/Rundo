@@ -10,7 +10,8 @@
     "./telegram-ingress": "./src/telegram-ingress.ts",
     "./reply-format": "./src/reply-format.ts",
     "./approval-card": "./src/approval-card.ts",
-    "./feishu-reply": "./src/feishu-reply.ts"
+    "./feishu-reply": "./src/feishu-reply.ts",
+    "./thread-reply": "./src/thread-reply.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*",

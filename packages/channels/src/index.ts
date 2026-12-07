@@ -21,8 +21,9 @@ const providerReply=z.discriminatedUnion('outcome',[
 ]);
 type ProviderReply=z.infer<typeof providerReply>;
 export interface ReplyProvider {
+  // Zero guarantees no retry; a positive value is an upstream deduplication window.
+  // Omitted is reserved for transports that guarantee replay of the same ID.
   readonly retryWindowMs?:number;
-  // Replaying one ID must not publish twice, even if a lease expired while a call was in flight.
   sendOnce(reply:Reply,signal:AbortSignal):Promise<ProviderReply>;
 }
 
@@ -37,10 +38,13 @@ export class ExternalDispatcher {
   constructor(outbox:Outbox,scope:ExternalScope,authorize:Authorize,provider:ReplyProvider){
     this.outbox=outbox;this.scope=ExternalScope.parse(scope);this.authorize=authorize;this.provider=provider;
     const window=provider.retryWindowMs;
-    if(window!==undefined&&(!Number.isSafeInteger(window)||window<=0))throw Error('回执重试窗口无效');
+    if(window!==undefined&&(!Number.isSafeInteger(window)||window<0))throw Error('回执重试窗口无效');
   }
   async deliverOne(now=Date.now()){
-    const claim=await this.outbox.claimDelivery(this.scope,now,30_000,5);
+    const window=this.provider.retryWindowMs;
+    const limit=window===0?1:5;
+    const leaseMs=30_000,sendMs=10_000,started=performance.now();
+    const claim=await this.outbox.claimDelivery(this.scope,now,leaseMs,limit);
     if(!claim)return 'idle';
     const settle=(outcome:DeliverySettlement)=>this.outbox.settleDelivery(claim.id,claim.token,outcome);
     const destination=Object.freeze({channel:claim.channel,installation:claim.installation,thread:claim.thread});
@@ -49,18 +53,19 @@ export class ExternalDispatcher {
       if(!await this.authorize({tenant:claim.tenant,actor:claim.actor},destination)){
         return await settle({state:'blocked'})?'blocked':'idle';
       }
-      const window=this.provider.retryWindowMs;
       const at=Math.max(Date.now(),now);
-      if(window!==undefined&&(!Number.isSafeInteger(claim.firstAttemptAt)||at<claim.firstAttemptAt!||
-        at+10_000>=claim.firstAttemptAt!+window)){
+      // Never start a send if the claim lease or the provider replay guarantee could expire mid-call.
+      if(claim.attempts>limit||performance.now()-started+sendMs>=leaseMs||
+        (window!==undefined&&window>0&&(!Number.isSafeInteger(claim.firstAttemptAt)||at<claim.firstAttemptAt!||
+          at+sendMs>=claim.firstAttemptAt!+window))){
         // Leave room for the provider call; no resend once its proven idempotency window is uncertain.
         return await settle({state:'review'})?'review':'idle';
       }
       // External notices carry status only. Model summaries, prompts, and local paths stay private.
       const reply={id:claim.id,destination,text:`Rundo 任务 ${claim.taskId}：${LABELS[claim.taskState]}。`};
-      result=providerReply.parse(await this.provider.sendOnce(reply,AbortSignal.timeout(10_000)));
+      result=providerReply.parse(await this.provider.sendOnce(reply,AbortSignal.timeout(sendMs)));
     }catch{
-      if(claim.attempts>=5)return await settle({state:'review'})?'review':'idle';
+      if(claim.attempts>=limit)return await settle({state:'review'})?'review':'idle';
       return await settle({state:'ready',dueAt:Math.max(Date.now(),now)+5000*2**(claim.attempts-1)})?'retry':'idle';
     }
     if(result.outcome==='gone')return await settle({state:'gone'})?'gone':'idle';
