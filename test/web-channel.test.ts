@@ -29,6 +29,14 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(page.headers.get('content-security-policy')!,/connect-src 'self'/);
   assert.equal(page.headers.get('cache-control'),'no-store');
   assert.equal((await app.request('/v1/tasks',{method:'POST'})).status,401);
+  const layout=await (await app.request('/web')).text();
+  assert.match(layout,/<aside class="workspace-pane" aria-label="注意力与记录">/);
+  assert.match(layout,/role="region" aria-labelledby="canvas-heading"/);
+  assert.ok(layout.indexOf('id="history-heading"')<layout.indexOf('id="submit-heading"'));
+  assert.ok(layout.indexOf('id="task-heading"')<layout.indexOf('id="canvas-heading"'));
+  const style=await (await app.request('/web.css')).text();
+  assert.match(style,/grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(style,/@media\(min-width:74rem\)/);
   const script=await (await app.request('/web.js')).text();
   type Handler=(event:{preventDefault():void})=>void|Promise<void>;
   const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;actions:Map<string,Handler>}>();

@@ -27,21 +27,14 @@ export const webHtml=`<!doctype html>
 <button>连接</button><button type="button" id="lock">锁定</button></form>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
 <pre id="runtime-output" aria-label="本机预览功能"></pre>${webApprovalSettingsHtml}</section>
+<nav class="workspace-nav" aria-label="工作台导航">
+<a href="#inbox-heading">收件箱</a><a href="#submit-heading">任务与决策</a><a href="#canvas-heading">工作台</a></nav>
+<div class="workspace-grid">
+<aside class="workspace-pane" aria-label="注意力与记录">
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
-<p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在下方筛选。</p>
+<p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在本栏筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
 <div id="web-inbox" aria-live="polite"></div></section>
-<section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
-<form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
-<textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
-<label for="web-mode">提交方式</label>
-<select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
-<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
-<label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
-<button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
-<div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
-<button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
-${webPlanCardHtml}
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
 <p>重新打开网页后，可以从这里找回提交过的任务。</p>
 <label for="history-filter">筛选 Web 记录</label>
@@ -56,6 +49,20 @@ ${webPlanCardHtml}
 <button id="project-history-more" type="button" disabled>下一页项目记录</button>
 </form>
 <ul id="project-history-items"></ul></section>
+${webTaskScheduleHtml}
+</aside>
+<div class="workspace-pane" role="region" aria-label="任务与决策">
+<section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
+<form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
+<textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
+<label for="web-mode">提交方式</label>
+<select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
+<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
+<label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
+<button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
+<div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
+<button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+${webPlanCardHtml}
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
@@ -65,21 +72,36 @@ ${webPlanCardHtml}
 <pre id="web-task-context" aria-label="此任务显式引用的产物"></pre>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskTimelineHtml}
+</div>
+<div class="workspace-pane canvas" role="region" aria-labelledby="canvas-heading">
+<h2 id="canvas-heading">当前任务工作台</h2>
 ${webTaskDetailHtml}
 ${webTaskSteerHtml}
-${webTaskPairingHtml}
-${webAgentCatalogHtml}
-${webThreadPreviewHtml}
-${webTaskScheduleHtml}
 ${webTaskRoutingHtml}
 ${webTaskHostedHtml}
 ${webWorkspaceRiskHtml}
+</div>
+</div>
+<details class="workspace-tools"><summary>本机设备、Agent 声明与模拟渠道</summary>
+${webTaskPairingHtml}
+${webAgentCatalogHtml}
+${webThreadPreviewHtml}
+</details>
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
 const css=`
 :root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
-main{max-width:48rem;margin:auto;padding:2rem 1rem}
+main{max-width:110rem;margin:auto;padding:2rem 1rem}
+.workspace-grid{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr);align-items:start}
+.workspace-pane{min-width:0;overflow-wrap:anywhere}
+.workspace-nav{display:flex;gap:.7rem 1rem;flex-wrap:wrap;margin:1rem 0}
+.workspace-tools{margin-top:1rem}
+.workspace-tools>summary{margin-bottom:1rem}
+.canvas>h2{margin:0 0 .75rem}
+@media(min-width:74rem){
+  .workspace-grid{grid-template-columns:minmax(13rem,1fr) minmax(19rem,1.45fr) minmax(25rem,2fr)}
+}
 header{border-bottom:2px solid currentColor;margin-bottom:1.2rem}
 .eyebrow{letter-spacing:.12em;font-size:.8rem}h1{margin:.3em 0}h2{font-size:1.15rem;margin-top:0}
 section{border:1px solid #8887;border-radius:.7rem;padding:1rem;margin-bottom:1rem}
@@ -340,7 +362,7 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
       item.append(open);list.append(item);
     }
     if((!group.tasks.length&&(i!==0||!pendingPlans.length))||group.hasMore){
-      const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用下方筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
+      const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用本栏筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
     }
     box.append(list);
   });
