@@ -65,3 +65,36 @@ test('signed retry after restart reuses original task and queues only its origin
   assert.equal(db.receipts(who,'accepted').length,1);
   assert.equal(db.receipts(who).length,1);
 });
+
+
+test('Mock client pulls status from its original thread and acknowledges once across restarts',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-local-ack-')),path=join(dir,'ledger.sqlite');
+  let db=new Ledger(path);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver();
+  let plane=new ControlPlane(db,driver,'mock');
+  const selector=(r:Request)=>r.headers.get('authorization')==='owner'?who:
+    r.headers.get('authorization')==='stranger'?{...who,actor:'stranger'}:undefined;
+  let app=makeApp(plane,selector,undefined,makeMockIngress(plane,key,()=>at));
+  const {id}=await (await app.request(url,request(message))).json() as {id:string};
+  const running=await plane.tick(who,id);
+  driver.finish(running!.externalId!);
+  await plane.tick(who,id);
+  const receiptId=id+':terminal';
+  const list=(thread:string,authorization='owner')=>app.request(url+'/receipts?thread='+thread,{headers:{authorization}});
+  const ack=(thread:string,authorization='owner')=>app.request(url+'/receipts/ack',{method:'POST',
+    body:JSON.stringify({id:receiptId,thread}),headers:{authorization,'content-type':'application/json'}});
+  const expected={messages:[{id:receiptId,taskId:id,state:'succeeded'}]};
+  assert.deepEqual(await (await list(message.thread)).json(),expected);
+  assert.deepEqual(await (await list(message.thread)).json(),expected);
+  assert.deepEqual(await (await list(message.thread,'stranger')).json(),{messages:[]});
+  assert.deepEqual(await (await list('other-thread')).json(),{messages:[]});
+  assert.equal((await ack(message.thread,'stranger')).status,404);
+  assert.equal((await ack('other-thread')).status,404);
+  assert.deepEqual(await (await ack(message.thread)).json(),{id:receiptId,duplicate:false});
+  db.close();db=new Ledger(path);plane=new ControlPlane(db,driver,'mock');
+  app=makeApp(plane,selector,undefined,makeMockIngress(plane,key,()=>at));
+  assert.deepEqual(await (await ack(message.thread)).json(),{id:receiptId,duplicate:true});
+  assert.deepEqual(await (await list(message.thread)).json(),{messages:[]});
+  assert.equal(db.deliveryStatus(who,id)?.receipt,'mock-local:'+receiptId);
+});

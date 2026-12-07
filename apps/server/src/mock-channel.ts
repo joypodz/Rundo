@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import type {Principal} from '@rundo/protocol';
+import {MockChannelSource,type Principal} from '@rundo/protocol';
 import type {ControlPlane} from './control-plane.ts';
 
 const windowMs=300_000,limit=16_384;
@@ -31,7 +31,7 @@ export function makeMockIngress(api:ControlPlane,secret:string,clock=Date.now){
     catch{throw new MockIngressError(400,'模拟渠道消息格式无效');}
     // Never take tenant, actor or installation from an inbound event. This route also requires
     // preview authentication; it is not a public provider webhook or a substitute for one.
-    const scope={tenant:who.tenant,channel:'slack',installation:'rundo-mock'} as const;
+    const scope={tenant:who.tenant,...MockChannelSource};
     const result=api.receiveExternal(scope,who,{
       channel:scope.channel,installation:scope.installation,thread:event.thread,messageId:event.id,text:event.text,
     },(actor,source)=>actor.actor===who.actor&&source.installation===scope.installation);

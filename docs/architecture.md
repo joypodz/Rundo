@@ -36,3 +36,5 @@
 ## 模拟渠道接单
 
 设置独立的 `RUNDO_MOCK_CHANNEL_SECRET`（64 位随机十六进制）后，回环预览提供 `POST /v1/mock/channel`。除本地预览身份外，还校验 `x-rundo-timestamp` 毫秒时间和 `x-rundo-signature`。用十六进制密钥解码为字节，对 UTF-8 前缀 `rundo/mock-channel/v1\\n<timestamp>\\n` 拼接原始请求字节计算 HMAC-SHA256，再将签名编码为 `v1=<hex>`。只接受 `{sender:"mock-sender", thread, id, text}`；租户、操作者和安装标识从服务端分配。它复用已有外部消息去重和回执账本，不会主动发送外部消息，也不兼容真实 Slack 签名。
+
+模拟客户端可从 `GET /v1/mock/channel/receipts?thread=<thread>` 拉取原线程的状态回执，并以 `POST /v1/mock/channel/receipts/ack` 提交 `{thread,id}`。拉取不确认，重复拉取使用稳定 ID；重复确认不会再发布。两端均受本地预览身份与线程隔离约束，确认结果仅表示本地 Mock 客户端已接收，不代表向真实渠道发送。

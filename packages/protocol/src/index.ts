@@ -48,6 +48,7 @@ export const SessionOperation=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('close'),runId:Id})
 ]);
 
+export const MockChannelSource=Object.freeze({channel:'slack',installation:'rundo-mock'} as const);
 export const ExternalScope=z.strictObject({
   tenant:Id,channel:z.enum(['github','feishu','slack','telegram']),installation:Id
 });

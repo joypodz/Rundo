@@ -37,6 +37,25 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法接收模拟渠道消息'},503);
     }
   });
+  if(mockIngress){
+    const threadId=z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+    const ackRequest=z.strictObject({thread:threadId,id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
+    app.get('/v1/mock/channel/receipts',c=>{
+      const parsed=threadId.safeParse(c.req.query('thread'));
+      if(!parsed.success)return c.json({error:'模拟渠道线程格式无效'},400);
+      return c.json({messages:api.ledger.mockReceipts(c.get('principal'),parsed.data)});
+    });
+    app.post('/v1/mock/channel/receipts/ack',async c=>{
+      try{
+        const {thread,id}=ackRequest.parse(await c.req.json());
+        const result=api.ledger.ackMockReceipt(c.get('principal'),thread,id);
+        return result?c.json(result):c.json({error:'模拟回执不存在或不可确认'},404);
+      }catch(error){
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟回执格式无效'},400);
+        return c.json({error:'暂时无法确认模拟回执'},503);
+      }
+    });
+  }
   app.post('/v1/tasks',async c=>{
     try{
       const result=api.receive(c.get('principal'),await c.req.json());
