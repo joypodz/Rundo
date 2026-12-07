@@ -14,7 +14,7 @@ import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {previewConsole} from './console.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
@@ -40,7 +40,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
+      artifacts:Boolean(mockDevices),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture)},
     realProviders:false,
   }));
   if(schedulePreview){
@@ -132,7 +132,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
   }
   if(protocolFixture)app.route('/',protocolFixtureRoutes<{Variables:{principal:Principal}}>(
-    c=>c.get('principal'),protocolFixture,api.ledger,api.ledger));
+    c=>c.get('principal'),protocolFixture,api.ledger,api.ledger,fragmentFixture));
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
     try{
       const result=mockIngress(c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),

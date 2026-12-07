@@ -23,23 +23,27 @@ const thread=(name:string,value:unknown):value is string=>typeof value==='string
 const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
 
 export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>Principal,
-  fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts,approvals:Approvals){
+  fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts,approvals:Approvals,fragmentFixture?:ReturnType<typeof makeProtocolFixture>){
   const app=new Hono<E>();
-  app.post('/v1/mock/channels/:provider',async c=>{
-    const name=c.req.param('provider');
+  const intake=(handler:ReturnType<typeof makeProtocolFixture>)=>async(c:Context<E>)=>{
+    const name=c.req.param('provider')??'';
     if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
     try{
-      const result=await fixture(name,principal(c),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
+      const result=await handler(name,principal(c),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
       if(result.kind==='unauthenticated')return c.json({error:'模拟渠道认证无效'},401);
       if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
       if(result.kind==='ignored')return c.body(null,204);
       if(result.kind==='challenge')return c.json({challenge:result.challenge});
+      if(result.kind==='buffered')return c.json({groupId:result.groupId,dueAt:result.dueAt,
+        taskId:result.taskId,duplicate:result.duplicate},202);
       return c.json({id:result.id,duplicate:result.duplicate},result.duplicate?200:201);
     }catch(error){
       if(error instanceof Conflict)return c.json({error:error.message},409);
       return c.json({error:'暂时无法接收模拟渠道事件'},503);
     }
-  });
+  };
+  app.post('/v1/mock/channels/:provider',intake(fixture));
+  if(fragmentFixture)app.post('/v1/mock/channels/:provider/fragments',intake(fragmentFixture));
   app.get('/v1/mock/channels/:provider/receipts',async c=>{
     const name=c.req.param('provider'),id=c.req.query('thread');
     if(!provider(name))return c.json({error:'模拟渠道不存在'},404);

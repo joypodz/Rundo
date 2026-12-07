@@ -5,7 +5,8 @@ import {feishuIngress} from '@rundo/channels/feishu-ingress';
 import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} from '@rundo/protocol';
 
 
-type Admission={task:{id:string};duplicate:boolean}|undefined;
+type Admission={task:{id:string};duplicate:boolean}|
+  {fragment:{groupId:string;dueAt:number;taskId:string|null;duplicate:boolean}}|undefined;
 export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,event:Inbound)=>Admission|Promise<Admission>,secret:string){
   if(!/^[0-9a-f]{64}$/.test(secret))throw Error('RUNDO_MOCK_CHANNEL_SECRET 必须是 64 位小写十六进制');
   const key=Buffer.from(secret,'hex');
@@ -31,6 +32,8 @@ export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,eve
       decoded.event.channel!==provider||decoded.scope.installation!==decoded.event.installation)
       return {kind:'ignored'} as const;
     const result=await admit(decoded.scope,owner,decoded.event);
-    return result?{kind:'queued' as const,id:result.task.id,duplicate:result.duplicate}:({kind:'ignored'} as const);
+    if(!result)return {kind:'ignored'} as const;
+    if('fragment' in result)return {kind:'buffered' as const,...result.fragment};
+    return {kind:'queued' as const,id:result.task.id,duplicate:result.duplicate};
   };
 }

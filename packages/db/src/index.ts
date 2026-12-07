@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
 import {recoveryWatchdog} from './execution-port.ts';
+import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {MockChannelSource,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
+import {MockChannelSource,MockFragmentPrefix,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -23,12 +24,14 @@ export class Ledger implements Outbox {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
   private readonly schedules:MockScheduleRows;
+  private readonly fragments:MockFragmentRows;
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
     try{openLedgerSchema(this.db,this.now(),childLeaseMs,childLifetimeMs);}
     catch(error){this.db.close();throw error;}
     this.schedules=new MockScheduleRows(this.db,this.now);
+    this.fragments=new MockFragmentRows(this.db,this.now);
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -148,6 +151,8 @@ export class Ledger implements Outbox {
   }
   private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean){
     const {channel,installation,thread,messageId,text}=event;
+    if(external&&!messageId.startsWith(MockFragmentPrefix)&&this.fragments.contains(who,event))
+      throw new Conflict('此消息已作为模拟片段暂存');
     if(external&&channel==='telegram'){
       const previous=this.db.prepare('SELECT thread FROM tasks WHERE tenant=? AND channel=? AND installation=? AND message_id=?')
         .get(who.tenant,channel,installation,messageId);
@@ -186,6 +191,13 @@ export class Ledger implements Outbox {
   tickMockSchedules(approvalTtlMs?:number){
     return this.tx(()=>this.schedules.tick((who,event)=>
       this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,false).task.id));
+  }
+  bufferMockFragment(who:Principal,event:Inbound){
+    return this.tx(()=>this.fragments.buffer(who,event));
+  }
+  flushMockFragments(approvalTtlMs?:number){
+    return this.tx(()=>this.fragments.flush((who,event)=>
+      this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,true).task.id));
   }
   spawnChild(who:Principal,parentId:string,input:MockChildRequest,driverId:string){
     return this.tx(()=>{

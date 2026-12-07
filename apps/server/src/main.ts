@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import type {ExternalScope,Inbound,Principal} from '@rundo/protocol';
 import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices, MockPairing } from '@rundo/db';
 import { DurableMockDriver } from '@rundo/agent-drivers/durable-mock';
@@ -37,8 +38,11 @@ if(storage.kind==='postgres'){
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
-  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(
-    (scope,who,event)=>plane.receiveExternal(scope,who,event,()=>true),mockChannelSecret);
+  const admit=(scope:ExternalScope,who:Principal,event:Inbound)=>plane.receiveExternal(scope,who,event,()=>true);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret);
+  const fragmentFixture=mockChannelSecret===undefined||process.env.RUNDO_MOCK_IM_FRAGMENTS!=='1'?undefined:
+    makeProtocolFixture((scope,who,event)=>(event.channel==='telegram'||event.text.startsWith('/'))?
+      admit(scope,who,event):{fragment:db.bufferMockFragment(who,event)},mockChannelSecret);
   const authenticate=(authorization:string|undefined)=>{
     const got=Buffer.from(authorization||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
@@ -46,7 +50,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
@@ -64,6 +68,7 @@ if(storage.kind==='postgres'){
         nextScheduleSweep=now+1000;
         db.tickMockSchedules(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
       }
+      if(fragmentFixture)db.flushMockFragments(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
       const rows=db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
       for(const {id,...who} of rows)await plane.tick(who,id);

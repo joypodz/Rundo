@@ -76,3 +76,4 @@ export { MockArtifact } from './mock-artifact.ts';
 export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './mock-schedule.ts';
 export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
 export {PreviewCapabilities} from './preview-capabilities.ts';
+export const MockFragmentPrefix='rundo:fragment:';

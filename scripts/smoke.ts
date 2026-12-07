@@ -20,7 +20,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -349,6 +349,27 @@ try{
   assert.ok(scheduleResult?.lastTaskId);
   const scheduleTrace=await get('/v1/tasks/'+scheduleResult.lastTaskId+'/events');
   assert.match(await scheduleTrace.text(),/event: terminal/);
+  const fragmentPath='/v1/mock/channels/slack/fragments';
+  const sign=(value:object)=>({'x-slack-request-timestamp':fixtureTime,'x-slack-signature':'v0='+
+    createHmac('sha256',derive('slack')).update('v0:'+fixtureTime+':').update(JSON.stringify(value)).digest('hex')});
+  const fragment=(text:string)=>({...slack,event_id:'Ev'+randomBytes(10).toString('hex'),
+    event:{...slack.event,thread_ts:fixtureTime+'.000003',text:'<@UBOTFIXTURE> '+text}});
+  const alpha=fragment('synthetic one'),beta=fragment('synthetic two');
+  const buffered=await post(fragmentPath,alpha,sign(alpha));assert.equal(buffered.status,202);
+  const groupId=(await buffered.json() as {groupId:string}).groupId;
+  const appended=await post(fragmentPath,beta,sign(beta));assert.equal(appended.status,202);
+  assert.equal((await appended.json() as {groupId:string}).groupId,groupId);
+  const direct=await post('/v1/mock/channels/slack',alpha,sign(alpha));assert.equal(direct.status,409);
+  const shortcut=fragment('/synthetic command');assert.equal((await post(fragmentPath,shortcut,sign(shortcut))).status,201);
+  let merged:string|undefined;
+  for(let i=0;i<70;i++){
+    const result=(await (await post(fragmentPath,alpha,sign(alpha))).json()) as {taskId?:string};
+    merged=result.taskId;
+    if(merged)break;
+    await delay(40);
+  }
+  assert.ok(merged);
+  assert.equal((await (await get('/v1/tasks/'+merged)).json() as {task:{text:string}}).task.text,'synthetic one\nsynthetic two');
   const pending=await scheduleCli(process.execPath,[localEntry,'schedule','mock','add',randomUUID(),'86400','1','--',
     'synthetic stopped schedule'],{cwd:root,env,timeout:5000});
   const pendingId=(JSON.parse(pending.stdout) as {schedule:{id:string}}).schedule.id;

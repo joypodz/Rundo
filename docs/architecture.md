@@ -197,3 +197,5 @@ Telegram 替身按 [Bot API](https://core.telegram.org/bots/api#setwebhook) 校�
 SQLite 本地 Mock 预览可通过 `POST /v1/mock/device-offers` 给授权的空闲节点留下一条有限期交接记录。任务已通过自身审批且没停止时才允许创建；记录不含提示、命令、凭据或文件路径。从同一租约用设备协议的 `offers` 和 `offer_ack` 拉取、确认，重启后不换租约、不自动再指派。这个确认仅证明收到元数据，不改变任务状态、不分派或授权真实执行。
 
 VS Code 只在用户主动选取文件时导入本机预览令牌；拒绝远程 URI、符号链接和非私有权限，值只进入编辑器 SecretStorage。忘记令牌后，较早的导入请求不能重新写入。仍可手动输入，未安装或启动真实编辑器宿主。
+
+SQLite 可另行开启 `RUNDO_MOCK_IM_FRAGMENTS=1`，让已验签的 Slack／飞书合成消息在 `/v1/mock/channels/:provider/fragments` 经 1.5 秒滑动、最多 2 秒的缓冲。只合并同租户、操作者、安装和线程；斜杠命令与 Telegram 显式命令直通。先持久化暂存回执，聚合接单与完成标记同事务，重启不丢暂存或重复接单。默认关闭，不处理实时平台聊天。
