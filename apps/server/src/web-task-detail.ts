@@ -34,6 +34,12 @@ ${webMarkdownPreviewHtml}
 <label for="artifact-name">本地 Mock 文本产物名称</label><input id="artifact-name" placeholder="result.txt" maxlength="80" required>
 <label for="artifact-text">文本内容</label><textarea id="artifact-text" maxlength="12000" required rows="3"></textarea>
 <button id="artifact-save" type="submit" disabled>保存本地产物</button>
+</form>
+<form id="file-import-form" autocomplete="off">
+<label for="artifact-file">选择本机文本文件</label>
+<input type="file" id="artifact-file" accept=".txt,.md" disabled>
+<p>只接收一个最多 16 KiB 的 UTF-8 文本或 Markdown。选择不会上传；保存后仅当前任务能查看，项目内可明确引用。</p>
+<button id="artifact-file-save" disabled type="submit">保存所选文件为私有产物</button>
 </form><form id="diff-form" autocomplete="off">
 <label for="diff-target">模拟文件名称</label><input id="diff-target" maxlength="55" placeholder="example.ts" required>
 <label for="diff-before">变更前文本</label><textarea id="diff-before" rows="3" maxlength="4096"></textarea>
@@ -46,13 +52,13 @@ ${webMarkdownPreviewHtml}
 
 export const webTaskDetailScript=webMarkdownPreviewScript+String.raw`
 let diffSelectionStale=false,reportFocus,reportDraft;
-let detailId,childDraft,artifactDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
+let detailId,childDraft,artifactDraft,fileDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
-  for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
+  for(const name of ['child-prompt','artifact-name','artifact-text','artifact-file','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
 }
 function detailControls(current,selected){
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
@@ -61,6 +67,8 @@ function detailControls(current,selected){
   by('diff-blocks-reset').hidden=!(diffBlocks||diffSelectionStale);
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
   by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
+  by('artifact-file').disabled=!current;
+  by('artifact-file-save').disabled=!(current&&chosenLocalFile());
   by('report-note-save').disabled=by('report-notes-read').disabled=!(current&&reportFocus);
 }
 function renderDetail(id,nodes){
@@ -258,6 +266,38 @@ by('artifact-form').addEventListener('submit',event=>{
     artifactDraft=undefined;by('artifact-name').value='';by('artifact-text').value='';
     await showArtifactList(run,id);
     return '已保存本机 Mock 文本产物。';
+  });
+});
+function chosenLocalFile(){
+  const files=by('artifact-file').files;
+  if(files?.length!==1)return;
+  const file=files[0];
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(txt|md)$/.test(file.name)&&
+    Number.isSafeInteger(file.size)&&file.size>=1&&file.size<=16384?file:undefined;
+}
+by('artifact-file').addEventListener('change',()=>{
+  if(!chosenLocalFile()&&by('artifact-file').files?.length)by('artifact-output').textContent='请选择小于或等于 16 KiB 的 .txt / .md 文件，文件名仅可用英文字母、数字、下划线或连字符。';
+  controls();
+});
+by('file-import-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const id=chosenTask(),file=chosenLocalFile();
+  if(!id||!file)return;
+  return act(async run=>{
+    const bytes=await file.arrayBuffer();
+    if(operation!==run||run.signal.aborted||chosenTask()!==id||chosenLocalFile()!==file)throw Error('stale file');
+    if(bytes.byteLength!==file.size||bytes.byteLength>16384)throw Error('file size');
+    let text;
+    try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
+    catch{return '只支持 UTF-8 文本；没有上传。';}
+    if(!text||text.includes('\0'))return '请选择有效的文本文件；没有上传。';
+    const marker=JSON.stringify([id,file.name,text]);
+    if(fileDraft?.marker!==marker)fileDraft={marker,requestId:crypto.randomUUID()};
+    const {ref}=await request(run,path(id)+'/artifacts','POST',{requestId:fileDraft.requestId,name:file.name,text});
+    if(!artifactRef.test(ref))throw Error('file artifact');
+    fileDraft=undefined;by('artifact-file').value='';
+    await showArtifactList(run,id);
+    return '已保存为当前任务的私有产物，没有发送给 Agent。';
   });
 });
 async function digestText(text){

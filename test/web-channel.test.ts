@@ -41,13 +41,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(style,/@media\(min-width:74rem\)/);
   assert.match(style,/\.task-topology ul>li:before/);
   const script=await (await app.request('/web.js')).text();
+  type FixtureFile={name:string;size:number;arrayBuffer:()=>Promise<ArrayBuffer>};
   type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
-  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;hidden:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
+  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;hidden:boolean;selectionStart:number;selectionEnd:number;files?:FixtureFile[];actions:Map<string,Handler>}>();
   const element=(name:string)=>{
     let el=elements.get(name);
     if(!el){el={value:'',textContent:'',disabled:false,checked:false,hidden:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
     return {...el,addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
-      get value(){return el!.value;},set value(v){el!.value=v;},
+      get value(){return el!.value;},set value(v){el!.value=v;if(name==='artifact-file'&&v==='')el!.files=[];},
+      get files(){return el!.files;},set files(v){el!.files=v;},
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
       get checked(){return el!.checked;},set checked(v){el!.checked=v;},
@@ -56,7 +58,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
   };
-  const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  const sent:string[]=[],filePosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
@@ -109,6 +111,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       if(truncateArtifact&&/^\/v1\/artifacts\/[a-f0-9-]+$/.test(url)){
         await response.body?.cancel();
         return new Response('partial',{headers:response.headers});
+      }
+      if(config.method==='POST'&&url.endsWith('/artifacts')&&config.body){
+        const payload=JSON.parse(String(config.body));
+        if(payload.name==='capsule.txt'){
+          filePosts.push(payload.requestId);
+          if(loseFileAck){loseFileAck=false;throw Error('lost file acknowledgement');}
+        }
       }
       if(url==='/v1/tasks'&&config.method==='POST'){
         sent.push(JSON.parse(String(config.body)).messageId);
@@ -597,7 +606,35 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('project-history-form','submit');
   assert.match(element('web-status').textContent,/不会自动把历史加入任务/);
   assert.ok(buttons.has(tagged.id+' · queued'));
-  assert.ok(db.writeMockArtifact(who,tagged.id,{requestId:randomUUID(),name:'capsule.txt',text:'sample bytes not forwarded'}));
+  let fileReads=0;
+  const sampleBytes=new TextEncoder().encode('sample bytes not forwarded');
+  element('artifact-file').files=[{name:'../capsule.txt',size:sampleBytes.byteLength,arrayBuffer:async()=>{fileReads++;return sampleBytes.buffer;}}];
+  await fire('artifact-file','change');
+  assert.equal(element('artifact-file-save').disabled,true);
+  await fire('file-import-form','submit');
+  assert.equal(fileReads,0);
+  assert.equal(filePosts.length,0);
+  const badBytes=Uint8Array.of(255);
+  element('artifact-file').files=[{name:'capsule.txt',size:badBytes.byteLength,arrayBuffer:async()=>badBytes.buffer}];
+  await fire('artifact-file','change');
+  await fire('file-import-form','submit');
+  assert.match(element('web-status').textContent,/没有上传/);
+  assert.equal(filePosts.length,0);
+  element('artifact-file').files=[{name:'capsule.txt',size:sampleBytes.byteLength,arrayBuffer:async()=>{fileReads++;return sampleBytes.buffer;}}];
+  await fire('artifact-file','change');
+  assert.equal(element('artifact-file-save').disabled,false);
+  assert.equal(fileReads,0);
+  assert.deepEqual(db.mockArtifacts(who,tagged.id),[]);
+  loseFileAck=true;
+  await fire('file-import-form','submit');
+  assert.match(element('web-status').textContent,/没有取得确认/);
+  await fire('file-import-form','submit');
+  assert.match(element('web-status').textContent,/私有产物/);
+  assert.equal(fileReads,2);
+  assert.equal(filePosts.length,2);
+  assert.equal(filePosts[0],filePosts[1]);
+  assert.equal(db.mockArtifacts(who,tagged.id)?.length,1);
+  assert.deepEqual(element('artifact-file').files,[]);
   element('web-prompt').value='synthetic context @';
   await fire('web-prompt','input');
   const capsule=buttons.get('引用产物：capsule.txt');assert.ok(capsule);
