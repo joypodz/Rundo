@@ -32,7 +32,7 @@ export const webHtml=`<!doctype html>
 <div class="workspace-grid">
 <aside class="workspace-pane" aria-label="注意力与记录">
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
-<p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在本栏筛选。</p>
+<p>待审批、待确认草案和恢复待核对的任务放在前面。完整主任务记录可在本栏筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
 <div id="web-inbox" aria-live="polite"></div></section>
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
@@ -430,7 +430,7 @@ function view(event){
 }
 by('inbox-read').addEventListener('click',()=>act(async run=>{
   const {groups,pendingPlans=[],hasMorePlans=false,schedules=null}=await request(run,'/v1/web/inbox');
-  const expected=['human_required','running','info'],labels=['待人工审批','后台进行中','已结束'];
+  const expected=['human_required','running','info'],labels=['需要核对','后台进行中','已结束'];
   if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
     !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
       Number.isSafeInteger(row.revision)&&row.revision>=1&&row.revision<=1000))throw Error('inbox');
@@ -438,7 +438,9 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
     !Number.isSafeInteger(schedules.observePending)||schedules.observePending<0||schedules.observePending>128))throw Error('schedules');
   const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
     Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&(row.child===undefined||(i===0&&row.child===true))&&
-      (i===0?row.state==='queued'&&row.approval==='pending':i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
+      (row.reason===undefined||(i===0&&row.reason==='recovery'&&['submitting','running','cancel_requested'].includes(row.state)&&row.approval!=='pending'))&&
+      (i===0?(row.reason==='recovery'||row.state==='queued'&&row.approval==='pending'):
+        i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
   if(!valid)throw Error('inbox');
   const box=by('web-inbox');box.textContent='';
   groups.forEach((group,i)=>{
@@ -460,7 +462,7 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
     if(i===0&&hasMorePlans){const more=document.createElement('li');more.textContent='还有待确认计划；可按计划 ID 查找。';list.append(more);}
     for(const row of group.tasks){
       const item=document.createElement('li'),open=document.createElement('button');
-      open.type='button';open.textContent=(row.child?'子任务 ':'')+row.id+' · '+row.state;
+      open.type='button';open.textContent=(row.child?'子任务 ':'')+row.id+' · '+(row.reason==='recovery'?'恢复待核对（未重新派发）':row.state);
       open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
       item.append(open);list.append(item);
     }

@@ -35,7 +35,7 @@ export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:W
       const owner=who(c),rows=await store.webInbox(owner);
       const groups=['human_required','running','info'].map((attention,index)=>{
         const bucket=rows.filter(row=>row.priority===index);
-        return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval,child})=>({id,state,approval,...(child===1?{child:true}:{})}))};
+        return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval,child,recovering})=>({id,state,approval,...(child===1?{child:true}:{}),...(recovering===1?{reason:'recovery'}:{})}))};
       });
       const planRows=pending?.(owner)??[];
       const pendingPlans=planRows.slice(0,10).map(({id,revision})=>({id,revision}));

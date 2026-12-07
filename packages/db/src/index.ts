@@ -161,21 +161,24 @@ export class Ledger implements Outbox {
   webInbox(who:Principal){
     const {channel,installation,thread}=WebChannelSource;
     return this.db.prepare(`WITH scoped AS (
-        SELECT t.id,t.state,a.state AS approval,CASE WHEN c.task_id IS NULL THEN 0 ELSE 1 END AS child,CASE
+        SELECT t.id,t.state,a.state AS approval,CASE WHEN c.task_id IS NULL THEN 0 ELSE 1 END AS child,
+          CASE WHEN t.state IN ('submitting','running','cancel_requested') AND d.failures>=${recoveryWatchdog.failures} THEN 1 ELSE 0 END AS recovering,CASE
           WHEN t.state='queued' AND a.state='pending' THEN 0
+          WHEN t.state IN ('submitting','running','cancel_requested') AND d.failures>=${recoveryWatchdog.failures} THEN 0
           WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1
           ELSE 2 END AS priority
         FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
-        LEFT JOIN task_children c ON c.task_id=t.id
+        LEFT JOIN task_children c ON c.task_id=t.id LEFT JOIN recovery_delays d ON d.task_id=t.id
         WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
-          AND (c.task_id IS NULL OR (t.state='queued' AND a.state='pending' AND EXISTS(
+          AND (c.task_id IS NULL OR (((t.state='queued' AND a.state='pending') OR
+            (t.state IN ('submitting','running','cancel_requested') AND d.failures>=${recoveryWatchdog.failures})) AND EXISTS(
             SELECT 1 FROM tasks root WHERE root.id=c.root_id AND root.tenant=t.tenant AND root.actor=t.actor
               AND root.channel=t.channel AND root.installation=t.installation AND root.thread=t.thread
           )))
       ), ranked AS (
-        SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
+        SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY recovering,id) AS position FROM scoped
       )
-      SELECT id,state,approval,priority,child FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
+      SELECT id,state,approval,priority,child,recovering FROM ranked WHERE position<=11 ORDER BY priority,recovering,id`).all(who.tenant,who.actor,channel,installation,thread);
   }
   webProjectArtifacts(who:Principal,projectId:string){
     return this.db.prepare(`SELECT 'artifact://'||a.id AS ref,a.name,a.bytes FROM mock_artifacts a

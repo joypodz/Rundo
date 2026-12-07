@@ -239,7 +239,17 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('refresh');
   assert.match(element('web-recovery').textContent,/不会重新派发/);
   assert.deepEqual(details().recovery,{pausedUntil:now+120_000});
+  await fire('inbox-read');
+  assert.ok(buttons.has(first.id+' · 恢复待核对（未重新派发）'));
+  const recoveryInbox=async(actorToken=token)=>(await (await app.request('/v1/web/inbox',{headers:{authorization:'Bearer '+actorToken}})).json()) as {groups:{tasks:{id:string;reason?:string;state:string;approval:string}[]}[]};
+  const pendingRecovery=await recoveryInbox();
+  assert.deepEqual(pendingRecovery.groups[0].tasks.find(row=>row.id===first.id),
+    {id:first.id,reason:'recovery',state:'running',approval:'approved'});
+  assert.doesNotMatch(JSON.stringify(pendingRecovery),/pausedUntil|synthetic prompt|actionDigest/);
+  inboxSections.length=0;
   db.clearRecovery(who,first.id);
+  assert.equal((await recoveryInbox()).groups[0].tasks.some(row=>row.id===first.id),false);
+  assert.ok((await recoveryInbox()).groups[1].tasks.some(row=>row.id===first.id));
   await fire('refresh');
   assert.equal(element('web-recovery').textContent,'');
   await fire('refresh');
@@ -496,7 +506,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('history');
   assert.match(element('web-status').textContent,/已读取 Web 任务记录/);
   await fire('inbox-read');
-  assert.deepEqual(inboxSections,['待人工审批','后台进行中','定时巡检','巡检 0 项 · 待复核观察 0 条','已结束']);
+  assert.deepEqual(inboxSections,['需要核对','后台进行中','定时巡检','巡检 0 项 · 待复核观察 0 条','已结束']);
   assert.match(element('web-status').textContent,/已更新注意力收件箱/);
   assert.equal(element('schedule-save').disabled,true);
   await fire('schedule-list');
@@ -800,7 +810,8 @@ test('optional PostgreSQL Web feed uses a bound metadata-only database query',as
     async query<Row extends Record<string,unknown>>(sql:string,params:unknown[]){
       if(sql.includes('PARTITION BY priority')){
         assert.deepEqual(params,['team','owner','web','preview','web-console']);
-        assert.match(sql,/position<=11 ORDER BY priority,id/);
+        assert.match(sql,/position<=11 ORDER BY priority,recovering,id/);
+        assert.match(sql,/LEFT JOIN rundo_recovery_delays/);
       }else{
         assert.deepEqual(params,['team','owner','web','preview','web-console',cursor,'finished']);
         assert.match(sql,/LIMIT 31/);
