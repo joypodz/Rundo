@@ -19,6 +19,9 @@
         "command": "rundo.preview.trace",
         "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
       },{
+        "command": "rundo.preview.follow",
+        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
+      },{
         "command": "rundo.preview.diff",
         "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
       }]
@@ -30,6 +33,8 @@
       { "command": "rundo.preview.selection", "title": "Preview Local Editor Selection", "category": "Rundo" },
       { "command": "rundo.preview.diff", "title": "Review Local Diff Artifact", "category": "Rundo" },
       { "command": "rundo.preview.trace", "title": "Show Local Task Trace", "category": "Rundo" },
+      { "command": "rundo.preview.follow", "title": "Follow Local Task State", "category": "Rundo" },
+      { "command": "rundo.preview.stopFollow", "title": "Stop Following Local Task", "category": "Rundo" },
       { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
       { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
     ]

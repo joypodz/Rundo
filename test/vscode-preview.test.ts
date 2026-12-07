@@ -69,6 +69,12 @@ test('VS Code host registers only read-only controls and forget clears stale rea
     get:async(k:string)=>secrets.get(k),store:async(k:string,v:string)=>{secrets.set(k,v);},delete:async(k:string)=>{secrets.delete(k);},
   }};
   const fileToken=randomBytes(32).toString('hex');
+  let followSignal:AbortSignal|undefined;
+  let followRow:((row:unknown)=>void)|undefined;
+  let releaseFollow!:()=>void;
+  const waitFollow=new Promise<void>(resolve=>{releaseFollow=resolve;});
+  let followEntered!:()=>void;
+  const enteredFollow=new Promise<void>(resolve=>{followEntered=resolve;});
   activatePreview(host,context,async (id:string)=>{
     if(id===other){markEntered();return new Promise(resolve=>{resolveSlow=resolve;});}
     return decodeTree({nodes:rows},id);
@@ -77,6 +83,12 @@ test('VS Code host registers only read-only controls and forget clears stale rea
     return [{seq:1,kind:'state',state:'queued'}];
   },async(path:string)=>{
     assert.equal(path,'/synthetic/local.token');return fileToken;
+  },async (id:string,token:string,options:{signal:AbortSignal;onRow:(row:unknown)=>void})=>{
+    assert.equal(id,child);assert.equal(token,fileToken);
+    followSignal=options.signal;followRow=options.onRow;
+    followRow({seq:1,kind:'state',state:'running'});followEntered();
+    await waitFollow;
+    return {result:'terminal'};
   });
   const manifest=JSON.parse(await readFile(new URL('../extensions/vscode/package.json',import.meta.url),'utf8'));
   assert.deepEqual([...commands.keys()].sort(),manifest.contributes.commands.map((x:{command:string})=>x.command).sort());
@@ -91,12 +103,18 @@ test('VS Code host registers only read-only controls and forget clears stale rea
   assert.deepEqual(output,['Local Mock task: '+child,'1  state  queued']);
   await commands.get('rundo.preview.trace')!({id:other});
   assert.deepEqual(notices,['Rundo: open the local task tree first.']);
+  const following=commands.get('rundo.preview.follow')!({id:child});
+  await enteredFollow;
+  assert.deepEqual(output,['Local Mock task: '+child,'1  state  running']);
   input.push(other);const slow=commands.get('rundo.preview.open')!();
   await entered;
   let finishPicker!:(file:File[])=>void;
   pendingSelection=new Promise<File[]>(resolve=>{finishPicker=resolve;});
   const lateImport=commands.get('rundo.preview.importToken')!();
   await commands.get('rundo.preview.forget')!();
+  assert.equal(followSignal?.aborted,true);
+  followRow?.({seq:2,kind:'state',state:'succeeded'});
+  releaseFollow();await following;
   finishPicker(chosen);await lateImport;
   resolveSlow({id:other,children:[]});await slow;
   assert.deepEqual(provider!.getChildren(),[]);

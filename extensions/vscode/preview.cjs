@@ -3,6 +3,7 @@ const http=require('node:http');
 const {registerContextPreview}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
+const {followTask}=require('./task-follow.cjs');
 
 const rootId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const secretKey='rundo.localPreview.token';
@@ -78,11 +79,11 @@ const fetchDiff=(ref,token,port=8787)=>{
   return fetchMetadata('/v1/artifacts/'+id+'/preview',token,port,body=>decodeDiff(body,ref));
 };
 
-function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken){
+function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken,follow=followTask){
   registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
   let selected,rendered,traceOutput,diffPanel,revision=0,traceRevision=0,diffRevision=0,credentialRevision=0;
-  let credentialWrite=Promise.resolve();
+  let credentialWrite=Promise.resolve(),following;
   const setCredential=(ticket,value)=>{
     const job=credentialWrite.catch(()=>{}).then(()=>{
       if(ticket!==credentialRevision)return;
@@ -104,8 +105,19 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     },
   }});
   const closeDiff=()=>{diffPanel?.dispose();diffPanel=undefined;};
-  context.subscriptions.push({dispose:closeDiff});
-  const clear=()=>{revision++;rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
+  const stopFollowing=()=>{following?.abort();following=undefined;};
+  context.subscriptions.push({dispose:()=>{stopFollowing();closeDiff();}});
+  const clear=()=>{revision++;stopFollowing();rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
+  const outputFor=id=>{
+    if(!traceOutput){
+      traceOutput=vscode.window.createOutputChannel('Rundo Task Trace');
+      context.subscriptions.push(traceOutput);
+    }
+    traceOutput.clear();
+    traceOutput.appendLine('Local Mock task: '+id);
+    return traceOutput;
+  };
+  const line=frame=>frame.seq+'  '+frame.kind+'  '+frame.state;
   const contains=(node,target)=>node&&(node.id===target||node.children.some(child=>contains(child,target)));
   const refresh=async()=>{
     const id=selected;if(!id)return;
@@ -126,22 +138,40 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     if(!id||!contains(rendered,id)){
       await vscode.window.showInformationMessage('Rundo: open the local task tree first.');return;
     }
+    stopFollowing();
     try{
       const token=await context.secrets.get(secretKey);
       if(!active()||!token)return;
       const items=await readTrace(id,token);
       if(!active())return;
-      if(!traceOutput){
-        traceOutput=vscode.window.createOutputChannel('Rundo Task Trace');
-        context.subscriptions.push(traceOutput);
-      }
-      traceOutput.clear();
-      traceOutput.appendLine('Local Mock task: '+id);
-      for(const frame of items)traceOutput.appendLine(frame.seq+'  '+frame.kind+'  '+frame.state);
-      traceOutput.show(true);
+      const output=outputFor(id);
+      for(const frame of items)output.appendLine(line(frame));
+      output.show(true);
     }catch{
       if(active())await vscode.window.showWarningMessage('Rundo could not load the local task trace.');
     }
+  };
+  const openFollow=async item=>{
+    const id=item?.id??selected,job=revision;
+    if(!id||!contains(rendered,id)){
+      await vscode.window.showInformationMessage('Rundo: open the local task tree first.');return;
+    }
+    stopFollowing();traceRevision++;
+    const controller=new AbortController();
+    following=controller;
+    const active=()=>job===revision&&following===controller&&!controller.signal.aborted;
+    try{
+      const token=await context.secrets.get(secretKey);
+      if(!active()||!token)return;
+      const output=outputFor(id);
+      output.show(true);
+      const {result}=await follow(id,token,{signal:controller.signal,onRow:row=>{
+        if(active())output.appendLine(line(row));
+      }});
+      if(active()&&result==='limit')output.appendLine('Follow window ended. Start following again if needed.');
+    }catch{
+      if(active())await vscode.window.showWarningMessage('Rundo could not follow the local task.');
+    }finally{if(following===controller)following=undefined;}
   };
   const openDiff=async item=>{
     const id=item?.id??selected,job=revision,ticket=++diffRevision;
@@ -204,6 +234,8 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     }),
     command('refresh',refresh),
     command('trace',openTrace),
+    command('follow',openFollow),
+    command('stopFollow',stopFollowing),
     command('diff',openDiff),
     command('forget',async()=>{const ticket=++credentialRevision;selected=undefined;clear();await setCredential(ticket);}));
 }

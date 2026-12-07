@@ -13,3 +13,5 @@ Use **Rundo: Show Local Task Trace** for the open task, or right-click a node in
 **Rundo: Preview Local Editor Selection** explicitly opens a separate on-device panel for a short selection in a trusted local workspace file. It shows selected text and the severity/line of overlapping diagnostics, not diagnostic messages. It rejects sensitive files, symlinks, and out-of-workspace paths. The panel is script-free; it does not transmit or persist the selection.
 
 **Rundo: Review Local Diff Artifact** lists only local `.diff` artifacts for the open task or selected task-tree node. Review is read-only and script-free. Long previews are marked as truncated. Opening a preview never applies changes or approves the task.
+
+**Follow Local Task State** opens a bounded, read-only state stream for a selected tree node. It reconnects from the last validated sequence and stops on terminal state, a bounded window, **Stop Following Local Task**, task switch, or token forget. Only state metadata is shown; no prompts, task logs, or diagnostics are streamed.
