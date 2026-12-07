@@ -18,7 +18,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -145,11 +145,39 @@ try{
   const stream=await resumed.text();
   assert.match(stream,/event: terminal/);
   assert.doesNotMatch(stream,/id: 1\n|id: 2\n|sanitized sample/);
+  const childRoot=(await (await post('/v1/tasks',{channel:'cli',installation:'smoke',thread:'local',
+    messageId:randomUUID(),text:'synthetic child fixture'})).json() as {task:{id:string}}).task.id;
+  const rootPath='/v1/tasks/'+childRoot;
+  const toolPath='/v1/mock/tasks/'+childRoot+'/mcp';
+  const open=await post(toolPath,{jsonrpc:'2.0',id:1,method:'initialize',params:{
+    protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'smoke',version:'1'},
+  }});
+  const key=open.headers.get('MCP-Session-Id');assert.ok(key);
+  const info={'MCP-Session-Id':key};
+  assert.equal((await post(toolPath,{jsonrpc:'2.0',method:'notifications/initialized'},info)).status,202);
+  let running=false;
+  for(let i=0;i<50;i++){
+    const detail=await (await get(rootPath)).json() as {task:{state:string}};
+    if(detail.task.state==='running'){running=true;break;}
+    await delay(20);
+  }
+  assert.ok(running);
+  const callTool=async(name:string,args:object)=>{
+    const response=await post(toolPath,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}},info);
+    return response.json() as Promise<{error?:{code:number};result?:{content:Array<{text:string}>}}>;
+  };
+  const childResult=await callTool('session_spawn',{parentId:childRoot,requestId:randomUUID(),prompt:'Mock child'});
+  const {childId}=JSON.parse(childResult.result!.content[0].text) as {childId:string};
+  const check=await (await get('/v1/tasks/'+childId)).json() as {task:{approval:{state:string}}};
+  assert.equal(check.task.approval.state,'pending');
+  assert.equal((await callTool('session_close',{id:childRoot})).error?.code,-32004);
+  const stopped=await callTool('session_close',{id:childId});
+  assert.equal(JSON.parse(stopped.result!.content[0].text).state,'cancelled');
   assert.equal((await get('/console')).status,200);
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、只读工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

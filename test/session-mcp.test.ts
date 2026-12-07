@@ -48,3 +48,33 @@ test('MCP bridge binds initialization, sessions and observed task metadata to it
     headers:{authorization:'owner','MCP-Session-Id':session}})).status,204);
   assert.equal((await request(root,list,session)).status,404);
 });
+
+test('opt-in Mock MCP write tools remain inside the tree; each child needs its own approval',async t=>{
+  const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
+  t.after(()=>{devices.close();db.close();});
+  const driver=new MockDriver(),api=new ControlPlane(db,driver,'mock',undefined,true);
+  const root=api.receive(owner,event).task.id;
+  const unrelated=api.receive(owner,{...event,messageId:'another'}).task.id;
+  await api.tick(owner,root);await api.tick(owner,unrelated);
+  const app=makeApp(api,()=>owner,devices,undefined,undefined,true);
+  const path='/v1/mock/tasks/'+root+'/mcp';
+  const request=(body:object,headers:Record<string,string>={})=>app.request(path,{method:'POST',body:JSON.stringify(body),
+    headers:{'content-type':'application/json',...headers}});
+  const hello=await request(init);
+  const headers={'MCP-Session-Id':hello.headers.get('MCP-Session-Id')!};
+  await request({jsonrpc:'2.0',method:'notifications/initialized'},headers);
+  const tool=async(name:string,args:object)=>await (await request({jsonrpc:'2.0',id:9,method:'tools/call',
+    params:{name,arguments:args}},headers)).json() as {error?:{code:number};result?:{content:Array<{text:string}>}};
+  const rid='815f8262-535f-41ae-b0a4-a15a9030152b';
+  assert.equal((await tool('session_spawn',{parentId:unrelated,requestId:rid,prompt:'private'})).error?.code,-32004);
+  const spawned=await tool('session_spawn',{parentId:root,requestId:rid,prompt:'private'});
+  const child=JSON.parse(spawned.result!.content[0].text).childId;
+  assert.equal(api.get(owner,child)?.approval?.state,'pending');
+  assert.equal((await api.tick(owner,child))?.state,'queued');
+  assert.equal(driver.starts,2); // Only the two roots ran; the tool cannot approve its child.
+  assert.equal((await tool('session_send',{id:child,requestId:rid,text:'not yet'})).error?.code,-32009);
+  assert.equal((await tool('session_close',{id:root})).error?.code,-32004);
+  const stopped=await tool('session_close',{id:child});
+  assert.deepEqual(JSON.parse(stopped.result!.content[0].text),{id:child,state:'cancelled'});
+  assert.equal(api.get(owner,root)?.state,'running');
+});

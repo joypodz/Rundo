@@ -1,7 +1,8 @@
 import {randomBytes} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import type {Ledger} from '@rundo/db';
+import {Conflict,type Ledger} from '@rundo/db';
+import type {ControlPlane} from './control-plane.ts';
 import type {Principal} from '@rundo/protocol';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 
@@ -15,6 +16,9 @@ const init=z.object({protocolVersion:z.string().max(30),clientInfo:z.object({
   name:z.string().min(1).max(100),version:z.string().min(1).max(40),
 }),capabilities:z.record(z.string(),z.unknown())});
 const call=z.object({name:z.string().min(1).max(80),arguments:z.record(z.string(),z.unknown()).optional()});
+const spawn=z.strictObject({parentId:z.uuid(),requestId:z.uuid(),prompt:z.string().trim().min(1).max(12_000)});
+const steer=z.strictObject({id:z.uuid(),requestId:z.uuid(),text:z.string().trim().min(1).max(1000)});
+const close=z.strictObject({id:z.uuid()});
 const span=z.strictObject({id:z.uuid(),after:z.number().int().min(0).safe().default(0)});
 const tools=[
   {name:'session_read',description:'Read metadata in this scoped Mock task tree',
@@ -25,10 +29,21 @@ const tools=[
     inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'string'}},seconds:{type:'integer',minimum:0,maximum:10}},
       required:['ids','seconds'],additionalProperties:false}},
 ];
+const mutationTools=[
+  {name:'session_spawn',description:'Request a Mock child; its launch requires separate approval',
+    inputSchema:{type:'object',properties:{parentId:{type:'string'},requestId:{type:'string'},prompt:{type:'string'}},
+      required:['parentId','requestId','prompt'],additionalProperties:false}},
+  {name:'session_send',description:'Queue text steering for an approved running Mock child',
+    inputSchema:{type:'object',properties:{id:{type:'string'},requestId:{type:'string'},text:{type:'string'}},
+      required:['id','requestId','text'],additionalProperties:false}},
+  {name:'session_close',description:'Request cancellation of a scoped Mock child, never of the root',
+    inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}},
+];
+type Actions=Pick<ControlPlane,'spawnMockChild'|'submitMockSteer'|'cancel'>;
 type Session={tenant:string;actor:string;root:string;expires:number;ready:boolean};
 type RpcId=string|number|null;
 
-export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Context<E>)=>Principal,now=Date.now){
+export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now){
   const app=new Hono<E>();
   const sessions=new Map<string,Session>();
   const wait=makeSessionWait(ledger);
@@ -79,7 +94,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
     if(id===null)return c.body(null,202);
     if(msg.method==='ping')return ok(id,{});
     if(!entry.session.ready)return fail(id,-32002,'Session is not initialized');
-    if(msg.method==='tools/list')return ok(id,{tools});
+    if(msg.method==='tools/list')return ok(id,{tools:actions?[...tools,...mutationTools]:tools});
     if(msg.method!=='tools/call')return fail(id,-32601,'Unknown method');
     const target=call.safeParse(msg.params);
     if(!target.success)return fail(id,-32602,'Invalid tool arguments');
@@ -104,6 +119,39 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
         return result?content(id,result):fail(id,-32004,'Task is not in this tree');
       }catch(error){
         return error instanceof WaitLimit?fail(id,-32029,'Too many scoped waits',429):fail(id,-32603,'Wait unavailable');
+      }
+    }
+    if(actions){
+      const inside=(taskId:string,allowRoot=false)=>ledger.taskTree(who,root)
+        .some(node=>node.id===taskId&&(allowRoot||node.depth!==0));
+      try{
+        if(target.data.name==='session_spawn'){
+          const parsed=spawn.safeParse(args);
+          if(!parsed.success)return fail(id,-32602,'Invalid child arguments');
+          const {parentId,requestId,prompt}=parsed.data;
+          if(!inside(parentId,true))return fail(id,-32004,'Parent is not in this tree');
+          const spawned=actions.spawnMockChild(who,parentId,{requestId,prompt});
+          return spawned?content(id,{childId:spawned.id,duplicate:spawned.duplicate}):
+            fail(id,-32004,'Mock child unavailable');
+        }
+        if(target.data.name==='session_send'){
+          const parsed=steer.safeParse(args);
+          if(!parsed.success)return fail(id,-32602,'Invalid steering arguments');
+          const item=parsed.data;
+          if(!inside(item.id))return fail(id,-32004,'Child is not in this tree');
+          const accepted=actions.submitMockSteer(who,item.id,item.requestId,item.text);
+          return accepted?content(id,accepted):fail(id,-32004,'Mock steering unavailable');
+        }
+        if(target.data.name==='session_close'){
+          const parsed=close.safeParse(args);
+          if(!parsed.success)return fail(id,-32602,'Invalid cancellation arguments');
+          if(!inside(parsed.data.id))return fail(id,-32004,'Child is not in this tree');
+          const task=await actions.cancel(who,parsed.data.id);
+          return task?content(id,{id:task.id,state:task.state}):fail(id,-32004,'Mock child unavailable');
+        }
+      }catch(error){
+        if(error instanceof Conflict||error instanceof z.ZodError)return fail(id,-32009,'Mock operation rejected');
+        return fail(id,-32603,'Mock operation unavailable');
       }
     }
     return fail(id,-32602,'Unknown tool name');

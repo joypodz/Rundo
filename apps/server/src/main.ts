@@ -35,7 +35,7 @@ if(storage.kind==='postgres'){
   const app=makeApp(plane,request=>{
     const got=Buffer.from(request.headers.get('authorization')||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-  },devices,mockIngress,pairing);
+  },devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1');
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
