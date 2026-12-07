@@ -12,6 +12,7 @@ import {ApprovalDecision,Inbound} from '@rundo/protocol';
 import {MockDriver} from '@rundo/agent-drivers/mock';
 import {ExecutionWorker} from './execution-worker.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
+import {previewConsole} from './console.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
 
@@ -44,6 +45,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   const mock=new MockDriver();delete mock.capabilities.mockSteering;
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
+  app.route('/',previewConsole());
   const expected=Buffer.from('Bearer '+token);
   app.get('/health',c=>c.json({ok:true,mode:'mock',storage:'postgres'}));
   app.use('/v1/*',async(c,next)=>{
@@ -76,6 +78,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.post('/v1/tasks/:id/cancel',async c=>{
     const task=await worker.cancel(owner,c.req.param('id'));
     return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.get('/v1/tasks/:id/tree',async c=>{
+    const nodes=await db.taskTree(owner,c.req.param('id'));
+    return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
   });
   const taskEvents=makeTaskEvents(db);
   app.get('/v1/tasks/:id/events',async c=>{

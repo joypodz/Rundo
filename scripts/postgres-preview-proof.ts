@@ -80,6 +80,15 @@ try{
   assert.match(events,/id: 4\nevent: task/);
   assert.match(events,/event: terminal/);
   assert.doesNotMatch(events,/id: 3\n|synthetic preview/);
+  const tree=await call('/v1/tasks/'+task.id+'/tree');
+  assert.deepEqual(await tree.json(),{nodes:[
+    {id:task.id,parentId:null,depth:0,state:'succeeded',approvalState:'approved'},
+  ]});
+  assert.equal((await call('/v1/tasks/'+task.id+'/tree',undefined,false)).status,401);
+  const view=await call('/console');
+  assert.equal(view.status,200);
+  assert.match(view.headers.get('Content-Security-Policy')??'',/frame-ancestors 'none'/);
+  assert.doesNotMatch(await view.text(),/synthetic preview/);
   assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
   console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态和拒绝静默回退。');

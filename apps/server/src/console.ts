@@ -1,3 +1,5 @@
+import {Hono} from 'hono';
+
 export const previewHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rundo · 本地会话</title><link rel="stylesheet" href="/console.css">
@@ -56,3 +58,20 @@ form.addEventListener('submit',async event=>{
     if(run===current)result.textContent='无法读取。请检查令牌、任务 ID 和本地预览服务。';
   }finally{clearTimeout(timer);}
 });`;
+
+export function previewConsole(){
+  const app=new Hono();
+  for(const [route,type,payload] of [
+    ['/console','text/html; charset=utf-8',previewHtml],
+    ['/console.css','text/css; charset=utf-8',previewCss],
+    ['/console.js','text/javascript; charset=utf-8',previewScript],
+  ] as const)app.get(route,c=>{
+    c.header('Content-Type',type);
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    c.header('Referrer-Policy','no-referrer');
+    c.header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    return c.body(payload);
+  });
+  return app;
+}
