@@ -148,6 +148,11 @@ export class Ledger implements Outbox {
   }
   private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean){
     const {channel,installation,thread,messageId,text}=event;
+    if(external&&channel==='telegram'){
+      const previous=this.db.prepare('SELECT thread FROM tasks WHERE tenant=? AND channel=? AND installation=? AND message_id=?')
+        .get(who.tenant,channel,installation,messageId);
+      if(previous&&previous.thread!==thread)throw new Conflict('Telegram 更新已绑定其他话题或回复');
+    }
     const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
     const prior=this.db.prepare('SELECT id,digest FROM tasks WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?')
       .get(who.tenant,channel,installation,thread,messageId);

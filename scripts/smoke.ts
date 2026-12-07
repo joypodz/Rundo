@@ -112,6 +112,19 @@ try{
   const feishuId=(await feishuResult.json() as {id:string}).id;
   const feishuTask=await (await get('/v1/tasks/'+feishuId)).json() as {task:{thread:string}};
   assert.equal(feishuTask.task.thread,'oc_fixture:om_root');
+  const telegramChat={id:-1000712345,type:'supergroup'};
+  const telegramCommand='/rundo@RundoFixtureBot';
+  const telegram={update_id:Math.floor(Date.now()/1000),message:{message_id:94,chat:telegramChat,
+    from:{id:712345,is_bot:false},message_thread_id:42,text:telegramCommand+' fixture',
+    entities:[{type:'bot_command',offset:0,length:telegramCommand.length}],
+    reply_to_message:{message_id:86,chat:telegramChat,message_thread_id:42}}};
+  const telegramHeaders={'x-telegram-bot-api-secret-token':derive('telegram')};
+  const telegramPath='/v1/mock/channels/telegram';
+  assert.equal((await post(telegramPath,telegram)).status,401);
+  const telegramResult=await post(telegramPath,telegram,telegramHeaders);
+  assert.equal(telegramResult.status,201);
+  const telegramId=(await telegramResult.json() as {id:string}).id;
+  assert.deepEqual(await (await post(telegramPath,telegram,telegramHeaders)).json(),{id:telegramId,duplicate:true});
   const base={v:1,nodeId:'smoke-device'};
   const register={...base,op:'register',requestId:randomUUID()};
   assert.equal((await post(device,register)).status,403);
@@ -193,6 +206,7 @@ try{
   for(const [provider,originalThread,taskId] of [
     ['slack','CFIXTURE:'+fixtureTime+'.000001',slackId],
     ['feishu','oc_fixture:om_root',feishuId],
+    ['telegram','-1000712345:42:86',telegramId],
   ] as const){
     const path='/v1/mock/channels/'+provider+'/receipts';
     let stored:Array<{id:string;taskId:string;state:string}>=[];
@@ -207,7 +221,7 @@ try{
     assert.deepEqual(stored,[{id,taskId,state:'succeeded'}]);
     const body={thread:originalThread,id};
     const other=provider==='slack'?'feishu':'slack';
-    assert.equal((await post('/v1/mock/channels/'+other+'/receipts/ack',body)).status,404);
+    assert.ok([400,404].includes((await post('/v1/mock/channels/'+other+'/receipts/ack',body)).status));
     assert.deepEqual(await (await post(path+'/ack',body)).json(),{id,duplicate:false});
     assert.deepEqual(await (await post(path+'/ack',body)).json(),{id,duplicate:true});
   }
@@ -321,7 +335,7 @@ try{
   const scheduleList=await scheduleCli(process.execPath,[localEntry,'schedule','mock','list'],{cwd:root,env,timeout:5000});
   assert.doesNotMatch(scheduleList.stdout,/synthetic.*schedul/);
   assert.equal((JSON.parse(scheduleList.stdout) as {schedules:unknown[]}).schedules.length,2);
-  console.log('Rundo 回环验收通过：只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

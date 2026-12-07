@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {TerminalRunState} from '@rundo/protocol';
+import {parseTelegramThread} from './telegram-ingress.ts';
 import type {DeliveryClaim} from './index.ts';
 
 const labels={succeeded:'已完成',failed:'未完成',cancelled:'已取消'} as const;
@@ -25,6 +26,14 @@ export function formatStatusReply(intent:Intent){
     const uuid=[raw.slice(0,8),raw.slice(8,12),raw.slice(12,16),raw.slice(16,20),raw.slice(20)].join('-');
     return {provider:'feishu',path:'/open-apis/im/v1/messages/'+match[1]+'/reply',
       body:{msg_type:'text',reply_in_thread:true,content:JSON.stringify({text}),uuid},deduplicationWindowMs:3_600_000} as const;
+  }
+  if(intent.channel==='telegram'){
+    const target=parseTelegramThread(intent.thread);
+    if(!target)throw Error('Telegram 原话题或回复目标无效');
+    return {provider:'telegram',method:'sendMessage',body:{chat_id:target.chat,text,
+      ...(target.topic?{message_thread_id:target.topic}:{}),
+      reply_parameters:{message_id:target.reply,allow_sending_without_reply:false}},
+      deduplicationWindowMs:0} as const;
   }
   throw Error('该渠道没有预览回执格式');
 }

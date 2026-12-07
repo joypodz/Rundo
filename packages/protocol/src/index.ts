@@ -55,6 +55,7 @@ export const MockChannelSource=Object.freeze({channel:'slack',installation:'rund
 export const ProtocolFixtureSources=Object.freeze({
   slack:Object.freeze({channel:'slack',installation:'slack-fixture'} as const),
   feishu:Object.freeze({channel:'feishu',installation:'feishu-fixture'} as const),
+  telegram:Object.freeze({channel:'telegram',installation:'telegram-fixture'} as const),
 });
 export type PreviewReceiptScope=typeof MockChannelSource|typeof ProtocolFixtureSources[keyof typeof ProtocolFixtureSources];
 export const ExternalScope=z.strictObject({

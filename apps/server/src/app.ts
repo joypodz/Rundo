@@ -1,3 +1,4 @@
+import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -117,10 +118,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   }
   if(protocolFixture)app.post('/v1/mock/channels/:provider',async c=>{
     const name=c.req.param('provider');
-    if(name!=='slack'&&name!=='feishu')return c.json({error:'模拟渠道不存在'},404);
+    if(name!=='slack'&&name!=='feishu'&&name!=='telegram')return c.json({error:'模拟渠道不存在'},404);
     try{
       const result=protocolFixture(name,c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
-      if(result.kind==='unauthenticated')return c.json({error:'模拟渠道签名无效'},401);
+      if(result.kind==='unauthenticated')return c.json({error:'模拟渠道认证无效'},401);
       if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
       if(result.kind==='ignored')return c.body(null,204);
       if(result.kind==='challenge')return c.json({challenge:result.challenge});
@@ -132,19 +133,22 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   });
   if(protocolFixture){
     const threadId=z.string().regex(/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/);
-    const acknowledgement=z.strictObject({thread:threadId,id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
+    const validThread=(provider:string,thread:unknown):thread is string=>typeof thread==='string'&&
+      (provider==='telegram'?Boolean(parseTelegramThread(thread)):threadId.safeParse(thread).success);
+    const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
     app.get('/v1/mock/channels/:provider/receipts',c=>{
       const provider=c.req.param('provider');
-      if(provider!=='slack'&&provider!=='feishu')return c.json({error:'模拟渠道不存在'},404);
-      const parsed=threadId.safeParse(c.req.query('thread'));
-      if(!parsed.success)return c.json({error:'模拟渠道线程格式无效'},400);
-      return c.json({messages:api.ledger.mockReceipts(c.get('principal'),parsed.data,ProtocolFixtureSources[provider])});
+      if(provider!=='slack'&&provider!=='feishu'&&provider!=='telegram')return c.json({error:'模拟渠道不存在'},404);
+      const thread=c.req.query('thread');
+      if(!validThread(provider,thread))return c.json({error:'模拟渠道线程格式无效'},400);
+      return c.json({messages:api.ledger.mockReceipts(c.get('principal'),thread,ProtocolFixtureSources[provider])});
     });
     app.post('/v1/mock/channels/:provider/receipts/ack',async c=>{
       const provider=c.req.param('provider');
-      if(provider!=='slack'&&provider!=='feishu')return c.json({error:'模拟渠道不存在'},404);
+      if(provider!=='slack'&&provider!=='feishu'&&provider!=='telegram')return c.json({error:'模拟渠道不存在'},404);
       try{
         const {thread,id}=acknowledgement.parse(await c.req.json());
+        if(!validThread(provider,thread))return c.json({error:'模拟渠道线程格式无效'},400);
         const ack=api.ledger.ackMockReceipt(c.get('principal'),thread,id,ProtocolFixtureSources[provider]);
         return ack?c.json(ack):c.json({error:'模拟回执不存在或不可确认'},404);
       }catch(error){

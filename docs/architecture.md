@@ -175,3 +175,5 @@ ACP v1 离线初始化之外，单独验证了 [ACP v2 Preview 初始化](https:
 ## 可选本地 Mock 定时任务
 
 SQLite 预览只有在 `RUNDO_MOCK_SCHEDULES=1` 时才提供 `GET/POST /v1/mock/schedules` 和 `POST /v1/mock/schedules/:id/stop`。创建需要 `{requestId, mode:"readonly", prompt, intervalSeconds, maxRuns}`；间隔 5 秒至 24 小时，每个任务最多创建八次本地模拟执行。序号推进和接单同一个事务，重启不会补发一串错过的运行，前一次尚未结束也不会堆任务。停止只阻止今后接单，已生成的任务可另行取消。只接受原权限范围内的本地请求，不允许计划任务创建子任务或转向，不调用真实 Agent、定时外发或云服务。
+
+Telegram 替身按 [Bot API](https://core.telegram.org/bots/api#setwebhook) 校验安装专用 secret header，并核对用户、会话、话题及明确的机器人命令；同一更新不允许改绑话题。回执只描述确认状态及原回复，不允许脱离原消息补发。该 secret header 不是原始正文签名；真实部署还需独立验证 HTTPS、安装和授权。没有注册 Bot 或调用 Telegram API。
