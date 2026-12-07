@@ -89,7 +89,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -187,6 +187,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('settings-nodes').hidden,false);
   assert.equal(element('settings-pairing').hidden,false);
   assert.equal(element('settings-channels').hidden,true);
+  assert.equal(element('pair-inventory').hidden,false);
+  await fire('pair-nodes-read');
+  assert.match(element('pair-nodes-status').textContent,/暂无已配对/);
   await fire('settings-close');
   assert.equal(settingsDialog.open,false);
   assert.equal(element('settings-nodes').hidden,true);
@@ -211,6 +214,11 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('pair-issued').textContent,'');
   const grantNode={v:1 as const,nodeId:'proof-pair-node'};
   const pairLease=devices.request(who,{...grantNode,op:'register',requestId:randomUUID()}).leaseId!;
+  await fire('settings-open');await fire('settings-show-nodes');
+  await fire('pair-nodes-read');
+  assert.match(element('pair-nodes-status').textContent,/已配对 1 个/);
+  await fire('settings-close');
+  assert.equal(element('pair-nodes-status').textContent,'');
   await fire('pair-revoke');
   assert.deepEqual(devices.request(who,{...grantNode,leaseId:pairLease,op:'snapshot'}),{v:1,nextAfter:0,state:null});
   confirmRevoke=true;

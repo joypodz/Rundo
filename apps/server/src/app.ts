@@ -162,6 +162,11 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法签发模拟设备凭证'},503);
     }
   });
+  if(mockPairing&&mockDevices)app.get('/v1/mock/pair/nodes',c=>{
+    try{
+      return c.json({v:1,mockOnly:true,nodes:mockPairing.pairedNodes(c.get('principal'))});
+    }catch{return c.json({error:'暂时无法读取已配对节点'},503);}
+  });
   if(mockPairing)app.post('/v1/mock/pair',async c=>{
     try{
       const outcome=mockPairing.request(c.get('principal'),MockPairRequest.parse(await c.req.json()));

@@ -156,3 +156,42 @@ test('device grants are restricted to one binding, rotate durably and never stor
   assert.equal(pair.request(who,{...base,op:'revoke'}).kind,'revoked');
   assert.equal(pair.authorizeDeviceGrant(third.token),undefined);
 });
+
+test('inventory only lists the owner’s paired nodes and current connection state',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-pair-inventory-')),path=join(dir,'paired.sqlite');
+  let now=1000;
+  const ledger=new Ledger(path,()=>now),pair=new MockPairing(path,secret,()=>now),device=new MockDevices(path,()=>now);
+  t.after(async()=>{device.close();pair.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  const app=makeApp(new ControlPlane(ledger,new MockDriver(),'preview-mock'),req=>{
+    const actor=req.headers.get('authorization');
+    return actor?{...who,actor}:undefined;
+  },device,undefined,pair);
+  const endpoint='/v1/mock/pair/nodes';
+  const read=async(actor=who.actor)=>{
+    const response=await app.request(endpoint,{headers:{authorization:actor}});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    return response.json();
+  };
+  const state=(state:string)=>({v:1,mockOnly:true,nodes:[{nodeId:base.nodeId,state}]});
+  const register={...base,op:'register' as const,requestId:randomUUID()};
+  device.request(who,{...register,nodeId:'not-paired'});
+  assert.equal((await app.request(endpoint)).status,401);
+  assert.deepEqual(await read(),{v:1,mockOnly:true,nodes:[]});
+  const issued=pair.request(who,{...base,op:'issue'});
+  if(issued.kind!=='issued')throw Error('not issued');
+  assert.equal(pair.request(who,{...base,op:'redeem',challengeId:issued.challengeId,code:issued.code}).kind,'paired');
+  assert.deepEqual(await read(),state('offline'));
+  const {leaseId}=device.request(who,register);
+  assert.ok(leaseId);
+  assert.deepEqual(await read(),state('connected'));
+  device.request(who,{...base,op:'status',leaseId,seq:1,state:'idle'});
+  assert.deepEqual(await read(),state('idle'));
+  device.request(who,{...base,op:'status',leaseId,seq:2,state:'busy'});
+  assert.deepEqual(await read(),state('busy'));
+  assert.deepEqual(await read('other'),{v:1,mockOnly:true,nodes:[]});
+  now+=180_000;
+  assert.deepEqual(await read(),state('offline'));
+  assert.equal(pair.request(who,{...base,op:'revoke'}).kind,'revoked');
+  assert.deepEqual(await read(),{v:1,mockOnly:true,nodes:[]});
+});

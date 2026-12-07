@@ -67,7 +67,7 @@ function settingsTab(name){
 function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
-  settingsTab('');
+  settingsTab('');clearPairInventory();by('pair-inventory').hidden=true;
   for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
@@ -87,6 +87,7 @@ by('settings-open').addEventListener('click',()=>{
     const webLite=cap.storage==='sqlite'&&cap.driver.id==='preview-mock',catalog=cap.local.agentCatalog===true,
       pairing=cap.local.pairing===true,channel=cap.local.channelFixture===true;
     by('settings-catalog').hidden=!catalog;by('settings-no-catalog').hidden=catalog;
+    by('pair-inventory').hidden=!(pairing&&cap.local.devices===true);
     by('settings-pairing').hidden=!pairing;by('settings-channels').hidden=!channel;by('settings-no-nodes').hidden=pairing||channel;
     by('settings-composer-default').hidden=!webLite;
     by('settings-depth').hidden=!(webLite&&cap.local.children===true);

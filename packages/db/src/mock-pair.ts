@@ -39,6 +39,15 @@ export class MockPairing {
     this.grants=new MockDeviceGrants(this.db,this.key,this.now);
   }
   close(){this.grants.close();this.key.fill(0);this.db.close();}
+  pairedNodes(who:Principal){
+    return this.db.prepare(`SELECT b.node_id AS nodeId,
+      CASE WHEN d.node_id IS NULL THEN 'offline' ELSE COALESCE(e.state,'connected') END AS state
+      FROM mock_pair_bindings b LEFT JOIN mock_devices d
+        ON d.tenant=b.tenant AND d.actor=b.actor AND d.node_id=b.node_id AND d.expires_at>?
+      LEFT JOIN mock_device_events e ON e.lease_id=d.lease_id AND e.seq=d.last_seq
+      WHERE b.tenant=? AND b.actor=? ORDER BY b.node_id LIMIT ${issueLimit}`)
+      .all(this.now(),who.tenant,who.actor);
+  }
   issueDeviceGrant(who:Principal,nodeId:string){return this.grants.issue(who,nodeId);}
   authorizeDeviceGrant(token:string){try{return this.grants.authorize(token);}catch{return undefined;}}
   private digest(who:Principal,nodeId:string,id:string,code:string){
