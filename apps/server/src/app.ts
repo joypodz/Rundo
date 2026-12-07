@@ -12,6 +12,7 @@ import {artifactRoutes} from './artifact-routes.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
+import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>){
@@ -27,6 +28,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  app.route('/',mockFastTextRoutes());
   const negotiated=()=>{
     const driver=api.driver;
     return {
@@ -40,7 +42,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture)},
+      artifacts:Boolean(mockDevices),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true},
     realProviders:false,
   }));
   if(schedulePreview){

@@ -19,6 +19,7 @@ import {ExecutionWorker} from './execution-worker.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
+import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
@@ -72,6 +73,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
+  app.route('/',mockFastTextRoutes());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.
@@ -85,7 +87,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,channelFixture:Boolean(protocolFixture),imFragments:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');
