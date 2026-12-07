@@ -1,6 +1,7 @@
 'use strict';
 const http=require('node:http');
 const {registerContextPreview}=require('./context-preview.cjs');
+const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
 
 const rootId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -42,12 +43,12 @@ function decodeTrace(trace){
   });
 }
 
-function fetchMetadata(id,token,port,route,decode){
-  if(!rootId.test(id)||!tokenFormat.test(token)||!Number.isInteger(port)||port<1||port>65535)
+function fetchMetadata(path,token,port,decode){
+  if(typeof token!=='string'||!tokenFormat.test(token)||!Number.isInteger(port)||port<1||port>65535)
     return Promise.reject(Error('Invalid local preview settings'));
   return new Promise((resolve,reject)=>{
     // The host owns the connection, which never follows redirects or evaluates workspace config.
-    const req=http.get({hostname:'127.0.0.1',port,path:'/v1/tasks/'+id+'/'+route,
+    const req=http.get({hostname:'127.0.0.1',port,path,
       signal:AbortSignal.timeout(4000),headers:{authorization:'Bearer '+token}},res=>{
       if(res.statusCode!==200){res.destroy();return reject(Error('Local preview refused task metadata'));}
       let size=0;const chunks=[];
@@ -58,20 +59,29 @@ function fetchMetadata(id,token,port,route,decode){
       });
       res.on('error',reject);
       res.on('end',()=>{
-        try{resolve(decode(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))),id));}
+        try{resolve(decode(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))));}
         catch(error){reject(error);}
       });
     });
     req.on('error',reject);
   });
 }
-const fetchTree=(id,token,port=8787)=>fetchMetadata(id,token,port,'tree',decodeTree);
-const fetchTrace=(id,token,port=8787)=>fetchMetadata(id,token,port,'trace',decodeTrace);
+const taskMetadata=(id,token,port,route,decode)=>typeof id==='string'&&rootId.test(id)?
+  fetchMetadata('/v1/tasks/'+id+'/'+route,token,port,body=>decode(body,id)):
+  Promise.reject(Error('Invalid local task ID'));
+const fetchTree=(id,token,port=8787)=>taskMetadata(id,token,port,'tree',decodeTree);
+const fetchTrace=(id,token,port=8787)=>taskMetadata(id,token,port,'trace',decodeTrace);
+const fetchDiffOptions=(id,token,port=8787)=>taskMetadata(id,token,port,'artifacts',decodeDiffOptions);
+const fetchDiff=(ref,token,port=8787)=>{
+  const id=artifactId(ref);
+  if(!id)return Promise.reject(Error('Invalid local diff reference'));
+  return fetchMetadata('/v1/artifacts/'+id+'/preview',token,port,body=>decodeDiff(body,ref));
+};
 
 function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken){
   registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
-  let selected,rendered,traceOutput,revision=0,traceRevision=0,credentialRevision=0;
+  let selected,rendered,traceOutput,diffPanel,revision=0,traceRevision=0,diffRevision=0,credentialRevision=0;
   let credentialWrite=Promise.resolve();
   const setCredential=(ticket,value)=>{
     const job=credentialWrite.catch(()=>{}).then(()=>{
@@ -93,7 +103,10 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       return item;
     },
   }});
-  const clear=()=>{revision++;rendered=undefined;traceOutput?.clear();changes.fire();};
+  const closeDiff=()=>{diffPanel?.dispose();diffPanel=undefined;};
+  context.subscriptions.push({dispose:closeDiff});
+  const clear=()=>{revision++;rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
+  const contains=(node,target)=>node&&(node.id===target||node.children.some(child=>contains(child,target)));
   const refresh=async()=>{
     const id=selected;if(!id)return;
     clear();const job=revision;
@@ -110,7 +123,6 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
   const openTrace=async item=>{
     const id=item?.id??selected,job=revision,ticket=++traceRevision;
     const active=()=>job===revision&&ticket===traceRevision;
-    const contains=(node,target)=>node&&(node.id===target||node.children.some(child=>contains(child,target)));
     if(!id||!contains(rendered,id)){
       await vscode.window.showInformationMessage('Rundo: open the local task tree first.');return;
     }
@@ -131,6 +143,33 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(active())await vscode.window.showWarningMessage('Rundo could not load the local task trace.');
     }
   };
+  const openDiff=async item=>{
+    const id=item?.id??selected,job=revision,ticket=++diffRevision;
+    const active=()=>job===revision&&ticket===diffRevision;
+    if(!id||!contains(rendered,id)){
+      await vscode.window.showInformationMessage('Rundo: open the local task tree first.');return;
+    }
+    try{
+      const token=await context.secrets.get(secretKey);
+      if(!active()||!token)return;
+      const options=await fetchDiffOptions(id,token);
+      if(!active())return;
+      if(!options.length){await vscode.window.showInformationMessage('No local diff artifacts for this Mock task.');return;}
+      const pick=await vscode.window.showQuickPick(options,{placeHolder:'Choose a private local diff to inspect'});
+      if(!active()||!pick||!options.some(option=>option.ref===pick.ref))return;
+      const result=await fetchDiff(pick.ref,token);
+      if(!active()||result.name!==pick.label)return;
+      closeDiff();
+      diffPanel=vscode.window.createWebviewPanel('rundo.localDiff','Rundo Local Diff',vscode.ViewColumn.Beside,{
+        enableScripts:false,enableCommandUris:false,retainContextWhenHidden:false,localResourceRoots:[],
+      });
+      const panel=diffPanel;
+      panel.onDidDispose(()=>{if(diffPanel===panel)diffPanel=undefined;});
+      panel.webview.html=diffHtml(result);
+    }catch{
+      if(active())await vscode.window.showWarningMessage('Rundo could not open this private local diff.');
+    }
+  };
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
   context.subscriptions.push(view,changes,
     command('configure',async()=>{
@@ -149,7 +188,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
         if(!file||ticket!==credentialRevision)return;
         if(file.scheme!=='file')throw Error('local file required');
         const token=await importToken(file.fsPath);
-        if(!tokenFormat.test(token)||ticket!==credentialRevision)return;
+        if(typeof token!=='string'||!tokenFormat.test(token)||ticket!==credentialRevision)return;
         await setCredential(ticket,token);
         if(ticket===credentialRevision)await refresh();
       }catch{
@@ -165,7 +204,8 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     }),
     command('refresh',refresh),
     command('trace',openTrace),
+    command('diff',openDiff),
     command('forget',async()=>{const ticket=++credentialRevision;selected=undefined;clear();await setCredential(ticket);}));
 }
 
-module.exports={activatePreview,decodeTree,decodeTrace,fetchTree,fetchTrace};
+module.exports={activatePreview,decodeTree,decodeTrace,fetchTree,fetchTrace,fetchDiffOptions,fetchDiff};

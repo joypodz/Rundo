@@ -11,3 +11,5 @@ See the official [extension manifest](https://code.visualstudio.com/api/referenc
 Use **Rundo: Show Local Task Trace** for the open task, or right-click a node in **Rundo Sessions** to inspect that node. The output panel shows up to 50 state/approval events, never prompts or execution logs. Switching tasks or forgetting the token clears visible output. No task mutations are exposed.
 
 **Rundo: Preview Local Editor Selection** explicitly opens a separate on-device panel for a short selection in a trusted local workspace file. It shows selected text and the severity/line of overlapping diagnostics, not diagnostic messages. It rejects sensitive files, symlinks, and out-of-workspace paths. The panel is script-free; it does not transmit or persist the selection.
+
+**Rundo: Review Local Diff Artifact** lists only local `.diff` artifacts for the open task or selected task-tree node. Review is read-only and script-free. Long previews are marked as truncated. Opening a preview never applies changes or approves the task.
