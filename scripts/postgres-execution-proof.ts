@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import {resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {postgresExecutionMigration,PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
+import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+
+const dir=process.argv[2];
+if(!dir)throw Error('用法：node scripts/postgres-execution-proof.ts <测试依赖安装目录>');
+const {PGlite}=createRequire(resolve(dir,'package.json'))('@electric-sql/pglite') as {
+  PGlite:new()=>Queryable&{exec(sql:string):Promise<unknown>;close():Promise<void>};
+};
+const db=new PGlite();
+const owner={tenant:'one',actor:'owner'};
+const t0=1_800_000_000_000;
+let now=t0;
+try{
+  await db.exec(postgresExecutionMigration);
+  await db.exec(postgresExecutionMigration);
+  const adapter=new PostgresExecutionRepository(db,()=>now);
+  for(const id of ['run','expiring','withdrawn']){
+    await db.query(`INSERT INTO rundo_tasks(id,tenant,actor,channel,installation,thread,text,driver_id,external_source)
+      VALUES($1,$2,$3,'slack','fixture','original','private task','mock',true)`,[id,owner.tenant,owner.actor]);
+  }
+  for(const [id,deadline] of [['run',t0+2000],['expiring',t0],['withdrawn',t0+2000]] as const){
+    await db.query("INSERT INTO rundo_approvals VALUES ($1,$2,$3,$4,'pending')",[id+'-gate',id,'digest',deadline]);
+  }
+  assert.equal(await adapter.get({...owner,tenant:'other'},'run'),undefined);
+  assert.equal(await adapter.begin(owner,'run'),false);
+  assert.equal(await adapter.expireApproval(owner,'run'),false);
+  assert.equal(await adapter.expireApproval(owner,'expiring'),true);
+  assert.equal((await adapter.get(owner,'expiring'))?.approval?.state,'expired');
+  assert.equal((await adapter.flagCancel(owner,'withdrawn'))?.approval?.state,'withdrawn');
+  await db.query("UPDATE rundo_approvals SET state='approved' WHERE task_id='run'",[]);
+  const attempts=await Promise.all([adapter.begin(owner,'run'),adapter.begin(owner,'run')]);
+  assert.equal(attempts.filter(Boolean).length,1);
+  await adapter.deferRecovery(owner,'run');now=t0+2000;await adapter.deferRecovery(owner,'run');
+  assert.equal(Number((await db.query<{next_at:number}>("SELECT next_at FROM rundo_recovery_delays WHERE task_id='run'",[])).rows[0]?.next_at),t0+4000);
+  assert.equal((await adapter.flagCancel(owner,'run'))?.state,'submitting');
+  await adapter.attach(owner,'run','original-id');
+  assert.equal((await adapter.get(owner,'run'))?.state,'cancel_requested');
+  await adapter.finish(owner,'run','different-id',{state:'cancelled'});
+  assert.equal((await adapter.get(owner,'run'))?.state,'cancel_requested');
+  await adapter.finish(owner,'run','original-id',{state:'cancelled'});
+  await adapter.finish(owner,'run','original-id',{state:'cancelled'});
+  const {rows}=await db.query<{id:string}>("SELECT id FROM rundo_task_receipts WHERE task_id='run'",[]);
+  assert.deepEqual(rows,[{id:'run:terminal'}]);
+  const outbox=new PostgresOutbox(db);
+  const claim=await outbox.claimDelivery({tenant:owner.tenant,channel:'slack',installation:'fixture'},now,1000,5);
+  assert.equal(claim?.thread,'original');
+  assert.equal(claim?.taskState,'cancelled');
+  console.log('PostgreSQL 执行 SQL 证明通过：审批闸门、单次领取、取消对账及同事务回执。');
+}finally{await db.close();}

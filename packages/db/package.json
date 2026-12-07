@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./postgres-outbox": "./src/postgres-outbox.ts"
+    "./postgres-outbox": "./src/postgres-outbox.ts",
+    "./postgres-execution": "./src/postgres-execution.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*",

@@ -1,0 +1,137 @@
+import type {Principal,RemoteStatus} from '@rundo/protocol';
+import type {Approval,Task} from './index.ts';
+import type {ExecutionRepository} from './execution-port.ts';
+import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
+
+export const postgresExecutionMigration=postgresOutboxMigration+`
+  CREATE TABLE IF NOT EXISTS rundo_tasks (
+    id text PRIMARY KEY, tenant text NOT NULL, actor text NOT NULL,
+    channel text NOT NULL CHECK(channel IN ('web','cli','github','feishu','slack','telegram','vscode')),
+    installation text NOT NULL, thread text NOT NULL, text text NOT NULL, driver_id text NOT NULL,
+    state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','submitting','running','cancel_requested','succeeded','failed','cancelled')),
+    external_id text, cancel_pending boolean NOT NULL DEFAULT false, summary text, external_source boolean NOT NULL DEFAULT false,
+    CHECK(NOT external_source OR channel IN ('github','feishu','slack','telegram'))
+  );
+  CREATE TABLE IF NOT EXISTS rundo_approvals (
+    id text PRIMARY KEY,task_id text NOT NULL UNIQUE REFERENCES rundo_tasks(id),action_digest text NOT NULL,
+    expires_at bigint NOT NULL,state text NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn'))
+  );
+  CREATE TABLE IF NOT EXISTS rundo_task_receipts (
+    id text PRIMARY KEY,task_id text NOT NULL REFERENCES rundo_tasks(id),
+    kind text NOT NULL CHECK(kind IN ('accepted','terminal')),state text NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS rundo_recovery_delays (
+    task_id text PRIMARY KEY REFERENCES rundo_tasks(id),
+    failures integer NOT NULL CHECK(failures BETWEEN 1 AND 6),next_at bigint NOT NULL
+  );
+`;
+
+const scoped='tenant=$1 AND actor=$2 AND id=$3';
+const terminalDelivery=`
+  , receipt AS (
+    INSERT INTO rundo_task_receipts
+      SELECT id||':terminal',id,'terminal',state FROM changed WHERE state IN ('succeeded','failed','cancelled')
+    ON CONFLICT DO NOTHING
+  ), delivery AS (
+    INSERT INTO rundo_outbox(id,task_id,tenant,actor,channel,installation,thread,task_state,due_at)
+      SELECT id||':terminal',id,tenant,actor,channel,installation,thread,state,$4
+      FROM changed WHERE external_source AND state IN ('succeeded','failed','cancelled')
+    ON CONFLICT DO NOTHING
+  ), clear_delay AS (
+    DELETE FROM rundo_recovery_delays d USING changed c
+      WHERE d.task_id=c.id AND c.state IN ('succeeded','failed','cancelled')
+  )
+  SELECT state FROM changed
+`;
+type Row=Omit<Task,'approval'> & {
+  approvalId:string|null;actionDigest:string|null;expiresAt:string|number|null;approvalState:Approval['state']|null;
+};
+
+export class PostgresExecutionRepository implements ExecutionRepository {
+  private readonly database:Queryable;
+  private readonly now:()=>number;
+  constructor(database:Queryable,now=Date.now){this.database=database;this.now=now;}
+  async get(who:Principal,id:string):Promise<Task|undefined>{
+    const {rows}=await this.database.query<Row>(`
+      SELECT t.id,t.tenant,t.actor,t.channel,t.installation,t.thread,t.text,t.driver_id AS "driverId",t.state,
+        t.external_id AS "externalId",t.cancel_pending::integer AS "cancelPending",t.summary,
+        g.id AS "approvalId",g.action_digest AS "actionDigest",g.expires_at AS "expiresAt",g.state AS "approvalState"
+      FROM rundo_tasks t LEFT JOIN rundo_approvals g ON g.task_id=t.id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3
+    `,[who.tenant,who.actor,id]);
+    if(!rows[0])return undefined;
+    const {approvalId,actionDigest,expiresAt,approvalState,...task}=rows[0];
+    if(!approvalId||!actionDigest||expiresAt===null||!approvalState)return task;
+    const expires=Number(expiresAt);
+    if(!Number.isSafeInteger(expires))throw Error('PostgreSQL 审批截止时间格式无效');
+    return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}};
+  }
+  async begin(who:Principal,id:string){
+    const {rows}=await this.database.query(`
+      UPDATE rundo_tasks SET state='submitting' WHERE ${scoped} AND state='queued' AND NOT cancel_pending
+        AND NOT EXISTS(SELECT 1 FROM rundo_approvals WHERE task_id=rundo_tasks.id AND state<>'approved') RETURNING id
+    `,[who.tenant,who.actor,id]);
+    return rows.length===1;
+  }
+  async expireApproval(who:Principal,id:string){
+    const {rows}=await this.database.query(`
+      WITH gate_task AS (SELECT id FROM rundo_tasks WHERE ${scoped} AND state='queued' FOR UPDATE),
+      expired AS (
+        UPDATE rundo_approvals g SET state='expired' FROM gate_task t
+        WHERE g.task_id=t.id AND g.state='pending' AND g.expires_at<=$4 RETURNING g.task_id
+      ), changed AS (
+        UPDATE rundo_tasks t SET state='cancelled' FROM expired a WHERE t.id=a.task_id RETURNING t.*
+      ) ${terminalDelivery}
+    `,[who.tenant,who.actor,id,this.now()]);
+    return rows.length===1;
+  }
+  async attach(who:Principal,id:string,externalId:string){
+    await this.database.query(`
+      UPDATE rundo_tasks SET external_id=$4,state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
+      WHERE ${scoped} AND state='submitting'
+    `,[who.tenant,who.actor,id,externalId]);
+  }
+  async flagCancel(who:Principal,id:string){
+    await this.database.query(`
+      WITH changed AS (
+        UPDATE rundo_tasks SET cancel_pending=true,state=CASE WHEN state='queued' THEN 'cancelled'
+          WHEN state='running' THEN 'cancel_requested' ELSE state END
+        WHERE ${scoped} AND state IN ('queued','submitting','running','cancel_requested') RETURNING *
+      ), withdrawn AS (
+        UPDATE rundo_approvals g SET state='withdrawn' FROM changed c
+        WHERE g.task_id=c.id AND g.state='pending' AND c.state='cancelled'
+      ) ${terminalDelivery}
+    `,[who.tenant,who.actor,id,this.now()]);
+    return this.get(who,id);
+  }
+  async finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    // Only the attached provider execution can resolve this task. Receipt creation shares the same statement.
+    await this.database.query(`
+      WITH changed AS (
+        UPDATE rundo_tasks SET state=$5,summary=$6 WHERE ${scoped}
+          AND external_id=$7 AND state IN ('running','cancel_requested') RETURNING *
+      ) ${terminalDelivery}
+    `,[who.tenant,who.actor,id,this.now(),status.state,'summary' in status?status.summary:null,externalId]);
+  }
+  async deferRecovery(who:Principal,id:string){
+    const now=this.now();
+    await this.database.query(`
+      INSERT INTO rundo_recovery_delays(task_id,failures,next_at) SELECT id,1,$4::bigint+1000 FROM rundo_tasks
+      WHERE ${scoped} AND state IN ('submitting','running','cancel_requested')
+      ON CONFLICT(task_id) DO UPDATE SET failures=LEAST(rundo_recovery_delays.failures+1,6),
+        next_at=$4::bigint+LEAST(30000,1000*(1<<rundo_recovery_delays.failures))
+    `,[who.tenant,who.actor,id,now]);
+  }
+  async clearRecovery(who:Principal,id:string){
+    await this.database.query(`DELETE FROM rundo_recovery_delays WHERE task_id IN (SELECT id FROM rundo_tasks WHERE ${scoped})`,
+      [who.tenant,who.actor,id]);
+  }
+  // Preview-only steering belongs to SQLite until its PostgreSQL queue and session leases exist.
+  claimMockSteer(who:Principal,id:string):never{
+    void who;void id;
+    throw Error('PostgreSQL 后端尚未启用 Mock 转向');
+  }
+  settleMockSteer(){
+    throw Error('PostgreSQL 后端尚未启用 Mock 转向');
+  }
+}
