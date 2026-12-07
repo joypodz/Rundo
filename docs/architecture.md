@@ -185,3 +185,5 @@ Telegram 替身按 [Bot API](https://core.telegram.org/bots/api#setwebhook) 校�
 合成渠道可在原线程查看待批元数据，使用对应任务、审批 ID 和动作摘要提交模拟决定。SQLite 与可选 PostgreSQL 都检查原操作者、安装和线程；同一决定重投幂等，不能改判或跨线程批准。接口只在本地预览令牌保护下开放，不接收真实平台卡片点击，也不外发任务正文。
 
 回环 HTTP 执行替身还可观察有界 SSE，只接收同一执行 ID、连续序号和固定状态；断开后由调用方显式以最后确认游标续读。它不把断线当作终态、不重派或取消，也不会接入真实 HTTP/SSE 提供商。
+
+`node scripts/mock-plugin-isolation-proof.ts` 在支持用户和网络命名空间的 Linux 上，只启动仓库固定的合成 Node 夹具。环境变量不继承，回环网络在独立命名空间；验证允许文件只读、其他合成文件读写拒绝、不能创建子进程，以及夹具崩溃只关闭自己的 RPC。命名空间不可用会失败，不降级。[Node.js 进程权限模型](https://nodejs.org/api/permissions.html#permission-model)只能约束可信代码的误操作，不是恶意代码沙箱。未启用第三方插件运行。
