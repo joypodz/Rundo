@@ -17,3 +17,9 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 | `docs` | 架构决策、功能验收边界及真实联调所需条件。 | [功能与边界](feature-status.md)、[验收说明](acceptance.md)、[联调条件](staging-validation.md)。 |
 
 改一条 Web 工作流时，通常先改服务接口和 `packages/protocol` 的契约，再改网页控制器，并在 `test` 中覆盖相同请求重试、权限不足和断线恢复等对应场景。只改某一种存储时，要明确另一种后端是否支持同一行为。
+
+## 三条常用阅读路线
+
+- **改 Web 的接单或审批：** 从 `apps/web/src/workspace.ts` 找入口，经 `apps/server/src/app.ts` 到 `control-plane.ts` 和 `packages/db/src/index.ts`；`test/web-channel.test.ts` 验证丢失回执、权限和续传。画布各标签及表格预览拆在 `apps/web/src/web-*.ts`。
+- **改任务执行或选用 PostgreSQL：** `apps/server/src/execution-worker.ts` 驱动任务状态；`packages/db/src/execution-port.ts` 定义执行账本接口，SQLite 和 PostgreSQL 分别实现。PostgreSQL 需另行配置，连接失败不会回退到 SQLite。仅有状态文字时，请不要把它当成终端日志、Token 或费用。
+- **改设备、渠道或托管：** 线上的帧格式由 `packages/protocol` 校验，`apps/server/src/mock-device-socket.ts` 绑定原租约，`packages/channels` 验证合成事件，`apps/server/src/cloud-runner` 管理模拟资源。回环冒烟从 `scripts/smoke.ts` 开始；有新云端依赖时先核对[剩余事项](v18-remaining.md)。
