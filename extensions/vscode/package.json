@@ -1,7 +1,7 @@
 {
   "name": "rundo-local-preview",
   "displayName": "Rundo Local Preview",
-  "description": "Read-only Rundo Mock session trees and traces on this computer.",
+  "description": "Local Rundo Mock task submission, session trees and traces.",
   "version": "0.1.0",
   "publisher": "rundo-dev",
   "private": true,
@@ -35,6 +35,7 @@
       { "command": "rundo.preview.trace", "title": "Show Local Task Trace", "category": "Rundo" },
       { "command": "rundo.preview.follow", "title": "Follow Local Task State", "category": "Rundo" },
       { "command": "rundo.preview.stopFollow", "title": "Stop Following Local Task", "category": "Rundo" },
+      { "command": "rundo.preview.submitMock", "title": "Submit Local Mock Task", "category": "Rundo" },
       { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
       { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
     ]

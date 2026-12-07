@@ -39,7 +39,7 @@ test('VS Code preview consumes authenticated loopback only and validates the sco
   assert.throws(()=>decodeTree({nodes:[...rows,rows[1]]},root));
 });
 
-test('VS Code host registers only read-only controls and forget clears stale reads',async()=>{
+test('VS Code host registers its declared controls and forget clears stale reads',async()=>{
   const commands=new Map<string,(item?:{id:string})=>Promise<void>>();
   const output:string[]=[];
   const notices:string[]=[];
