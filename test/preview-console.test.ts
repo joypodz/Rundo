@@ -52,3 +52,39 @@ test('console controller clears its input and renders only permitted metadata',a
   assert.match(output.textContent,/queued/);
   assert.doesNotMatch(output.textContent,/private task text|local-test-secret/);
 });
+
+test('console follows bounded SSE and reconnects from the last validated event without persisting its token',async()=>{
+  const {previewScript}=await import('../apps/server/src/console.ts');
+  const id=randomUUID(),token='local-secret',secret={value:token};
+  const result={textContent:''},output={textContent:''},stop={disabled:true,addEventListener:()=>{}};
+  let submit!: (event:{preventDefault:()=>void})=>Promise<void>;
+  const form={addEventListener:(_type:string,fn:typeof submit)=>{submit=fn;}};
+  const seen:string[]=[];
+  const parts=(chunks:string[])=>{
+    const text=new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller){for(const piece of chunks)controller.enqueue(text.encode(piece));controller.close();},
+    }),{headers:{'Content-Type':'text/event-stream'}});
+  };
+  vm.runInNewContext(previewScript,{
+    document:{getElementById:(name:string)=>({viewer:form,task:{value:id},token:secret,result,output,stop,follow:{checked:true}})[name as 'viewer']},
+    AbortController,setTimeout,clearTimeout,TextDecoder,
+    fetch:async(path:string,options:{headers:Record<string,string>;redirect:string})=>{
+      assert.ok(!path.includes(token));assert.equal(options.headers.authorization,'Bearer '+token);
+      assert.equal(options.redirect,'error');
+      if(path.endsWith('/tree'))return Response.json({nodes:[{id,depth:0,state:'queued',approvalState:'approved',prompt:'hidden'}]});
+      if(path.endsWith('/trace'))return Response.json({events:[{seq:1,kind:'state',state:'queued',text:'hidden'}]});
+      const cursor=options.headers['Last-Event-ID'];seen.push(cursor);
+      if(cursor==='1')return parts(['id: 2\nevent: task\ndata: {"seq":2,"kind":"state",','"state":"running","text":"hidden"}\n\n']);
+      return parts(['id: 3\nevent: task\ndata: {"seq":3,"kind":"state","state":"succeeded"}\n\n',
+        'event: terminal\ndata: {"state":"succeeded"}\n\n']);
+    },
+  });
+  await submit({preventDefault:()=>{}});
+  assert.deepEqual(seen,['1','2']);
+  assert.equal(secret.value,'');
+  assert.match(output.textContent,/succeeded/);
+  assert.doesNotMatch(output.textContent,/local-secret|hidden/);
+  assert.equal(result.textContent,'任务已结束。');
+  assert.equal(stop.disabled,true);
+});
