@@ -43,7 +43,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,
@@ -195,6 +195,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('risk-form','submit');
   assert.equal(element('risk-output').textContent,'命中受保护路径');
   assert.doesNotMatch(element('risk-output').textContent,/fixture|\.ssh/);
+  assert.equal(element('risk-review-open').disabled,false);
+  await fire('risk-review-open');
+  const acknowledge=buttons.get('确认已知悉');assert.ok(acknowledge);
+  await acknowledge({preventDefault(){}});
+  assert.match(element('web-status').textContent,/没有授予执行权限/);
+
 
 
 

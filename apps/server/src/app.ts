@@ -19,6 +19,7 @@ import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
+import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false){
   const app=new Hono<{Variables:{principal:Principal}}>();
@@ -38,6 +39,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   app.route('/',mockFastTextRoutes());
   app.route('/',mockWorkspaceRisk());
+  app.route('/',mockRiskReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   if(mockAgentCallbacks)app.route('/',mockAgentStatusRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),api.ledger,mockAgentSecret!));
   if(hosted)app.route('/',mockHostedRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,hosted));

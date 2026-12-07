@@ -3,6 +3,7 @@ import {openLedgerSchema} from './schema.ts';
 import {recoveryWatchdog} from './execution-port.ts';
 import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
+import {MockRiskReviews} from './mock-risk-reviews.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
@@ -25,6 +26,7 @@ export class Ledger implements Outbox {
   private readonly now:()=>number;
   private readonly schedules:MockScheduleRows;
   private readonly fragments:MockFragmentRows;
+  private readonly riskReviews:MockRiskReviews;
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
@@ -32,6 +34,7 @@ export class Ledger implements Outbox {
     catch(error){this.db.close();throw error;}
     this.schedules=new MockScheduleRows(this.db,this.now);
     this.fragments=new MockFragmentRows(this.db,this.now);
+    this.riskReviews=new MockRiskReviews(this.db,this.now);
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -49,6 +52,13 @@ export class Ledger implements Outbox {
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
     return {...task,...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+  }
+  listMockRiskReviews(who:Principal,taskId:string){return this.riskReviews.list(who,taskId);}
+  openMockRiskReview(who:Principal,taskId:string,requestId:string,action:unknown){
+    return this.riskReviews.open(who,taskId,requestId,action);
+  }
+  decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
+    return this.riskReviews.decide(who,taskId,id,digest,decision);
   }
   webTasks(who:Principal,after:string){
     const {channel,installation,thread}=WebChannelSource;
