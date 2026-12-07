@@ -104,3 +104,36 @@ test('反复丢响应只重试到上限，不把未确认当已发送',async t=>
   assert.equal(await dispatcher.deliverOne(now+500000),'idle');
   assert.deepEqual(ledger.deliveryStatus(owner,task.id),{state:'review',receipt:null,attempts:5});
 });
+
+test('dispatcher waits for async claim, authorization and settlement before reporting delivery',async()=>{
+  type Outbox=import('../packages/channels/src/index.ts').Outbox;
+  type Claim=import('../packages/channels/src/index.ts').DeliveryClaim;
+  type Settlement=import('../packages/channels/src/index.ts').DeliverySettlement;
+  const create=<T>()=>{
+    let done!:(value:T)=>void;
+    const promise=new Promise<T>(resolve=>{done=resolve;});
+    return {promise,done};
+  };
+  const claim=create<Claim>(),auth=create<boolean>(),enteredAuth=create<void>();
+  const settled=create<boolean>(),enteredSettle=create<Settlement>();
+  const outbox:Outbox={
+    claimDelivery:()=>claim.promise,
+    settleDelivery:(_id,_token,result)=>{enteredSettle.done(result);return settled.promise;},
+  };
+  const scope={tenant:'test',channel:'slack',installation:'test'} as const;
+  let sent=0,finished=false;
+  const dispatcher=new ExternalDispatcher(outbox,scope,()=>{
+    enteredAuth.done();return auth.promise;
+  },{sendOnce:async()=>{sent++;return {outcome:'sent',receipt:'fixture'};}});
+  const work=dispatcher.deliverOne().then(result=>{finished=true;return result;});
+  assert.equal(sent,0);
+  claim.done({...scope,id:'test-id',token:'token',taskId:'task',actor:'owner',thread:'thread',taskState:'succeeded',attempts:1});
+  await enteredAuth.promise;
+  assert.equal(sent,0);
+  auth.done(true);
+  assert.deepEqual(await enteredSettle.promise,{state:'sent',receipt:'fixture'});
+  assert.equal(sent,1);
+  assert.equal(finished,false);
+  settled.done(false);
+  assert.equal(await work,'idle'); // A stale claim cannot be reported as a settled delivery.
+});

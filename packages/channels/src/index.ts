@@ -9,9 +9,10 @@ export type DeliverySettlement=
   | {state:'sent';receipt:string}
   | {state:'ready';dueAt:number}
   | {state:'blocked'|'gone'|'review'};
+type Result<T>=T|Promise<T>;
 export interface Outbox {
-  claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number):DeliveryClaim|undefined;
-  settleDelivery(id:string,token:string,settlement:DeliverySettlement):boolean;
+  claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number):Result<DeliveryClaim|undefined>;
+  settleDelivery(id:string,token:string,settlement:DeliverySettlement):Result<boolean>;
 }
 
 const providerReply=z.discriminatedUnion('outcome',[
@@ -25,7 +26,7 @@ export interface ReplyProvider {
 }
 
 const LABELS:Record<TerminalRunState,string>={succeeded:'已完成',failed:'未完成',cancelled:'已取消'};
-type Authorize=(who:Principal,to:Destination)=>boolean;
+type Authorize=(who:Principal,to:Destination)=>Result<boolean>;
 
 export class ExternalDispatcher {
   private readonly outbox:Outbox;
@@ -36,23 +37,23 @@ export class ExternalDispatcher {
     this.outbox=outbox;this.scope=ExternalScope.parse(scope);this.authorize=authorize;this.provider=provider;
   }
   async deliverOne(now=Date.now()){
-    const claim=this.outbox.claimDelivery(this.scope,now,30_000,5);
+    const claim=await this.outbox.claimDelivery(this.scope,now,30_000,5);
     if(!claim)return 'idle';
     const settle=(outcome:DeliverySettlement)=>this.outbox.settleDelivery(claim.id,claim.token,outcome);
     const destination=Object.freeze({channel:claim.channel,installation:claim.installation,thread:claim.thread});
     let result:ProviderReply;
     try{
-      if(!this.authorize({tenant:claim.tenant,actor:claim.actor},destination)){
-        return settle({state:'blocked'})?'blocked':'idle';
+      if(!await this.authorize({tenant:claim.tenant,actor:claim.actor},destination)){
+        return await settle({state:'blocked'})?'blocked':'idle';
       }
       // External notices carry status only. Model summaries, prompts, and local paths stay private.
       const reply={id:claim.id,destination,text:`Rundo 任务 ${claim.taskId}：${LABELS[claim.taskState]}。`};
       result=providerReply.parse(await this.provider.sendOnce(reply,AbortSignal.timeout(10_000)));
     }catch{
-      if(claim.attempts>=5)return settle({state:'review'})?'review':'idle';
-      return settle({state:'ready',dueAt:Math.max(Date.now(),now)+5000*2**(claim.attempts-1)})?'retry':'idle';
+      if(claim.attempts>=5)return await settle({state:'review'})?'review':'idle';
+      return await settle({state:'ready',dueAt:Math.max(Date.now(),now)+5000*2**(claim.attempts-1)})?'retry':'idle';
     }
-    if(result.outcome==='gone')return settle({state:'gone'})?'gone':'idle';
-    return settle({state:'sent',receipt:result.receipt})?'sent':'idle';
+    if(result.outcome==='gone')return await settle({state:'gone'})?'gone':'idle';
+    return await settle({state:'sent',receipt:result.receipt})?'sent':'idle';
   }
 }
