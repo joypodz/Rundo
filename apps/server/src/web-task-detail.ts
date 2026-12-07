@@ -11,20 +11,25 @@ export const webTaskDetailHtml=`
 <label for="artifact-name">本地 Mock 文本产物名称</label><input id="artifact-name" placeholder="result.txt" maxlength="80" required>
 <label for="artifact-text">文本内容</label><textarea id="artifact-text" maxlength="12000" required rows="3"></textarea>
 <button id="artifact-save" type="submit" disabled>保存本地产物</button>
+</form><form id="diff-form" autocomplete="off">
+<label for="diff-target">模拟文件名称</label><input id="diff-target" maxlength="55" placeholder="example.ts" required>
+<label for="diff-before">变更前文本</label><textarea id="diff-before" rows="3" maxlength="4096"></textarea>
+<label for="diff-after">变更后文本</label><textarea id="diff-after" rows="3" maxlength="4096"></textarea>
+<button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
 
 export const webTaskDetailScript=String.raw`
-let detailId,childDraft,artifactDraft,artifactRefs=new Set(),selectedRefs=new Set();
+let detailId,childDraft,artifactDraft,diffDraft,artifactRefs=new Set(),selectedRefs=new Set();
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childDraft=artifactDraft=undefined;artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childDraft=artifactDraft=diffDraft=undefined;artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output'])by(name).textContent='';
-  for(const name of ['child-prompt','artifact-name','artifact-text'])by(name).value='';
+  for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after'])by(name).value='';
 }
 function detailControls(current,selected){
   by('child-submit').disabled=!(current&&selected?.state==='running');
-  by('artifact-list').disabled=by('artifact-save').disabled=!current;
+  by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
 }
 function renderDetail(id,nodes){
   if(detailId!==id){
@@ -107,5 +112,25 @@ by('artifact-form').addEventListener('submit',event=>{
     return '已保存本机 Mock 文本产物。';
   });
 });
+by('diff-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const id=chosenTask(),target=by('diff-target').value.trim(),before=by('diff-before').value,after=by('diff-after').value;
+  if(!id||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,50}\.(txt|md|ts|json)$/.test(target)||
+    before===after||before.length>4096||after.length>4096)return;
+  return act(async run=>{
+    const fingerprint=JSON.stringify([id,target,before,after]);
+    if(diffDraft?.fingerprint!==fingerprint)diffDraft={fingerprint,requestId:crypto.randomUUID()};
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(before));
+    if(operation!==run||run.signal.aborted)throw Error('stale');
+    const baseDigest=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    const result=await request(run,path(id)+'/diff-plans','POST',{target,before,after,baseDigest,requestId:diffDraft.requestId});
+    if(result.applied!==false||result.mockOnly!==true||!artifactRef.test(result.ref))throw Error('diff');
+    diffDraft=undefined;
+    for(const name of ['diff-before','diff-after'])by(name).value='';
+    await showArtifactList(run,id);
+    return '差异预览已保存为私有产物，未修改文件。';
+  });
+});
+
 controls();
 `;

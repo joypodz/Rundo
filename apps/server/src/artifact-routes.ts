@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {Conflict} from '@rundo/db';
 import {MockArtifact,type Principal} from '@rundo/protocol';
 import {previewArtifact} from './artifact-preview.ts';
+import {planMockDiff} from './mock-diff-plan.ts';
 
 type Result<T>=T|Promise<T>;
 type Artifacts={
@@ -20,6 +21,21 @@ export function artifactRoutes<E extends Env>(store:Artifacts,principal:(c:Conte
         if(error instanceof Conflict)return c.json({error:error.message},409);
         if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'产物格式无效'},400);
         return c.json({error:'暂时无法保存产物'},503);
+      }
+    });
+    app.post('/v1/tasks/:id/diff-plans',async c=>{
+      try{
+        const task=z.uuid().parse(c.req.param('id'));
+        const planned=planMockDiff(await c.req.json());
+        if(planned===undefined)return c.json({error:'原始文本摘要未匹配'},409);
+        if(planned===null)return c.json({error:'没有文本变化'},409);
+        const saved=await store.writeMockArtifact(principal(c),task,planned.artifact);
+        return saved?c.json({...saved,nextDigest:planned.nextDigest,applied:false,mockOnly:true},saved.duplicate?200:201):
+          c.json({error:'预览任务不存在'},404);
+      }catch(error){
+        if(error instanceof Conflict)return c.json({error:error.message},409);
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟差异计划格式无效或超出限制'},400);
+        return c.json({error:'暂时无法保存差异预览'},503);
       }
     });
     app.get('/v1/tasks/:id/artifacts',async c=>{

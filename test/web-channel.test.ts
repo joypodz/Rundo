@@ -47,7 +47,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
-    AbortController,setTimeout,clearTimeout,TextDecoder,
+    AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
@@ -135,6 +135,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.ok(artifact);
   await artifact({preventDefault(){}});
   assert.equal(element('artifact-output').textContent,'<b>Mock artifact</b>');
+  element('diff-target').value='example.ts';
+  element('diff-before').value='old test line';
+  element('diff-after').value='new test line';
+  await fire('diff-form','submit');
+  assert.match(element('web-status').textContent,/未修改文件/);
+  const openDiff=buttons.get('example.diff');assert.ok(openDiff);
+  await openDiff({preventDefault(){}});
+  assert.ok(element('artifact-output').textContent.includes('@@ -1,1 +1,1 @@'));
+
   const grant=buttons.get('授权给下一个子任务：sample.txt');assert.ok(grant);
   await grant({preventDefault(){}});
   element('child-prompt').value='synthetic child';
