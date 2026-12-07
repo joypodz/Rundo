@@ -28,7 +28,7 @@ function detailControls(current,selected){
 }
 function renderDetail(id,nodes){
   if(detailId!==id){
-    clearTaskExtras();detailId=id;
+    clearTaskExtras();resetHosted();detailId=id;
     by('detail-task').textContent='当前任务：'+id;
   }
   const tree=by('web-tree');tree.textContent='';

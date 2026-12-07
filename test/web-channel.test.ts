@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
 import vm from 'node:vm';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
@@ -9,11 +14,13 @@ import {makeApp} from '../apps/server/src/app.ts';
 
 test('Web Channel browser controller drives real Mock API approval, success, rejection and cancellation',async t=>{
   let now=Date.now();
-  const db=new Ledger(':memory:',()=>now),devices=new MockDevices(':memory:');
-  t.after(()=>{devices.close();db.close();});
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-controller-')),file=join(dir,'fixture.sqlite');
+  const db=new Ledger(file,()=>now),devices=new MockDevices(':memory:'),hostedDb=new DatabaseSync(file);
+  const hosted=new MockHostedLeases(hostedDb,()=>now,true);
+  t.after(async()=>{hostedDb.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
   const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
-  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,undefined,false,undefined,false,true);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,undefined,false,undefined,false,true,undefined,hosted);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -88,7 +95,18 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.doesNotMatch(element('web-output').textContent,/synthetic prompt|web-fixture-token|actionDigest/);
   await plane.tick(who,first.id);
   assert.equal(driver.starts,0);
+  await fire('hosted-plan');
+  assert.match(element('web-status').textContent,/尚未预约/);
+  await fire('hosted-reserve');
+  assert.equal(JSON.parse(element('hosted-output').textContent).state,'active');
+  assert.equal(element('hosted-provision').disabled,true);
   await fire('approve');
+  await fire('hosted-provision');
+  const fixture=JSON.parse(element('hosted-output').textContent);
+  assert.equal(fixture.state,'ready');assert.match(fixture.resourceId,/^fixture_/);
+  assert.equal(fixture.providerStarted,false);
+  await fire('hosted-release');
+  assert.equal(JSON.parse(element('hosted-output').textContent).state,'released');
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
