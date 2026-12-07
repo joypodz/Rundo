@@ -1,5 +1,6 @@
 'use strict';
 const http=require('node:http');
+const {registerContextPreview}=require('./context-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
 
 const rootId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -68,6 +69,7 @@ const fetchTree=(id,token,port=8787)=>fetchMetadata(id,token,port,'tree',decodeT
 const fetchTrace=(id,token,port=8787)=>fetchMetadata(id,token,port,'trace',decodeTrace);
 
 function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken){
+  registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
   let selected,rendered,traceOutput,revision=0,traceRevision=0,credentialRevision=0;
   let credentialWrite=Promise.resolve();
