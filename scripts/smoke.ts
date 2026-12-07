@@ -50,19 +50,26 @@ async function post(path:string,payload:object,headers:Record<string,string>={})
     headers:{authorization:'Bearer '+token,'content-type':'application/json',...headers}});
 }
 const device='/v1/mock/devices',channel='/v1/mock/channel';
-async function probeDeviceSocket(payload:object){
+async function probeDeviceSocket(payload:object,...more:object[]){
   const client=new WebSocket('ws://127.0.0.1:'+port+device+'/ws',{
     headers:{authorization:'Bearer '+token},handshakeTimeout:2000,
   });
   const timeout=setTimeout(()=>client.terminate(),3000);
   try{
     await once(client,'open');
-    const next=Promise.race([
-      once(client,'message').then(([body])=>JSON.parse(String(body))),
-      once(client,'close').then(()=>{throw new Error('设备 WebSocket 提前断开');}),
-    ]);
-    client.send(JSON.stringify(payload));
-    return await next;
+    const results=[];
+    for(const frame of [payload,...more]){
+      const round=new AbortController();
+      try{
+        const next=Promise.race([
+          once(client,'message',{signal:round.signal}).then(([body])=>JSON.parse(String(body))),
+          once(client,'close',{signal:round.signal}).then(()=>{throw new Error('设备 WebSocket 提前断开');}),
+        ]);
+        client.send(JSON.stringify(frame));
+        results.push(await next);
+      }finally{round.abort();}
+    }
+    return more.length?results:results[0];
   }finally{clearTimeout(timeout);client.terminate();}
 }
 try{
@@ -172,6 +179,17 @@ try{
   assert.deepEqual(await (await post('/v1/mock/route',{execution:'local',nodeId:base.nodeId})).json(),
     {v:1,plan:{agentId:'preview-mock-device',execution:'local',nodeId:base.nodeId},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local',nodeId:base.nodeId,requires:['recovery']})).status,404);
+  const relayTask=await post('/v1/tasks',{channel:'cli',installation:'relay-proof',thread:'relay',
+    messageId:randomUUID(),text:'synthetic handoff text not exposed'});
+  const relayId=(await relayTask.json() as {task:{id:string}}).task.id;
+  const relayOffer=await post('/v1/mock/device-offers',{...base,taskId:relayId,requestId:randomUUID()});
+  assert.equal(relayOffer.status,201);
+  const {id:offerId}=await relayOffer.json() as {id:string};
+  const handoff=await probeDeviceSocket({...base,leaseId,op:'resume',after:2},
+    {...base,leaseId,op:'offers'},{...base,leaseId,op:'offer_ack',offerId});
+  assert.match(JSON.stringify(handoff[1]),new RegExp(relayId));
+  assert.doesNotMatch(JSON.stringify(handoff),/synthetic handoff text/);
+  assert.deepEqual(handoff[2],{v:1,offerId,duplicate:false});
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
   const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};

@@ -7,7 +7,7 @@ export const PreviewCapabilities=z.strictObject({
     recovery:z.boolean(),cancellation:z.boolean(),steering:z.boolean(),
   }),
   local:z.strictObject({
-    children:z.boolean(),devices:z.boolean(),deviceWebSocket:z.boolean(),pairing:z.boolean(),
+    children:z.boolean(),devices:z.boolean(),deviceWebSocket:z.boolean(),deviceOffers:z.boolean(),pairing:z.boolean(),
     pairedDevicesRequired:z.boolean(),schedules:z.boolean(),artifacts:z.boolean(),channelFixture:z.boolean(),
   }),
   realProviders:z.literal(false),

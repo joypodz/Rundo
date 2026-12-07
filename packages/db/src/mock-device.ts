@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { MockDeviceRequest, Principal } from '@rundo/protocol';
+import type { MockDeviceOfferRequest, MockDeviceRequest, Principal } from '@rundo/protocol';
 
 const leaseMs=180_000,maxDevices=16,maxEvents=64;
 type Row={leaseId:string;requestId:string;expiresAt:number;lastSeq:number};
 type Entry={seq:number;state:'idle'|'busy'};
-type ErrorCode='unpaired'|'offline'|'leased'|'capacity'|'cursor_expired'|'sequence_conflict';
+type ErrorCode='unpaired'|'task_unavailable'|'offer_unavailable'|'request_conflict'|'offline'|'leased'|'capacity'|'cursor_expired'|'sequence_conflict';
 export class MockDeviceError extends Error {
   readonly code:ErrorCode;
   constructor(code:ErrorCode){super(code);this.code=code;}
@@ -28,6 +28,11 @@ export class MockDevices {
         lease_id TEXT NOT NULL REFERENCES mock_devices(lease_id) ON DELETE CASCADE,
         seq INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('idle','busy')),PRIMARY KEY(lease_id,seq)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS mock_device_offers(
+        id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,node_id TEXT NOT NULL,lease_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,task_id TEXT NOT NULL,expires_at INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(tenant,actor,request_id)
+      ) WITHOUT ROWID;
     `);
   }
   close(){this.db.close();}
@@ -42,13 +47,47 @@ export class MockDevices {
       ORDER BY d.node_id LIMIT ${maxDevices}`).all(who.tenant,who.actor,this.now()).map(row=>String(row.nodeId));
   }
 
+  private canOffer(who:Principal,taskId:string){
+    return Boolean(this.db.prepare(`SELECT 1 FROM tasks t WHERE t.tenant=? AND t.actor=? AND t.id=?
+      AND t.driver_id='preview-mock' AND NOT t.cancel_pending AND t.state IN ('queued','submitting','running')
+      AND NOT EXISTS(SELECT 1 FROM external_sources e WHERE e.task_id=t.id)
+      AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.state<>'approved')`)
+      .get(who.tenant,who.actor,taskId));
+  }
+  offer(who:Principal,input:MockDeviceOfferRequest){
+    return this.transaction(()=>{
+      const now=this.now(),bind=[who.tenant,who.actor] as const;
+      const prior=this.db.prepare(`SELECT id,node_id,task_id,expires_at FROM mock_device_offers
+        WHERE tenant=? AND actor=? AND request_id=?`).get(...bind,input.requestId);
+      if(prior){
+        if(prior.node_id!==input.nodeId||prior.task_id!==input.taskId)throw new MockDeviceError('request_conflict');
+        return {id:String(prior.id),expiresAt:Number(prior.expires_at),duplicate:true};
+      }
+      if(!this.canOffer(who,input.taskId))throw new MockDeviceError('task_unavailable');
+      if(!this.idleNodes(who).includes(input.nodeId))throw new MockDeviceError('offline');
+      const node=this.db.prepare(`SELECT lease_id,expires_at FROM mock_devices
+        WHERE tenant=? AND actor=? AND node_id=?`).get(...bind,input.nodeId)!;
+      if(this.db.prepare(`SELECT 1 FROM mock_device_offers WHERE lease_id=? AND accepted=0 AND expires_at>?`)
+        .get(node.lease_id!,now))throw new MockDeviceError('leased');
+      const count=this.db.prepare('SELECT count(*) AS n FROM mock_device_offers WHERE tenant=? AND actor=?').get(...bind);
+      if(Number(count?.n)>=64)throw new MockDeviceError('capacity');
+      const id=randomUUID(),expiresAt=Math.min(now+60_000,Number(node.expires_at));
+      this.db.prepare('INSERT INTO mock_device_offers VALUES(?,?,?,?,?,?,?,?,0)')
+        .run(id,...bind,input.nodeId,node.lease_id!,input.requestId,input.taskId,expiresAt);
+      return {id,expiresAt,duplicate:false};
+    });
+  }
+
   request(who:Principal,input:MockDeviceRequest){
-    // Serialize lease ownership and stream writes; a stale lease cannot append after replacement.
+    // Serialize lease ownership, offers and stream writes in the same ledger.
+    return this.transaction(()=>({v:1 as const,...this.apply(who,input)}));
+  }
+  private transaction<T>(fn:()=>T){
     this.db.exec('BEGIN IMMEDIATE');
     try{
-      const result=this.apply(who,input);
+      const result=fn();
       this.db.exec('COMMIT');
-      return {v:1 as const,...result};
+      return result;
     }catch(error){
       this.db.exec('ROLLBACK');
       throw error;
@@ -82,6 +121,21 @@ export class MockDevices {
       const expiresAt=now+leaseMs;
       this.db.prepare('UPDATE mock_devices SET expires_at=? WHERE lease_id=?').run(expiresAt,row.leaseId);
       return {expiresAt};
+    }
+    if(input.op==='offers'){
+      const items=this.db.prepare(`SELECT id,task_id AS taskId,expires_at AS expiresAt FROM mock_device_offers
+        WHERE lease_id=? AND expires_at>? AND accepted=0 ORDER BY id LIMIT 4`).all(row.leaseId,now);
+      return {offers:items.filter(item=>this.canOffer(who,String(item.taskId))).map(item=>({
+        id:String(item.id),taskId:String(item.taskId),expiresAt:Number(item.expiresAt),
+      }))};
+    }
+    if(input.op==='offer_ack'){
+      const offer=this.db.prepare(`SELECT id,task_id,accepted FROM mock_device_offers
+        WHERE id=? AND lease_id=? AND expires_at>?`).get(input.offerId,row.leaseId,now);
+      if(!offer)throw new MockDeviceError('offer_unavailable');
+      if(!offer.accepted&&!this.canOffer(who,String(offer.task_id)))throw new MockDeviceError('offer_unavailable');
+      this.db.prepare('UPDATE mock_device_offers SET accepted=1 WHERE id=?').run(input.offerId);
+      return {offerId:input.offerId,duplicate:Boolean(offer.accepted)};
     }
     if(input.op==='snapshot'){
       const latest=this.db.prepare('SELECT state FROM mock_device_events WHERE lease_id=? AND seq=?').get(row.leaseId,row.lastSeq);

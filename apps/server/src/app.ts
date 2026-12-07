@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
-import { MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
+import { MockDeviceOfferRequest, MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
@@ -38,7 +38,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.get('/v1/mock/capabilities',c=>c.json({
     v:1,mode:'mock-only',
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
-    local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),pairing:Boolean(mockPairing),
+    local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
       artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
     realProviders:false,
@@ -81,11 +81,22 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined));
+  if(mockDevices&&api.driverId==='preview-mock')app.post('/v1/mock/device-offers',async c=>{
+    try{
+      const outcome=mockDevices.offer(c.get('principal'),MockDeviceOfferRequest.parse(await c.req.json()));
+      return c.json(outcome,outcome.duplicate?200:201);
+    }catch(error){
+      if(error instanceof MockDeviceError)return c.json({error:error.code},
+        ['offline','task_unavailable'].includes(error.code)?404:409);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟设备指派格式无效'},400);
+      return c.json({error:'暂时无法记录模拟设备指派'},503);
+    }
+  });
   if(mockDevices)app.post('/v1/mock/devices',async c=>{
     try{
       return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
     }catch(error){
-      if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='unpaired'?403:error.code==='offline'?404:409);
+      if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='unpaired'?403:['offline','offer_unavailable','task_unavailable'].includes(error.code)?404:409);
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
       return c.json({error:'暂时无法记录模拟设备状态'},503);
     }

@@ -8,9 +8,13 @@ export const MockDeviceRequest=z.discriminatedUnion('op',[
   z.strictObject({...connected,op:z.literal('heartbeat')}),
   z.strictObject({...connected,op:z.literal('resume'),after:seq}),
   z.strictObject({...connected,op:z.literal('snapshot')}),
+  z.strictObject({...connected,op:z.literal('offers')}),
+  z.strictObject({...connected,op:z.literal('offer_ack'),offerId:z.uuid()}),
   z.strictObject({...connected,op:z.literal('status'),seq:seq.min(1),state:z.enum(['idle','busy'])}),
 ]);
 export type MockDeviceRequest=z.infer<typeof MockDeviceRequest>;
+export const MockDeviceOfferRequest=z.strictObject({...base,requestId:z.uuid(),taskId:z.uuid()});
+export type MockDeviceOfferRequest=z.infer<typeof MockDeviceOfferRequest>;
 
 const v={v:z.literal(1)};
 export const MockDeviceReply={
@@ -19,6 +23,6 @@ export const MockDeviceReply={
   resume:z.strictObject({...v,nextAfter:seq,
     events:z.array(z.strictObject({seq:seq.min(1),state:z.enum(['idle','busy'])})).max(64)}),
   error:z.strictObject({...v,error:z.enum([
-    'unpaired','offline','leased','capacity','cursor_expired','sequence_conflict','invalid_message','bind_required','unavailable',
+    'unpaired','task_unavailable','offer_unavailable','request_conflict','offline','leased','capacity','cursor_expired','sequence_conflict','invalid_message','bind_required','unavailable',
   ])}),
 };

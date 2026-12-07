@@ -3,7 +3,7 @@ import {mockScheduleMigration} from './mock-schedule.ts';
 
 const applicationId=0x52554e44,version=6;
 const knownTables=new Set(['tasks','approvals','outbox','external_sources','deliveries','task_children',
-  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules']);
+  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_device_offers','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules']);
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
