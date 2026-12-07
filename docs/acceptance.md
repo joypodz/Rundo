@@ -23,3 +23,5 @@
 3. VS Code 在 Extension Development Host 打开任务树，验证重新载入、断开连接和令牌清除；不要用 Mock 宿主结果当作 UI 验收。
 4. PostgreSQL 是明确选用的服务端后端，不是运行本地预览的依赖。默认 SQLite，选用 PostgreSQL 后连接失败不回退。已验证临时 PostgreSQL 的双连接并发；多 Rundo 服务进程和公网部署须另设验收。
 5. 真实设备需要验证 TLS、配对撤销、身份绑定、工作区隔离和断线恢复。模拟租约、模拟指派及固定子进程夹具不能替代这些验收。真实沙盒还须由独立授权环境验证预算、出网和密钥销毁；不因准备好离线预约就开通或分配 E2B。
+
+可单独用 `node scripts/mock-device-tls-proof.ts`（需 OpenSSL）验证临时证书下的本机加密 Mock WebSocket：拒绝未受信证书与错误令牌，配置信任后可用原租约按序号续传。证书只用于临时回环测试，不能当作已部署真实 TLS 设备网关。
