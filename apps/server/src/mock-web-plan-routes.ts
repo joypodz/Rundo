@@ -57,6 +57,20 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
+  const stepsPath='/v1/mock/web-step-setting';
+  const stepChoice=z.strictObject({
+    allowed:z.array(z.enum(['inspect','prepare','check'])).min(1).max(3).refine(a=>new Set(a).size===a.length),
+    revision:z.number().int().nonnegative().safe(),
+  });
+  if(api.allowMockChildren){
+    app.get(stepsPath,c=>c.json({setting:api.ledger.webMockStepSetting(who(c)),mockOnly:true}));
+    app.post(stepsPath,async c=>{
+      try{
+        const {allowed,revision}=stepChoice.parse(await c.req.json());
+        return c.json({setting:api.ledger.setWebMockStepSetting(who(c),allowed,revision),mockOnly:true});
+      }catch(error){return failure(c,error);}
+    });
+  }
   const depthPath='/v1/mock/web-depth-setting';
   const depthChoice=z.strictObject({depth:z.union([z.literal(1),z.literal(2)]),revision:z.number().int().nonnegative().safe()});
   if(api.allowMockChildren){
@@ -110,7 +124,7 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       const result=api.ledger.editWebPlan(who(c),id,MockWebPlanEdit.parse(await c.req.json()));
       if(result.kind==='missing')return c.json({error:'模拟计划不存在'},404);
       if(result.kind==='conflict')return c.json({error:'计划已变更，请重新查看后再决定'},409);
-      if(result.kind==='invalid')return c.json({error:'请为所有步骤明确选择，且至少保留一步'},400);
+      if(result.kind==='invalid')return c.json({error:'请只使用此草案可用的模板，且至少保留一步'},400);
       return c.json({plan:result.plan});
     }catch(error){return failure(c,error);}
   });

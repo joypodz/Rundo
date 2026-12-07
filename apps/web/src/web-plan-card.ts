@@ -24,7 +24,7 @@ function clearPlan(){
 function planControls(ready){
   const matching=currentPlan?.id===planId.value.trim(),draft=matching&&currentPlan?.state==='draft';
   by('plan-new').disabled=by('plan-load').disabled=planId.disabled=planPrompt.disabled=!ready;
-  for(const control of planInputs)control.disabled=!(ready&&draft);
+  for(const [control,available] of planInputs)control.disabled=!(ready&&draft&&available);
   by('plan-save').disabled=!(ready&&draft&&planDirty&&planChoices?.some(x=>x.enabled));
   by('plan-confirm').disabled=!(ready&&draft&&!planDirty);
   by('plan-open-root').disabled=!(ready&&matching&&currentPlan?.rootTaskId);
@@ -35,7 +35,7 @@ function showPlan(payload,expected){
     !Number.isSafeInteger(plan.revision)||plan.revision<1||plan.revision>1000||!digest.test(plan.digest)||
     !['draft','confirmed'].includes(plan.state)||!Array.isArray(plan.steps)||plan.steps.length!==3||
     !plan.steps.every((row,i)=>row?.id===expectedIds[i]&&typeof row.enabled==='boolean'&&
-      ['local','cloud'].includes(row.node)&&typeof row.label==='string'&&row.label.length<=40)||
+      ['local','cloud'].includes(row.node)&&(row.available===undefined||(row.available===false&&!row.enabled))&&typeof row.label==='string'&&row.label.length<=40)||
     !Array.isArray(plan.tasks)||plan.tasks.length>3||!plan.tasks.every(task=>typeof task==='string'&&uuid.test(task))||
     (plan.rootTaskId!==undefined&&(!uuid.test(plan.rootTaskId)||plan.state!=='confirmed'))||
     (plan.state==='draft'&&plan.tasks.length)||
@@ -46,15 +46,16 @@ function showPlan(payload,expected){
   for(const [i,step] of plan.steps.entries()){
     const row=document.createElement('p'),check=document.createElement('input'),label=document.createElement('label'),
       fullId='plan-step-'+step.id,node=document.createElement('select');
-    check.id=fullId;check.type='checkbox';check.checked=step.enabled;check.disabled=plan.state!=='draft';
-    label.htmlFor=fullId;label.textContent=step.label;
+    const available=step.available!==false;
+    check.id=fullId;check.type='checkbox';check.checked=step.enabled;check.disabled=plan.state!=='draft'||!available;
+    label.htmlFor=fullId;label.textContent=step.label+(available?'':'（此草案不可用）');
     node.setAttribute('aria-label',step.label+'的模拟执行端');
     for(const [name,text] of [['local','本机模拟'],['cloud','云端模拟']]){
       const choice=document.createElement('option');choice.value=name;choice.textContent=text;node.append(choice);
     }
-    node.value=step.node;node.disabled=plan.state!=='draft';planInputs.push(check,node);
+    node.value=step.node;node.disabled=plan.state!=='draft'||!available;planInputs.push([check,available],[node,available]);
     const changed=()=>{
-      if(plan!==currentPlan||operation||planId.value.trim()!==plan.id||plan.state!=='draft')return;
+      if(!available||plan!==currentPlan||operation||planId.value.trim()!==plan.id||plan.state!=='draft')return;
       planChoices[i]={id:step.id,enabled:check.checked,node:node.value};planDirty=true;controls();
     };
     check.addEventListener('change',changed);node.addEventListener('change',changed);

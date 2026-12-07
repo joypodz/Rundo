@@ -301,3 +301,60 @@ test('Web Mock child depth never exceeds the snapshot bound to its root at admis
   app=make(false);
   assert.equal((await call(path)).status,404);
 });
+
+test('an owner can restrict templates for future Mock plans without rewriting drafts or bypassing confirmation',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-steps-')),file=join(dir,'ledger.sqlite');
+  let db=new Ledger(file);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver();
+  let plane!:ControlPlane;
+  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  });
+  let app=make();
+  const path='/v1/mock/web-step-setting',plans='/v1/mock/web-plans';
+  const call=(p:string,body?:unknown,actor='owner')=>app.request(p,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  type View={plan:{id:string;revision:number;digest:string;rootTaskId?:string;
+    steps:{id:string;enabled:boolean;node:string;label:string;available?:false}[]}};
+  const draft=(requestId=randomUUID())=>({requestId,prompt:'synthetic template plan'});
+  const prior=await (await call(plans,draft())).json() as View;
+  assert.equal((await call(path,undefined,'')).status,401);
+  assert.equal((await call(path,{allowed:[],revision:0})).status,400);
+  assert.equal((await call(path,{allowed:['prepare','prepare'],revision:0})).status,400);
+  assert.equal((await call(path,{allowed:['prepare'],revision:0})).status,200);
+  assert.equal((await call(path,{allowed:['check'],revision:0})).status,409);
+  assert.deepEqual(await (await call(path,undefined,'another')).json(),{
+    setting:{allowed:['inspect','prepare','check'],revision:0},mockOnly:true,
+  });
+  const input=draft();
+  const created=await call(plans,input);assert.equal(created.status,201);
+  const {plan}=await created.json() as View;
+  assert.deepEqual(plan.steps.map(({id,enabled,available})=>[id,enabled,available]),
+    [['inspect',false,false],['prepare',true,undefined],['check',false,false]]);
+  assert.deepEqual(await (await call(plans+'/'+prior.plan.id)).json(),{plan:prior.plan});
+  assert.equal((await call(path,{allowed:['inspect','prepare','check'],revision:1})).status,200);
+  db.close();db=new Ledger(file);app=make();
+  const replay=await call(plans,input);
+  assert.equal(replay.status,200);
+  assert.deepEqual((await replay.json() as View).plan,plan);
+  const forged=await call(plans+'/'+plan.id+'/edit',{
+    revision:plan.revision,digest:plan.digest,
+    choices:plan.steps.map(({id,node})=>({id,node,enabled:true})),
+  });
+  assert.equal(forged.status,400);
+  assert.equal(driver.starts,0);
+  assert.equal(db.webTasks(owner,'','all').length,0);
+  const confirmed=await (await call(plans+'/'+plan.id+'/confirm',{
+    revision:plan.revision,digest:plan.digest,requestId:randomUUID(),
+  })).json() as View;
+  const root=confirmed.plan.rootTaskId;assert.ok(root);
+  assert.equal(db.children(owner,root)?.length,0);
+  await plane.tick(owner,root);
+  const tasks=db.children(owner,root);
+  assert.equal(tasks?.length,1);
+  assert.match(db.get(owner,String(tasks![0].id))?.text??'',/^Mock plan step prepare/);
+  assert.equal(driver.starts,1);
+});

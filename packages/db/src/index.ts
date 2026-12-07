@@ -5,7 +5,7 @@ import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import {MockRiskReviews} from './mock-risk-reviews.ts';
 import {MockDiffReviews} from './mock-diff-review.ts';
-import {MockWebPlans} from './mock-web-plans.ts';
+import {allMockWebSteps,mockWebStepBit,mockWebStepIds,MockWebPlans,type MockWebPlanStepId} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
@@ -45,6 +45,10 @@ export class Ledger implements Outbox {
       id TEXT NOT NULL UNIQUE,artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),request_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
       PRIMARY KEY(artifact_id,request_id)
+    ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_step_settings (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,step_mask INTEGER NOT NULL CHECK(step_mask BETWEEN 1 AND 7),
+      revision INTEGER NOT NULL,PRIMARY KEY(tenant,actor)
     ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_depth_settings (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,depth INTEGER NOT NULL CHECK(depth IN (1,2)),
@@ -123,6 +127,26 @@ export class Ledger implements Outbox {
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
   }
+  private webMockStepMask(who:Principal){
+    const row=this.db.prepare('SELECT step_mask AS mask,revision FROM mock_web_step_settings WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return {mask:Number(row?.mask??allMockWebSteps),revision:Number(row?.revision??0)};
+  }
+  webMockStepSetting(who:Principal){
+    const {mask,revision}=this.webMockStepMask(who);
+    return {allowed:mockWebStepIds.filter(id=>Boolean(mockWebStepBit(id)&mask)),revision};
+  }
+  setWebMockStepSetting(who:Principal,allowed:readonly MockWebPlanStepId[],expected:number){
+    return this.tx(()=>{
+      const current=this.webMockStepMask(who),mask=allowed.reduce((bits,id)=>bits|mockWebStepBit(id),0);
+      if(current.revision!==expected)throw new Conflict('模板设置已变更，请先重新读取');
+      if(mask===current.mask)return this.webMockStepSetting(who);
+      this.db.prepare(`INSERT INTO mock_web_step_settings VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET step_mask=excluded.step_mask,revision=excluded.revision`)
+        .run(who.tenant,who.actor,mask,current.revision+1);
+      return this.webMockStepSetting(who);
+    });
+  }
   webDepthSetting(who:Principal){
     const row=this.db.prepare('SELECT depth,revision FROM mock_web_depth_settings WHERE tenant=? AND actor=?')
       .get(who.tenant,who.actor);
@@ -172,7 +196,7 @@ export class Ledger implements Outbox {
       return this.webApprovalSetting(who);
     });
   }
-  createWebPlan(who:Principal,input:MockWebPlanCreate){return this.tx(()=>this.webPlans.create(who,input));}
+  createWebPlan(who:Principal,input:MockWebPlanCreate){return this.tx(()=>this.webPlans.create(who,input,this.webMockStepMask(who).mask));}
   pendingWebPlans(who:Principal){return this.webPlans.pending(who);}
   readWebPlan(who:Principal,id:string){return this.webPlans.read(who,id);}
   editWebPlan(who:Principal,id:string,input:MockWebPlanEdit){return this.tx(()=>this.webPlans.edit(who,id,input));}

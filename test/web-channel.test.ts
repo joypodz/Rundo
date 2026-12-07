@@ -715,6 +715,16 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('depth-save');
   assert.match(element('settings-feedback').textContent,/只影响新建/);
   assert.match(element('depth-current').textContent,/最多 1 层/);
+  assert.equal(element('settings-steps').hidden,false);
+  await fire('step-pool-read');
+  assert.equal(element('step-pool-check').checked,true);
+  element('step-pool-inspect').checked=false;
+  await fire('step-pool-inspect','change');
+  element('step-pool-check').checked=false;
+  await fire('step-pool-check','change');
+  await fire('step-pool-save');
+  assert.match(element('step-pool-current').textContent,/1 个 Mock 模板/);
+  assert.match(element('settings-feedback').textContent,/只影响新建草案/);
   await fire('composer-default-read');
   element('composer-default-mode').value='plan';
   await fire('composer-default-mode','change');
