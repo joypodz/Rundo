@@ -1,5 +1,6 @@
 import {MockTransportAck,RemoteStatus} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from './index.ts';
+import {readMockEvents} from './mock-sse.ts';
 
 const responseLimit=32*1024;
 const safeId=(s:string)=>{
@@ -58,6 +59,21 @@ export class HttpMockDriver implements Driver {
     const response=await this.request('/runs/'+safeId(externalId),'GET');
     if(!response.ok){await response.body?.cancel();throw new Error('模拟执行状态不可用');}
     return RemoteStatus.parse(await readJson(response));
+  }
+  async *observe(externalId:string,after=0,signal?:AbortSignal){
+    const path='/runs/'+safeId(externalId)+'/events';
+    if(!Number.isSafeInteger(after)||after<0)throw Error('模拟执行游标无效');
+    const deadline=AbortSignal.timeout(5000);
+    let response:Response;
+    try{
+      response=await fetch(this.origin+path,{
+        headers:{authorization:'Bearer '+this.credential,Accept:'text/event-stream','Last-Event-ID':String(after)},
+        signal:signal?AbortSignal.any([deadline,signal]):deadline,redirect:'error',cache:'no-store',
+      });
+    }catch{throw Error('模拟执行状态流不可用');}
+    // A disconnect only ends observation. The caller can resume the same run from
+    // its last committed cursor; this operation never starts or cancels execution.
+    yield* readMockEvents(response,externalId,after);
   }
   async requestCancel(externalId:string,idempotencyKey:string){
     safeId(idempotencyKey);

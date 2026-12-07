@@ -29,6 +29,10 @@ export const RemoteStatus=z.discriminatedUnion('state',[
 ]);
 export type RemoteStatus=z.infer<typeof RemoteStatus>;
 export const MockTransportAck=z.strictObject({externalId:z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/)});
+export const MockTransportEvent=z.strictObject({
+  externalId:MockTransportAck.shape.externalId,seq:z.number().int().positive(),
+  state:z.enum(['running','succeeded','failed','cancelled']),
+});
 
 const envelope={v:z.literal(1),seq:z.number().int().nonnegative(),runId:Id};
 export const TunnelPacket=z.discriminatedUnion('type',[

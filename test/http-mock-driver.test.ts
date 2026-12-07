@@ -74,3 +74,36 @@ test('HTTP fixture transport rejects redirect, oversized, and schema-invalid res
   await assert.rejects(driver.getStatus('..'));
   assert.equal(hits,3);
 });
+
+test('HTTP Mock observes split SSE frames and resumes only the original execution cursor',async t=>{
+  const token=randomBytes(32).toString('hex');
+  const requests:string[]=[];
+  const event=(id:string,seq:number,state:string)=>
+    'id: '+seq+'\nevent: status\ndata: '+JSON.stringify({externalId:id,seq,state})+'\n\n';
+  const server=createServer((req,res)=>{
+    assert.equal(req.headers.authorization,'Bearer '+token);
+    assert.equal(req.headers.accept,'text/event-stream');
+    assert.equal(req.method,'GET');
+    requests.push(req.url+':'+req.headers['last-event-id']);
+    if(req.url==='/runs/redirect/events')return res.writeHead(307,{Location:'/must-not-follow'}).end();
+    res.setHeader('Content-Type','text/event-stream');
+    if(req.url==='/runs/wrong/events')return res.end(event('someone-else',1,'running'));
+    if(req.headers['last-event-id']==='1')return res.end(event('fixture',2,'cancelled'));
+    const data=event('fixture',1,'running');
+    res.write(data.slice(0,12));res.end(data.slice(12));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+  const adapter=new HttpMockDriver((server.address() as {port:number}).port,token);
+  const collect=async(id:string,after=0)=>{
+    const result=[];
+    for await(const item of adapter.observe(id,after))result.push(item);
+    return result;
+  };
+  assert.deepEqual(await collect('fixture'),[{seq:1,state:'running'}]);
+  assert.deepEqual(await collect('fixture',1),[{seq:2,state:'cancelled'}]);
+  await assert.rejects(collect('wrong'),/格式无效/);
+  await assert.rejects(collect('redirect'),/状态流不可用/);
+  await assert.rejects(collect('fixture',-1),/游标无效/);
+  assert.deepEqual(requests,['/runs/fixture/events:0','/runs/fixture/events:1','/runs/wrong/events:0','/runs/redirect/events:0']);
+});
