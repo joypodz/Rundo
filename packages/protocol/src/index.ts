@@ -44,3 +44,10 @@ export const SessionOperation=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('await'),runIds:z.array(Id).min(1).max(10),seconds:z.number().int().min(1).max(60)}),
   z.strictObject({op:z.literal('close'),runId:Id})
 ]);
+
+export const ExternalScope=z.strictObject({
+  tenant:Id,channel:z.enum(['github','feishu','slack','telegram']),installation:Id
+});
+export type ExternalScope=z.infer<typeof ExternalScope>;
+export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
+export type TerminalRunState=z.infer<typeof TerminalRunState>;

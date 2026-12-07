@@ -2,7 +2,7 @@
 
 使用 pnpm 单仓隔离 apps 与共享 packages。Server 持有任务记录，驱动负责远端请求和状态翻译，Channel 只做身份验证、事件归一化和回执。多进程部署前验证权限隔离和一致性，再引入 PostgreSQL；不预先部署 Redis 或云沙盒。
 
-- **接单与交付。** 入站按租户、渠道实例、原线程和原消息去重。任务和接单回执同一事务落库，终态和终态回执也是同一事务。回执 ID 与入站 ID 分离。参考 [DeepSeek SuperAgent 的 Source 与 Outbox 设计](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/008-cookbook.md)。目前无真实外部发送器。
+- **接单与交付。** 入站按租户、渠道实例、原线程和原消息去重。任务和接单回执同一事务落库，终态和终态回执也是同一事务。回执 ID 与入站 ID 分离。参考 [DeepSeek SuperAgent 的 Source 与 Outbox 设计](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/008-cookbook.md)。外部回执另持久化发送租约和稳定回执 ID；发送前复核原渠道权限，只外发状态，不外发任务正文或模型总结。外部发送器必须证明重投不会重复发布。丢响应时退避，上限后待核对；目前只有回环 HTTP 替身，没有真实外部发送器。
 - **明确执行状态。** 启动前持久化 `submitting`；远端响应丢失时只查原幂等键，不重派。真实驱动须明示是否支持可靠对账与取消。没有查询结果的任务仍待核对，并不算失败、停止或已重试。当前一任务只允许一个执行尝试；显式重试和代际栅栏后续实现。
 - **通信与权限。** 隧道、Runner 和会话工具只定义了新契约，仍未启用。运行者只能使用服务器授权的工作区 ID；裸路径、凭据和任意命令不是隧道消息字段。真实设备配对、审批授权、租约和重连续传必须独立完成故障测试。
 - **接下来的验收门槛。** 在云测试机上验收本地 Codex/Qoder 执行进程和可核对补丁；并行补一个外部渠道的独立 Mock 契约。设备隧道、托管执行与 VS Code 另设里程碑，不因为 Mock 通过就启用真实权限。

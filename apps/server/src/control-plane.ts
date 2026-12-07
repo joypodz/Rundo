@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { ApprovalDecision,Inbound,Principal,RemoteStatus } from '@rundo/protocol';
-import type { Ledger } from '@rundo/db';
+import { ApprovalDecision,ExternalScope,Inbound,Principal,RemoteStatus } from '@rundo/protocol';
+import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
 const RemoteId=z.string().trim().min(1).max(128);
@@ -15,9 +15,20 @@ export class ControlPlane {
   }
   receive(who:Principal,event:unknown){
     const actor=Principal.parse(who),input=Inbound.parse(event);
+    if(ExternalScope.safeParse({tenant:actor.tenant,channel:input.channel,installation:input.installation}).success)
+      throw new Conflict('外部消息必须经专用适配器验证');
+    return this.accept(actor,input,false);
+  }
+  // Called only by adapters after authenticating delivery and mapping the external actor.
+  receiveExternal(scope:ExternalScope,who:Principal,event:unknown,authorize:(who:Principal,event:Inbound)=>boolean){
+    const source=ExternalScope.parse(scope),actor=Object.freeze(Principal.parse(who)),input=Object.freeze(Inbound.parse(event));
+    if(source.tenant!==actor.tenant||source.channel!==input.channel||source.installation!==input.installation||!authorize(actor,input))return undefined;
+    return this.accept(actor,input,true);
+  }
+  private accept(actor:Principal,input:Inbound,external:boolean){
     const ttl=this.approvalPolicy?.(actor,input);
     if(ttl!==undefined && (!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw new Error('审批期限配置无效');
-    return this.ledger.receive(actor,input,this.driverId,ttl);
+    return this.ledger.receive(actor,input,this.driverId,ttl,external);
   }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}
   get(who:Principal,id:string){return this.ledger.get(who,id);}

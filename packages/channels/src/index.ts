@@ -1,0 +1,58 @@
+import { z } from 'zod';
+import { ExternalScope, TerminalRunState } from '@rundo/protocol';
+import type { Principal } from '@rundo/protocol';
+
+type Destination=Readonly<Pick<ExternalScope,'channel'|'installation'>&{thread:string}>;
+export type Reply={id:string; destination:Destination; text:string};
+export type DeliveryClaim=ExternalScope&{id:string;token:string;taskId:string;actor:string;thread:string;taskState:TerminalRunState;attempts:number};
+export type DeliverySettlement=
+  | {state:'sent';receipt:string}
+  | {state:'ready';dueAt:number}
+  | {state:'blocked'|'gone'|'review'};
+export interface Outbox {
+  claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number):DeliveryClaim|undefined;
+  settleDelivery(id:string,token:string,settlement:DeliverySettlement):boolean;
+}
+
+const providerReply=z.discriminatedUnion('outcome',[
+  z.strictObject({outcome:z.literal('sent'),receipt:z.string().trim().min(1).max(256)}),
+  z.strictObject({outcome:z.literal('gone')})
+]);
+type ProviderReply=z.infer<typeof providerReply>;
+export interface ReplyProvider {
+  // Replaying one ID must not publish twice, even if a lease expired while a call was in flight.
+  sendOnce(reply:Reply,signal:AbortSignal):Promise<ProviderReply>;
+}
+
+const LABELS:Record<TerminalRunState,string>={succeeded:'已完成',failed:'未完成',cancelled:'已取消'};
+type Authorize=(who:Principal,to:Destination)=>boolean;
+
+export class ExternalDispatcher {
+  private readonly outbox:Outbox;
+  private readonly scope:ExternalScope;
+  private readonly authorize:Authorize;
+  private readonly provider:ReplyProvider;
+  constructor(outbox:Outbox,scope:ExternalScope,authorize:Authorize,provider:ReplyProvider){
+    this.outbox=outbox;this.scope=ExternalScope.parse(scope);this.authorize=authorize;this.provider=provider;
+  }
+  async deliverOne(now=Date.now()){
+    const claim=this.outbox.claimDelivery(this.scope,now,30_000,5);
+    if(!claim)return 'idle';
+    const settle=(outcome:DeliverySettlement)=>this.outbox.settleDelivery(claim.id,claim.token,outcome);
+    const destination=Object.freeze({channel:claim.channel,installation:claim.installation,thread:claim.thread});
+    let result:ProviderReply;
+    try{
+      if(!this.authorize({tenant:claim.tenant,actor:claim.actor},destination)){
+        return settle({state:'blocked'})?'blocked':'idle';
+      }
+      // External notices carry status only. Model summaries, prompts, and local paths stay private.
+      const reply={id:claim.id,destination,text:`Rundo 任务 ${claim.taskId}：${LABELS[claim.taskState]}。`};
+      result=providerReply.parse(await this.provider.sendOnce(reply,AbortSignal.timeout(10_000)));
+    }catch{
+      if(claim.attempts>=5)return settle({state:'review'})?'review':'idle';
+      return settle({state:'ready',dueAt:Math.max(Date.now(),now)+5000*2**(claim.attempts-1)})?'retry':'idle';
+    }
+    if(result.outcome==='gone')return settle({state:'gone'})?'gone':'idle';
+    return settle({state:'sent',receipt:result.receipt})?'sent':'idle';
+  }
+}

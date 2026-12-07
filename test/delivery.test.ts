@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { Ledger } from '../packages/db/src/index.ts';
+import { MockDriver } from '../packages/agent-drivers/src/mock.ts';
+import { ControlPlane } from '../apps/server/src/control-plane.ts';
+import { ExternalDispatcher, type Reply } from '../packages/channels/src/index.ts';
+
+const owner={tenant:'team',actor:'alice'};
+const scope={tenant:owner.tenant,channel:'feishu',installation:'bot-a'} as const;
+const event={channel:scope.channel,installation:scope.installation,thread:'original',messageId:'incoming',text:'do not expose private prompt'};
+async function complete(cp:ControlPlane,driver:MockDriver,id:string){
+  const started=await cp.tick(owner,id);
+  driver.finish(started!.externalId!);
+  assert.equal((await cp.tick(owner,id))?.state,'succeeded');
+}
+
+test('外部服务收到原线程回执但丢响应后，重开账本重试不会重复发送',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-outbox-'));const path=join(dir,'ledger.sqlite');
+  let ledger=new Ledger(path);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(), cp=new ControlPlane(ledger,driver,'mock');
+  const task=cp.receiveExternal(scope,owner,event,()=>true)!.task;
+  assert.equal(cp.receiveExternal(scope,owner,event,()=>true)?.task.id,task.id);
+  await complete(cp,driver,task.id);
+  const visible=new Map<string,Reply>(),calls:Reply[]=[];
+  const server=createServer(async(req,res)=>{
+    const parts:Buffer[]=[];
+    for await(const part of req)parts.push(Buffer.from(part));
+    const reply=JSON.parse(Buffer.concat(parts).toString('utf8')) as Reply;
+    calls.push(reply);
+    if(!visible.has(reply.id)){
+      visible.set(reply.id,reply);
+      // The provider processed the reply, then the transport lost its acknowledgement.
+      res.destroy();return;
+    }
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({outcome:'sent',receipt:'provider-1'}));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(async()=>{await new Promise<void>(done=>{server.close(()=>done());server.closeAllConnections();});});
+  const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  const provider={async sendOnce(reply:Reply,signal:AbortSignal){
+    const response=await fetch(origin,{method:'POST',body:JSON.stringify(reply),signal});
+    return await response.json() as {outcome:'sent';receipt:string};
+  }};
+  let dispatcher=new ExternalDispatcher(ledger,scope,()=>true,provider);
+  const now=Date.now();
+  assert.equal(await dispatcher.deliverOne(now),'retry');
+  assert.equal(await dispatcher.deliverOne(now),'idle');
+  ledger.close();ledger=new Ledger(path);
+  dispatcher=new ExternalDispatcher(ledger,scope,()=>true,provider);
+  assert.equal(await dispatcher.deliverOne(now+10000),'sent');
+  assert.equal(await dispatcher.deliverOne(now+20000),'idle');
+  assert.equal(visible.size,1);assert.deepEqual(calls[0],calls[1]);
+  assert.equal(calls[0].id,task.id+':terminal');assert.notEqual(calls[0].id,event.messageId);
+  assert.equal(calls[0].destination.thread,'original');assert.doesNotMatch(calls[0].text,/private prompt/);
+  assert.deepEqual(ledger.deliveryStatus(owner,task.id),{state:'sent',receipt:'provider-1',attempts:2});
+});
+
+test('未授权、其它租户以及普通预览请求不能发出外部回执',async t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.close());
+  const driver=new MockDriver(),cp=new ControlPlane(ledger,driver,'mock');
+  assert.equal(cp.receiveExternal(scope,owner,event,()=>false),undefined);
+  assert.equal(cp.receiveExternal(scope,{...owner,tenant:'other'},event,()=>true),undefined);
+  assert.throws(()=>cp.receive(owner,event),/外部消息/);
+  const preview=cp.receive(owner,{...event,channel:'web',messageId:'preview'}).task;await complete(cp,driver,preview.id);
+  const real=cp.receiveExternal(scope,owner,event,()=>true)!.task;await complete(cp,driver,real.id);
+  let calls=0;
+  const provider={async sendOnce(){calls++;return {outcome:'sent' as const,receipt:'x'};}};
+  assert.equal(await new ExternalDispatcher(ledger,{...scope,tenant:'other'},()=>true,provider).deliverOne(),'idle');
+  const blocked=new ExternalDispatcher(ledger,scope,()=>false,provider);
+  assert.equal(await blocked.deliverOne(),'blocked');
+  assert.equal(await blocked.deliverOne(),'idle');
+  assert.equal(calls,0);
+  assert.equal(ledger.deliveryStatus(owner,real.id)?.state,'blocked');
+  assert.equal(ledger.deliveryStatus(owner,preview.id),undefined);
+});
+
+test('发送租约被接管后，旧执行器迟到的回执不能覆盖新记录',async t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.close());
+  const driver=new MockDriver(),cp=new ControlPlane(ledger,driver,'mock');
+  const task=cp.receiveExternal(scope,owner,event,()=>true)!.task;await complete(cp,driver,task.id);
+  const now=Date.now(), first=ledger.claimDelivery(scope,now,1000,5)!;
+  assert.equal(ledger.claimDelivery(scope,now+500,1000,5),undefined);
+  const next=ledger.claimDelivery(scope,now+1001,1000,5)!;
+  assert.equal(next.id,first.id);assert.notEqual(next.token,first.token);
+  assert.equal(ledger.settleDelivery(next.id,next.token,{state:'sent',receipt:'accepted'}),true);
+  assert.equal(ledger.settleDelivery(first.id,first.token,{state:'ready',dueAt:now+3000}),false);
+  assert.equal(ledger.deliveryStatus(owner,task.id)?.receipt,'accepted');
+});
+
+test('反复丢响应只重试到上限，不把未确认当已发送',async t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.close());
+  const driver=new MockDriver(),cp=new ControlPlane(ledger,driver,'mock');
+  const task=cp.receiveExternal(scope,owner,event,()=>true)!.task;await complete(cp,driver,task.id);
+  const dispatcher=new ExternalDispatcher(ledger,scope,()=>true,{async sendOnce(){throw new Error('unknown');}});
+  const now=Date.now();
+  for(let n=0;n<4;n++)assert.equal(await dispatcher.deliverOne(now+n*100000),'retry');
+  assert.equal(await dispatcher.deliverOne(now+400000),'review');
+  assert.equal(await dispatcher.deliverOne(now+500000),'idle');
+  assert.deepEqual(ledger.deliveryStatus(owner,task.id),{state:'review',receipt:null,attempts:5});
+});

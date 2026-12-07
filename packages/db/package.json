@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@rundo/protocol": "workspace:*"
+    "@rundo/protocol": "workspace:*",
+    "@rundo/channels": "workspace:*"
   }
 }

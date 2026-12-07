@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash,randomUUID } from 'node:crypto';
-import type { ApprovalDecision,Inbound,Principal,RemoteStatus,RunState } from '@rundo/protocol';
+import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
+import type { ExternalScope,ApprovalDecision,Inbound,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
 export interface Approval {
@@ -13,7 +14,7 @@ export interface Task {
 }
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 
-export class Ledger {
+export class Ledger implements Outbox {
   private readonly db:DatabaseSync;
   constructor(path:string){
     this.db=new DatabaseSync(path);
@@ -36,6 +37,15 @@ export class Ledger {
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL,
         state TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS external_sources(
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id)
+      );
+      CREATE TABLE IF NOT EXISTS deliveries(
+        id TEXT PRIMARY KEY REFERENCES outbox(id), task_id TEXT UNIQUE NOT NULL REFERENCES external_sources(task_id),
+        state TEXT NOT NULL, due_at INTEGER NOT NULL, lease_until INTEGER, token TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, receipt TEXT
+      );
+      CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
     `);
   }
   close(){this.db.close();}
@@ -53,7 +63,7 @@ export class Ledger {
       .get(id) as unknown as Approval|undefined;
     return approval?{...task,approval}:task;
   }
-  receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number){
+  receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number,external=false){
     const {channel,installation,thread,messageId,text}=event;
     const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
     return this.tx(()=>{
@@ -61,6 +71,8 @@ export class Ledger {
         .get(who.tenant,channel,installation,thread,messageId);
       if(prior){
         if(prior.digest!==digest)throw new Conflict('消息标识已用于不同请求');
+        const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
+        if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
         return {task:this.get(who,String(prior.id))!,duplicate:true};
       }
       const id=randomUUID();
@@ -71,6 +83,7 @@ export class Ledger {
         this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
           .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
       }
+      if(external)this.db.prepare('INSERT INTO external_sources VALUES(?)').run(id);
       // The receipt must survive the same commit as the task; returning a task ID is the ack.
       this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
       return {task:this.get(who,id)!,duplicate:false};
@@ -141,7 +154,40 @@ export class Ledger {
     });
   }
   private terminal(id:string,state:RunState){
-    this.db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?,?,?)').run(id+':terminal',id,'terminal',state);
+    const outboxId=id+':terminal';
+    this.db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?,?,?)').run(outboxId,id,'terminal',state);
+    // Only explicitly admitted external tasks acquire a provider-visible delivery record.
+    this.db.prepare(`INSERT OR IGNORE INTO deliveries(id,task_id,state,due_at)
+      SELECT ?,task_id,'ready',? FROM external_sources WHERE task_id=?`).run(outboxId,Date.now(),id);
+  }
+  claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number){
+    return this.tx(()=>{
+      const {tenant,channel,installation}=scope;
+      const bind=[tenant,channel,installation] as const;
+      this.db.prepare(`UPDATE deliveries SET state='review',token=NULL,lease_until=NULL
+        WHERE task_id IN (SELECT id FROM tasks WHERE tenant=? AND channel=? AND installation=?)
+        AND state='leased' AND lease_until<=? AND attempts>=?`).run(...bind,now,maxAttempts);
+      const row=this.db.prepare(`SELECT d.id,d.attempts,t.id AS taskId,t.tenant,t.actor,t.channel,t.installation,t.thread,o.state AS taskState
+        FROM deliveries d JOIN tasks t ON t.id=d.task_id JOIN outbox o ON o.id=d.id WHERE t.tenant=? AND t.channel=? AND t.installation=?
+        AND ((d.state='ready' AND d.due_at<=?) OR (d.state='leased' AND d.lease_until<=?))
+        ORDER BY d.due_at,d.id LIMIT 1`).get(...bind,now,now) as unknown as Omit<DeliveryClaim,'token'>|undefined;
+      if(!row)return undefined;
+      const token=randomUUID();
+      this.db.prepare("UPDATE deliveries SET state='leased',lease_until=?,token=?,attempts=attempts+1 WHERE id=?")
+        .run(now+leaseMs,token,row.id);
+      return {...row,token,attempts:row.attempts+1};
+    });
+  }
+  settleDelivery(id:string,token:string,settlement:DeliverySettlement){
+    // A stale dispatcher cannot settle a claim already reclaimed under a new token.
+    return this.db.prepare(`UPDATE deliveries SET state=?,receipt=?,due_at=COALESCE(?,due_at),token=NULL,lease_until=NULL
+      WHERE id=? AND token=? AND state='leased'`).run(settlement.state,settlement.state==='sent'?settlement.receipt:null,
+        settlement.state==='ready'?settlement.dueAt:null,id,token).changes===1;
+  }
+  deliveryStatus(who:Principal,id:string){
+    const row=this.db.prepare(`SELECT d.state,d.receipt,d.attempts FROM deliveries d JOIN tasks t ON t.id=d.task_id
+      WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
+    return row?{state:row.state,receipt:row.receipt,attempts:row.attempts}:undefined;
   }
   runnable(after:string){
     return this.db.prepare(`SELECT t.id,t.tenant,t.actor FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
