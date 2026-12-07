@@ -30,6 +30,9 @@ test('stale Web plan confirmation never dispatches, matching revision is admitte
   assert.doesNotMatch(JSON.stringify(one),/user-private/);
   assert.equal((await post(path,request)).status,200);
   assert.equal((await get(path+'/'+one.id,'other')).status,404);
+  const attention=async (actor='owner')=>(await (await get('/v1/web/inbox',actor)).json() as {pendingPlans:unknown[]}).pendingPlans;
+  assert.deepEqual(await attention(),[{id:one.id,revision:1}]);
+  assert.deepEqual(await attention('other'),[]);
   const second=await post(path+'/'+one.id+'/edit',{
     revision:one.revision,digest:one.digest,choices:one.steps.map(({label,...step},i)=>({...step,enabled:i===0,node:'cloud'})),
   });
@@ -44,6 +47,7 @@ test('stale Web plan confirmation never dispatches, matching revision is admitte
   const first=await good.json() as {plan:{tasks:string[]};duplicate:boolean};
   assert.equal(first.plan.tasks.length,1);
   assert.equal(first.duplicate,false);
+  assert.deepEqual(await attention(),[]);
   ledger.close();ledger=new Ledger(dbPath);app=make();
   const duplicate=await (await post(path+'/'+one.id+'/confirm',confirmed)).json() as {plan:{tasks:string[]};duplicate:boolean};
   assert.equal(duplicate.duplicate,true);assert.deepEqual(duplicate.plan.tasks,first.plan.tasks);

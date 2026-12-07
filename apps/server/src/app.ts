@@ -40,7 +40,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
-  app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
+  app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,
+    api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined));
   app.route('/',mockFastTextRoutes());
   if(api.driverId==='preview-mock')app.route('/',mockWebPlanRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api));
   if(readAgents)app.route('/',mockAgentCatalog(readAgents));

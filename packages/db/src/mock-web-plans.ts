@@ -27,6 +27,10 @@ export class MockWebPlans {
       mockOnly:true,steps:(JSON.parse(row.choices) as Step[]).map(step=>({...step,label:labels[step.id]})),
       tasks:row.taskIds?JSON.parse(row.taskIds) as string[]:[]};
   }
+  pending(who:Principal){
+    return this.db.prepare(`SELECT id,revision FROM mock_web_plans
+      WHERE tenant=? AND actor=? AND confirmation IS NULL ORDER BY id LIMIT 11`).all(who.tenant,who.actor);
+  }
   read(who:Principal,id:string){
     const row=this.load(who,id);
     return row?this.view(row):undefined;

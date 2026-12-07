@@ -83,6 +83,7 @@ export class Ledger implements Outbox {
     return this.riskReviews.decide(who,taskId,id,digest,decision);
   }
   createWebPlan(who:Principal,input:MockWebPlanCreate){return this.tx(()=>this.webPlans.create(who,input));}
+  pendingWebPlans(who:Principal){return this.webPlans.pending(who);}
   readWebPlan(who:Principal,id:string){return this.webPlans.read(who,id);}
   editWebPlan(who:Principal,id:string,input:MockWebPlanEdit){return this.tx(()=>this.webPlans.edit(who,id,input));}
   confirmWebPlan(who:Principal,id:string,input:MockWebPlanConfirm,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){

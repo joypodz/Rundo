@@ -396,7 +396,11 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('plan-confirm');
   assert.match(element('web-status').textContent,/状态已变化/);
   assert.equal(JSON.parse(element('plan-output').textContent).版本,1);
-  await fire('plan-lookup','submit');
+  await fire('inbox-read');
+  const pendingPlanLink=buttons.get('查看待确认计划 '+planId+'（版本 2）');
+  assert.ok(pendingPlanLink);
+  assert.equal(JSON.parse(element('plan-output').textContent).版本,1);
+  await pendingPlanLink({preventDefault(){}});
   assert.equal(JSON.parse(element('plan-output').textContent).版本,2);
   await fire('plan-confirm');
   assert.equal(JSON.parse(element('plan-output').textContent).任务.length,1);

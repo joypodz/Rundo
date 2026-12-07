@@ -215,9 +215,11 @@ function view(event){
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
 by('inbox-read').addEventListener('click',()=>act(async run=>{
-  const {groups}=await request(run,'/v1/web/inbox');
+  const {groups,pendingPlans=[],hasMorePlans=false}=await request(run,'/v1/web/inbox');
   const expected=['human_required','running','info'],labels=['待人工审批','后台进行中','已结束'];
-  if(!Array.isArray(groups)||groups.length!==3)throw Error('inbox');
+  if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
+    !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
+      Number.isSafeInteger(row.revision)&&row.revision>=1&&row.revision<=1000))throw Error('inbox');
   const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
     Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&
       (i===0?row.state==='queued'&&row.approval==='pending':i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
@@ -226,13 +228,20 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
   groups.forEach((group,i)=>{
     const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
     const list=document.createElement('ul');
+    if(i===0)for(const plan of pendingPlans){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent='查看待确认计划 '+plan.id+'（版本 '+plan.revision+'）';
+      open.addEventListener('click',()=>{if(operation)return;return openInboxPlan(plan.id);});
+      item.append(open);list.append(item);
+    }
+    if(i===0&&hasMorePlans){const more=document.createElement('li');more.textContent='还有待确认计划；可按计划 ID 查找。';list.append(more);}
     for(const row of group.tasks){
       const item=document.createElement('li'),open=document.createElement('button');
       open.type='button';open.textContent=row.id+' · '+row.state;
       open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
       item.append(open);list.append(item);
     }
-    if(!group.tasks.length||group.hasMore){
+    if((!group.tasks.length&&(i!==0||!pendingPlans.length))||group.hasMore){
       const note=document.createElement('li');note.textContent=group.hasMore?'其余任务可在下方筛选。':'暂无任务。';list.append(note);
     }
     box.append(list);
@@ -322,16 +331,18 @@ const webTaskFilter=z.enum(['all','approval','active','finished']);
 type WebRows=ReadonlyArray<Record<string,unknown>>;
 type WebFeed={webInbox(who:Principal):WebRows|Promise<WebRows>;webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
   Promise<ReadonlyArray<Record<string,unknown>>>};
-export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed){
+export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed,pending?:(who:Principal)=>WebRows){
   const app=new Hono<E>();
   app.get('/v1/web/inbox',async c=>{
     try{
-      const rows=await store.webInbox(who(c));
+      const owner=who(c),rows=await store.webInbox(owner);
       const groups=['human_required','running','info'].map((attention,index)=>{
         const bucket=rows.filter(row=>row.priority===index);
         return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval})=>({id,state,approval}))};
       });
-      return c.json({groups});
+      const planRows=pending?.(owner)??[];
+      const pendingPlans=planRows.slice(0,10).map(({id,revision})=>({id,revision}));
+      return c.json({groups,pendingPlans,hasMorePlans:planRows.length>10});
     }catch{return c.json({error:'暂时无法读取注意力收件箱'},503);}
   });
   app.get('/v1/web/tasks',async c=>{

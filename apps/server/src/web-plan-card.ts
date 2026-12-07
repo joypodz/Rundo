@@ -73,23 +73,26 @@ by('plan-create').addEventListener('submit',event=>{
     return currentPlan.state==='draft'?'草案已保存，尚未提交任何任务。':'读取了已经确认过的计划。';
   });
 });
-by('plan-lookup').addEventListener('submit',event=>{
-  event.preventDefault();const id=planId.value.trim();
+function loadPlanById(id){
   if(!uuid.test(id))return;
   return act(async run=>{
     if(!await planAvailable(run))return '此预览不支持模拟分派计划。';
     const result=await request(run,planBase+'/'+id);
     if(planId.value.trim()!==id)throw Error('stale plan selection');
     showPlan(result,id);
+    by('plan-id').focus?.();
     return '已读取计划。';
   });
-});
-planId.addEventListener('input',()=>{
+}
+by('plan-lookup').addEventListener('submit',event=>{event.preventDefault();return loadPlanById(planId.value.trim());});
+function clearStalePlan(){
   if(currentPlan?.id!==planId.value.trim()){
     currentPlan=planChoices=planConfirmDraft=undefined;planDirty=false;planInputs=[];planStatus.textContent=planSteps.textContent='';
   }
   controls();
-});
+}
+planId.addEventListener('input',clearStalePlan);
+function openInboxPlan(id){planId.value=id;clearStalePlan();return loadPlanById(id);}
 by('plan-save').addEventListener('click',()=>{
   const plan=currentPlan;
   if(!planDirty||plan?.state!=='draft'||plan.id!==planId.value.trim()||!planChoices?.some(x=>x.enabled))return;
