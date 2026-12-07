@@ -29,6 +29,9 @@ export const webHtml=`<!doctype html>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
 <p>重新打开网页后，可以从这里找回提交过的任务。</p>
+<label for="history-filter">筛选 Web 记录</label>
+<select id="history-filter" disabled><option value="all">全部</option><option value="approval">待审批</option>
+<option value="active">未结束</option><option value="finished">已结束</option></select>
 <button id="history" disabled>读取记录</button> <button id="more" disabled>下一页</button>
 <ul id="task-list" aria-label="当前页任务"></ul></section>
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
@@ -79,7 +82,7 @@ function controls(){
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=!ready;
   by('send').disabled=!ready;by('find').disabled=!ready;
-  by('history').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
+  by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
@@ -87,7 +90,7 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
+  clearHistory();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -107,7 +110,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -207,8 +210,10 @@ function view(event){
 }
 function history(next){
   return act(async run=>{
-    const after=next?historyCursor:undefined;
-    const {tasks,nextAfter}=await request(run,'/v1/web/tasks'+(after?'?after='+after:''));
+    const after=next?historyCursor:undefined,filter=by('history-filter').value;
+    if(!['all','approval','active','finished'].includes(filter))throw Error('filter');
+    const {tasks,nextAfter}=await request(run,'/v1/web/tasks?filter='+filter+(after?'&after='+after:''));
+    if(by('history-filter').value!==filter)throw Error('stale filter');
     if(!Array.isArray(tasks)||tasks.length>30||!(nextAfter===null||uuid.test(nextAfter)))throw Error('history');
     const list=by('task-list');list.textContent='';
     for(const row of tasks){
@@ -222,6 +227,7 @@ function history(next){
     return tasks.length?'已读取 Web 任务记录。':'没有 Web 任务记录。';
   });
 }
+by('history-filter').addEventListener('change',()=>{clearHistory();controls();});
 by('history').addEventListener('click',()=>history(false));
 by('more').addEventListener('click',()=>history(true));
 by('find-form').addEventListener('submit',view);
@@ -281,15 +287,17 @@ export function webChannel(){
 }
 
 
-type WebFeed={webTasks(who:Principal,after:string):ReadonlyArray<Record<string,unknown>>|
+const webTaskFilter=z.enum(['all','approval','active','finished']);
+type WebFeed={webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
   Promise<ReadonlyArray<Record<string,unknown>>>};
 export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed){
   const app=new Hono<E>();
   app.get('/v1/web/tasks',async c=>{
-    const cursor=c.req.query('after')??'';
+    const cursor=c.req.query('after')??'',filter=webTaskFilter.safeParse(c.req.query('filter')??'all');
+    if(!filter.success)return c.json({error:'无效任务筛选'},400);
     if(cursor&&!z.uuid().safeParse(cursor).success)return c.json({error:'无效任务游标'},400);
     try{
-      const rows=await store.webTasks(who(c),cursor),tasks=rows.slice(0,30);
+      const rows=await store.webTasks(who(c),cursor,filter.data),tasks=rows.slice(0,30);
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null});
     }catch{return c.json({error:'暂时无法读取 Web 任务记录'},503);}
   });

@@ -318,6 +318,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().state,'cancelled');
   await fire('history');
   assert.ok(list.some(row=>row.startsWith(first.id+' · ')));
+  element('history-filter').value='approval';
+  await fire('history-filter','change');
+  assert.equal(element('more').disabled,true);
+  await fire('history');
+  assert.match(element('web-status').textContent,/没有 Web 任务记录/);
+  element('history-filter').value='finished';
+  await fire('history-filter','change');
+  await fire('history');
+  assert.match(element('web-status').textContent,/已读取 Web 任务记录/);
   assert.equal(element('schedule-save').disabled,true);
   await fire('schedule-list');
   assert.equal(element('schedule-save').disabled,false);
@@ -392,6 +401,18 @@ test('Web feed scopes history to owner and Web source, projects metadata, and bo
   assert.deepEqual(body.tasks,included.slice(0,30).map(id=>({id,state:'queued',approval:null})));
   const next=await (await get('?after='+body.nextAfter)).json();
   assert.deepEqual(next,{tasks:[{id:included[30],state:'queued',approval:null}],nextAfter:null});
+  assert.equal((await get('?filter=unexpected')).status,400);
+  db.flagCancel(who,included[30]);
+  const finished=await (await get('?filter=finished')).json();
+  assert.deepEqual(finished,{tasks:[{id:included[30],state:'cancelled',approval:null}],nextAfter:null});
+  const active=await (await get('?filter=active')).json() as {tasks:{id:string}[];nextAfter:string|null};
+  assert.deepEqual(active.tasks.map(x=>x.id),included.slice(0,30));
+  assert.equal(active.nextAfter,null);
+  const pending=new ControlPlane(db,new MockDriver(),'mock',()=>60_000).receive(who,{
+    channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden pending task',
+  }).task.id;
+  const approval=await (await get('?filter=approval')).json();
+  assert.deepEqual(approval,{tasks:[{id:pending,state:'queued',approval:'pending'}],nextAfter:null});
 });
 
 test('optional PostgreSQL Web feed uses a bound metadata-only database query',async()=>{
@@ -399,7 +420,7 @@ test('optional PostgreSQL Web feed uses a bound metadata-only database query',as
   const who={tenant:'team',actor:'owner'},cursor=randomUUID();
   const store=new PostgresExecutionRepository({
     async query<Row extends Record<string,unknown>>(sql:string,params:unknown[]){
-      assert.deepEqual(params,['team','owner','web','preview','web-console',cursor]);
+      assert.deepEqual(params,['team','owner','web','preview','web-console',cursor,'finished']);
       assert.match(sql,/tenant=\$1 AND t\.actor=\$2/);
       assert.match(sql,/NOT EXISTS.*rundo_task_children/);
       assert.match(sql,/LIMIT 31/);
@@ -407,5 +428,5 @@ test('optional PostgreSQL Web feed uses a bound metadata-only database query',as
       return {rows:[] as Row[]};
     },
   });
-  assert.deepEqual(await store.webTasks(who,cursor),[]);
+  assert.deepEqual(await store.webTasks(who,cursor,'finished'),[]);
 });

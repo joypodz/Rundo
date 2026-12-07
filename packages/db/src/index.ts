@@ -79,13 +79,19 @@ export class Ledger implements Outbox {
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
   }
-  webTasks(who:Principal,after:string){
+  webTasks(who:Principal,after:string,filter="all"){
     const {channel,installation,thread}=WebChannelSource;
     return this.db.prepare(`SELECT t.id,t.state,a.state AS approval FROM tasks t
       LEFT JOIN approvals a ON a.task_id=t.id
       WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
         AND t.id>? AND NOT EXISTS(SELECT 1 FROM task_children c WHERE c.task_id=t.id)
-      ORDER BY t.id LIMIT 31`).all(who.tenant,who.actor,channel,installation,thread,after);
+        AND CASE ?
+          WHEN 'all' THEN 1
+          WHEN 'approval' THEN t.state='queued' AND a.state='pending'
+          WHEN 'active' THEN t.state IN ('queued','submitting','running','cancel_requested')
+          WHEN 'finished' THEN t.state IN ('succeeded','failed','cancelled')
+          ELSE 0 END
+      ORDER BY t.id LIMIT 31`).all(who.tenant,who.actor,channel,installation,thread,after,filter);
   }
   trace(who:Principal,id:string,after:number){
     // Scope the lookup and page together; a missing or other owner's task is indistinguishable.

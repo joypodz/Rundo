@@ -134,13 +134,19 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     `,[who.tenant,who.actor,source.channel,source.installation,thread,this.now()]);
     return rows.map(row=>({...row,expiresAt:Number(row.expiresAt)}));
   }
-  async webTasks(who:Principal,after:string){
+  async webTasks(who:Principal,after:string,filter="all"){
     const {channel,installation,thread}=WebChannelSource;
     return (await this.database.query(`SELECT t.id,t.state,a.state AS approval FROM rundo_tasks t
       LEFT JOIN rundo_approvals a ON a.task_id=t.id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.channel=$3 AND t.installation=$4 AND t.thread=$5
         AND t.id>$6 AND NOT EXISTS(SELECT 1 FROM rundo_task_children c WHERE c.task_id=t.id)
-      ORDER BY t.id LIMIT 31`,[who.tenant,who.actor,channel,installation,thread,after])).rows;
+        AND CASE $7::text
+          WHEN 'all' THEN TRUE
+          WHEN 'approval' THEN t.state='queued' AND a.state='pending'
+          WHEN 'active' THEN t.state IN ('queued','submitting','running','cancel_requested')
+          WHEN 'finished' THEN t.state IN ('succeeded','failed','cancelled')
+          ELSE FALSE END
+      ORDER BY t.id LIMIT 31`,[who.tenant,who.actor,channel,installation,thread,after,filter])).rows;
   }
   async trace(who:Principal,id:string,after:number){
     const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
