@@ -26,6 +26,7 @@ try{
   }
   assert.equal(await adapter.get({...owner,tenant:'other'},'run'),undefined);
   assert.equal(await adapter.begin(owner,'run'),false);
+  assert.deepEqual((await adapter.runnable('')).map(task=>task.id),['expiring','late']);
   assert.equal(await adapter.expireApproval(owner,'run'),false);
   assert.equal(await adapter.expireApproval(owner,'expiring'),true);
   assert.equal((await adapter.get(owner,'expiring'))?.approval?.state,'expired');
@@ -44,6 +45,7 @@ try{
   const attempts=await Promise.all([adapter.begin(owner,'run'),adapter.begin(owner,'run')]);
   assert.equal(attempts.filter(Boolean).length,1);
   await adapter.deferRecovery(owner,'run');now=t0+2000;await adapter.deferRecovery(owner,'run');
+  assert.ok(!(await adapter.runnable('')).some(task=>task.id==='run'));
   assert.equal(Number((await db.query<{next_at:number}>("SELECT next_at FROM rundo_recovery_delays WHERE task_id='run'",[])).rows[0]?.next_at),t0+4000);
   assert.equal((await adapter.flagCancel(owner,'run'))?.state,'submitting');
   await adapter.attach(owner,'run','original-id');

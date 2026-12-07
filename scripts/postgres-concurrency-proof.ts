@@ -42,6 +42,12 @@ try{
     aa.finish(owner,task.id,'exec-only',{state:'succeeded',summary:'not delivered'}),
     bb.finish(owner,task.id,'exec-only',{state:'succeeded',summary:'not delivered'}),
   ]);
+  const trace=await bb.trace(owner,task.id,0);
+  assert.deepEqual(trace.map(row=>row.state),['queued','pending','approved','submitting','running','succeeded']);
+  assert.deepEqual(trace.map(row=>row.seq),trace.map((_,i)=>i+1));
+  assert.deepEqual(await bb.trace({...owner,actor:'other'},task.id,0),[]);
+  await first.query(postgresIntakeMigration,[]);
+  assert.deepEqual(await bb.trace(owner,task.id,0),trace);
   const additional=await a.receive(owner,{...event,messageId:'2'},'mock',undefined,true);
   await aa.begin(owner,additional.task.id);
   await aa.attach(owner,additional.task.id,'second-exec');

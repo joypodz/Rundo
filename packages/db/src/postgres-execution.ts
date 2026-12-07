@@ -24,6 +24,40 @@ export const postgresExecutionMigration=postgresOutboxMigration+`
     task_id text PRIMARY KEY REFERENCES rundo_tasks(id),
     failures integer NOT NULL CHECK(failures BETWEEN 1 AND 6),next_at bigint NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS rundo_task_trace (
+    task_id text NOT NULL REFERENCES rundo_tasks(id),seq integer NOT NULL,
+    kind text NOT NULL CHECK(kind IN ('snapshot','state','approval')),state text NOT NULL,
+    PRIMARY KEY(task_id,seq)
+  );
+  CREATE OR REPLACE FUNCTION rundo_task_event() RETURNS trigger LANGUAGE plpgsql AS $trace$
+  BEGIN
+    IF TG_OP='INSERT' THEN
+      INSERT INTO rundo_task_trace VALUES(NEW.id,1,'state',NEW.state);
+    ELSIF OLD.state IS DISTINCT FROM NEW.state THEN
+      INSERT INTO rundo_task_trace
+        SELECT NEW.id,COALESCE(MAX(seq),0)+1,'state',NEW.state FROM rundo_task_trace WHERE task_id=NEW.id;
+    END IF;
+    RETURN NEW;
+  END;
+  $trace$;
+  CREATE OR REPLACE FUNCTION rundo_approval_event() RETURNS trigger LANGUAGE plpgsql AS $trace$
+  BEGIN
+    IF TG_OP='INSERT' OR OLD.state IS DISTINCT FROM NEW.state THEN
+      INSERT INTO rundo_task_trace
+        SELECT NEW.task_id,COALESCE(MAX(seq),0)+1,'approval',NEW.state FROM rundo_task_trace WHERE task_id=NEW.task_id;
+    END IF;
+    RETURN NEW;
+  END;
+  $trace$;
+  CREATE OR REPLACE TRIGGER rundo_task_event_trigger AFTER INSERT OR UPDATE OF state ON rundo_tasks
+    FOR EACH ROW EXECUTE FUNCTION rundo_task_event();
+  CREATE OR REPLACE TRIGGER rundo_approval_event_trigger AFTER INSERT OR UPDATE OF state ON rundo_approvals
+    FOR EACH ROW EXECUTE FUNCTION rundo_approval_event();
+  INSERT INTO rundo_task_trace
+    SELECT id,1,'snapshot',state FROM rundo_tasks t
+    WHERE NOT EXISTS(SELECT 1 FROM rundo_task_trace e WHERE e.task_id=t.id)
+    ON CONFLICT DO NOTHING;
+
 `;
 
 const scoped='tenant=$1 AND actor=$2 AND id=$3';
@@ -64,6 +98,24 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     const expires=Number(expiresAt);
     if(!Number.isSafeInteger(expires))throw Error('PostgreSQL 审批截止时间格式无效');
     return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}};
+  }
+  async trace(who:Principal,id:string,after:number){
+    const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
+      SELECT e.seq,e.kind,e.state FROM rundo_task_trace e JOIN rundo_tasks t ON t.id=e.task_id
+      WHERE e.task_id=$3 AND t.tenant=$1 AND t.actor=$2 AND e.seq::bigint>$4::bigint ORDER BY e.seq LIMIT 51
+    `,[who.tenant,who.actor,id,after]);
+    return rows;
+  }
+  async runnable(after:string){
+    const {rows}=await this.database.query<{id:string;tenant:string;actor:string}>(`
+      SELECT t.id,t.tenant,t.actor FROM rundo_tasks t LEFT JOIN rundo_approvals a ON a.task_id=t.id
+      LEFT JOIN rundo_recovery_delays d ON d.task_id=t.id
+      WHERE t.id>$1 AND t.state IN ('queued','submitting','running','cancel_requested')
+        AND (a.state IS NULL OR a.state='approved' OR a.expires_at<=$2)
+        AND (d.next_at IS NULL OR d.next_at<=$2)
+      ORDER BY t.id LIMIT 25
+    `,[after,this.now()]);
+    return rows;
   }
   async begin(who:Principal,id:string){
     const {rows}=await this.database.query(`
