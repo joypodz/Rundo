@@ -3,7 +3,9 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
-import {readFile} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
 
 const {activatePreview,decodeTree,fetchTree,fetchTrace}=createRequire(import.meta.url)('../extensions/vscode/preview.cjs');
@@ -43,6 +45,9 @@ test('VS Code host registers only read-only controls and forget clears stale rea
   const notices:string[]=[];
   const input:string[]=[];
   const secrets=new Map<string,string>();
+  type File={scheme:string;fsPath:string};
+  let chosen:File[]=[];
+  let pendingSelection:Promise<File[]>|undefined;
   let provider:{getChildren:(node?:unknown)=>Array<{id:string}>;getTreeItem:(node:unknown)=>{description:string}}|undefined;
   const mockHost={
     EventEmitter:class { event=()=>{};fire(){} },
@@ -53,6 +58,7 @@ test('VS Code host registers only read-only controls and forget clears stale rea
     createTreeView:(_id:string,options:{treeDataProvider:typeof provider})=>{provider=options.treeDataProvider;return {dispose(){}};},
     createOutputChannel:()=>({appendLine:(s:string)=>output.push(s),clear:()=>{output.length=0;},show:()=>{}}),
     showInputBox:async()=>input.shift(),
+    showOpenDialog:async()=>pendingSelection??chosen,
     showInformationMessage:async(msg:string)=>{notices.push(msg);},
     showWarningMessage:async(msg:string)=>{notices.push(msg);},
   },commands:{registerCommand(name:string,call:()=>Promise<void>){commands.set(name,call);return {dispose(){}};}}};
@@ -62,16 +68,22 @@ test('VS Code host registers only read-only controls and forget clears stale rea
   const context={subscriptions:[],secrets:{
     get:async(k:string)=>secrets.get(k),store:async(k:string,v:string)=>{secrets.set(k,v);},delete:async(k:string)=>{secrets.delete(k);},
   }};
+  const fileToken=randomBytes(32).toString('hex');
   activatePreview(host,context,async (id:string)=>{
     if(id===other){markEntered();return new Promise(resolve=>{resolveSlow=resolve;});}
     return decodeTree({nodes:rows},id);
   },async(id:string)=>{
     assert.equal(id,child);
     return [{seq:1,kind:'state',state:'queued'}];
+  },async(path:string)=>{
+    assert.equal(path,'/synthetic/local.token');return fileToken;
   });
   const manifest=JSON.parse(await readFile(new URL('../extensions/vscode/package.json',import.meta.url),'utf8'));
   assert.deepEqual([...commands.keys()].sort(),manifest.contributes.commands.map((x:{command:string})=>x.command).sort());
   input.push(randomBytes(32).toString('hex'));await commands.get('rundo.preview.configure')!();
+  chosen=[{scheme:'file',fsPath:'/synthetic/local.token'}];
+  await commands.get('rundo.preview.importToken')!();
+  assert.equal([...secrets.values()][0],fileToken);
   input.push(root);await commands.get('rundo.preview.open')!();
   assert.equal(provider!.getChildren()[0].id,root);
   assert.equal(provider!.getTreeItem(provider!.getChildren()[0]).description,'running');
@@ -81,10 +93,35 @@ test('VS Code host registers only read-only controls and forget clears stale rea
   assert.deepEqual(notices,['Rundo: open the local task tree first.']);
   input.push(other);const slow=commands.get('rundo.preview.open')!();
   await entered;
+  let finishPicker!:(file:File[])=>void;
+  pendingSelection=new Promise<File[]>(resolve=>{finishPicker=resolve;});
+  const lateImport=commands.get('rundo.preview.importToken')!();
   await commands.get('rundo.preview.forget')!();
+  finishPicker(chosen);await lateImport;
   resolveSlow({id:other,children:[]});await slow;
   assert.deepEqual(provider!.getChildren(),[]);
   assert.equal(secrets.size,0);
   assert.deepEqual(output,[]);
   assert.equal(notices.length,1);
+});
+
+
+test('VS Code can import only an explicitly chosen private regular token on supported Unix',{skip:typeof process.getuid!=='function'},async t=>{
+  const {readLocalToken}=createRequire(import.meta.url)('../extensions/vscode/local-token.cjs');
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-vscode-token-')));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const folder=join(root,'private');await mkdir(folder,{mode:0o700});
+  const token='a'.repeat(64),file=join(folder,'local.token');
+  await writeFile(file,token+'\n',{mode:0o600});
+  assert.equal(await readLocalToken(file),token);
+  await chmod(file,0o644);
+  await assert.rejects(readLocalToken(file),/Unsafe/);
+  await chmod(file,0o600);
+  await chmod(folder,0o755);
+  await assert.rejects(readLocalToken(file),/Unsafe/);
+  await chmod(folder,0o700);
+  const alias=join(root,'alias');await symlink(folder,alias,'dir');
+  await assert.rejects(readLocalToken(join(alias,'local.token')),/Unsafe/);
+  await rm(file);await symlink(join(root,'elsewhere'),file);
+  await assert.rejects(readLocalToken(file));
 });
