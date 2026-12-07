@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import {openLedgerSchema} from './schema.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {MockChannelSource} from '@rundo/protocol';
@@ -22,83 +23,8 @@ export class Ledger implements Outbox {
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
-    this.db.exec(`
-      PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-      CREATE TABLE IF NOT EXISTS tasks(
-        id TEXT PRIMARY KEY, tenant TEXT NOT NULL, actor TEXT NOT NULL, channel TEXT NOT NULL,
-        installation TEXT NOT NULL, thread TEXT NOT NULL, message_id TEXT NOT NULL, text TEXT NOT NULL,
-        digest TEXT NOT NULL, driver_id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN
-          ('queued','submitting','running','cancel_requested','succeeded','failed','cancelled')),
-        external_id TEXT, cancel_pending INTEGER NOT NULL DEFAULT 0, summary TEXT,
-        UNIQUE(tenant,channel,installation,thread,message_id)
-      );
-      CREATE TABLE IF NOT EXISTS approvals(
-        id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id), action_digest TEXT NOT NULL,
-        expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn')),
-        decided_at INTEGER, decided_by TEXT
-      );
-      CREATE TABLE IF NOT EXISTS outbox(
-        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL,
-        state TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS external_sources(
-        task_id TEXT PRIMARY KEY REFERENCES tasks(id)
-      );
-      CREATE TABLE IF NOT EXISTS deliveries(
-        id TEXT PRIMARY KEY REFERENCES outbox(id), task_id TEXT UNIQUE NOT NULL REFERENCES external_sources(task_id),
-        state TEXT NOT NULL, due_at INTEGER NOT NULL, lease_until INTEGER, token TEXT,
-        attempts INTEGER NOT NULL DEFAULT 0, receipt TEXT
-      );
-      CREATE TABLE IF NOT EXISTS task_children(
-        task_id TEXT PRIMARY KEY REFERENCES tasks(id),
-        parent_id TEXT NOT NULL REFERENCES tasks(id), root_id TEXT NOT NULL REFERENCES tasks(id),
-        request_id TEXT NOT NULL, depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 2),
-        UNIQUE(parent_id,request_id)
-      );
-      CREATE INDEX IF NOT EXISTS task_children_root ON task_children(root_id);
-      CREATE TABLE IF NOT EXISTS child_leases(
-        task_id TEXT PRIMARY KEY REFERENCES task_children(task_id),expires_at INTEGER NOT NULL,deadline INTEGER NOT NULL
-      ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS child_leases_due ON child_leases(expires_at);
-      CREATE TABLE IF NOT EXISTS recovery_delays(
-        task_id TEXT PRIMARY KEY REFERENCES tasks(id),failures INTEGER NOT NULL,next_at INTEGER NOT NULL
-      ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
-    `);
-    this.tx(()=>{
-      // Records from before leases were added get one grace period, only on first migration.
-      const now=this.now();
-      this.db.prepare(`INSERT INTO child_leases SELECT c.task_id,?,? FROM task_children c
-        JOIN tasks t ON t.id=c.task_id WHERE t.state IN ('queued','submitting','running','cancel_requested')
-        AND NOT EXISTS(SELECT 1 FROM child_leases x WHERE x.task_id=c.task_id)`).run(now+childLeaseMs,now+childLifetimeMs);
-      // Triggers keep trace entries in the same commit as each state change, even across workers.
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS task_trace(
-          task_id TEXT NOT NULL REFERENCES tasks(id), seq INTEGER NOT NULL,
-          kind TEXT NOT NULL CHECK(kind IN ('snapshot','state','approval')),
-          state TEXT NOT NULL, PRIMARY KEY(task_id,seq)
-        ) WITHOUT ROWID;
-        CREATE TRIGGER IF NOT EXISTS trace_task_created AFTER INSERT ON tasks BEGIN
-          INSERT INTO task_trace VALUES(NEW.id,1,'state',NEW.state);
-        END;
-        CREATE TRIGGER IF NOT EXISTS trace_task_state AFTER UPDATE OF state ON tasks
-          WHEN OLD.state<>NEW.state BEGIN
-          INSERT INTO task_trace SELECT NEW.id,COALESCE(MAX(seq),0)+1,'state',NEW.state
-            FROM task_trace WHERE task_id=NEW.id;
-        END;
-        CREATE TRIGGER IF NOT EXISTS trace_approval_created AFTER INSERT ON approvals BEGIN
-          INSERT INTO task_trace SELECT NEW.task_id,COALESCE(MAX(seq),0)+1,'approval',NEW.state
-            FROM task_trace WHERE task_id=NEW.task_id;
-        END;
-        CREATE TRIGGER IF NOT EXISTS trace_approval_state AFTER UPDATE OF state ON approvals
-          WHEN OLD.state<>NEW.state BEGIN
-          INSERT INTO task_trace SELECT NEW.task_id,COALESCE(MAX(seq),0)+1,'approval',NEW.state
-            FROM task_trace WHERE task_id=NEW.task_id;
-        END;
-        INSERT INTO task_trace SELECT id,1,'snapshot',state FROM tasks
-          WHERE NOT EXISTS(SELECT 1 FROM task_trace WHERE task_id=tasks.id);
-      `);
-    });
+    try{openLedgerSchema(this.db,this.now(),childLeaseMs,childLifetimeMs);}
+    catch(error){this.db.close();throw error;}
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.

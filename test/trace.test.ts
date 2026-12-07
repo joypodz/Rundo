@@ -63,7 +63,8 @@ test('legacy tasks acquire one snapshot, not a fabricated history',async t=>{
   ledger.close();
   const raw=new DatabaseSync(path);
   raw.exec(`DROP TRIGGER trace_task_created; DROP TRIGGER trace_task_state;
-    DROP TRIGGER trace_approval_created; DROP TRIGGER trace_approval_state; DROP TABLE task_trace;`);
+    DROP TRIGGER trace_approval_created; DROP TRIGGER trace_approval_state; DROP TABLE task_trace;
+    PRAGMA application_id=0; PRAGMA user_version=0;`);
   raw.close();
   ledger=new Ledger(path);
   ledger.attach(owner,task.id,'provider-id');
