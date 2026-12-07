@@ -97,3 +97,5 @@ export function mockDeviceTlsPort(raw:string|undefined,httpPort:number){
     throw Error('RUNDO_MOCK_DEVICE_TLS_PORT 必须是与预览 HTTP 不同的有效端口。');
   return Number(raw);
 }
+
+export { listRegisteredAgents, readManifest, checkHome, publicFields, errorCode, maxBytes } from './local-agent-registry.ts';

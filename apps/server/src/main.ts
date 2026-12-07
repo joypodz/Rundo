@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {ExternalScope,Inbound,Principal} from '@rundo/protocol';
-import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
+import { listRegisteredAgents,previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices, MockPairing } from '@rundo/db';
 import { DurableMockDriver } from '@rundo/agent-drivers/durable-mock';
 import { ControlPlane } from './control-plane.ts';
@@ -77,7 +77,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof,()=>listRegisteredAgents(path));
   let stopDeviceSocket:(()=>void)|undefined;
   if(secureDevice){
     const authenticateDevice=deviceGrants?(header:string|undefined)=>header?.startsWith('Bearer ')?
