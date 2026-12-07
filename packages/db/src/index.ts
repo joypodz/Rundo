@@ -5,8 +5,8 @@ import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {MockChannelSource,MockFragmentPrefix,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
-import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
+import {MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
+import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
 export interface Approval {
@@ -372,15 +372,41 @@ export class Ledger implements Outbox {
     });
   }
   finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    return this.tx(()=>{this.finishInTransaction(who,id,externalId,status);});
+  }
+  private finishInTransaction(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
+      AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
+    if(changed){
+      this.cancelMockSteering(id);
+      this.clearRecovery(who,id);
+      this.terminal(id,status.state);
+      this.cancelSubtree(who,id,false);
+    }
+    return changed===1;
+  }
+  acceptMockAgentStatus(who:Principal,id:string,event:MockTransportEvent){
     return this.tx(()=>{
-      const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
-        AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
-      if(changed){
-        this.cancelMockSteering(id);
-        this.clearRecovery(who,id);
-        this.terminal(id,status.state);
-        this.cancelSubtree(who,id,false);
+      const task=this.get(who,id);
+      if(!task||task.driverId!=='preview-mock'||task.externalId!==event.externalId||
+        !['cli','web','vscode'].includes(task.channel)||task.installation===MockScheduleInstallation)return undefined;
+      const previous=this.db.prepare('SELECT external_id,seq,state FROM mock_agent_status WHERE task_id=?').get(id);
+      if(previous&&previous.external_id!==event.externalId)throw new Conflict('模拟回调不能替换原执行');
+      if(previous?.seq===event.seq){
+        if(previous.state!==event.state)throw new Conflict('模拟回调序号已用于不同状态');
+        return {seq:event.seq,state:task.state,duplicate:true};
       }
+      if(event.seq!==Number(previous?.seq??0)+1||!['running','cancel_requested'].includes(task.state))
+        throw new Conflict('模拟回调序号或当前执行状态不匹配');
+      this.db.prepare(`INSERT INTO mock_agent_status VALUES(?,?,?,?)
+        ON CONFLICT(task_id) DO UPDATE SET seq=excluded.seq,state=excluded.state`)
+        .run(id,event.externalId,event.seq,event.state);
+      if(event.state!=='running'){
+        const status=event.state==='cancelled'?{state:'cancelled' as const}:
+          {state:event.state,summary:'模拟签名回调确认，无真实执行内容。'};
+        if(!this.finishInTransaction(who,id,event.externalId,status))throw new Conflict('原模拟执行不再可更新');
+      }
+      return {seq:event.seq,state:event.state==='running'?task.state:event.state,duplicate:false};
     });
   }
   private terminal(id:string,state:RunState){

@@ -18,9 +18,9 @@ await once(reservation,'listening');
 const port=(reservation.address() as {port:number}).port;
 await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
-const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
+const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex'),agentSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1',RUNDO_MOCK_HOSTED:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1',RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_AGENT_SECRET:agentSecret};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -392,6 +392,33 @@ try{
   const scheduleList=await scheduleCli(process.execPath,[localEntry,'schedule','mock','list'],{cwd:root,env,timeout:5000});
   assert.doesNotMatch(scheduleList.stdout,/synthetic.*schedul/);
   assert.equal((JSON.parse(scheduleList.stdout) as {schedules:unknown[]}).schedules.length,2);
+  const job=await post('/v1/tasks',{channel:'cli',installation:'agent-webhook-proof',thread:'local',
+    messageId:randomUUID(),text:'synthetic callback'});
+  const callbackId=(await job.json() as {task:{id:string}}).task.id;
+  let callbackExecution:string|null=null;
+  for(let i=0;i<100;i++){
+    const body=await (await get('/v1/tasks/'+callbackId)).json() as {task:{externalId:string|null}};
+    if(body.task.externalId){callbackExecution=body.task.externalId;break;}
+    await delay(20);
+  }
+  assert.ok(callbackExecution);
+  const callbackPath='/v1/mock/tasks/'+callbackId+'/agent-callback';
+  const callback={externalId:callbackExecution,seq:1,state:'failed'};
+  const callbackTime=String(Date.now());
+  const callbackSig='v1='+createHmac('sha256',Buffer.from(agentSecret,'hex'))
+    .update('rundo/mock-agent/v1\n'+callbackId+'\n'+callbackTime+'\n').update(JSON.stringify(callback)).digest('hex');
+  assert.equal((await post(callbackPath,callback)).status,401);
+  const callbackResult=await post(callbackPath,callback,{
+    'x-rundo-agent-time':callbackTime,'x-rundo-agent-signature':callbackSig,
+  });
+  if(callbackResult.status===200){
+    assert.deepEqual(await callbackResult.json(),{seq:1,state:'failed',duplicate:false});
+  }else{
+    // The ordinary Mock may have completed before a slow test can submit.
+    assert.equal(callbackResult.status,409);
+    const final=await (await get('/v1/tasks/'+callbackId)).json() as {task:{state:string}};
+    assert.equal(final.task.state,'succeeded');
+  }
   console.log('Rundo 回环验收通过：托管模拟预约、只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');

@@ -41,6 +41,9 @@ if(storage.kind==='postgres'){
   const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
   const expected=Buffer.from('Bearer '+secret);
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
+  const mockAgentSecret=process.env.RUNDO_MOCK_AGENT_SECRET;
+  if(mockAgentSecret!==undefined&&(mockAgentSecret===secret||mockAgentSecret===mockChannelSecret))
+    throw Error('模拟执行回调必须使用独立密钥');
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
   const admit=(scope:ExternalScope,who:Principal,event:Inbound)=>plane.receiveExternal(scope,who,event,()=>true);
@@ -55,7 +58,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));

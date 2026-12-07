@@ -2,14 +2,14 @@ import type {DatabaseSync} from 'node:sqlite';
 import {mockFragmentsMigration} from './mock-fragments.ts';
 import {mockScheduleMigration} from './mock-schedule.ts';
 
-const applicationId=0x52554e44,version=7;
+const applicationId=0x52554e44,version=8;
 const knownTables=new Set(['tasks','approvals','outbox','external_sources','deliveries','task_children',
-  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_device_offers','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules','mock_fragment_groups','mock_fragment_parts','mock_hosted_leases']);
+  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_device_offers','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules','mock_fragment_groups','mock_fragment_parts','mock_hosted_leases','mock_agent_status']);
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
   const schema=Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if(app===applicationId&&[1,2,3,4,5,6,version].includes(schema))return schema;
+  if(app===applicationId&&[1,2,3,4,5,6,7,version].includes(schema))return schema;
   if(app!==0||schema!==0)throw new Error('此数据库不是受支持的 Rundo 账本格式');
   const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all();
   if(tables.some(table=>!knownTables.has(String(table.name))))throw new Error('不能在其他应用的数据库中初始化 Rundo');
@@ -137,6 +137,13 @@ export function openLedgerSchema(db:DatabaseSync,now:number,childLeaseMs:number,
     }
     if(current<6)db.exec(mockScheduleMigration+'PRAGMA user_version=6;');
     if(current<7)db.exec(mockFragmentsMigration+'PRAGMA user_version=7;');
+    if(current<8)db.exec(`
+      CREATE TABLE IF NOT EXISTS mock_agent_status(
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id),external_id TEXT NOT NULL,seq INTEGER NOT NULL,state TEXT NOT NULL
+          CHECK(state IN ('running','succeeded','failed','cancelled'))
+      ) WITHOUT ROWID;
+      PRAGMA user_version=8;
+    `);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
 }
