@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { codexAppExecutor } from '../src/codex-app.ts';
+import { localChannel } from '../src/local.ts';
+import { Store } from '../src/store.ts';
+import { runOne } from '../src/worker.ts';
+
+test('App Server：中断当前 turn，交互审批默认不授权',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'rundo-app-'));
+ const state=join(dir,'state'),repo=join(dir,'repo'), exe=join(dir,'server.cjs');
+ const store=new Store(join(dir,'db'));
+ t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true});});
+ await mkdir(state);await mkdir(repo);
+ execFileSync('git',['init','-q'],{cwd:repo});
+ await writeFile(join(repo,'README.md'),'test\n');
+ execFileSync('git',['add','README.md'],{cwd:repo});
+ execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','baseline'],{cwd:repo});
+ await writeFile(exe,'#!'+process.execPath+'\n'+await readFile(new URL('../fixtures/app-server.fixture.cjs',import.meta.url),'utf8'),{mode:0o700});
+ const submit=(text:string)=>store.submit(localChannel.normalize({messageId:text,text}),'app').task;
+ const registry=new Map([['app',codexAppExecutor(repo,state,exe)]]);
+ const first=submit('WAIT_FOR_INTERRUPT');
+ const doing=runOne(store,registry,5000);
+ try{
+   for(let i=0;i<80&&!store.get(first.id)?.session;i++)await sleep(20);
+   assert.equal(store.get(first.id)?.session,'fixture-session');
+ }finally{store.cancel(first.id,first.route);await doing;}
+ assert.equal(store.get(first.id)?.state,'cancelled');
+ assert.equal(await readFile(join(state,'work',first.id,'checkout','interrupt-observed'),'utf8'),'yes');
+ const second=submit('REQUEST_APPROVAL');
+ await runOne(store,registry,5000);
+ const rejected=store.get(second.id)!;
+ assert.equal(rejected.state,'failed');assert.match(rejected.error!,/未获批准/);assert.equal(rejected.result,null);
+});

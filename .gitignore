@@ -1,0 +1,7 @@
+.rundo/
+.env
+node_modules/
+
+.rundo-web/
+
+.rundo-accept/

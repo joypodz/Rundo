@@ -1,0 +1,1 @@
+{"name":"rundo","version":"0.1.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test","rundo":"node src/main.ts","dev":"node src/web-dev.ts","web":"node src/web.ts","accept:cloud":"node scripts/cloud-accept.ts"}}
