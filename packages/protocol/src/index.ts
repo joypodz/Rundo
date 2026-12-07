@@ -74,3 +74,4 @@ export { MockDeviceRequest, MockDeviceReply } from './mock-device.ts';
 export { MockPairRequest, MockPairReply } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';
 export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './mock-schedule.ts';
+export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';

@@ -180,12 +180,13 @@ try{
   const {id:telegramId}=await queued.json() as {id:string};
   assert.deepEqual(await (await call(telegramPath,notification,true,telegramAuth)).json(),{id:telegramId,duplicate:true});
   assert.equal((await call(telegramPath,{...notification,message:{...notification.message,message_id:82}},true,telegramAuth)).status,409);
-  const cards=await call(telegramPath+'/approvals?thread='+encodeURIComponent(thread));
-  const {approvals:fixtureApprovals}=await cards.json() as {approvals:Array<{taskId:string;approvalId:string;actionDigest:string}>};
-  assert.equal(fixtureApprovals.length,1);
-  const {taskId:fixtureTaskId,approvalId,actionDigest}=fixtureApprovals[0];
-  assert.equal(fixtureTaskId,telegramId);
-  const approve={thread,taskId:telegramId,approvalId,actionDigest,decision:'approve'};
+  const cards=await call(telegramPath+'/approvals?format=card&thread='+encodeURIComponent(thread));
+  const {cards:fixtureCards}=await cards.json() as {cards:Array<{actions:Array<{payload:{
+    taskId:string;approvalId:string;actionDigest:string;thread:string;decision:string;
+  }}>}>};
+  assert.equal(fixtureCards.length,1);
+  const approve=fixtureCards[0].actions[0].payload;
+  assert.equal(approve.taskId,telegramId);
   const action=telegramPath+'/approvals/decide';
   assert.equal((await call(action,{...approve,thread:'-1000712345:42:80'})).status,404);
   assert.deepEqual(await (await call(action,approve)).json(),{taskId:telegramId,state:'approved'});

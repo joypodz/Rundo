@@ -28,7 +28,15 @@ test('synthetic channel approval requires the original owner, thread, and exact 
   assert.doesNotMatch(cards,/private fixture prompt/);
   assert.deepEqual(JSON.parse(cards),{approvals:[{taskId:task.id,approvalId:task.approval!.id,
     actionDigest:task.approval!.actionDigest,expiresAt:task.approval!.expiresAt}]});
-  const input={thread,taskId:task.id,approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'};
+  const asCards=await app.request(path+'?format=card&thread='+encodeURIComponent(thread),{headers:{authorization:'owner'}});
+  assert.equal(asCards.status,200);
+  const cardBody=await asCards.text();
+  assert.doesNotMatch(cardBody,/private fixture prompt/);
+  const {cards:[card]}=JSON.parse(cardBody) as {cards:Array<{kind:string;actions:Array<{payload:unknown}>}>};
+  assert.equal(card.kind,'approval_card');
+  assert.equal(card.actions.length,2);
+  const input=card.actions[0].payload as {thread:string;taskId:string;approvalId:string;actionDigest:string;decision:string};
+  assert.deepEqual(input,{thread,taskId:task.id,approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
   const decide=(body:unknown,actor='owner',provider='slack')=>app.request('/v1/mock/channels/'+provider+'/approvals/decide',
     {method:'POST',headers:{authorization:actor,'content-type':'application/json'},body:JSON.stringify(body)});
   assert.equal((await decide(input,'other')).status,404);

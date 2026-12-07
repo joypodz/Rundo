@@ -1,8 +1,9 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
 import {Conflict,type Task} from '@rundo/db';
+import {formatMockApprovalCard} from '@rundo/channels/approval-card';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
-import {ApprovalDecision,ProtocolFixtureSources,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
+import {ChannelCardAction,ProtocolFixtureSources,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 
 type Maybe<T>=T|Promise<T>;
@@ -15,7 +16,7 @@ type Approvals={
   get(who:Principal,taskId:string):Maybe<Task|undefined>;
   decideApproval(who:Principal,id:string,input:ApprovalDecision):Maybe<Task|undefined>;
 };
-const selection=z.strictObject({thread:z.string().max(128),taskId:z.uuid(),...ApprovalDecision.shape});
+const selection=ChannelCardAction;
 const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>Object.hasOwn(ProtocolFixtureSources,name);
 const thread=(name:string,value:unknown):value is string=>typeof value==='string'&&
   (name==='telegram'?Boolean(parseTelegramThread(value)):/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/.test(value));
@@ -60,11 +61,15 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
     }
   });
   app.get('/v1/mock/channels/:provider/approvals',async c=>{
-    const name=c.req.param('provider'),id=c.req.query('thread');
+    const name=c.req.param('provider'),id=c.req.query('thread'),format=c.req.query('format');
     if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
     if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
-    try{return c.json({approvals:await approvals.mockPendingApprovals(principal(c),id,ProtocolFixtureSources[name])});}
-    catch{return c.json({error:'暂时无法读取模拟审批'},503);}
+    if(format!==undefined&&format!=='card')return c.json({error:'模拟审批输出格式无效'},400);
+    try{
+      const rows=await approvals.mockPendingApprovals(principal(c),id,ProtocolFixtureSources[name]);
+      return format==='card'?c.json({cards:rows.map(row=>formatMockApprovalCard(name,id,row))}):
+        c.json({approvals:rows});
+    }catch{return c.json({error:'暂时无法读取模拟审批'},503);}
   });
   app.post('/v1/mock/channels/:provider/approvals/decide',async c=>{
     const name=c.req.param('provider');
