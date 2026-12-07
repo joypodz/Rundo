@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {sessionMcpRoutes} from '../apps/server/src/session-mcp.ts';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
@@ -77,4 +79,48 @@ test('opt-in Mock MCP write tools remain inside the tree; each child needs its o
   const stopped=await tool('session_close',{id:child});
   assert.deepEqual(JSON.parse(stopped.result!.content[0].text),{id:child,state:'cancelled'});
   assert.equal(api.get(owner,root)?.state,'running');
+});
+
+test('MCP revocation during waits or asynchronous scope checks never returns data or starts new work',{timeout:4000},async()=>{
+  const root=randomUUID(),child=randomUUID();
+  const nodes=[{id:root,depth:0,state:'running'},{id:child,depth:1,state:'queued'}];
+  let now=1000,spawned=0,hook:(()=>void)|undefined,pending:Promise<typeof nodes>|undefined;
+  const app=sessionMcpRoutes({
+    ownsTask:()=>true,trace:()=>[],
+    taskTree:()=>{hook?.();return pending??nodes;},
+  },()=>owner,{
+    spawnMockChild:()=>{spawned++;return undefined;},
+    submitMockSteer:()=>undefined,
+    cancel:async()=>undefined,
+  },()=>now);
+  const path='/v1/mock/tasks/'+root+'/mcp';
+  const post=(body:object,key?:string)=>app.request(path,{method:'POST',body:JSON.stringify(body),
+    headers:{'content-type':'application/json',...(key?{'MCP-Session-Id':key}:{})}});
+  const remove=(key:string)=>app.request(path,{method:'DELETE',headers:{'MCP-Session-Id':key}});
+  const connect=async()=>{
+    const key=(await post(init)).headers.get('MCP-Session-Id')!;
+    assert.ok(key);
+    await post({jsonrpc:'2.0',method:'notifications/initialized'},key);
+    return key;
+  };
+  const tool=(key:string,name:string,args:object)=>post({jsonrpc:'2.0',id:9,method:'tools/call',params:{name,arguments:args}},key);
+  const first=await connect();
+  const waiting=Promise.withResolvers<void>();
+  hook=waiting.resolve;
+  const wait=tool(first,'session_await',{ids:[child],seconds:10});
+  await waiting.promise;
+  assert.equal((await remove(first)).status,204);
+  const revoked=await wait;
+  assert.equal(revoked.status,404);
+  assert.doesNotMatch(await revoked.text(),new RegExp(child));
+
+  const second=await connect();
+  const reading=Promise.withResolvers<void>(),result=Promise.withResolvers<typeof nodes>();
+  hook=reading.resolve;pending=result.promise;
+  const spawn=tool(second,'session_spawn',{parentId:root,requestId:randomUUID(),prompt:'synthetic'});
+  await reading.promise;
+  now+=300_001;
+  result.resolve(nodes);
+  assert.equal((await spawn).status,404);
+  assert.equal(spawned,0);
 });

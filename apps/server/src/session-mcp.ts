@@ -40,7 +40,7 @@ const mutationTools=[
     inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}},
 ];
 type Actions=Pick<ControlPlane,'spawnMockChild'|'submitMockSteer'|'cancel'>;
-type Session={tenant:string;actor:string;root:string;expires:number;ready:boolean};
+type Session={tenant:string;actor:string;root:string;expires:number;ready:boolean;abort:AbortController};
 type RpcId=string|number|null;
 type ReadStore=SessionTreeStore & {
   ownsTask(who:Principal,id:string):boolean|Promise<boolean>;
@@ -52,9 +52,18 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
   const app=new Hono<E>();
   const sessions=new Map<string,Session>();
   const wait=makeSessionWait(ledger);
+  const revoke=(id:string,session:Session)=>{
+    sessions.delete(id);
+    session.abort.abort();
+  };
+  const active=(id:string,session:Session)=>{
+    if(sessions.get(id)!==session)return false;
+    if(session.expires<=now()){revoke(id,session);return false;}
+    return true;
+  };
   const path='/v1/mock/tasks/:root/mcp';
   const bound=(c:Context<E>,who:Principal,root:string)=>{
-    for(const [id,session] of sessions)if(session.expires<=now())sessions.delete(id);
+    for(const [id,session] of sessions)if(session.expires<=now())revoke(id,session);
     const key=c.req.header('MCP-Session-Id');
     const session=key?sessions.get(key):undefined;
     if(!session||session.tenant!==who.tenant||session.actor!==who.actor||session.root!==root)return undefined;
@@ -64,7 +73,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
   app.delete(path,c=>{
     const entry=bound(c,principal(c),c.req.param('root'));
     if(!entry)return c.body(null,404);
-    sessions.delete(entry.key);
+    revoke(entry.key,entry.session);
     return c.body(null,204);
   });
   app.post(path,async c=>{
@@ -86,11 +95,13 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
       const count=[...sessions.values()].filter(s=>s.tenant===who.tenant&&s.actor===who.actor).length;
       if(sessions.size>=32||count>=3)return fail(id,-32029,'Too many scoped sessions',429);
       const token=randomBytes(32).toString('hex');
-      sessions.set(token,{...who,root,expires:now()+leaseMs,ready:false});
+      sessions.set(token,{...who,root,expires:now()+leaseMs,ready:false,abort:new AbortController()});
       c.header('MCP-Session-Id',token);
       return ok(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'rundo-mock',version:'0.1.0'}});
     }
     if(!entry)return fail(id,-32004,'Scoped session unavailable',404);
+    const stillActive=()=>active(entry.key,entry.session);
+    const revoked=()=>fail(id,-32004,'Scoped session unavailable',404);
     const wire=c.req.header('MCP-Protocol-Version');
     if(wire&&wire!==version)return fail(id,-32602,'Unsupported protocol version',400);
     if(msg.method==='notifications/initialized'&&id===null){
@@ -106,23 +117,30 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
     const args=target.data.arguments??{};
     if(target.data.name==='session_read'){
       if(Object.keys(args).length)return fail(id,-32602,'Invalid tool arguments');
-      return content(id,{nodes:await ledger.taskTree(who,root)});
+      const nodes=await ledger.taskTree(who,root);
+      return stillActive()?content(id,{nodes}):revoked();
     }
     if(target.data.name==='session_trace'){
       const range=span.safeParse(args);
       if(!range.success)return fail(id,-32602,'Invalid trace arguments');
       const {id:taskId,after}=range.data;
       if(!(await ledger.taskTree(who,root)).some(node=>node.id===taskId))return fail(id,-32004,'Task is not in this tree');
+      if(!stillActive())return revoked();
       const rows=await ledger.trace(who,taskId,after),events=rows.slice(0,50);
+      if(!stillActive())return revoked();
       return content(id,{events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
     }
     if(target.data.name==='session_await'){
       const input=WaitRequest.safeParse(args);
       if(!input.success)return fail(id,-32602,'Invalid wait arguments');
       try{
-        const result=await wait(who,root,input.data,c.req.raw.signal);
+        const signal=AbortSignal.any([c.req.raw.signal,entry.session.abort.signal,
+          AbortSignal.timeout(Math.max(0,entry.session.expires-now()))]);
+        const result=await wait(who,root,input.data,signal);
+        if(!stillActive())return revoked();
         return result?content(id,result):fail(id,-32004,'Task is not in this tree');
       }catch(error){
+        if(!stillActive())return revoked();
         return error instanceof WaitLimit?fail(id,-32029,'Too many scoped waits',429):fail(id,-32603,'Wait unavailable');
       }
     }
@@ -135,6 +153,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
           if(!parsed.success)return fail(id,-32602,'Invalid child arguments');
           const {parentId,requestId,prompt,artifactRefs}=parsed.data;
           if(!await inside(parentId,true))return fail(id,-32004,'Parent is not in this tree');
+          if(!stillActive())return revoked();
           const spawned=actions.spawnMockChild(who,parentId,{requestId,prompt,artifactRefs});
           return spawned?content(id,{childId:spawned.id,duplicate:spawned.duplicate}):
             fail(id,-32004,'Mock child unavailable');
@@ -144,6 +163,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
           if(!parsed.success)return fail(id,-32602,'Invalid steering arguments');
           const item=parsed.data;
           if(!await inside(item.id))return fail(id,-32004,'Child is not in this tree');
+          if(!stillActive())return revoked();
           const accepted=actions.submitMockSteer(who,item.id,item.requestId,item.text);
           return accepted?content(id,accepted):fail(id,-32004,'Mock steering unavailable');
         }
@@ -151,7 +171,9 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
           const parsed=close.safeParse(args);
           if(!parsed.success)return fail(id,-32602,'Invalid cancellation arguments');
           if(!await inside(parsed.data.id))return fail(id,-32004,'Child is not in this tree');
+          if(!stillActive())return revoked();
           const task=await actions.cancel(who,parsed.data.id);
+          if(!stillActive())return revoked();
           return task?content(id,{id:task.id,state:task.state}):fail(id,-32004,'Mock child unavailable');
         }
       }catch(error){
