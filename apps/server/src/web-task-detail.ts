@@ -25,6 +25,7 @@ export const webTaskDetailHtml=`
 <label for="diff-before">变更前文本</label><textarea id="diff-before" rows="3" maxlength="4096"></textarea>
 <label for="diff-after">变更后文本</label><textarea id="diff-after" rows="3" maxlength="4096"></textarea>
 <button type="button" id="diff-blocks-read" disabled>选择变更片段（最多 128 行）</button>
+<button type="button" id="diff-blocks-reset" hidden>改为保存整份差异</button>
 <fieldset id="diff-blocks" hidden><legend>只保留下列勾选的变更</legend><div id="diff-blocks-list"></div></fieldset>
 <button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
@@ -42,7 +43,8 @@ function clearTaskExtras(){
 function detailControls(current,selected){
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
   by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct');
-  by('artifact-list').disabled=by('artifact-save').disabled=by('diff-blocks-read').disabled=by('diff-save').disabled=!current;
+  by('artifact-list').disabled=by('artifact-save').disabled=by('diff-blocks-read').disabled=by('diff-blocks-reset').disabled=by('diff-save').disabled=!current;
+  by('diff-blocks-reset').hidden=!(diffBlocks||diffSelectionStale);
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
   by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
 }
@@ -255,7 +257,7 @@ function readDiffInput(){
 for(const name of ['diff-target','diff-before','diff-after'])by(name).addEventListener('input',()=>{
   if(diffBlocks){
     clearDiffBlocks();diffSelectionStale=true;
-    by('artifact-output').textContent='文本已变化。请重新选择片段。';
+    by('artifact-output').textContent='文本已变化。请重新选择片段，或切换为保存整份差异。';
   }
 });
 by('diff-blocks-read').addEventListener('click',()=>{
@@ -283,6 +285,12 @@ by('diff-blocks-read').addEventListener('click',()=>{
     by('diff-blocks').hidden=false;
     return '取消勾选不想保留的变更。保存后仍需审查该产物。';
   });
+});
+by('diff-blocks-reset').addEventListener('click',()=>{
+  if(!chosenTask()||operation)return;
+  clearDiffBlocks();diffSelectionStale=false;
+  by('artifact-output').textContent='下一次保存将包含整份差异，仍需单独审批。';
+  controls();
 });
 by('diff-form').addEventListener('submit',event=>{
   event.preventDefault();

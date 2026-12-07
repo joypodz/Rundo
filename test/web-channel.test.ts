@@ -52,14 +52,19 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   };
   const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
-  const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
-    append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
-    addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
+  const diffChecks:{checked:boolean}[]=[];
+  const node=(tag:string)=>{
+    const item={type:'',textContent:'',checked:false,handler:undefined as Handler|undefined,
+    append(open:{textContent:string;handler?:Handler}|string){if(typeof open==='string')return;list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
+    addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}};
+    if(tag==='input')diffChecks.push(item);
+    return item;
+  };
   let confirmRevoke=false,truncateArtifact=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -238,6 +243,31 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('artifact-output').textContent,capped);
   assert.match(element('web-status').textContent,/没有取得确认/);
   truncateArtifact=false;
+  const artifactsBeforeSelection=db.mockArtifacts(who,first.id)?.length;
+  element('diff-target').value='subset.ts';
+  element('diff-before').value='old one\nkeep\nold two';
+  element('diff-after').value='new one\nkeep\nnew two';
+  await fire('diff-blocks-read');
+  assert.match(element('web-status').textContent,/取消勾选/);
+  const firstPreviewChecks=diffChecks.slice(-2);
+  assert.equal(firstPreviewChecks.length,2);
+  assert.ok(firstPreviewChecks.every(box=>box.checked));
+  firstPreviewChecks.forEach(box=>{box.checked=false;});
+  await fire('diff-form','submit');
+  assert.match(element('artifact-output').textContent,/至少勾选/);
+  element('diff-after').value='new one\nkeep\nnewer two';
+  await fire('diff-after','input');
+  await fire('diff-form','submit');
+  assert.match(element('artifact-output').textContent,/重新选择/);
+  assert.equal(db.mockArtifacts(who,first.id)?.length,artifactsBeforeSelection);
+  await fire('diff-blocks-read');
+  diffChecks.at(-2)!.checked=false;
+  await fire('diff-form','submit');
+  const openSubset=buttons.get('subset.diff');assert.ok(openSubset);
+  await openSubset({preventDefault(){}});
+  assert.match(element('artifact-output').textContent,/\+old one/);
+  assert.match(element('artifact-output').textContent,/\+newer two/);
+  assert.doesNotMatch(element('artifact-output').textContent,/\+new one/);
   element('diff-target').value='example.ts';
   element('diff-before').value='old test line';
   element('diff-after').value='new test line';
