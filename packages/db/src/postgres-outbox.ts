@@ -1,0 +1,57 @@
+import {randomUUID} from 'node:crypto';
+import type {DeliveryClaim,DeliverySettlement,Outbox} from '@rundo/channels';
+import type {ExternalScope} from '@rundo/protocol';
+
+/** Compatible with an injected PostgreSQL client, without a driver dependency in the local preview. */
+export interface Queryable {
+  query<Row extends Record<string,unknown>>(sql:string,params:unknown[]):Promise<{rows:Row[]}>;
+}
+
+export const postgresOutboxMigration=`
+  CREATE TABLE IF NOT EXISTS rundo_outbox (
+    id text PRIMARY KEY, task_id text NOT NULL, tenant text NOT NULL, actor text NOT NULL,
+    channel text NOT NULL CHECK(channel IN ('github','feishu','slack','telegram')),
+    installation text NOT NULL, thread text NOT NULL,
+    task_state text NOT NULL CHECK(task_state IN ('succeeded','failed','cancelled')),
+    state text NOT NULL DEFAULT 'ready' CHECK(state IN ('ready','leased','sent','blocked','gone','review')),
+    due_at bigint NOT NULL, lease_until bigint, token uuid, attempts integer NOT NULL DEFAULT 0 CHECK(attempts>=0),
+    receipt text, UNIQUE(tenant,channel,installation,task_id)
+  );
+  CREATE INDEX IF NOT EXISTS rundo_outbox_lookup ON rundo_outbox(tenant,channel,installation,state,due_at,id);
+`;
+
+export class PostgresOutbox implements Outbox {
+  private readonly database:Queryable;
+  constructor(database:Queryable){this.database=database;}
+
+  async claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number){
+    const {tenant,channel,installation}=scope;
+    // Claim one eligible row atomically. A locked candidate does not block another worker.
+    const {rows}=await this.database.query<DeliveryClaim>(`
+      WITH exhausted AS (
+        UPDATE rundo_outbox SET state='review',token=NULL,lease_until=NULL
+        WHERE tenant=$1 AND channel=$2 AND installation=$3 AND state='leased' AND lease_until<=$4 AND attempts>=$5
+      ), next AS (
+        SELECT id FROM rundo_outbox
+        WHERE tenant=$1 AND channel=$2 AND installation=$3 AND attempts<$5
+          AND ((state='ready' AND due_at<=$4) OR (state='leased' AND lease_until<=$4))
+        ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE rundo_outbox o SET state='leased',token=$6,lease_until=$7,attempts=o.attempts+1
+      FROM next WHERE o.id=next.id
+      RETURNING o.id,o.token::text AS token,o.task_id AS "taskId",o.tenant,o.actor,o.channel,o.installation,o.thread,
+        o.task_state AS "taskState",o.attempts
+    `,[tenant,channel,installation,now,maxAttempts,randomUUID(),now+leaseMs]);
+    return rows[0];
+  }
+
+  async settleDelivery(id:string,token:string,settlement:DeliverySettlement){
+    // The old token loses authority even when its request returns after a successful reclaim.
+    const {rows}=await this.database.query<{id:string}>(`
+      UPDATE rundo_outbox SET state=$3,receipt=$4,due_at=COALESCE($5,due_at),lease_until=NULL,token=NULL
+      WHERE id=$1 AND token=$2 AND state='leased' RETURNING id
+    `,[id,token,settlement.state,settlement.state==='sent'?settlement.receipt:null,
+        settlement.state==='ready'?settlement.dueAt:null]);
+    return rows.length===1;
+  }
+}

@@ -104,3 +104,5 @@ Mock 子任务带持久化五分钟租约，所属操作者可通过 `POST /v1/t
 `codex-probe` 实现 [Codex App Server 初始化](https://developers.openai.com/codex/app-server#initialization)的最小握手：使用无版本字段的 JSONL、先请求初始化再发 `initialized` 通知。不登录、不启动会话或模型任务，也不回显服务器配置路径。消息形状已与云端已有 CLI 生成的协议类型核对，握手只接合成子进程。
 
 `POST /v1/mock/route` 给已认证的本地操作者预览模拟路由。请求只允许指定代理、运行端和必须满足的能力；不可用、未授权或缺少能力时不会静默降级。模拟目录目前只纳入预览实际使用的内置驱动，此调用不创建任务也不派发。
+
+PostgreSQL 适配已单独实现回执领取与确认的 SQL 契约：事务领取使用跳过锁定行，确认必须匹配当前租约。可在一次性环境安装 [PGlite](https://pglite.dev/docs/)，以 `node scripts/postgres-outbox-proof.ts <测试依赖安装目录>` 运行 SQL 验证。嵌入式验证不等同于多进程网络部署；当前还没有完整 PostgreSQL 接单、会话存储或生产连接，启动时仍拒绝选择未完整启用的后端。
