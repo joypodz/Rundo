@@ -233,7 +233,7 @@ try{
   const relayId=(await relayTask.json() as {task:{id:string}}).task.id;
   const relayOffer=await post('/v1/mock/device-offers',{...base,taskId:relayId,requestId:randomUUID()});
   assert.equal(relayOffer.status,201);
-  const {id:offerId}=await relayOffer.json() as {id:string};
+  const {id:offerId,expiresAt}=await relayOffer.json() as {id:string;expiresAt:number};
   const handoff=await probeDeviceSocket({...base,leaseId,op:'resume',after:2},
     {...base,leaseId,op:'offers'},{...base,leaseId,op:'offer_ack',offerId},
     {...base,leaseId,op:'offer_report',offerId,seq:1,checkpoint:'started'});
@@ -242,7 +242,7 @@ try{
   assert.deepEqual(handoff[2],{v:1,offerId,duplicate:false});
   assert.deepEqual(handoff[3],{v:1,offerId,ack:1,duplicate:false,mockOnly:true});
   assert.deepEqual(await (await get('/v1/mock/device-offers/'+offerId+'/events')).json(),
-    {events:[{seq:1,checkpoint:'started'}],mockOnly:true});
+    {events:[{seq:1,checkpoint:'started'}],state:'accepted',expiresAt,mockOnly:true});
 
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});

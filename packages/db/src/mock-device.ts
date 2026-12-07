@@ -95,6 +95,21 @@ export class MockDevices {
     return this.db.prepare('SELECT seq,checkpoint FROM mock_device_offer_events WHERE offer_id=? ORDER BY seq LIMIT 16')
       .all(id).map(row=>({seq:Number(row.seq),checkpoint:String(row.checkpoint)}));
   }
+  offerOverview(who:Principal,id:string){
+    const offer=this.db.prepare(`SELECT o.task_id AS taskId,o.accepted,o.expires_at AS expiresAt,
+      d.expires_at AS leaseExpiresAt FROM mock_device_offers o LEFT JOIN mock_devices d
+      ON d.tenant=o.tenant AND d.actor=o.actor AND d.node_id=o.node_id AND d.lease_id=o.lease_id
+      WHERE o.id=? AND o.tenant=? AND o.actor=?`).get(id,who.tenant,who.actor);
+    if(!offer)return undefined;
+    const events=this.offerEvents(who,id)!;
+    const now=this.now(),last=events.at(-1)?.checkpoint;
+    const state=last==='finished'?'finished':last==='withdrawn'||!this.canOffer(who,String(offer.taskId))?'withdrawn':
+      Number(offer.leaseExpiresAt??0)<=now?'lease-ended':Number(offer.expiresAt)<=now?'expired':
+      offer.accepted?'accepted':'offered';
+    // This projection never advances the task or renews the device lease.
+    return {events,state,expiresAt:Number(offer.expiresAt)};
+  }
+
   request(who:Principal,input:MockDeviceRequest){
     // Serialize lease ownership, offers and stream writes in the same ledger.
     return this.transaction(()=>({v:1 as const,...this.apply(who,input)}));

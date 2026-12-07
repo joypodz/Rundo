@@ -177,7 +177,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_ack',offerId:mockOffer.offerId});
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_report',offerId:mockOffer.offerId,seq:1,checkpoint:'started'});
   await fire('route-checkpoints');
-  assert.deepEqual(JSON.parse(element('route-output').textContent),{mockOnly:true,events:[{seq:1,checkpoint:'started'}]});
+  assert.deepEqual(JSON.parse(element('route-output').textContent),{mockOnly:true,state:'accepted',expiresAt:now+60_000,events:[{seq:1,checkpoint:'started'}]});
 
   await fire('refresh');
   element('artifact-name').value='sample.txt';

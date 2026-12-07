@@ -21,6 +21,7 @@ test('Mock device offer stays bound to its original lease and carries no task te
   db.decideApproval(who,task.id,{approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
   assert.throws(()=>devices.offer(other,offer),/task_unavailable/);
   const first=devices.offer(who,offer);
+  assert.deepEqual(devices.offerOverview(who,first.id),{events:[],state:'offered',expiresAt:first.expiresAt});
   assert.deepEqual(devices.offer(who,offer),{...first,duplicate:true});
   assert.throws(()=>devices.offer(who,{...offer,taskId:randomUUID()}),/request_conflict/);
   assert.throws(()=>devices.offer(who,{...offer,requestId:randomUUID()}),/leased/);
@@ -42,6 +43,8 @@ test('Mock device offer stays bound to its original lease and carries no task te
   assert.throws(()=>devices.request(who,{...report,checkpoint:'progress'}),/sequence_conflict/);
   assert.deepEqual(devices.offerEvents(who,first.id),[{seq:1,checkpoint:'started'}]);
   assert.equal(devices.offerEvents(other,first.id),undefined);
+  assert.equal(devices.offerOverview(other,first.id),undefined);
+  assert.equal(devices.offerOverview(who,first.id)?.state,'accepted');
   devices.close();devices=new MockDevices(file,()=>now);
   assert.deepEqual(devices.request(who,report),{v:1,offerId:first.id,ack:1,duplicate:true,mockOnly:true});
 
@@ -57,7 +60,15 @@ test('Mock device offer stays bound to its original lease and carries no task te
 
   assert.deepEqual(devices.request(who,pull),{v:1,offers:[]});
   assert.throws(()=>devices.request(who,{...ack,offerId:pending.id}),/offer_unavailable/);
-  now+=180_001;
+  assert.equal(devices.offerOverview(who,first.id)?.state,'withdrawn');
+  const otherTask=db.receive(who,{...inbound,messageId:randomUUID()},'preview-mock').task;
+  now+=60_001;
+  const upcoming=devices.offer(who,{...offer,taskId:otherTask.id,requestId:randomUUID()});
+  now+=60_001;
+  assert.equal(devices.offerOverview(who,upcoming.id)?.state,'expired');
+  now+=60_001;
+  assert.equal(devices.offerOverview(who,upcoming.id)?.state,'lease-ended');
+  assert.equal(db.get(who,otherTask.id)?.state,'queued');
   assert.throws(()=>devices.request(who,ack),/offline/);
   const renewed=devices.request(who,{...node,op:'register',requestId:randomUUID()});
   assert.ok(renewed.leaseId);

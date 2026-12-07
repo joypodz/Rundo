@@ -189,10 +189,10 @@ try{
   const {task:{id:taskId}}=await task.json() as {task:{id:string}};
   const handoff=await admin('/v1/mock/device-offers',{v:1,nodeId:workerNode,requestId:randomUUID(),taskId});
   assert.equal(handoff.status,201);
-  const {id:offerId}=await handoff.json() as {id:string};
+  const {id:offerId,expiresAt}=await handoff.json() as {id:string;expiresAt:number};
   assert.deepEqual(JSON.parse((await worker).stdout),{nodeId:workerNode,offerId,state:'finished',mockOnly:true});
   assert.deepEqual(await (await admin('/v1/mock/device-offers/'+offerId+'/events')).json(),
-    {mockOnly:true,events:[{seq:1,checkpoint:'started'},{seq:2,checkpoint:'finished'}]});
+    {mockOnly:true,state:'finished',expiresAt,events:[{seq:1,checkpoint:'started'},{seq:2,checkpoint:'finished'}]});
   await run(base,'pair','mock','revoke',grantNode.nodeId);
   assert.equal(await refused(url,cert,'Bearer '+rotated),401);
   console.log('Mock WSS 本机进程验收通过：证书不降级、原租约续传、专用令牌限定节点且可轮换或撤销。');

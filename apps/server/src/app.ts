@@ -103,8 +103,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined));
   if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/mock/device-offers/:id/events',c=>{
     const offer=z.uuid().safeParse(c.req.param('id'));
-    const events=offer.success?mockDevices.offerEvents(c.get('principal'),offer.data):undefined;
-    return events?c.json({events,mockOnly:true}):c.json({error:'模拟设备指派不存在'},404);
+    const overview=offer.success?mockDevices.offerOverview(c.get('principal'),offer.data):undefined;
+    return overview?c.json({...overview,mockOnly:true}):c.json({error:'模拟设备指派不存在'},404);
   });
   if(mockDevices&&api.driverId==='preview-mock')app.post('/v1/mock/device-offers',async c=>{
     try{

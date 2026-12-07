@@ -74,11 +74,12 @@ by('route-checkpoints').addEventListener('click',()=>{
   const taskId=chosenTask();
   if(!deviceOffer||devicePlan?.taskId!==taskId)return;
   return act(async run=>{
-    const {mockOnly,events}=await request(run,'/v1/mock/device-offers/'+deviceOffer+'/events');
-    if(mockOnly!==true||!Array.isArray(events)||events.length>16||!events.every((e,i)=>e&&e.seq===i+1&&
+    const {mockOnly,events,state,expiresAt}=await request(run,'/v1/mock/device-offers/'+deviceOffer+'/events');
+    const label={offered:'尚未接收',accepted:'已接收',finished:'设备已报告结束',withdrawn:'已撤回',expired:'指派已过期','lease-ended':'原设备租约已结束'};
+    if(mockOnly!==true||!Object.hasOwn(label,state)||!Number.isSafeInteger(expiresAt)||!Array.isArray(events)||events.length>16||!events.every((e,i)=>e&&e.seq===i+1&&
       ['started','progress','finished','withdrawn'].includes(e.checkpoint)))throw Error('checkpoints');
-    by('route-output').textContent=JSON.stringify({mockOnly:true,events:events.map(({seq,checkpoint})=>({seq,checkpoint}))},null,2);
-    return events.length?'已读取模拟设备检查点；这不是任务执行结果。':'设备尚未报告检查点。';
+    by('route-output').textContent=JSON.stringify({mockOnly:true,state,expiresAt,events:events.map(({seq,checkpoint})=>({seq,checkpoint}))},null,2);
+    return 'Mock 指派：'+label[state]+'。这不是任务执行结果。';
   });
 });
 by('fast-form').addEventListener('submit',event=>{
