@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: bash scripts/verify-clean-preview.sh [--offline] [--store-dir /absolute/store] [--cache-dir /absolute/metadata] [--tree exact-tree-oid]' >&2
+  exit 2
+}
+
+offline=0
+store=''
+cache=''
+tree=''
+while (($#)); do
+  case "$1" in
+    --offline) offline=1; shift ;;
+    --store-dir) (($# >= 2)) && [[ "$2" == /* ]] || usage; store="$2"; shift 2 ;;
+    --cache-dir) (($# >= 2)) && [[ "$2" == /* ]] || usage; cache="$2"; shift 2 ;;
+    --tree) (($# >= 2)) || usage; tree="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+
+repo=$(git rev-parse --show-toplevel)
+cd "$repo"
+if [[ -z "$tree" ]]; then
+  [[ -z "$(git status --porcelain)" ]] || { printf '%s\n' 'Verify a clean checkout or pass the exact staged tree.' >&2; exit 1; }
+  tree=$(git rev-parse 'HEAD^{tree}')
+fi
+[[ "$tree" =~ ^[0-9a-f]{40}$ && "$(git cat-file -t "$tree")" == tree ]] || usage
+if git ls-tree -r "$tree" | grep -E '^(120000|160000) ' >/dev/null; then
+  printf '%s\n' 'The preview verifier does not extract tracked symlinks or submodules.' >&2
+  exit 1
+fi
+
+pnpm_bin=$(command -v pnpm)
+[[ "$pnpm_bin" == /* && -x "$pnpm_bin" ]] || { printf '%s\n' 'Install the pinned PNPM first.' >&2; exit 1; }
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -m 700 "$scratch/source" "$scratch/home" "$scratch/tmp"
+git archive "$tree" | tar -x -C "$scratch/source"
+printf 'Rundo verification tree: %s\n' "$tree"
+cd "$scratch/source"
+pinned_pnpm() {
+  # Ignore whoever ran the verifier's tokens, registries, Node hooks and Rundo config.
+  env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=C.UTF-8 "$pnpm_bin" "$@"
+}
+set -- install --frozen-lockfile
+[[ -z "$store" ]] || set -- "$@" --store-dir "$store"
+[[ -z "$cache" ]] || set -- "$@" --cache-dir "$cache"
+((offline==0)) || set -- "$@" --offline
+pinned_pnpm "$@"
+pinned_pnpm check
+pinned_pnpm smoke
