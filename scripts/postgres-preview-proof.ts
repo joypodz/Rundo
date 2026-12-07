@@ -141,7 +141,7 @@ try{
   assert.equal((await mcp(task.id,{jsonrpc:'2.0',method:'notifications/initialized'},session)).status,202);
   const listTools={jsonrpc:'2.0',id:2,method:'tools/list'};
   const listReply=await (await mcp(task.id,listTools,session)).json() as {result:{tools:Array<{name:string}>}};
-  assert.deepEqual(listReply.result.tools.map(x=>x.name),['session_read','session_trace','session_await']);
+  assert.deepEqual(listReply.result.tools.map(x=>x.name),['session_read','session_trace','session_await','session_inputs']);
   assert.equal((await mcp(childId,listTools,session)).status,404);
   const tool=async(name:string,args:object)=>(await mcp(task.id,
     {jsonrpc:'2.0',id:3,method:'tools/call',params:{name,arguments:args}},session)).json() as Promise<{
@@ -151,6 +151,9 @@ try{
   assert.match(metadata.result!.content[0].text,new RegExp(childId));
   assert.doesNotMatch(metadata.result!.content[0].text,/synthetic child/);
   assert.equal((await tool('session_trace',{id:randomUUID()})).error?.code,-32004);
+  const grants=await tool('session_inputs',{id:childId});
+  assert.deepEqual(JSON.parse(grants.result!.content[0].text),{inputs:[{ref:grant,name:'grant.txt',bytes:5}]});
+  assert.equal((await tool('session_inputs',{id:task.id})).error?.code,-32004);
   assert.equal((await tool('session_spawn',{parentId:task.id,requestId:randomUUID(),prompt:'must not run'})).error?.code,-32602);
   const view=await call('/console');
   assert.equal(view.status,200);

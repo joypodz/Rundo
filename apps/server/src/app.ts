@@ -100,7 +100,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法预览路由'},503);
     }
   });
-  if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined));
+  if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined,Date.now,
+    (who,id)=>api.ledger.childInputs(who,id)));
   if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/mock/device-offers/:id/events',c=>{
     const offer=z.uuid().safeParse(c.req.param('id'));
     const overview=offer.success?mockDevices.offerOverview(c.get('principal'),offer.data):undefined;

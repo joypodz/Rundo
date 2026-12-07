@@ -84,7 +84,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.route('/',mockWorkspaceRisk());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
-  app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.
+  app.route('/',sessionMcpRoutes(db,()=>owner,undefined,Date.now,(who,id)=>children.inputs(who,id))); // Read tools only.
   const wait=makeSessionWait(db);
   app.post('/v1/tasks/:id/await',async c=>{
     const request=WaitRequest.parse(await c.req.json());

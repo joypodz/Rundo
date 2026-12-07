@@ -29,6 +29,13 @@ const tools=[
     inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'string'}},seconds:{type:'integer',minimum:0,maximum:10}},
       required:['ids','seconds'],additionalProperties:false}},
 ];
+const inputTool={name:'session_inputs',description:'List metadata for artifacts explicitly granted to a child in this Mock tree',
+  inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}};
+const grantedInputs=z.array(z.object({
+  ref:z.string().refine(ref=>ref.startsWith('artifact://')&&z.uuid().safeParse(ref.slice(11)).success),
+  name:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff)$/),
+  bytes:z.number().int().min(1).max(16384),
+})).max(8);
 const mutationTools=[
   {name:'session_spawn',description:'Request a Mock child; its launch requires separate approval',
     inputSchema:{type:'object',properties:{parentId:{type:'string'},requestId:{type:'string'},prompt:{type:'string'},artifactRefs:{type:'array',maxItems:8,items:{type:'string'}}},
@@ -48,7 +55,8 @@ type ReadStore=SessionTreeStore & {
     Promise<Array<{seq:number;kind:string;state:string}>>;
 };
 
-export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now){
+export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now,
+  inputs?:(who:Principal,id:string)=>unknown[]|undefined|Promise<unknown[]|undefined>){
   const app=new Hono<E>();
   const sessions=new Map<string,Session>();
   const wait=makeSessionWait(ledger);
@@ -110,7 +118,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
     if(id===null)return c.body(null,202);
     if(msg.method==='ping')return ok(id,{});
     if(!entry.session.ready)return fail(id,-32002,'Session is not initialized');
-    if(msg.method==='tools/list')return ok(id,{tools:actions?[...tools,...mutationTools]:tools});
+    if(msg.method==='tools/list')return ok(id,{tools:[...tools,...(inputs?[inputTool]:[]),...(actions?mutationTools:[])]});
     if(msg.method!=='tools/call')return fail(id,-32601,'Unknown method');
     const target=call.safeParse(msg.params);
     if(!target.success)return fail(id,-32602,'Invalid tool arguments');
@@ -129,6 +137,21 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
       const rows=await ledger.trace(who,taskId,after),events=rows.slice(0,50);
       if(!stillActive())return revoked();
       return content(id,{events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
+    }
+    if(target.data.name==='session_inputs'&&inputs){
+      const parsed=close.safeParse(args);
+      if(!parsed.success)return fail(id,-32602,'Invalid child arguments');
+      try{
+        const nodes=await ledger.taskTree(who,root);
+        if(!stillActive())return revoked();
+        if(!nodes.some(node=>node.id===parsed.data.id&&node.depth!==0))return fail(id,-32004,'Child is not in this tree');
+        const rows=await inputs(who,parsed.data.id);
+        if(!stillActive())return revoked();
+        if(!rows)return fail(id,-32004,'Child is not in this tree');
+        return content(id,{inputs:grantedInputs.parse(rows)});
+      }catch{
+        return !stillActive()?revoked():fail(id,-32603,'Artifact metadata unavailable');
+      }
     }
     if(target.data.name==='session_await'){
       const input=WaitRequest.safeParse(args);

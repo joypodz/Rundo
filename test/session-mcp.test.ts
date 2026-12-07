@@ -18,7 +18,9 @@ test('MCP bridge binds initialization, sessions and observed task metadata to it
   const api=new ControlPlane(db,new MockDriver(),'mock',undefined,true);
   const root=api.receive(owner,event).task.id;
   await api.tick(owner,root);
-  const child=api.spawnMockChild(owner,root,{requestId:'one',prompt:'do not expose'})!.id;
+  const granted=db.writeMockArtifact(owner,root,{requestId:randomUUID(),name:'allowed.log',text:'private artifact text'})!;
+  db.writeMockArtifact(owner,root,{requestId:randomUUID(),name:'not-granted.log',text:'never visible'});
+  const child=api.spawnMockChild(owner,root,{requestId:'one',prompt:'do not expose',artifactRefs:[granted.ref]})!.id;
   const unrelated=api.receive(owner,{...event,messageId:'2'}).task.id;
   const team2=api.receive({...owner,actor:'other'},{...event,messageId:'3'}).task.id;
   const app=makeApp(api,r=>r.headers.get('authorization')?{...owner,actor:r.headers.get('authorization')!}:undefined,devices);
@@ -36,13 +38,20 @@ test('MCP bridge binds initialization, sessions and observed task metadata to it
   assert.equal((await request(team2,list,session,'other')).status,404);
   assert.equal((await request(unrelated,list,session)).status,404);
   const names=await (await request(root,list,session)).json() as {result:{tools:Array<{name:string}>}};
-  assert.deepEqual(names.result.tools.map(entry=>entry.name),['session_read','session_trace','session_await']);
+  assert.deepEqual(names.result.tools.map(entry=>entry.name),['session_read','session_trace','session_await','session_inputs']);
   const read=(name:string,args:object)=>request(root,{jsonrpc:'2.0',id:3,method:'tools/call',params:{name,arguments:args}},session);
   const treeData=await (await read('session_read',{})).text();
   assert.match(treeData,new RegExp(child));
   assert.doesNotMatch(treeData,/private prompt|do not expose/);
   const outside=await read('session_trace',{id:unrelated});
   assert.equal(((await outside.json()) as {error:{code:number}}).error.code,-32004);
+  const artifactReply=await (await read('session_inputs',{id:child})).text();
+  assert.doesNotMatch(artifactReply,/private artifact text|not-granted|never visible/);
+  const manifest=JSON.parse(JSON.parse(artifactReply).result.content[0].text);
+  assert.deepEqual(manifest,{inputs:[{ref:granted.ref,name:'allowed.log',bytes:21}]});
+  for(const id of [root,unrelated,team2]){
+    assert.equal(((await (await read('session_inputs',{id})).json()) as {error:{code:number}}).error.code,-32004);
+  }
   const snapshot=await read('session_await',{ids:[child],seconds:0});
   const content=await snapshot.json() as {result:{content:Array<{text:string}>}};
   assert.deepEqual(JSON.parse(content.result.content[0].text),{tasks:[{id:child,state:'queued'}],complete:false});
@@ -85,6 +94,7 @@ test('MCP revocation during waits or asynchronous scope checks never returns dat
   const root=randomUUID(),child=randomUUID();
   const nodes=[{id:root,depth:0,state:'running'},{id:child,depth:1,state:'queued'}];
   let now=1000,spawned=0,hook:(()=>void)|undefined,pending:Promise<typeof nodes>|undefined;
+  const grantRead=Promise.withResolvers<void>(),grantReady=Promise.withResolvers<unknown[]>();
   const app=sessionMcpRoutes({
     ownsTask:()=>true,trace:()=>[],
     taskTree:()=>{hook?.();return pending??nodes;},
@@ -92,7 +102,7 @@ test('MCP revocation during waits or asynchronous scope checks never returns dat
     spawnMockChild:()=>{spawned++;return undefined;},
     submitMockSteer:()=>undefined,
     cancel:async()=>undefined,
-  },()=>now);
+  },()=>now,()=>{grantRead.resolve();return grantReady.promise;});
   const path='/v1/mock/tasks/'+root+'/mcp';
   const post=(body:object,key?:string)=>app.request(path,{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json',...(key?{'MCP-Session-Id':key}:{})}});
@@ -123,4 +133,13 @@ test('MCP revocation during waits or asynchronous scope checks never returns dat
   result.resolve(nodes);
   assert.equal((await spawn).status,404);
   assert.equal(spawned,0);
+  hook=undefined;pending=undefined;
+  const third=await connect();
+  const late=tool(third,'session_inputs',{id:child});
+  await grantRead.promise;
+  assert.equal((await remove(third)).status,204);
+  grantReady.resolve([{ref:'artifact://'+randomUUID(),name:'not-returned.log',bytes:4}]);
+  const stopped=await late;
+  assert.equal(stopped.status,404);
+  assert.doesNotMatch(await stopped.text(),/not-returned/);
 });
