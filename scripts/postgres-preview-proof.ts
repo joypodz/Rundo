@@ -158,6 +158,9 @@ try{
   const ref='/v1/artifacts/'+saved.ref.split('//')[1];
   assert.equal((await call(ref,undefined,false)).status,401);
   assert.equal(await (await call(ref)).text(),'synthetic artifact');
+  assert.equal((await call(ref+'/preview',undefined,false)).status,401);
+  assert.deepEqual(await (await call(ref+'/preview')).json(),
+    {v:1,kind:'artifact_preview',name:'preview.txt',text:'synthetic artifact',truncated:false,originalBytes:18});
   const results=await Promise.all(Array.from({length:8},()=>call(artifactPath,{...artifact,requestId:randomUUID()})));
   assert.equal(results.filter(r=>r.status===201).length,6);
   assert.equal(results.filter(r=>r.status===409).length,2);

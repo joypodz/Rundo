@@ -2,6 +2,7 @@ import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
 import {Conflict} from '@rundo/db';
 import {MockArtifact,type Principal} from '@rundo/protocol';
+import {previewArtifact} from './artifact-preview.ts';
 
 type Result<T>=T|Promise<T>;
 type Artifacts={
@@ -24,6 +25,16 @@ export function artifactRoutes<E extends Env>(store:Artifacts,principal:(c:Conte
     app.get('/v1/tasks/:id/artifacts',async c=>{
       const artifacts=await store.mockArtifacts(principal(c),c.req.param('id'));
       return artifacts?c.json({artifacts}):c.json({error:'任务不存在'},404);
+    });
+    app.get('/v1/artifacts/:id/preview',async c=>{
+      const id=z.uuid().safeParse(c.req.param('id'));
+      if(!id.success)return c.json({error:'产物不存在'},404);
+      const artifact=await store.readMockArtifact(principal(c),id.data);
+      if(!artifact)return c.json({error:'产物不存在'},404);
+      c.header('X-Content-Type-Options','nosniff');
+      c.header('Content-Security-Policy',"default-src 'none'; sandbox");
+      c.header('Cache-Control','no-store');
+      return c.json(previewArtifact(id.data,artifact.name,artifact.text));
     });
     app.get('/v1/artifacts/:id',async c=>{
       const artifact=await store.readMockArtifact(principal(c),c.req.param('id'));

@@ -189,3 +189,5 @@ Telegram 替身按 [Bot API](https://core.telegram.org/bots/api#setwebhook) 校�
 `node scripts/mock-plugin-isolation-proof.ts` 在支持用户和网络命名空间的 Linux 上，只启动仓库固定的合成 Node 夹具。环境变量不继承，回环网络在独立命名空间；验证允许文件只读、其他合成文件读写拒绝、不能创建子进程，以及夹具崩溃只关闭自己的 RPC。命名空间不可用会失败，不降级。[Node.js 进程权限模型](https://nodejs.org/api/permissions.html#permission-model)只能约束可信代码的误操作，不是恶意代码沙箱。未启用第三方插件运行。
 
 模拟渠道的原线程审批可用 `format=card` 获取统一卡片形状，包含固定标题、本地动作和审批期限，不包含原消息、提示词、URL 或日志。单卡限制 4,000 字符及 15 KiB；动作再次经过原线程及摘要校验。这是本地 JSON 预览，不会发布实际平台卡片。
+
+已授权操作者可显式读取 `GET /v1/artifacts/:id/preview`，按完整 JSON 的 4,000 字符和 15 KiB 中先达到的限制截取，不拆分 Unicode 码点。截断时返回原私有产物引用，原下载内容不变。它仅在本地 SQLite 或 PostgreSQL 预览可用，不是外部卡片、公开链接或对象存储上传。
