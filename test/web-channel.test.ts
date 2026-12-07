@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import vm from 'node:vm';
 import test from 'node:test';
-import {Ledger} from '../packages/db/src/index.ts';
+import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 test('Web Channel browser controller drives real Mock API approval, success, rejection and cancellation',async t=>{
-  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
+  t.after(()=>{devices.close();db.close();});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
-  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock',()=>60_000);
-  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined);
+  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock',()=>60_000,true);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -30,13 +31,16 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
     };
   };
-  const sent:string[]=[],list:string[]=[];let loseNext=false;
-  const node=()=>({type:'',textContent:'',append(open:{textContent:string}){list.push(open.textContent);},addEventListener(){}});
+  const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false;
+  const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
+    append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
+    addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='task-list'?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
+    document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
     AbortController,setTimeout,clearTimeout,
     fetch:async(url:string,config:RequestInit)=>{
-      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks'));assert.ok(!url.includes(token));
+      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
       const response=await app.request(url,config);
       if(url==='/v1/tasks'&&config.method==='POST'){
@@ -77,6 +81,31 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
+  await fire('refresh');
+  element('artifact-name').value='sample.txt';
+  element('artifact-text').value='<b>Mock artifact</b>';
+  await fire('artifact-form','submit');
+  const artifact=buttons.get('sample.txt');
+  assert.ok(artifact);
+  await artifact({preventDefault(){}});
+  assert.equal(element('artifact-output').textContent,'<b>Mock artifact</b>');
+  const grant=buttons.get('授权给下一个子任务：sample.txt');assert.ok(grant);
+  await grant({preventDefault(){}});
+  element('child-prompt').value='synthetic child';
+  await fire('child-form','submit');
+  const child=details();
+  assert.equal(child.approval,'pending');
+  assert.notEqual(child.id,first.id);
+  const inputs=await app.request('/v1/tasks/'+child.id+'/inputs',{headers:{authorization:'Bearer '+token}});
+  const body=await inputs.json() as {inputs:{name:string;bytes:number}[]};
+  assert.deepEqual(body.inputs.map(i=>[i.name,i.bytes]),[['sample.txt',20]]);
+  assert.equal(element('artifact-output').textContent,'');
+  await fire('approve');
+  assert.equal(details().approval,'approved');
+  await fire('cancel');
+  assert.equal(details().state,'cancelled');
+  element('web-id').value=first.id;
+  await fire('find-form','submit');
   driver.finish(running!.externalId!);
   await plane.tick(who,first.id);
   await fire('wait');

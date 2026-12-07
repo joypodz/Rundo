@@ -78,6 +78,10 @@ try{
   assert.equal(web.status,200);
   assert.match(await web.text(),/Web Channel/);
   assert.equal((await get('/web.js')).status,200);
+  const webCreated=await post('/v1/tasks',{channel:'web',installation:'preview',thread:'web-console',
+    messageId:randomUUID(),text:'private Web smoke text'});
+  assert.equal(webCreated.status,201);
+  const webTask=(await webCreated.json() as {task:{id:string}}).task.id;
   const res=await get('/v1/mock/capabilities');
   assert.equal(res.status,200);
   const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean;deviceWebSocket:boolean;pairedDevicesRequired:boolean}};
@@ -186,6 +190,11 @@ try{
 
   await stop();
   await start();
+  const webHistory=await get('/v1/web/tasks');
+  assert.equal(webHistory.status,200);
+  const webList=await webHistory.text();
+  assert.match(webList,new RegExp(webTask));
+  assert.doesNotMatch(webList,/private Web smoke/);
   const restartProof=await get('/v1/tasks/'+restart.id+'/events');
   assert.match(await restartProof.text(),/event: terminal/);
   const recovered=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};

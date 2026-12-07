@@ -1,0 +1,111 @@
+export const webTaskDetailHtml=`
+<section aria-labelledby="tree-heading"><h2 id="tree-heading">子任务与产物</h2>
+<p id="detail-task">先打开一个任务。点击任务节点可切换。</p><ul id="web-tree"></ul>
+<form id="child-form" autocomplete="off"><label for="child-prompt">子任务内容</label>
+<textarea id="child-prompt" rows="2" maxlength="12000" required></textarea>
+<p>只可为正在运行的任务创建子任务。子任务需要单独审批；默认不继承产物。</p>
+<button id="child-submit" type="submit" disabled>创建子任务</button></form>
+<button id="artifact-list" disabled>列出当前任务的产物</button>
+<ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
+<form id="artifact-form" autocomplete="off">
+<label for="artifact-name">本地 Mock 文本产物名称</label><input id="artifact-name" placeholder="result.txt" maxlength="80" required>
+<label for="artifact-text">文本内容</label><textarea id="artifact-text" maxlength="12000" required rows="3"></textarea>
+<button id="artifact-save" type="submit" disabled>保存本地产物</button>
+</form></section>`;
+
+export const webTaskDetailScript=String.raw`
+let detailId,childDraft,artifactDraft,artifactRefs=new Set(),selectedRefs=new Set();
+const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
+function clearTaskExtras(){
+  detailId=undefined;childDraft=artifactDraft=undefined;artifactRefs=new Set();selectedRefs=new Set();
+  by('detail-task').textContent='先打开一个任务。';
+  for(const name of ['web-tree','web-artifacts','artifact-output'])by(name).textContent='';
+  for(const name of ['child-prompt','artifact-name','artifact-text'])by(name).value='';
+}
+function detailControls(current,selected){
+  by('child-submit').disabled=!(current&&selected?.state==='running');
+  by('artifact-list').disabled=by('artifact-save').disabled=!current;
+}
+function renderDetail(id,nodes){
+  if(detailId!==id){
+    clearTaskExtras();detailId=id;
+    by('detail-task').textContent='当前任务：'+id;
+  }
+  const tree=by('web-tree');tree.textContent='';
+  for(const row of nodes){
+    const container=document.createElement('li'),button=document.createElement('button');
+    button.type='button';button.textContent=(row.depth?'↳ '.repeat(row.depth):'')+row.id+' · '+row.state;
+    button.addEventListener('click',()=>{if(detailId!==id||operation)return;target.value=row.id;return view();});
+    container.append(button);tree.append(container);
+  }
+}
+function chosenTask(){
+  const id=target.value.trim();
+  return selected?.id===id&&detailId===id?id:undefined;
+}
+by('child-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const id=chosenTask(),text=by('child-prompt').value.trim();
+  if(!id||selected.state!=='running'||!text||text.length>12000)return;
+  return act(async run=>{
+    const refs=[...selectedRefs].filter(ref=>artifactRefs.has(ref)).sort(),fingerprint=JSON.stringify([id,text,refs]);
+    if(!childDraft||childDraft.fingerprint!==fingerprint)childDraft={fingerprint,requestId:crypto.randomUUID()};
+    const result=await request(run,path(id)+'/children','POST',{requestId:childDraft.requestId,prompt:text,artifactRefs:refs});
+    if(!uuid.test(result.id))throw Error('child');
+    childDraft=undefined;by('child-prompt').value='';target.value=result.id;
+    await inspect(run,result.id);
+    return '子任务已创建，等待单独审批。';
+  });
+});
+async function showArtifactList(run,id){
+  const {artifacts}=await request(run,path(id)+'/artifacts');
+  if(!Array.isArray(artifacts)||artifacts.length>8)throw Error('artifacts');
+  const list=by('web-artifacts');list.textContent='';artifactRefs=new Set();
+  for(const item of artifacts){
+    const match=artifactRef.exec(item?.ref);
+    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||item.name.length>80)throw Error('artifact');
+    const [ref,resource]=match;artifactRefs.add(ref);
+    const cell=document.createElement('li'),open=document.createElement('button');
+    open.type='button';open.textContent=item.name;
+    open.addEventListener('click',()=>{
+      if(chosenTask()!==id||!artifactRefs.has(ref))return;
+      return act(async active=>{
+        const payload=await request(active,'/v1/artifacts/'+resource+'/preview');
+        if(payload?.kind!=='artifact_preview'||payload.name!==item.name||typeof payload.text!=='string'||
+          payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
+        by('artifact-output').textContent=payload.text;
+        return payload.truncated?'已显示截断预览。':'已显示产物预览。';
+      });
+    });
+    const grant=document.createElement('button');
+    grant.type='button';grant.textContent='授权给下一个子任务：'+item.name;
+    grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
+    grant.addEventListener('click',()=>{
+      if(chosenTask()!==id||operation||!artifactRefs.has(ref))return;
+      if(selectedRefs.has(ref))selectedRefs.delete(ref);else selectedRefs.add(ref);
+      grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
+    });
+    cell.append(open);cell.append(grant);list.append(cell);
+  }
+  return artifacts.length;
+}
+by('artifact-list').addEventListener('click',()=>{
+  const id=chosenTask();if(!id)return;
+  return act(async run=>await showArtifactList(run,id)?'已读取产物列表。':'当前任务没有产物。');
+});
+by('artifact-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const id=chosenTask(),name=by('artifact-name').value.trim(),text=by('artifact-text').value;
+  if(!id||!name||name.length>80||!text||text.length>12000)return;
+  return act(async run=>{
+    if(!artifactDraft||artifactDraft.id!==id||artifactDraft.name!==name||artifactDraft.text!==text)
+      artifactDraft={id,name,text,requestId:crypto.randomUUID()};
+    const {ref}=await request(run,path(id)+'/artifacts','POST',{requestId:artifactDraft.requestId,name,text});
+    if(!artifactRef.test(ref))throw Error('artifact');
+    artifactDraft=undefined;by('artifact-name').value='';by('artifact-text').value='';
+    await showArtifactList(run,id);
+    return '已保存本机 Mock 文本产物。';
+  });
+});
+controls();
+`;
