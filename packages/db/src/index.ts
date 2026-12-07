@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import type { ExternalScope,ApprovalDecision,Inbound,Principal,RemoteStatus,RunState } from '@rundo/protocol';
+import type { ExternalScope,ApprovalDecision,Inbound,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
 export interface Approval {
@@ -45,6 +45,13 @@ export class Ledger implements Outbox {
         state TEXT NOT NULL, due_at INTEGER NOT NULL, lease_until INTEGER, token TEXT,
         attempts INTEGER NOT NULL DEFAULT 0, receipt TEXT
       );
+      CREATE TABLE IF NOT EXISTS task_children(
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+        parent_id TEXT NOT NULL REFERENCES tasks(id), root_id TEXT NOT NULL REFERENCES tasks(id),
+        request_id TEXT NOT NULL, depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 2),
+        UNIQUE(parent_id,request_id)
+      );
+      CREATE INDEX IF NOT EXISTS task_children_root ON task_children(root_id);
       CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
     `);
     this.tx(()=>{
@@ -111,6 +118,8 @@ export class Ledger implements Outbox {
       const prior=this.db.prepare('SELECT id,digest FROM tasks WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?')
         .get(who.tenant,channel,installation,thread,messageId);
       if(prior){
+        if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(prior.id!))
+          throw new Conflict('内部子任务不是渠道消息');
         if(prior.digest!==digest)throw new Conflict('消息标识已用于不同请求');
         const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
         if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
@@ -129,6 +138,62 @@ export class Ledger implements Outbox {
       this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
       return {task:this.get(who,id)!,duplicate:false};
     });
+  }
+  spawnChild(who:Principal,parentId:string,input:MockChildRequest,driverId:string){
+    return this.tx(()=>{
+      const parent=this.get(who,parentId);
+      if(!parent||parent.driverId!==driverId||
+        this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(parentId))return undefined;
+      const existing=this.db.prepare('SELECT task_id FROM task_children WHERE parent_id=? AND request_id=?')
+        .get(parentId,input.requestId);
+      if(existing){
+        const task=this.get(who,String(existing.task_id))!;
+        if(task.text!==input.prompt)throw new Conflict('子任务请求标识已用于不同请求');
+        return {id:task.id,duplicate:true};
+      }
+      const link=this.db.prepare('SELECT root_id,depth FROM task_children WHERE task_id=?').get(parentId);
+      const depth=Number(link?.depth??0)+1,rootId=String(link?.root_id??parentId);
+      if(parent.state!=='running'||parent.cancelPending)throw new Conflict('父任务尚未运行或正在停止');
+      if(depth>2)throw new Conflict('超过子任务最大深度');
+      // A lifetime tree budget, not a live-count limit, prevents unbounded churn.
+      const budget=this.db.prepare('SELECT count(*) AS total FROM task_children WHERE root_id=?').get(rootId);
+      if(Number(budget?.total)>=8)throw new Conflict('超过会话树子任务总数');
+      const id=randomUUID(),text=input.prompt;
+      const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
+      this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
+        VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,parent.channel,parent.installation,parent.thread,
+          'child:'+id,text,digest,driverId);
+      this.db.prepare('INSERT INTO task_children VALUES(?,?,?,?,?)').run(id,parentId,rootId,input.requestId,depth);
+      // Approval is task-specific. A parent's grant never authorizes execution of a child.
+      const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
+      this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
+        .run(randomUUID(),id,actionDigest,Date.now()+900_000);
+      return {id,duplicate:false};
+    });
+  }
+  children(who:Principal,id:string){
+    if(!this.ownsTask(who,id))return undefined;
+    return this.db.prepare(`SELECT c.task_id AS id,c.depth,t.state,a.state AS approvalState FROM task_children c
+      JOIN tasks t ON t.id=c.task_id JOIN approvals a ON a.task_id=t.id
+      WHERE c.parent_id=? AND t.tenant=? AND t.actor=? ORDER BY c.task_id`).all(id,who.tenant,who.actor);
+  }
+  private cancelSubtree(who:Principal,id:string,includeSelf:boolean){
+    // Called inside the same write transaction as the parent stop/terminal transition.
+    const nodes=this.db.prepare(`WITH RECURSIVE descendants(id) AS (
+      SELECT ? UNION ALL SELECT c.task_id FROM task_children c JOIN descendants d ON c.parent_id=d.id
+    ) SELECT id FROM descendants WHERE ? OR id<>?`).all(id,Number(includeSelf),id);
+    for(const node of nodes){
+      const taskId=String(node.id);
+      this.db.prepare(`UPDATE tasks SET cancel_pending=1,state=CASE WHEN state='queued' THEN 'cancelled'
+        WHEN state='running' THEN 'cancel_requested' ELSE state END WHERE id=? AND tenant=? AND actor=?
+        AND state IN ('queued','submitting','running','cancel_requested')`).run(taskId,who.tenant,who.actor);
+      const task=this.get(who,taskId);
+      if(task?.state==='cancelled'){
+        this.db.prepare("UPDATE approvals SET state='withdrawn',decided_at=?,decided_by=? WHERE task_id=? AND state='pending'")
+          .run(Date.now(),who.actor,taskId);
+        this.terminal(taskId,'cancelled');
+      }
+    }
   }
   // The database is the final approval gate, including concurrent worker ticks.
   begin(who:Principal,id:string){
@@ -175,26 +240,23 @@ export class Ledger implements Outbox {
   }
   flagCancel(who:Principal,id:string){
     return this.tx(()=>{
-      this.db.prepare(`UPDATE tasks SET cancel_pending=1,state=CASE WHEN state='queued' THEN 'cancelled'
-        WHEN state='running' THEN 'cancel_requested' ELSE state END WHERE id=? AND tenant=? AND actor=?
-        AND state IN ('queued','submitting','running','cancel_requested')`).run(id,who.tenant,who.actor);
-      const task=this.get(who,id);
-      if(task?.state==='cancelled'){
-        this.db.prepare("UPDATE approvals SET state='withdrawn',decided_at=?,decided_by=? WHERE task_id=? AND state='pending'")
-          .run(Date.now(),who.actor,id);
-        this.terminal(id,'cancelled');
-      }
-      return task;
+      if(!this.ownsTask(who,id))return undefined;
+      this.cancelSubtree(who,id,true);
+      return this.get(who,id);
     });
   }
   finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
     return this.tx(()=>{
       const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
         AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
-      if(changed)this.terminal(id,status.state);
+      if(changed){
+        this.terminal(id,status.state);
+        this.cancelSubtree(who,id,false);
+      }
     });
   }
   private terminal(id:string,state:RunState){
+    if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(id))return;
     const outboxId=id+':terminal';
     this.db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?,?,?)').run(outboxId,id,'terminal',state);
     // Only explicitly admitted external tasks acquire a provider-visible delivery record.

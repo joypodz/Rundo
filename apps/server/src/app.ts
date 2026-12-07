@@ -27,6 +27,20 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   app.get('/v1/receipts',c=>c.json({messages:api.ledger.receipts(c.get('principal'))}));
+  app.post('/v1/tasks/:id/children',async c=>{
+    try{
+      const result=api.spawnMockChild(c.get('principal'),c.req.param('id'),await c.req.json());
+      return result?c.json(result,result.duplicate?200:201):c.json({error:'父任务不存在或未启用'},404);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'子任务格式无效'},400);
+      return c.json({error:'暂时无法创建子任务'},503);
+    }
+  });
+  app.get('/v1/tasks/:id/children',c=>{
+    const children=api.ledger.children(c.get('principal'),c.req.param('id'));
+    return children?c.json({children}):c.json({error:'任务不存在'},404);
+  });
   app.get('/v1/tasks/:id/trace',c=>{
     const raw=c.req.query('after')??'0',after=Number(raw);
     if(!/^(0|[1-9][0-9]{0,15})$/.test(raw)||!Number.isSafeInteger(after))

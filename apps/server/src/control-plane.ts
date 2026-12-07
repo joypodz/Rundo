@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApprovalDecision,ExternalScope,Inbound,Principal,RemoteStatus } from '@rundo/protocol';
+import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,Principal,RemoteStatus } from '@rundo/protocol';
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
@@ -9,9 +9,10 @@ export class ControlPlane {
   readonly ledger:Ledger;
   readonly driver:Driver;
   readonly driverId:string;
+  readonly allowMockChildren:boolean;
   readonly approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined;
-  constructor(ledger:Ledger,driver:Driver,driverId:string,approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined){
-    this.ledger=ledger;this.driver=driver;this.driverId=driverId;this.approvalPolicy=approvalPolicy;
+  constructor(ledger:Ledger,driver:Driver,driverId:string,approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined,allowMockChildren=false){
+    this.ledger=ledger;this.driver=driver;this.driverId=driverId;this.approvalPolicy=approvalPolicy;this.allowMockChildren=allowMockChildren;
   }
   receive(who:Principal,event:unknown){
     const actor=Principal.parse(who),input=Inbound.parse(event);
@@ -29,6 +30,10 @@ export class ControlPlane {
     const ttl=this.approvalPolicy?.(actor,input);
     if(ttl!==undefined && (!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw new Error('审批期限配置无效');
     return this.ledger.receive(actor,input,this.driverId,ttl,external);
+  }
+  spawnMockChild(who:Principal,parentId:string,input:unknown){
+    if(!this.allowMockChildren)return undefined;
+    return this.ledger.spawnChild(Principal.parse(who),parentId,MockChildRequest.parse(input),this.driverId);
   }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}
   get(who:Principal,id:string){return this.ledger.get(who,id);}

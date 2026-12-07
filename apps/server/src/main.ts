@@ -16,7 +16,7 @@ const path=resolve(process.env.RUNDO_DATA_DIR||'.rundo-local');
 await mkdir(path,{recursive:true,mode:0o700});
 const db=new Ledger(join(path,'ledger.sqlite'));
 const mock=new MockDriver();
-const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined);
+const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
 const expected=Buffer.from('Bearer '+secret);
 const app=makeApp(plane,request=>{
   const got=Buffer.from(request.headers.get('authorization')||'');

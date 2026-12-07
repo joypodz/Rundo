@@ -37,6 +37,9 @@ export const TunnelPacket=z.discriminatedUnion('type',[
   z.strictObject({...envelope,type:z.literal('progress'),text:Text}),
   z.strictObject({...envelope,type:z.literal('status'),status:RemoteStatus})
 ]);
+export const MockChildRequest=z.strictObject({requestId:Id,prompt:Text});
+export type MockChildRequest=z.infer<typeof MockChildRequest>;
+
 export const SessionOperation=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('spawn'),parentRunId:Id,workspaceId:Id,agentId:Id,prompt:Text}),
   z.strictObject({op:z.literal('send'),runId:Id,text:Text}),
