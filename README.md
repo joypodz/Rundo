@@ -41,7 +41,7 @@ pnpm rundo up --local
 
 设置 `RUNDO_PREVIEW_APPROVAL=1` 启动时，新任务须先由所属操作者批准。任务响应含 `approval.id`、`approval.actionDigest` 和 `approval.expiresAt`。向 `POST /v1/tasks/:id/approval` 提交对应的 `approvalId`、`actionDigest` 与 `decision`（`approve` 或 `reject`）。未审批、拒绝、过期的任务不能启动。此处只授权启动一个指定的 Mock 任务，不授权真实工具调用。
 
-本地 CLI 也支持 `pnpm rundo approve <task-id>` 和 `pnpm rundo reject <task-id>`。Mock 父任务运行期间，可用 `pnpm rundo spawn <parent-id> <request-id> <prompt>` 创建待批子任务，再用 `pnpm rundo children <parent-id>` 查看，或按子任务 ID 单独审批。同一父任务重试时请复用原请求标识。
+本地 CLI 也支持 `pnpm rundo approve <task-id>` 和 `pnpm rundo reject <task-id>`。Mock 父任务运行期间，可用 `pnpm rundo spawn <parent-id> <request-id> <prompt>` 创建待批子任务，再用 `pnpm rundo children <parent-id>` 查看，或按子任务 ID 单独审批。同一父任务重试时请复用原请求标识。若要显式绑定产物引用，在请求标识后使用 `--artifact artifact://… --`，再写任务正文。用 `pnpm rundo inputs <task-id>` 查看引用元数据，不会读取文件正文。
 
 
 `pnpm rundo doctor --offline` 不连接服务，只报告 Node 主版本、本地凭据是否可用，以及常见 Agent 命令是否出现在 PATH 上。不会运行这些命令，也不显示本地目录、令牌或版本。

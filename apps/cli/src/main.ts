@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {ArtifactReferences} from '@rundo/protocol';
 import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
 import { doctorOffline } from './commands/doctor.ts';
 import { workspaceCommand } from './commands/workspace.ts';
@@ -6,11 +7,11 @@ import { agentCommand } from './commands/agent.ts';
 
 const usage = [
   'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
-  'pnpm rundo children <task-id> | tree <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
+  'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
-const taskCommands=new Set(['submit','status','trace','cancel','children','tree','spawn','approve','reject']);
+const taskCommands=new Set(['submit','status','trace','cancel','children','tree','inputs','spawn','approve','reject']);
 
 async function main([command, value, ...extra]: string[]) {
   if (command === 'agent') {
@@ -86,11 +87,22 @@ async function main([command, value, ...extra]: string[]) {
     return show(await request(task+'/trace?after='+encodeURIComponent(extra[0]??'0'),'GET'));
   }
   if(command==='spawn'){
-    const [requestId,...prompt]=extra;
-    if(!requestId||!prompt.length)throw new Error('用法：spawn <parent-id> <request-id> <prompt>');
-    return show(await request(task+'/children','POST',{requestId,prompt:prompt.join(' ')}));
+    const [requestId,...tail]=extra;
+    const refs:string[]=[];
+    let prompt=tail;
+    if(tail[0]==='--artifact'||tail[0]==='--'){
+      let i=0;
+      while(tail[i]==='--artifact'&&i+1<tail.length){refs.push(tail[i+1]);i+=2;}
+      if(tail[i]!=='--')throw new Error('指定产物后需要用 -- 分隔任务正文');
+      prompt=tail.slice(i+1);
+    }
+    if(!requestId||!prompt.length)throw new Error('用法：spawn <parent-id> <request-id> [--artifact <ref> --] <prompt>');
+    const artifactRefs=ArtifactReferences.safeParse(refs);
+    if(!artifactRefs.success)throw new Error('子任务产物引用无效、重复或超出上限');
+    return show(await request(task+'/children','POST',{requestId,prompt:prompt.join(' '),artifactRefs:artifactRefs.data}));
   }
   if(extra.length)throw new Error('该命令只接受一个任务标识');
+  if(command==='inputs')return show(await request(task+'/inputs','GET'));
   if(command==='tree')return show(await request(task+'/tree','GET'));
   if(command==='children')return show(await request(task+'/children','GET'));
   if(command==='status')return show(await request(task,'GET'));

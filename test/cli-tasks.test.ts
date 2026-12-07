@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,11 @@ test('CLI over loopback creates scoped children and makes independent approval d
   ]});
   assert.equal((await run('reject',child.id)).task.state,'cancelled');
   assert.equal((await run('status',child.id)).task.approval.state,'rejected');
+  const file=ledger.writeMockArtifact(owner,root.id,{requestId:randomUUID(),name:'file.txt',text:'private fixture'})!;
+  await assert.rejects(run('spawn',root.id,'files','--artifact',file.ref,'missing-separator'));
+  const linked=await run('spawn',root.id,'files','--artifact',file.ref,'--','use approved reference');
+  assert.deepEqual(await run('inputs',linked.id),{inputs:[{ref:file.ref,name:'file.txt',bytes:15}]});
+  assert.equal((await run('status',linked.id)).task.approval.state,'pending');
   assert.equal(driver.starts,1);
   await assert.rejects(run('approve',child.id));
   await assert.rejects(run('approve','..'));
