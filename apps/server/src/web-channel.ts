@@ -23,6 +23,10 @@ export const webHtml=`<!doctype html>
 <button>连接</button><button type="button" id="lock">锁定</button></form>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
 <pre id="runtime-output" aria-label="本机预览功能"></pre></section>
+<section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
+<p>需要你处理的审批放在最上面。此处只显示你的 Web 主任务；完整记录可在下方筛选。</p>
+<button id="inbox-read" disabled>更新收件箱</button>
+<div id="web-inbox" aria-live="polite"></div></section>
 <section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
@@ -80,7 +84,7 @@ let token='',operation,selected,draft,historyCursor;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
-  by('inspect-runtime').disabled=!ready;
+  by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
   by('send').disabled=!ready;by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
@@ -90,7 +94,7 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
+  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -110,7 +114,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -208,6 +212,31 @@ function view(event){
   if(!uuid.test(id))return;
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
+by('inbox-read').addEventListener('click',()=>act(async run=>{
+  const {groups}=await request(run,'/v1/web/inbox');
+  const expected=['human_required','running','info'],labels=['待人工审批','后台进行中','已结束'];
+  if(!Array.isArray(groups)||groups.length!==3)throw Error('inbox');
+  const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
+    Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&
+      (i===0?row.state==='queued'&&row.approval==='pending':i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
+  if(!valid)throw Error('inbox');
+  const box=by('web-inbox');box.textContent='';
+  groups.forEach((group,i)=>{
+    const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
+    const list=document.createElement('ul');
+    for(const row of group.tasks){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
+      item.append(open);list.append(item);
+    }
+    if(!group.tasks.length||group.hasMore){
+      const note=document.createElement('li');note.textContent=group.hasMore?'其余任务可在下方筛选。':'暂无任务。';list.append(note);
+    }
+    box.append(list);
+  });
+  return '已更新注意力收件箱。';
+}));
 function history(next){
   return act(async run=>{
     const after=next?historyCursor:undefined,filter=by('history-filter').value;
@@ -288,10 +317,21 @@ export function webChannel(){
 
 
 const webTaskFilter=z.enum(['all','approval','active','finished']);
-type WebFeed={webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
+type WebRows=ReadonlyArray<Record<string,unknown>>;
+type WebFeed={webInbox(who:Principal):WebRows|Promise<WebRows>;webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
   Promise<ReadonlyArray<Record<string,unknown>>>};
 export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed){
   const app=new Hono<E>();
+  app.get('/v1/web/inbox',async c=>{
+    try{
+      const rows=await store.webInbox(who(c));
+      const groups=['human_required','running','info'].map((attention,index)=>{
+        const bucket=rows.filter(row=>row.priority===index);
+        return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval})=>({id,state,approval}))};
+      });
+      return c.json({groups});
+    }catch{return c.json({error:'暂时无法读取注意力收件箱'},503);}
+  });
   app.get('/v1/web/tasks',async c=>{
     const cursor=c.req.query('after')??'',filter=webTaskFilter.safeParse(c.req.query('filter')??'all');
     if(!filter.success)return c.json({error:'无效任务筛选'},400);

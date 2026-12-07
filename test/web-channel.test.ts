@@ -48,12 +48,14 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
   let confirmRevoke=false,truncateArtifact=false;
+  const inboxSections:string[]=[];
+  const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
-      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
+      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
       if(url.includes('/events?')){
         streams++;cursors.push(new Headers(config.headers).get('last-event-id')!);
@@ -327,6 +329,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('history-filter','change');
   await fire('history');
   assert.match(element('web-status').textContent,/已读取 Web 任务记录/);
+  await fire('inbox-read');
+  assert.deepEqual(inboxSections,['待人工审批','后台进行中','已结束']);
+  assert.match(element('web-status').textContent,/已更新注意力收件箱/);
   assert.equal(element('schedule-save').disabled,true);
   await fire('schedule-list');
   assert.equal(element('schedule-save').disabled,false);
@@ -413,6 +418,16 @@ test('Web feed scopes history to owner and Web source, projects metadata, and bo
   }).task.id;
   const approval=await (await get('?filter=approval')).json();
   assert.deepEqual(approval,{tasks:[{id:pending,state:'queued',approval:'pending'}],nextAfter:null});
+  const readInbox=(token='Bearer fixture')=>app.request('/v1/web/inbox',{headers:{authorization:token}});
+  assert.equal((await readInbox('')).status,401);
+  const inboxResponse=await readInbox();assert.equal(inboxResponse.headers.get('cache-control'),'no-store');
+  const groups=(await inboxResponse.json() as {groups:{attention:string;hasMore:boolean;tasks:{id:string;state:string;approval:string|null}[]}[]}).groups;
+  assert.deepEqual(groups.map(g=>g.attention),['human_required','running','info']);
+  assert.deepEqual(groups[0],{attention:'human_required',hasMore:false,tasks:[{id:pending,state:'queued',approval:'pending'}]});
+  assert.equal(groups[1].hasMore,true);
+  assert.deepEqual(groups[1].tasks.map(task=>task.id),included.slice(0,10));
+  assert.deepEqual(groups[2].tasks,[{id:included[30],state:'cancelled',approval:null}]);
+  assert.doesNotMatch(JSON.stringify(groups),/hidden pending task|not displayed/);
 });
 
 test('optional PostgreSQL Web feed uses a bound metadata-only database query',async()=>{
@@ -420,13 +435,19 @@ test('optional PostgreSQL Web feed uses a bound metadata-only database query',as
   const who={tenant:'team',actor:'owner'},cursor=randomUUID();
   const store=new PostgresExecutionRepository({
     async query<Row extends Record<string,unknown>>(sql:string,params:unknown[]){
-      assert.deepEqual(params,['team','owner','web','preview','web-console',cursor,'finished']);
+      if(sql.includes('PARTITION BY priority')){
+        assert.deepEqual(params,['team','owner','web','preview','web-console']);
+        assert.match(sql,/position<=11 ORDER BY priority,id/);
+      }else{
+        assert.deepEqual(params,['team','owner','web','preview','web-console',cursor,'finished']);
+        assert.match(sql,/LIMIT 31/);
+      }
       assert.match(sql,/tenant=\$1 AND t\.actor=\$2/);
       assert.match(sql,/NOT EXISTS.*rundo_task_children/);
-      assert.match(sql,/LIMIT 31/);
       assert.doesNotMatch(sql,/t\.text|action_digest/);
       return {rows:[] as Row[]};
     },
   });
   assert.deepEqual(await store.webTasks(who,cursor,'finished'),[]);
+  assert.deepEqual(await store.webInbox(who),[]);
 });

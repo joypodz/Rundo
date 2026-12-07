@@ -79,6 +79,21 @@ export class Ledger implements Outbox {
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
   }
+  webInbox(who:Principal){
+    const {channel,installation,thread}=WebChannelSource;
+    return this.db.prepare(`WITH scoped AS (
+        SELECT t.id,t.state,a.state AS approval,CASE
+          WHEN t.state='queued' AND a.state='pending' THEN 0
+          WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1
+          ELSE 2 END AS priority
+        FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
+        WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
+          AND NOT EXISTS(SELECT 1 FROM task_children c WHERE c.task_id=t.id)
+      ), ranked AS (
+        SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
+      )
+      SELECT id,state,approval,priority FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
+  }
   webTasks(who:Principal,after:string,filter="all"){
     const {channel,installation,thread}=WebChannelSource;
     return this.db.prepare(`SELECT t.id,t.state,a.state AS approval FROM tasks t
