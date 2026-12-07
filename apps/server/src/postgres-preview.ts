@@ -1,0 +1,122 @@
+import {serve} from '@hono/node-server';
+import {timingSafeEqual} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {Hono} from 'hono';
+import {bodyLimit} from 'hono/body-limit';
+import {z} from 'zod';
+import {Conflict} from '@rundo/db';
+import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
+import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
+import type {Queryable} from '@rundo/db/postgres-outbox';
+import {ApprovalDecision,Inbound} from '@rundo/protocol';
+import {MockDriver} from '@rundo/agent-drivers/mock';
+import {ExecutionWorker} from './execution-worker.ts';
+import {isLocalPreviewRequest} from './loopback.ts';
+import type {StorageConfig} from './storage.ts';
+
+type Connection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
+type Pool=Queryable&{connect():Promise<Connection>;end():Promise<void>;on(event:'error',callback:()=>void):void};
+const require=createRequire(import.meta.url);
+const owner={tenant:'preview',actor:'owner'},driverId='preview-mock';
+const lockNamespace=2_015_127_887;
+
+export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string){
+  if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
+  let closing=false;
+  const {Pool}=require('pg') as {Pool:new(settings:Record<string,unknown>)=>Pool};
+  const pool=new Pool({connectionString:config.url,options:'-c search_path='+config.schema,
+    max:6,connectionTimeoutMillis:3000,statement_timeout:5000});
+  let lock:Connection|undefined;
+  pool.on('error',()=>{if(!closing)console.error('PostgreSQL 预览连接失效');});
+  try{
+    lock=await pool.connect();
+    const got=await lock.query<{ok:boolean}>('SELECT pg_try_advisory_lock($1,hashtext($2)) AS ok',[lockNamespace,config.schema]);
+    if(!got.rows[0]?.ok)throw Error('lease required');
+    // The verified identifier is fixed before opening the app. No provider schema or user query is accepted.
+    await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
+    await lock.query(postgresIntakeMigration,[]);
+  }catch{
+    lock?.release(true);await pool.end().catch(()=>{});
+    throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
+  }
+  const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool);
+  const mock=new MockDriver();delete mock.capabilities.mockSteering;
+  const worker=new ExecutionWorker(db,mock,driverId);
+  const app=new Hono();
+  const expected=Buffer.from('Bearer '+token);
+  app.get('/health',c=>c.json({ok:true,mode:'mock',storage:'postgres'}));
+  app.use('/v1/*',async(c,next)=>{
+    const got=Buffer.from(c.req.header('authorization')??'');
+    if(got.length!==expected.length||!timingSafeEqual(got,expected))return c.json({error:'未授权'},401);
+    c.header('Cache-Control','no-store');return next();
+  });
+  app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  app.onError((error,c)=>{
+    if(error instanceof Conflict)return c.json({error:error.message},409);
+    if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
+    return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
+  });
+  app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
+    driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
+    local:{children:false,devices:false,pairing:false,artifacts:false,channelFixture:false},realProviders:false}));
+  app.post('/v1/tasks',async c=>{
+    const input=Inbound.parse(await c.req.json());
+    const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
+    return c.json(result,result.duplicate?200:201);
+  });
+  app.get('/v1/tasks/:id',async c=>{
+    const task=await db.get(owner,c.req.param('id'));
+    return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.post('/v1/tasks/:id/approval',async c=>{
+    const task=await db.decideApproval(owner,c.req.param('id'),ApprovalDecision.parse(await c.req.json()));
+    return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.post('/v1/tasks/:id/cancel',async c=>{
+    const task=await worker.cancel(owner,c.req.param('id'));
+    return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.get('/v1/tasks/:id/trace',async c=>{
+    const raw=c.req.query('after')??'0',after=Number(raw);
+    if(!/^(0|[1-9][0-9]{0,15})$/.test(raw)||!Number.isSafeInteger(after))return c.json({error:'无效游标'},400);
+    const id=c.req.param('id');
+    if(!await db.get(owner,id))return c.json({error:'任务不存在'},404);
+    const rows=await db.trace(owner,id,after),events=rows.slice(0,50);
+    return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
+  });
+  let active:Promise<void>|undefined,cursor='';
+  const pendingFinish=new Map<string,number>();
+  const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?app.fetch(request,...rest):
+    new Response('This preview only accepts direct local requests.',{status:403}),hostname:'127.0.0.1',port},
+    ()=>console.log('Rundo local PostgreSQL Mock API ready'));
+  const timer=setInterval(()=>{
+    if(closing||active)return;
+    active=(async()=>{
+      const rows=await db.runnable(cursor);
+      cursor=rows.at(-1)?.id??'';
+      for(const {id,...who} of rows){
+        const task=await worker.tick(who,id);
+        if(!task?.externalId||mock.executions.get(task.externalId)?.state!=='running')continue;
+        const finish=pendingFinish.get(task.externalId)??Date.now()+1000;
+        pendingFinish.set(task.externalId,finish);
+        if(task.state==='cancel_requested'||Date.now()>=finish){
+          mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
+          pendingFinish.delete(task.externalId);
+        }
+      }
+    })().catch(()=>{if(!closing)console.error('PostgreSQL 预览暂时无法轮询');}).finally(()=>{active=undefined;});
+  },200);
+  const stop=()=>{
+    if(closing)return;
+    closing=true;clearInterval(timer);
+    server.close(async()=>{
+      await active;
+      lock?.release(true);
+      await pool.end().catch(()=>{process.exitCode=1;});
+    });
+  };
+  lock.on('error',stop);
+  server.once('error',()=>{process.exitCode=1;stop();});
+  process.once('SIGTERM',stop);
+  process.once('SIGINT',stop);
+}

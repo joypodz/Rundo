@@ -8,65 +8,70 @@ import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 import { makeMockIngress } from './mock-channel.ts';
-import { requireSqlitePreview } from './storage.ts';
+import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
 
-requireSqlitePreview();
+const storage=readStorageConfig();
 process.umask(0o077);
 const secret=await previewToken();
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
-const path=previewDataDir();
-await mkdir(path,{recursive:true,mode:0o700});
-const dbPath=join(path,'ledger.sqlite');
-const db=new Ledger(dbPath);
-const devices=new MockDevices(dbPath);
-const pairing=new MockPairing(dbPath,secret);
-const mock=new MockDriver();
-const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
-const expected=Buffer.from('Bearer '+secret);
-const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
-if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
-const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
-const app=makeApp(plane,request=>{
-  const got=Buffer.from(request.headers.get('authorization')||'');
-  return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-},devices,mockIngress,pairing);
-const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
-  app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
-  hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
-let active:Promise<void>|undefined;
-let cursor='';
-const finishAt=new Map<string,number>();
-let nextLeaseSweep=0;
-let closing=false;
-const timer=setInterval(()=>{
-  if(active||closing)return;
-  active=(async()=>{
-    const now=Date.now();
-    if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
-    const rows=db.runnable(cursor);
-    cursor=rows.at(-1)?.id??'';
-    for(const {id,...who} of rows){
-      const task=await plane.tick(who,id);
-      if(task?.externalId && mock.executions.has(task.externalId)){
-        const remote=await mock.getStatus(task.externalId);
-        if(remote.state==='running'){
-          const finish=finishAt.get(task.externalId)??(Date.now()+1000);
-          finishAt.set(task.externalId,finish);
-          if(task.state==='cancel_requested'||Date.now()>=finish){
-            mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
-            finishAt.delete(task.externalId);
+if(storage.kind==='postgres'){
+  const {startPostgresPreview}=await import('./postgres-preview.ts');
+  await startPostgresPreview(storage,port,secret);
+}else{
+  const path=previewDataDir();
+  await mkdir(path,{recursive:true,mode:0o700});
+  const dbPath=join(path,'ledger.sqlite');
+  const db=new Ledger(dbPath);
+  const devices=new MockDevices(dbPath);
+  const pairing=new MockPairing(dbPath,secret);
+  const mock=new MockDriver();
+  const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
+  const expected=Buffer.from('Bearer '+secret);
+  const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
+  if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
+  const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
+  const app=makeApp(plane,request=>{
+    const got=Buffer.from(request.headers.get('authorization')||'');
+    return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
+  },devices,mockIngress,pairing);
+  const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
+    app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
+    hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
+  let active:Promise<void>|undefined;
+  let cursor='';
+  const finishAt=new Map<string,number>();
+  let nextLeaseSweep=0;
+  let closing=false;
+  const timer=setInterval(()=>{
+    if(active||closing)return;
+    active=(async()=>{
+      const now=Date.now();
+      if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
+      const rows=db.runnable(cursor);
+      cursor=rows.at(-1)?.id??'';
+      for(const {id,...who} of rows){
+        const task=await plane.tick(who,id);
+        if(task?.externalId && mock.executions.has(task.externalId)){
+          const remote=await mock.getStatus(task.externalId);
+          if(remote.state==='running'){
+            const finish=finishAt.get(task.externalId)??(Date.now()+1000);
+            finishAt.set(task.externalId,finish);
+            if(task.state==='cancel_requested'||Date.now()>=finish){
+              mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
+              finishAt.delete(task.externalId);
+            }
           }
         }
       }
-    }
-  })().catch(()=>{console.error('Rundo Mock tick failed');}).finally(()=>{active=undefined;});
-},200);
-const stop=()=>{
-  if(closing)return;
-  closing=true;clearInterval(timer);
-  server.close(async()=>{await active;pairing.close();devices.close();db.close();});
-};
-process.once('SIGTERM',stop);
-process.once('SIGINT',stop);
+    })().catch(()=>{console.error('Rundo Mock tick failed');}).finally(()=>{active=undefined;});
+  },200);
+  const stop=()=>{
+    if(closing)return;
+    closing=true;clearInterval(timer);
+    server.close(async()=>{await active;pairing.close();devices.close();db.close();});
+  };
+  process.once('SIGTERM',stop);
+  process.once('SIGINT',stop);
+}

@@ -1,6 +1,6 @@
 # Rundo
 
-Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。当前是从空主线重新实现的第一条 **Mock 验收链路**，不是生产部署。
+Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。当前提供 **Mock 验收链路**，不是生产部署。
 
 | 工作区 | 当前职责 |
 |---|---|
@@ -33,7 +33,7 @@ pnpm rundo up --local
 
 ## 范围
 
-当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。测试里的模拟远端独立于账本实例；预览项目进程重启会丢失其内置 Mock 状态，不等于真实续跑。SQLite 不等于多租户生产存储。设备配对、真实 Agent、外部渠道、云沙盒、PostgreSQL 和 VS Code 扩展均未接通，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
+当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。测试里的模拟远端独立于账本实例；预览项目进程重启会丢失其内置 Mock 状态，不等于真实续跑。SQLite 不等于多租户生产存储。设备配对、渠道与 Agent 均只验收了替身；真实设备、外部渠道、云沙盒、真实 Agent 和 VS Code 宿主仍未联调，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
 
 [架构决策](docs/architecture.md) · [已验证范围与真实联调条件](docs/acceptance.md)
 
@@ -47,3 +47,10 @@ pnpm rundo up --local
 `pnpm rundo doctor --offline` 不连接服务，只报告 Node 主版本、本地凭据是否可用，以及常见 Agent 命令是否出现在 PATH 上。不会运行这些命令，也不显示本地目录、令牌或版本。
 
 服务启动后也可打开本机 `http://127.0.0.1:8787/console`，用任务 ID 和本地预览令牌查看只读会话树、状态和审批轨迹。令牌仅当次读取使用，不写入 URL、浏览器存储或页面输出。不显示任务正文，也不能审批或执行。
+
+
+## 可选 PostgreSQL 预览
+
+SQLite 仍是默认，不需要数据库服务。若已在本机准备独立的 PostgreSQL 17 测试库，可显式设置 `RUNDO_STORAGE_BACKEND=postgres`、`RUNDO_POSTGRES_URL`（带认证、含端口的 `postgresql://…@127.0.0.1:端口/库名`）、以及允许新建专用 schema 的 `RUNDO_POSTGRES_SCHEMA=rundo_preview`，再运行 `pnpm rundo up --local`。不要使用生产库或把密码放进仓库。
+
+此模式已验收接单、去重、状态、审批、取消与轨迹，同一个 schema 只允许运行一个 Mock 服务。子任务、设备、文件产物、控制台和 IDE 仍用 SQLite 预览；两者的数据不迁移、不混写。PostgreSQL 配置或连接失败时直接停止，不会回退到 SQLite。

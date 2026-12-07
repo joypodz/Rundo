@@ -1,6 +1,6 @@
 # 架构实施决策
 
-使用 pnpm 单仓隔离 apps 与共享 packages。Server 持有任务记录，驱动负责远端请求和状态翻译，Channel 只做身份验证、事件归一化和回执。多进程部署前验证权限隔离和一致性，再引入 PostgreSQL；不预先部署 Redis 或云沙盒。
+使用 pnpm 单仓隔离 apps 与共享 packages。Server 持有任务记录，驱动负责远端请求和状态翻译，Channel 只做身份验证、事件归一化和回执。可选 PostgreSQL Mock 预览单独验收；多进程生产部署仍需验证权限隔离与一致性，不预先部署 Redis 或云沙盒。
 
 - **接单与交付。** 入站按租户、渠道实例、原线程和原消息去重。任务和接单回执同一事务落库，终态和终态回执也是同一事务。回执 ID 与入站 ID 分离。参考 [DeepSeek SuperAgent 的 Source 与 Outbox 设计](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/008-cookbook.md)。外部回执另持久化发送租约和稳定回执 ID；发送前复核原渠道权限，只外发状态，不外发任务正文或模型总结。外部发送器必须证明重投不会重复发布。丢响应时退避，上限后待核对；目前只有回环 HTTP 替身，没有真实外部发送器。
 - **明确执行状态。** 启动前持久化 `submitting`；远端响应丢失时只查原幂等键，不重派。真实驱动须明示是否支持可靠对账与取消。没有查询结果的任务仍待核对，并不算失败、停止或已重试。当前一任务只允许一个执行尝试；显式重试和代际栅栏后续实现。
@@ -27,7 +27,7 @@
 
 在仅回环的 Mock 预览中，操作者可向 `POST /v1/tasks/:id/children` 提交 `{requestId, prompt}`，并用同一路径的 GET 查看直接子任务。每棵树最多 8 个子任务、2 层深度；同一个父任务与请求标识的重投不重复创建。子任务继承父任务的操作者和 Mock 驱动，须独立审批，不会向父任务的渠道额外发送回执。取消父任务或观察到父任务结束后，同一事务递归登记子任务的取消意图；子任务已启动时仍须等待执行端确认。外部渠道、真实运行环境、会话租约以及 MCP 的 send/await 不在本次验收范围。
 
-存储暂以 SQLite 为单实例默认。若后续验证了多实例部署，PostgreSQL 应是服务端显式选用的后端；选定后连接失败应阻止启动，不静默改用 SQLite。目前没有可启用的 PostgreSQL 驱动。
+存储以 SQLite 为单实例默认。PostgreSQL 是显式选择、功能较窄的回环预览；选定后连接失败会阻止启动，不静默改用 SQLite。
 
 ## Mock 设备租约与重放
 
@@ -81,13 +81,13 @@ Mock 子任务带持久化五分钟租约，所属操作者可通过 `POST /v1/t
 
 运行中的本地 Mock 任务可通过 `POST /v1/tasks/:id/steering` 持久化一条短文本转向意图；`GET` 只返回标识和状态。最多八次，按请求标识去重；取消任务时不再发送排队请求。执行端确认丢失时标记为待核对，不重放，也不让后续指令越过它。Mock 只确认收到了意图，不解释文本、不执行命令。
 
-`RUNDO_STORAGE_BACKEND` 未设置时选择 SQLite，也可显式设为 `sqlite`。当前预览不连接 PostgreSQL：设为 `postgres` 会在创建本地数据或令牌之前明确拒绝启动，而不是暗中落到 SQLite。后端接入和数据库迁移另行验收。
+`RUNDO_STORAGE_BACKEND` 未设置时选择 SQLite，也可显式设为 `sqlite`。选择 `postgres` 时须另行提供回环连接和专用 schema；配置错误在启动前拒绝，连接错误不回退。旧 SQLite 数据不迁移。
 
 本地预览除了只绑定回环，还拒绝非本机 Host、反向代理转发标记和跨源请求；读写 API 仍须通过预览令牌，不把回环地址本身当作身份验证。
 
 `GET /v1/mock/capabilities` 只向已认证客户端报告当前预览进程实际启用的能力。驱动必须同时声明并实现对应方法才报告支持；清单登记不会改变运行时能力，也不会让真实提供商变成可用。
 
-执行轮询和取消通过可异步的 `ExecutionRepository` 存储边界处理。当前由 SQLite 实现；所有执行端调用必须等存储确认相应状态转换后才发生。HTTP 接单和其它账本功能仍使用 SQLite，不能把这个接口当作 PostgreSQL 适配器。
+执行轮询和取消通过可异步的 `ExecutionRepository` 存储边界处理。SQLite 和可选 PostgreSQL 预览各自实现；所有执行端调用必须等存储确认相应状态转换后才发生。
 
 外部回执分发同样支持异步领取、实时权限复核和确认；必须等数据库确认本次租约的提交，才将分发标记为完成。真实渠道尚未接入，本地分发使用替身验证。
 
@@ -105,14 +105,17 @@ Mock 子任务带持久化五分钟租约，所属操作者可通过 `POST /v1/t
 
 `POST /v1/mock/route` 给已认证的本地操作者预览模拟路由。请求只允许指定代理、运行端和必须满足的能力；不可用、未授权或缺少能力时不会静默降级。模拟目录目前只纳入预览实际使用的内置驱动，此调用不创建任务也不派发。
 
-PostgreSQL 适配已单独实现回执领取与确认的 SQL 契约：事务领取使用跳过锁定行，确认必须匹配当前租约。可在一次性环境安装 [PGlite](https://pglite.dev/docs/)，以 `node scripts/postgres-outbox-proof.ts <测试依赖安装目录>` 运行 SQL 验证。嵌入式验证不等同于多进程网络部署；当前还没有完整 PostgreSQL 接单、会话存储或生产连接，启动时仍拒绝选择未完整启用的后端。
+PostgreSQL 适配已单独实现回执领取与确认的 SQL 契约：事务领取使用跳过锁定行，确认必须匹配当前租约。可在一次性环境安装 [PGlite](https://pglite.dev/docs/)，以 `node scripts/postgres-outbox-proof.ts <测试依赖安装目录>` 运行 SQL 验证。嵌入式验证不等同于多进程网络部署；实际多连接持锁行为另有临时真实 PostgreSQL 验收；外部渠道和生产连接未接入。
 
-PostgreSQL 执行仓库的 SQL 验证以 `node scripts/postgres-execution-proof.ts <测试依赖安装目录>` 运行。它单独验证审批闸门、执行领取、取消确认和终态回执原子写入；当前未将 HTTP 接单、子任务、真实 Agent 或服务启动切换到该仓库，仍不能配置为实际运行后端。
+PostgreSQL 执行仓库的 SQL 验证以 `node scripts/postgres-execution-proof.ts <测试依赖安装目录>` 运行。它单独验证审批闸门、执行领取、取消确认和终态回执原子写入；可选 PostgreSQL 预览接入了基本 HTTP 任务接口，但不包括子任务和真实 Agent。
 
 PostgreSQL 接单仓库把 inbox、任务、待批动作和接单回执放在同一条原子写入中。相同消息重投读取原任务；不同操作者、内容或渠道模式不能复用同一消息标识。运行 `node scripts/postgres-intake-proof.ts <测试依赖安装目录>` 可验证故障回滚。此仓库不接管现有 SQLite 预览，不等于已完成多进程生产接入。
 
-PostgreSQL 执行仓库还支持绑定审批 ID 与动作摘要的决策：相同结果允许重投，不能改判，过期或拒绝时在同一数据库语句中取消任务并记录终态回执。该能力由隔离 PostgreSQL 引擎验证，仍不改变现有 HTTP 入口的 SQLite 默认路径。
+PostgreSQL 执行仓库还支持绑定审批 ID 与动作摘要的决策：相同结果允许重投，不能改判，过期或拒绝时在同一数据库语句中取消任务并记录终态回执。该能力由隔离 PostgreSQL 引擎验证，SQLite 仍是默认运行路径。
 
 `scripts/postgres-concurrency-proof.ts` 是独立的双连接 PostgreSQL 验收：在临时回环库中创建随机测试 schema，验证接单和审批并发、同一任务只领取一次，以及锁住一条回执时另一连接能继续领取。它不接触运行中的业务 schema，也不代表预览已切换数据库。
 
 PostgreSQL 仓库也已能按租户和操作者读取任务轨迹，并以有效审批、退避到期和固定分页筛选待执行任务。轨迹由任务与审批的同事务触发器产生，重新运行迁移不会重放历史。
+
+
+`scripts/postgres-preview-proof.ts` 连接临时 PostgreSQL 17，验收可选 Rundo 服务启动、同 schema 排他、接单、审批和终态轨迹。只监听回环且仍使用内置 Mock。此验证不覆盖生产部署、跨机器网络、真实 Agent 或 PostgreSQL 与 SQLite 之间的数据迁移。

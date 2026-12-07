@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {spawn,execFile} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdtemp,rm,stat} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
+
+const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
+if(!password||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)throw Error('请先启动独立回环测试库');
+async function availablePort(){
+  const holder=createServer().listen(0,'127.0.0.1');
+  await once(holder,'listening');
+  const port=(holder.address() as {port:number}).port;
+  await new Promise<void>(resolve=>holder.close(()=>resolve()));
+  return port;
+}
+const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'scripts','rundo.ts');
+const work=await mkdtemp(join(tmpdir(),'rundo-pg-preview-proof-'));
+const port=await availablePort(),origin='http://127.0.0.1:'+port;
+const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
+const env={...process.env,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
+  RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres',
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1'};
+const child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
+const exited=once(child,'exit');
+const exec=promisify(execFile);
+const call=async(path:string,data?:unknown,authorized=true)=>{
+  return fetch(origin+path,{method:data===undefined?'GET':'POST',body:data===undefined?undefined:JSON.stringify(data),
+    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json'},signal:AbortSignal.timeout(3000)});
+};
+try{
+  let ready=false;
+  for(let i=0;i<100;i++){
+    if(child.exitCode!==null)break;
+    const health=await call('/health').then(async r=>r.ok&&((await r.json()) as {storage:string}).storage==='postgres').catch(()=>false);
+    if(health){ready=true;break;}
+    await delay(30);
+  }
+  assert.equal(ready,true,'PostgreSQL preview ready');
+  await assert.rejects(stat(env.RUNDO_DATA_DIR));
+  await assert.rejects(exec(process.execPath,[entry,'up','--local'],{env:{...env,PORT:String(await availablePort())},timeout:6000}),
+    err=>err instanceof Error&&/已有实例占用 schema/.test(String((err as {stderr?:unknown}).stderr)));
+  const badPassword=password+'-invalid';
+  await assert.rejects(exec(process.execPath,[entry,'up','--local'],{env:{...env,PORT:String(await availablePort()),
+    RUNDO_POSTGRES_SCHEMA:schema+'_bad',
+    RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(badPassword)+'@127.0.0.1:'+pgPort+'/postgres',
+  },timeout:6000}),err=>{
+    const stderr=String((err as {stderr?:unknown}).stderr);
+    return /不会改用 SQLite/.test(stderr)&&!stderr.includes(badPassword);
+  });
+  assert.equal((await call('/v1/mock/capabilities',undefined,false)).status,401);
+  const message={channel:'cli',installation:'test',thread:'proof',messageId:randomUUID(),text:'synthetic preview'};
+  const first=await call('/v1/tasks',message);assert.equal(first.status,201);
+  const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};
+  assert.equal(task.approval.state,'pending');
+  const repeat=await call('/v1/tasks',message);
+  assert.equal(repeat.status,200);
+  assert.equal(((await repeat.json()) as {task:{id:string}}).task.id,task.id);
+  const approval=await call('/v1/tasks/'+task.id+'/approval',
+    {approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+  assert.equal(approval.status,200);
+  let states:string[]=[];
+  for(let i=0;i<100;i++){
+    const data=await (await call('/v1/tasks/'+task.id+'/trace')).json() as {events:Array<{state:string}>};
+    states=data.events.map(e=>e.state);
+    if(states.includes('succeeded'))break;
+    await delay(30);
+  }
+  assert.deepEqual(states,['queued','pending','approved','submitting','running','succeeded']);
+  assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
+  await assert.rejects(stat(env.RUNDO_DATA_DIR));
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态和拒绝静默回退。');
+}finally{
+  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+  const guard=setTimeout(()=>child.kill('SIGKILL'),3000);
+  try{await exited;}finally{clearTimeout(guard);await rm(work,{recursive:true,force:true});}
+}
