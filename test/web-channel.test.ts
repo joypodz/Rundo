@@ -43,6 +43,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     };
   };
   const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
@@ -56,6 +57,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
       if(url.includes('/events?')){
         streams++;cursors.push(new Headers(config.headers).get('last-event-id')!);
+        if(blockStream){const block=blockStream;block.signal=config.signal??undefined;block.started();await block.release;}
         if(cutStream){
           cutStream=false;
           // A truncated SSE frame must not advance the persisted cursor.
@@ -261,6 +263,24 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'approved');
   await fire('cancel');
   assert.equal(details().state,'cancelled');
+  element('web-id').value=first.id;
+  await fire('find-form','submit');
+  const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const held={started:entered.resolve,release:release.promise,signal:undefined as AbortSignal|undefined};
+  blockStream=held;
+  const previous=fire('wait');
+  await entered.promise;
+  element('web-id').value=child.id;
+  await fire('web-id','input');
+  assert.equal(held.signal?.aborted,true);
+  assert.equal(element('web-output').textContent,'');
+  assert.match(element('web-status').textContent,/没有取消原任务/);
+  assert.equal(db.get(who,first.id)?.state,'running');
+  blockStream=undefined;release.resolve();
+  await previous;
+  assert.equal(element('web-output').textContent,'');
+  assert.equal(element('stop-wait').disabled,true);
+  streams=0;cursors.length=0;
   element('web-id').value=first.id;
   await fire('find-form','submit');
   cutStream=true;

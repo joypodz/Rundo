@@ -1,17 +1,18 @@
 /** Shared with the browser controller at build time; no credential is persisted or put into a URL. */
 export const webTaskFollowScript=String.raw`
 let waiting;
-function stopWaiting(){
+function stopWaiting(message='已停止等待，任务仍按原状态运行。'){
   if(!waiting||operation!==waiting)return;
   waiting.abort();waiting=undefined;operation=undefined;
-  status.textContent='已停止等待，任务仍按原状态运行。';controls();
+  status.textContent=message;controls();
 }
-by('stop-wait').addEventListener('click',stopWaiting);
+by('stop-wait').addEventListener('click',()=>stopWaiting());
 function followControls(){
   by('stop-wait').disabled=!(waiting&&operation===waiting);
 }
 async function followTask(run,id,after){
   for(let attempt=0;attempt<2;attempt++){
+    if(operation!==run||target.value.trim()!==id||selected?.id!==id)throw Error('stale');
     const response=await fetch(path(id)+'/events?cadence=live',{
       headers:{authorization:'Bearer '+token,'Last-Event-ID':String(after)},
       signal:run.signal,redirect:'error',cache:'no-store',credentials:'omit',
@@ -23,7 +24,7 @@ async function followTask(run,id,after){
     try{
       for(;;){
         const {value,done}=await reader.read();
-        if(operation!==run||run.signal.aborted)throw Error('stale');
+        if(operation!==run||run.signal.aborted||target.value.trim()!==id||selected?.id!==id)throw Error('stale');
         if(done)break;
         bytes+=value.length;
         if(bytes>64*1024)throw Error('stream');

@@ -76,6 +76,7 @@ const decisions=new Set(['pending','approved','rejected','expired','withdrawn'])
 let token='',operation,selected,draft,historyCursor;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
+  target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=!ready;
   by('send').disabled=!ready;by('find').disabled=!ready;
   by('history').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
@@ -94,7 +95,11 @@ function lock(){
 by('lock').addEventListener('click',lock);
 window.addEventListener('pagehide',lock);
 target.addEventListener('input',()=>{
-  if(selected?.id!==target.value.trim())by('web-recovery').textContent='';
+  if(selected?.id!==target.value.trim()){
+    if(waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
+    selected=undefined;output.textContent='';by('web-recovery').textContent='';
+    clearTaskExtras();forgetMockOffer();resetHosted();resetSteering();
+  }
   controls();
 });
 by('unlock-form').addEventListener('submit',event=>{
