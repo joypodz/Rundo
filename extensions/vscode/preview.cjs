@@ -3,7 +3,7 @@ const http=require('node:http');
 const {randomUUID}=require('node:crypto');
 const {submitMockTask}=require('./mock-submit.cjs');
 const {registerMockChat}=require('./mock-chat.cjs');
-const {readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview}=require('./mock-approval.cjs');
+const {readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview,readMockCancellation,cancelMockTask}=require('./mock-approval.cjs');
 const {registerContextPreview,selectionPrompt,selectionSnapshot}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
@@ -83,7 +83,7 @@ const fetchDiff=(ref,token,port=8787)=>{
   return fetchMetadata('/v1/artifacts/'+id+'/preview',token,port,body=>decodeDiff(body,ref));
 };
 
-function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken,follow=followTask,submit=submitMockTask){
+function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,importToken=readLocalToken,follow=followTask,submit=submitMockTask,readCancel=readMockCancellation,cancel=cancelMockTask){
   registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
   let selected,rendered,traceOutput,diffPanel,revision=0,traceRevision=0,diffRevision=0,credentialRevision=0;
@@ -307,6 +307,31 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(active())await vscode.window.showWarningMessage('Rundo could not confirm the local Mock approval; refresh the task before trying again.');
     }finally{if(approval===controller)approval=undefined;}
   };
+  const cancelLocal=async item=>{
+    if(vscode.workspace?.isTrusted!==true||approval)return;
+    const id=item?.id??selected,job=revision,ticket=credentialRevision;
+    if(!id||!contains(rendered,id))return;
+    const controller=new AbortController();approval=controller;
+    const active=()=>approval===controller&&!controller.signal.aborted&&job===revision&&ticket===credentialRevision;
+    const show=result=>vscode.window.showInformationMessage(result.state==='cancelled'?'Local Mock task is cancelled.':
+      result.requested?'Cancellation requested. The task has not confirmed stopping.':'Local Mock task already ended: '+result.state+'.');
+    try{
+      const token=await context.secrets.get(secretKey);
+      if(!active()||!token)return;
+      const current=await readCancel(id,token,8787,controller.signal);
+      if(!active())return;
+      if(current.requested||['cancelled','succeeded','failed'].includes(current.state)){await show(current);return;}
+      const answer='Request Mock cancellation';
+      const choice=await vscode.window.showWarningMessage('Request cancellation for this local Mock task?',{
+        modal:true,detail:'Task '+id+'. Active descendants may also stop. No live Agent or external service is contacted.',
+      },answer);
+      if(!active()||choice!==answer)return;
+      const result=await cancel(id,token,8787,controller.signal);
+      if(active()){await show(result);if(active())await refresh();}
+    }catch{
+      if(active())await vscode.window.showWarningMessage('Rundo could not confirm the local Mock cancellation; refresh this task.');
+    }finally{if(approval===controller)approval=undefined;}
+  };
   chat=registerMockChat(vscode,context,submitLocal);
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
   context.subscriptions.push(view,changes,
@@ -344,6 +369,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     command('submitMock',()=>submitLocal()),
     command('submitSelection',submitWithSelection),
     command('reviewMock',reviewMock),
+    command('cancelMock',cancelLocal),
     command('trace',openTrace),
     command('follow',openFollow),
     command('stopFollow',stopFollowing),

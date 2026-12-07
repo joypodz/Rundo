@@ -53,6 +53,27 @@ async function decideMockApproval(gate,decision,token,port=8787,signal){
   if(task?.id!==gate.id||!readOnlyStates.has(task.state)||task.approval?.state!==expected)throw Error('Local Mock approval unconfirmed');
   return {id:task.id,state:task.state,approval:expected};
 }
+const terminalStates=new Set(['succeeded','failed','cancelled']);
+async function readMockCancellation(id,token,port=8787,signal){
+  if(typeof id!=='string'||!idPattern.test(id))throw Error('Invalid local Mock task ID');
+  const caps=await ask('/v1/mock/capabilities',token,port,undefined,signal);
+  if(caps?.mode!=='mock-only'||caps.realProviders!==false||caps.driver?.cancellation!==true)
+    throw Error('Not a cancellable local Mock API');
+  const {task}=await ask('/v1/tasks/'+id,token,port,undefined,signal);
+  if(task?.id!==id||!readOnlyStates.has(task.state))throw Error('Local Mock task unavailable');
+  return {id,state:task.state,requested:!terminalStates.has(task.state)&&(task.state==='cancel_requested'||task.cancelPending===1)};
+}
+async function cancelMockTask(id,token,port=8787,signal){
+  // Read back the exact task after confirmation; do not write to a switched or non-Mock API.
+  const current=await readMockCancellation(id,token,port,signal);
+  if(current.requested||terminalStates.has(current.state))return current;
+  signal?.throwIfAborted();
+  const {task}=await ask('/v1/tasks/'+id+'/cancel',token,port,{},signal);
+  const pending=task?.state==='cancel_requested'||(task?.state==='submitting'&&task.cancelPending===1);
+  if(task?.id!==id||(!pending&&!terminalStates.has(task.state)))throw Error('Local Mock cancellation unconfirmed');
+  return {id,state:task.state,requested:pending};
+}
+
 const diffPath=(taskId,artifactId)=>'/v1/tasks/'+taskId+'/artifacts/'+artifactId+'/mock-review';
 function diffValue(result,taskId,artifactId){
   const review=result?.review;
@@ -80,4 +101,4 @@ async function completeMockDiffReview(review,decision,token,port=8787,signal){
   if(final.id!==review.id||final.actionDigest!==review.actionDigest||final.state!==decision)throw Error('Local Mock diff review unconfirmed');
   return {state:final.state,applied:false};
 }
-module.exports={readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview};
+module.exports={readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview,readMockCancellation,cancelMockTask};

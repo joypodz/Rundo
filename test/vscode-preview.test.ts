@@ -143,3 +143,46 @@ test('VS Code can import only an explicitly chosen private regular token on supp
   await rm(file);await symlink(join(root,'elsewhere'),file);
   await assert.rejects(readLocalToken(file));
 });
+
+test('VS Code cancellation only acts on the displayed task after confirmation',async()=>{
+  const commands=new Map<string,(item?:{id:string})=>Promise<void>>();
+  const notices:string[]=[];
+  let reads=0,writes=0,choice:unknown;
+  const host={
+    EventEmitter:class {event=()=>{};fire(){}},
+    workspace:{isTrusted:true},
+    window:{
+      createTreeView:()=>({dispose(){}}),
+      showInputBox:async()=>root,
+      showInformationMessage:async(s:string)=>{notices.push(s);},
+      showWarningMessage:async()=>choice,
+    },
+    commands:{registerCommand(name:string,call:(item?:{id:string})=>Promise<void>){
+      commands.set(name,call);return {dispose(){}};
+    }},
+  };
+  const preview={subscriptions:[],secrets:{get:async()=> 'f'.repeat(64),delete:async()=>{}}};
+  const read=async (id:string)=>{reads++;assert.equal(id,child);return {id,state:'queued',requested:false};};
+  const write=async (id:string)=>{writes++;assert.equal(id,child);return {id,state:'cancel_requested',requested:true};};
+  activatePreview(host,preview,async()=>decodeTree({nodes:rows},root),undefined,undefined,undefined,undefined,read,write);
+  await commands.get('rundo.preview.open')!();
+  const request=commands.get('rundo.preview.cancelMock')!;
+  await request({id:other});
+  assert.equal(reads,0);
+  await request({id:child});
+  assert.equal(reads,1);assert.equal(writes,0);
+  const confirm=Promise.withResolvers<unknown>(),entered=Promise.withResolvers<void>();
+  host.window.showWarningMessage=()=>{entered.resolve();return confirm.promise;};
+  const stale=request({id:child});
+  await entered.promise;
+  await commands.get('rundo.preview.forget')!();
+  confirm.resolve('Request Mock cancellation');
+  await stale;
+  assert.equal(writes,0);
+  host.window.showWarningMessage=async()=>choice;
+  choice='Request Mock cancellation';
+  await commands.get('rundo.preview.open')!();
+  await request({id:child});
+  assert.equal(writes,1);
+  assert.match(notices.at(-1)!,/has not confirmed stopping/);
+});

@@ -59,3 +59,32 @@ test('editor diff review pins the displayed artifact and exposes no apply operat
   assert.deepEqual(await completeMockDiffReview(review,'approved',token,port),{state:'approved',applied:false});
   assert.deepEqual(got.filter(path=>path!== '/v1/mock/capabilities'),[expectedPath,expectedPath+'/decision']);
 });
+
+test('editor cancellation stays Mock and distinguishes acknowledgement from a confirmed stop',async t=>{
+  const {readMockCancellation,cancelMockTask}=createRequire(import.meta.url)('../extensions/vscode/mock-approval.cjs');
+  const token='a'.repeat(64),id=randomUUID(),path='/v1/tasks/'+id;
+  let mode='mock-only',state='running',writes=0;
+  const server=createServer(async(req,res)=>{
+    assert.equal(req.headers.authorization,'Bearer '+token);
+    if(req.url==='/v1/mock/capabilities')return res.end(JSON.stringify({mode,realProviders:false,driver:{cancellation:true}}));
+    if(req.url===path)return res.end(JSON.stringify({task:{id,state,cancelPending:state==='running'?0:1,text:'private fixture'}}));
+    assert.equal(req.url,path+'/cancel');
+    assert.equal(req.method,'POST');writes++;
+    for await(const chunk of req)assert.equal(String(chunk),'{}');
+    state='cancel_requested';
+    res.end(JSON.stringify({task:{id,state,cancelPending:1}}));
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
+  const port=(server.address() as {port:number}).port;
+  assert.deepEqual(await readMockCancellation(id,token,port),{id,state:'running',requested:false});
+  mode='external';
+  await assert.rejects(cancelMockTask(id,token,port),/local Mock API/);
+  assert.equal(writes,0);
+  mode='mock-only';
+  assert.deepEqual(await cancelMockTask(id,token,port),{id,state:'cancel_requested',requested:true});
+  assert.deepEqual(await cancelMockTask(id,token,port),{id,state:'cancel_requested',requested:true});
+  state='cancelled';
+  assert.deepEqual(await cancelMockTask(id,token,port),{id,state:'cancelled',requested:false});
+  assert.equal(writes,1);
+});

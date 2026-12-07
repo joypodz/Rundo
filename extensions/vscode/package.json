@@ -25,6 +25,9 @@
         "command": "rundo.preview.reviewMock",
         "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
       },{
+        "command": "rundo.preview.cancelMock",
+        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
+      },{
         "command": "rundo.preview.reviewDiff",
         "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
       },{
@@ -44,6 +47,7 @@
       { "command": "rundo.preview.submitMock", "title": "Submit Local Mock Task", "category": "Rundo" },
       { "command": "rundo.preview.submitSelection", "title": "Submit Local Mock Task with Selection", "category": "Rundo" },
       { "command": "rundo.preview.reviewMock", "title": "Review Local Mock Start Approval", "category": "Rundo" },
+      { "command": "rundo.preview.cancelMock", "title": "Request Local Mock Task Cancellation", "category": "Rundo" },
       { "command": "rundo.preview.reviewDiff", "title": "Record Local Mock Diff Review", "category": "Rundo" },
       { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
       { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
