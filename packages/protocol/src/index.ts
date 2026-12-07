@@ -72,7 +72,7 @@ export type TerminalRunState=z.infer<typeof TerminalRunState>;
 
 export { AgentManifest, AgentName } from './agent.ts';
 export { MockDeviceRequest, MockDeviceReply, MockDeviceOfferRequest } from './mock-device.ts';
-export { MockPairRequest, MockPairReply } from './mock-pair.ts';
+export { MockPairRequest, MockPairReply, MockDeviceGrantReply } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';
 export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './mock-schedule.ts';
 export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
@@ -80,3 +80,4 @@ export {PreviewCapabilities} from './preview-capabilities.ts';
 export const MockFragmentPrefix='rundo:fragment:';
 
 export const WebChannelSource=Object.freeze({channel:'web',installation:'preview',thread:'web-console'} as const);
+export { MockWorkspaceRiskRequest, assessMockWorkspaceRisk, protectedWorkspaceSegment } from './workspace-risk.ts';

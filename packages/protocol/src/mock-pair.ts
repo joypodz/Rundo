@@ -16,3 +16,6 @@ export const MockPairReply={
   revoke:z.strictObject({kind:z.literal('revoked'),revoked:z.boolean()}),
   redeem:z.strictObject({kind:z.literal('paired'),nodeId:base.nodeId}),
 };
+
+export const MockDeviceGrantReply=z.strictObject({nodeId:z.string(),token:z.string().regex(/^rdm1\.[a-f0-9]{32}\.[a-f0-9]{64}$/),
+  expiresAt:z.number().int().safe().positive(),mockOnly:z.literal(true)});

@@ -22,6 +22,7 @@ import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.t
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
+import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
 
@@ -77,6 +78,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.route('/',webTaskFeed(()=>owner,db));
   app.route('/',mockFastTextRoutes());
+  app.route('/',mockWorkspaceRisk());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.

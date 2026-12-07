@@ -127,7 +127,10 @@ export async function mockDeviceCommand(args:string[],port:number,token:()=>Prom
     devicePort=mockDeviceTlsPort(rawPort,port);
     ca=await readMockTlsPem(file);
   }
-  const secret=await token();
+  const grant=process.env.RUNDO_MOCK_DEVICE_GRANT;
+  if(grant!==undefined&&(!ca||!/^rdm1\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(grant)))
+    throw new MockDeviceProtocolError('Mock 设备专用凭证必须使用有效的本机 WSS 配置。');
+  const secret=grant??await token();
   // Stop before the three-minute lease horizon; never re-register after expiry.
   const deadline=AbortSignal.timeout(170_000);
   return flushMockDevice(nodeId,states,()=>localLink(devicePort,secret,deadline,ca),ms=>delay(ms,undefined,{signal:deadline}));

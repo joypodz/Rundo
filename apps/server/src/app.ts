@@ -18,8 +18,9 @@ import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
+import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
@@ -36,6 +37,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   app.route('/',mockFastTextRoutes());
+  app.route('/',mockWorkspaceRisk());
   if(mockAgentCallbacks)app.route('/',mockAgentStatusRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),api.ledger,mockAgentSecret!));
   if(hosted)app.route('/',mockHostedRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,hosted));
@@ -111,6 +113,16 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='unpaired'?403:['offline','offer_unavailable','task_unavailable'].includes(error.code)?404:409);
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
       return c.json({error:'暂时无法记录模拟设备状态'},503);
+    }
+  });
+  if(mockPairing&&mockDeviceGrants)app.post('/v1/mock/pair/grant',async c=>{
+    try{
+      const {nodeId}=z.strictObject({nodeId:z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)}).parse(await c.req.json());
+      const granted=mockPairing.issueDeviceGrant(c.get('principal'),nodeId);
+      return granted?c.json(granted,201):c.json({error:'模拟设备尚未配对'},404);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟设备凭证格式无效'},400);
+      return c.json({error:'暂时无法签发模拟设备凭证'},503);
     }
   });
   if(mockPairing)app.post('/v1/mock/pair',async c=>{

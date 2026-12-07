@@ -1,6 +1,7 @@
 import {Hono,type Context,type Env} from 'hono';
 import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
+import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
@@ -34,6 +35,7 @@ ${webTaskDetailHtml}
 ${webTaskScheduleHtml}
 ${webTaskRoutingHtml}
 ${webTaskHostedHtml}
+${webWorkspaceRiskHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
@@ -68,11 +70,11 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);
+  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -85,7 +87,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -216,7 +218,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webTaskDetailScript;
+`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

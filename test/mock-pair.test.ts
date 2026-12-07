@@ -124,3 +124,35 @@ test('scoped pair revocation consumes pending codes and old leases permanently, 
   assert.deepEqual(device.offer(who,offer),{...offered,duplicate:true});
   assert.throws(()=>device.request(who,{...base,leaseId:fresh,op:'offer_ack',offerId:offered.id}),/offer_unavailable/);
 });
+
+test('device grants are restricted to one binding, rotate durably and never store the bearer',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-device-grant-')),path=join(dir,'fixture.sqlite');
+  let now=1000,pair=new MockPairing(path,secret,()=>now);
+  t.after(async()=>{pair.close();await rm(dir,{recursive:true,force:true});});
+  assert.equal(pair.issueDeviceGrant(who,base.nodeId),undefined);
+  const issued=pair.request(who,{...base,op:'issue'});
+  if(issued.kind!=='issued')throw Error('not issued');
+  const redeem=pair.request(who,{...base,op:'redeem',challengeId:issued.challengeId,code:issued.code});
+  assert.equal(redeem.kind,'paired');
+  assert.equal(pair.issueDeviceGrant({...who,actor:'other'},base.nodeId),undefined);
+  const first=pair.issueDeviceGrant(who,base.nodeId)!;
+  assert.deepEqual(pair.authorizeDeviceGrant(first.token),{...who,nodeId:base.nodeId});
+  const changed=first.token.slice(0,-1)+(first.token.endsWith('a')?'b':'a');
+  assert.equal(pair.authorizeDeviceGrant(changed),undefined);
+  const second=pair.issueDeviceGrant(who,base.nodeId)!;
+  assert.equal(pair.authorizeDeviceGrant(first.token),undefined);
+  pair.close();pair=new MockPairing(path,secret,()=>now);
+  assert.deepEqual(pair.authorizeDeviceGrant(second.token),{...who,nodeId:base.nodeId});
+  const {DatabaseSync}=await import('node:sqlite');
+  const read=new DatabaseSync(path);
+  try{
+    const row=read.prepare('SELECT * FROM mock_device_grants').get();
+    assert.equal(row?.hash instanceof Uint8Array,true);
+    assert.doesNotMatch(JSON.stringify(row),new RegExp(second.token.split('.')[2]));
+  }finally{read.close();}
+  now=second.expiresAt;
+  assert.equal(pair.authorizeDeviceGrant(second.token),undefined);
+  const third=pair.issueDeviceGrant(who,base.nodeId)!;
+  assert.equal(pair.request(who,{...base,op:'revoke'}).kind,'revoked');
+  assert.equal(pair.authorizeDeviceGrant(third.token),undefined);
+});

@@ -22,6 +22,11 @@ process.umask(0o077);
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
 const secureDevice=await mockDeviceTlsServer(process.env,port,storage.kind==='sqlite');
+const grantOptIn=process.env.RUNDO_MOCK_DEVICE_REQUIRE_GRANT;
+if(grantOptIn!==undefined&&grantOptIn!=='0'&&grantOptIn!=='1')throw Error('RUNDO_MOCK_DEVICE_REQUIRE_GRANT 必须为 0 或 1');
+const deviceGrants=grantOptIn==='1';
+if(deviceGrants&&(!secureDevice||process.env.RUNDO_MOCK_REQUIRE_PAIRING!=='1'))
+  throw Error('模拟设备专用凭证要求本机 WSS 及强制配对；不会使用明文 WebSocket。');
 const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
@@ -60,10 +65,12 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants);
   let stopDeviceSocket:(()=>void)|undefined;
   if(secureDevice){
-    stopDeviceSocket=attachMockDeviceSocket(secureDevice.server,devices,secureDevice.port,authenticate);
+    const authenticateDevice=deviceGrants?(header:string|undefined)=>header?.startsWith('Bearer ')?
+      pairing.authorizeDeviceGrant(header.slice(7)):undefined:authenticate;
+    stopDeviceSocket=attachMockDeviceSocket(secureDevice.server,devices,secureDevice.port,authenticateDevice);
     try{await listenMockDeviceTls(secureDevice);}
     catch(error){
       stopDeviceSocket();pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();

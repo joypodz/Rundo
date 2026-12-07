@@ -189,6 +189,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.deepEqual(JSON.parse(element('route-output').textContent),{codePoints:2,lines:1,bytes:6});
   assert.match(element('web-status').textContent,/没有分配沙盒/);
   assert.equal(driver.starts,beforeRouting);
+  assert.equal((await app.request('/v1/mock/workspace-risk',{method:'POST'})).status,401);
+  element('risk-path').value='fixture/.ssh/path-without-reading';
+  element('risk-action').value='read';
+  await fire('risk-form','submit');
+  assert.equal(element('risk-output').textContent,'命中受保护路径');
+  assert.doesNotMatch(element('risk-output').textContent,/fixture|\.ssh/);
+
 
 
   await fire('lock');

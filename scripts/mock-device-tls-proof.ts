@@ -132,7 +132,42 @@ try{
   await assert.rejects(once(wrongIdentity,'open'),error=>(error as {code?:string}).code==='ERR_TLS_CERT_ALTNAME_INVALID');
   await assert.rejects(run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:wrongCert,NODE_TLS_REJECT_UNAUTHORIZED:'0'},
     'device','mock','cli-fixture','idle'),/身份验证失败/);
-  console.log('Mock WSS 本机进程验收通过：端口冲突及证书身份不降级、重启续传、重新配对后旧租约失效。');
+  await stop();
+  await assert.rejects(run({...base,RUNDO_MOCK_DEVICE_TLS_PORT:undefined,RUNDO_MOCK_DEVICE_REQUIRE_GRANT:'1'},
+    'up','--local'),/要求本机 WSS/);
+  await start({...serverEnv,RUNDO_MOCK_DEVICE_REQUIRE_GRANT:'1'});
+  assert.equal(await refused(url,cert),401); // Preview bearer cannot act as a device in grant-only mode.
+  const grantNode={v:1,nodeId:'grant-fixture'};
+  await pair(grantNode.nodeId);
+  const issueGrant=async(nodeId:string)=>JSON.parse((await run(base,'pair','mock','grant',nodeId)).stdout).token as string;
+  const firstGrant=await issueGrant(grantNode.nodeId);
+  assert.match(firstGrant,/^rdm1\./);
+  assert.equal((await fetch('http://127.0.0.1:'+httpPort+'/v1/mock/capabilities',{
+    headers:{authorization:'Bearer '+firstGrant},signal:AbortSignal.timeout(1000),
+  })).status,401); // Device bearer cannot authorize admin APIs.
+  const mismatched=connect(url,cert,'Bearer '+firstGrant);
+  await once(mismatched,'open');
+  const mismatchClosed=once(mismatched,'close');
+  mismatched.send(JSON.stringify({...grantNode,nodeId:'another-node',op:'register',requestId:randomUUID()}));
+  assert.equal((await mismatchClosed)[0],1008);
+  const scoped=connect(url,cert,'Bearer '+firstGrant);await once(scoped,'open');
+  const original=(await round(scoped,{...grantNode,op:'register',requestId:randomUUID()})).leaseId;
+  const rotated=await issueGrant(grantNode.nodeId);
+  assert.equal(await refused(url,cert,'Bearer '+firstGrant),401);
+  const rotatedClosed=once(scoped,'close');
+  scoped.send(JSON.stringify({...grantNode,leaseId:original,op:'heartbeat'}));
+  assert.equal((await rotatedClosed)[0],1008);
+  const renewed=connect(url,cert,'Bearer '+rotated);await once(renewed,'open');
+  assert.deepEqual(await round(renewed,{...grantNode,op:'resume',leaseId:original,after:0}),{v:1,nextAfter:0,events:[]});
+  const cliNode='dedicated-cli-fixture';
+  await pair(cliNode);
+  const cliGrant=await issueGrant(cliNode);
+  const grantCli=await run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:certFile,RUNDO_MOCK_DEVICE_GRANT:cliGrant,
+    RUNDO_PREVIEW_TOKEN:undefined},'device','mock',cliNode,'idle');
+  assert.deepEqual(JSON.parse(grantCli.stdout),{nodeId:cliNode,acknowledged:1,mockOnly:true});
+  await run(base,'pair','mock','revoke',grantNode.nodeId);
+  assert.equal(await refused(url,cert,'Bearer '+rotated),401);
+  console.log('Mock WSS 本机进程验收通过：证书不降级、原租约续传、专用令牌限定节点且可轮换或撤销。');
 }finally{
   for(const client of clients)client.terminate();
   try{await stop();}finally{await rm(fixture,{recursive:true,force:true});}

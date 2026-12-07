@@ -2,6 +2,7 @@ import {createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import type {MockPairRequest,Principal} from '@rundo/protocol';
 import {ensureMockDeviceTables} from './mock-device.ts';
+import {MockDeviceGrants} from './mock-device-grants.ts';
 
 const lifetime=120_000,attemptLimit=5,issueLimit=16;
 type Outcome=
@@ -16,6 +17,7 @@ export class MockPairing {
   private readonly db:DatabaseSync;
   private readonly key:Buffer;
   private readonly now:()=>number;
+  private readonly grants:MockDeviceGrants;
   constructor(path:string,installationSecret:string,now=Date.now){
     if(installationSecret.length<32)throw new Error('模拟配对要求私有本地令牌');
     this.now=now;
@@ -34,8 +36,11 @@ export class MockPairing {
       ) WITHOUT ROWID;
     `);
     ensureMockDeviceTables(this.db);
+    this.grants=new MockDeviceGrants(this.db,this.key,this.now);
   }
-  close(){this.db.close();}
+  close(){this.grants.close();this.key.fill(0);this.db.close();}
+  issueDeviceGrant(who:Principal,nodeId:string){return this.grants.issue(who,nodeId);}
+  authorizeDeviceGrant(token:string){try{return this.grants.authorize(token);}catch{return undefined;}}
   private digest(who:Principal,nodeId:string,id:string,code:string){
     return createHmac('sha256',this.key).update(JSON.stringify([who.tenant,who.actor,nodeId,id,code])).digest();
   }

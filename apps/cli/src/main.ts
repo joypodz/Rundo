@@ -10,7 +10,7 @@ const usage = [
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace preflight <name> <inspect|read|write|execute> [relative-path]',
   'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
-  'pnpm rundo pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
+  'pnpm rundo pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock grant <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
   'pnpm rundo device mock <node-id> <idle|busy> [idle|busy ...]',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');

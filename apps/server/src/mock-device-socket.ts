@@ -15,7 +15,7 @@ function refuse(socket:Duplex,status:keyof typeof statusText){
 }
 
 export function attachMockDeviceSocket(server:ServerType,devices:MockDevices,port:number,
-  authenticate:(authorization:string|undefined)=>Principal|undefined){
+  authenticate:(authorization:string|undefined)=>(Principal&{nodeId?:string})|undefined){
   const options={noServer:true,maxPayload:maxFrame,perMessageDeflate:false,autoPong:false,
     maxFragments:64,maxBufferedChunks:256,allowSynchronousEvents:false};
   const ws=new WebSocketServer(options);
@@ -48,6 +48,12 @@ export function attachMockDeviceSocket(server:ServerType,devices:MockDevices,por
       };
       const admit=()=>{
         if(stopping||connection.readyState!==WebSocket.OPEN)return false;
+        if(principal.nodeId!==undefined){
+          const current=authenticate(h.authorization);
+          if(!current||current.nodeId!==principal.nodeId||current.actor!==principal.actor||current.tenant!==principal.tenant){
+            connection.close(1008,'device grant expired');return false;
+          }
+        }
         const now=performance.now();
         if(now-period>=1000){period=now;frames=0;}
         if(++frames<=maxMessagesPerSecond&&connection.bufferedAmount<=maxFrame*2)return true;
@@ -64,6 +70,9 @@ export function attachMockDeviceSocket(server:ServerType,devices:MockDevices,por
         const parsed=MockDeviceRequest.safeParse(json);
         if(!parsed.success){reply({v:1,error:'invalid_message'});return;}
         const input=parsed.data;
+        if(principal.nodeId!==undefined&&input.nodeId!==principal.nodeId){
+          connection.close(1008,'device grant scope');return;
+        }
         // Pin a socket only after the durable lease check succeeds. Only reconnecting
         // with that lease can resume; the socket closing never revokes it early.
         if(binding&&(input.nodeId!==binding.nodeId||input.op==='register'||input.leaseId!==binding.leaseId)){
