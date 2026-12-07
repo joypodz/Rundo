@@ -10,9 +10,10 @@ import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {artifactRoutes} from './artifact-routes.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
+import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {previewConsole} from './console.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.route('/',previewConsole());
@@ -93,6 +94,21 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     });
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
   }
+  if(protocolFixture)app.post('/v1/mock/channels/:provider',async c=>{
+    const name=c.req.param('provider');
+    if(name!=='slack'&&name!=='feishu')return c.json({error:'模拟渠道不存在'},404);
+    try{
+      const result=protocolFixture(name,c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
+      if(result.kind==='unauthenticated')return c.json({error:'模拟渠道签名无效'},401);
+      if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
+      if(result.kind==='ignored')return c.body(null,204);
+      if(result.kind==='challenge')return c.json({challenge:result.challenge});
+      return c.json({id:result.id,duplicate:result.duplicate},result.duplicate?200:201);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      return c.json({error:'暂时无法接收模拟渠道事件'},503);
+    }
+  });
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
     try{
       const result=mockIngress(c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),

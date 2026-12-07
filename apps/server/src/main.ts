@@ -7,6 +7,7 @@ import { Ledger, MockDevices, MockPairing } from '@rundo/db';
 import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
+import {makeProtocolFixture} from './protocol-fixture.ts';
 import { makeMockIngress } from './mock-channel.ts';
 import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
@@ -32,10 +33,11 @@ if(storage.kind==='postgres'){
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(plane,mockChannelSecret);
   const app=makeApp(plane,request=>{
     const got=Buffer.from(request.headers.get('authorization')||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-  },devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1');
+  },devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));

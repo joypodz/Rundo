@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {randomBytes,randomUUID,createHmac} from 'node:crypto';
+import {randomBytes,randomUUID,createHmac,createHash,createCipheriv} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
@@ -58,6 +58,37 @@ try{
   const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
   assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
+  const fixtureTime=String(Math.floor(Date.now()/1000));
+  const derive=(label:string)=>createHmac('sha256',Buffer.from(channelSecret,'hex')).update('rundo/fixture/'+label+'/v1').digest('hex');
+  const slack={type:'event_callback',team_id:'TFIXTURE',api_app_id:'AFIXTURE',event_id:'Ev'+randomBytes(10).toString('hex'),
+    event:{type:'app_mention',user:'UFIXTURE',channel:'CFIXTURE',ts:fixtureTime+'.000002',thread_ts:fixtureTime+'.000001',
+      text:'<@UBOTFIXTURE> fixture protocol'}};
+  const slackSig='v0='+createHmac('sha256',derive('slack'))
+    .update('v0:'+fixtureTime+':').update(JSON.stringify(slack)).digest('hex');
+  const slackHeaders={'x-slack-request-timestamp':fixtureTime,'x-slack-signature':slackSig};
+  const slackResult=await post('/v1/mock/channels/slack',slack,slackHeaders);
+  assert.equal(slackResult.status,201);
+  const slackId=(await slackResult.json() as {id:string}).id;
+  assert.deepEqual(await (await post('/v1/mock/channels/slack',slack,slackHeaders)).json(),{id:slackId,duplicate:true});
+  assert.equal((await post('/v1/mock/channels/slack',{...slack,event_id:'tampered'},slackHeaders)).status,401);
+
+  const feishuPayload={schema:'2.0',header:{event_id:randomUUID(),event_type:'im.message.receive_v1',app_id:'cli_fixture',
+    tenant_key:'tenant_fixture',token:derive('feishu-token')},event:{
+      sender:{sender_type:'user',sender_id:{open_id:'ou_fixture'}},
+      message:{message_id:'om_msg',chat_id:'oc_fixture',chat_type:'group',root_id:'om_root',message_type:'text',
+        content:JSON.stringify({text:'@_user_1 fixture'}),mentions:[{id:{open_id:'ou_bot_fixture'},key:'@_user_1'}]},
+    }};
+  const feishuKey=derive('feishu'),iv=randomBytes(16);
+  const cipher=createCipheriv('aes-256-cbc',createHash('sha256').update(feishuKey).digest(),iv);
+  const encrypted={encrypt:Buffer.concat([iv,cipher.update(JSON.stringify(feishuPayload)),cipher.final()]).toString('base64')};
+  const nonce='fixture-123';
+  const feishuSig=createHash('sha256').update(fixtureTime+nonce+feishuKey).update(JSON.stringify(encrypted)).digest('hex');
+  const feishuHeaders={'x-lark-request-timestamp':fixtureTime,'x-lark-request-nonce':nonce,'x-lark-signature':feishuSig};
+  const feishuResult=await post('/v1/mock/channels/feishu',encrypted,feishuHeaders);
+  assert.equal(feishuResult.status,201);
+  const feishuId=(await feishuResult.json() as {id:string}).id;
+  const feishuTask=await (await get('/v1/tasks/'+feishuId)).json() as {task:{thread:string}};
+  assert.equal(feishuTask.task.thread,'oc_fixture:om_root');
   const pairing=await post('/v1/mock/pair',{v:1,nodeId:'smoke-device',op:'issue'});
   assert.equal(pairing.status,200);
   const {challengeId,code}=await pairing.json() as {challengeId:string;code:string};
@@ -185,7 +216,7 @@ try{
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、Slack／飞书合成接单、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

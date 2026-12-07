@@ -6,6 +6,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "@rundo/agent-drivers": "workspace:*",
+    "@rundo/channels": "workspace:*",
     "@rundo/db": "workspace:*",
     "@rundo/protocol": "workspace:*",
     "hono": "^4.12.0",

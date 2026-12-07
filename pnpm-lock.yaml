@@ -32,6 +32,9 @@ importers:
       '@rundo/agent-drivers':
         specifier: workspace:*
         version: link:../../packages/agent-drivers
+      '@rundo/channels':
+        specifier: workspace:*
+        version: link:../../packages/channels
       '@rundo/db':
         specifier: workspace:*
         version: link:../../packages/db
