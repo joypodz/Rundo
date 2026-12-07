@@ -79,12 +79,18 @@ try{
     await delay(20);
   }
   assert.ok(originalId,'PostgreSQL Mock execution attached before restart');
-  const childRequest={requestId:randomUUID(),prompt:'synthetic child'};
+  const firstArtifact=await call('/v1/tasks/'+task.id+'/artifacts',
+    {requestId:randomUUID(),name:'grant.txt',text:'hello'});
+  assert.equal(firstArtifact.status,201);
+  const grant=(await firstArtifact.json() as {ref:string}).ref;
+  const childRequest={requestId:randomUUID(),prompt:'synthetic child',artifactRefs:[grant]};
   const childResponse=await call('/v1/tasks/'+task.id+'/children',childRequest);
   assert.equal(childResponse.status,201);
   const {id:childId}=await childResponse.json() as {id:string};
   assert.equal((await call('/v1/tasks/'+task.id+'/children',childRequest)).status,200);
   assert.equal((await call('/v1/tasks/'+childId+'/lease',{})).status,200);
+  assert.equal((await call('/v1/tasks/'+childId+'/inputs',undefined,false)).status,401);
+  assert.deepEqual(await (await call('/v1/tasks/'+childId+'/inputs')).json(),{inputs:[{ref:grant,name:'grant.txt',bytes:5}]});
   await stop();
   child=start();exited=once(child,'exit');
   await ready();
@@ -126,8 +132,8 @@ try{
   assert.equal((await call(ref,undefined,false)).status,401);
   assert.equal(await (await call(ref)).text(),'synthetic artifact');
   const results=await Promise.all(Array.from({length:8},()=>call(artifactPath,{...artifact,requestId:randomUUID()})));
-  assert.equal(results.filter(r=>r.status===201).length,7);
-  assert.equal(results.filter(r=>r.status===409).length,1);
+  assert.equal(results.filter(r=>r.status===201).length,6);
+  assert.equal(results.filter(r=>r.status===409).length,2);
   const list=await (await call(artifactPath)).json() as {artifacts:Array<{text?:string}>};
   assert.equal(list.artifacts.length,8);
   assert.ok(list.artifacts.every(item=>item.text===undefined));

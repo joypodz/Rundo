@@ -91,6 +91,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const list=await children.list(owner,c.req.param('id'));
     return list?c.json({children:list}):c.json({error:'父任务不存在'},404);
   });
+  app.get('/v1/tasks/:id/inputs',async c=>{
+    const result=await children.inputs(owner,c.req.param('id'));
+    return result?c.json({inputs:result}):c.json({error:'任务不存在'},404);
+  });
   app.post('/v1/tasks/:id/lease',async c=>{
     const result=await children.renew(owner,c.req.param('id'));
     return result?c.json(result):c.json({error:'子任务不存在'},404);
