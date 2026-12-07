@@ -49,6 +49,13 @@ export class MockDiffReviews {
       return result(review);
     });
   }
+  approved(who:Principal,taskId:string,artifactId:string,id:string,digest:string){
+    const artifact=this.artifact(who,taskId,artifactId);
+    if(!artifact)return false;
+    return Boolean(this.db.prepare(`SELECT 1 FROM mock_diff_reviews
+      WHERE id=? AND task_id=? AND artifact_id=? AND action_digest=? AND state='approved' AND expires_at>?`)
+      .get(id,taskId,artifactId,digest,this.now()));
+  }
   decide(who:Principal,taskId:string,artifactId:string,id:string,digest:string,state:'approved'|'rejected'){
     return this.tx(()=>{
       if(!this.artifact(who,taskId,artifactId))return {outcome:'missing' as const};

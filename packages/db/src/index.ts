@@ -62,6 +62,10 @@ export class Ledger implements Outbox {
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
     return {...task,...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
+  approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
+    if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
+    return this.readMockArtifact(who,artifactId);
+  }
   requestMockDiffReview(who:Principal,taskId:string,artifactId:string){
     return this.diffReviews.request(who,taskId,artifactId);
   }

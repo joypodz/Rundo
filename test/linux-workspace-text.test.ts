@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {link,mkdir,mkdtemp,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {link,mkdir,mkdtemp,realpath,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -7,7 +7,7 @@ import {readBoundedWorkspaceText} from '../apps/cli/src/commands/linux-workspace
 import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
 
 test('bounded Linux read requires an active workspace grant and never follows links or reads bookkeeping data',{
-  skip:process.platform!=='linux',
+  skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch),
 },async t=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'rundo-safe-text-')));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -33,6 +33,13 @@ test('bounded Linux read requires an active workspace grant and never follows li
   let checks=0;
   await assert.rejects(readBoundedWorkspaceText(root,'src/hello.txt',async()=>{
     if(++checks===3)throw Error('scope was revoked before the read result left the broker');
+  }),/不能安全读取/);
+  let renameAt=0;
+  await assert.rejects(readBoundedWorkspaceText(root,'src/hello.txt',async()=>{
+    if(++renameAt===2){
+      await rename(join(root,'src','hello.txt'),join(root,'src','old'));
+      await writeFile(join(root,'src','hello.txt'),'different fixture');
+    }
   }),/不能安全读取/);
   await run('revoke','project');
   await assert.rejects(run('read-text','project','src/hello.txt'),/已撤销/);

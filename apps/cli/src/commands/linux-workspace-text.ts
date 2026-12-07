@@ -6,6 +6,8 @@ import {assessMockWorkspaceRisk} from '@rundo/protocol';
 const maxBytes=16*1024;
 const refuse=()=>new Error('不能安全读取该工作区文本。');
 const flags=constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
+// Linux x64 and arm64 UAPI; Node does not expose O_PATH in fs.constants.
+const pathOnly=0o10000000;
 const rootOf=(handle:FileHandle)=>'/proc/self/fd/'+handle.fd;
 async function mount(handle:FileHandle){
   const info=await readFile('/proc/self/fdinfo/'+handle.fd,'utf8');
@@ -16,7 +18,7 @@ async function mount(handle:FileHandle){
 
 /** Explicit local read-only tool. This is not a process sandbox or a permission to run code. */
 export async function readBoundedWorkspaceText(root:string,target:string,checkScope:()=>Promise<void>){
-  if(process.platform!=='linux')throw Error('当前平台仅支持元数据预检，不开放工作区内容读取。');
+  if(process.platform!=='linux'||!['x64','arm64'].includes(process.arch))throw Error('当前平台仅支持元数据预检，不开放工作区内容读取。');
   const assessment=assessMockWorkspaceRisk({kind:'file',action:'read',path:target});
   if(assessment.decision!=='metadata-only')throw refuse();
   const parts=target.split('/');
@@ -37,13 +39,20 @@ export async function readBoundedWorkspaceText(root:string,target:string,checkSc
       if(await mount(child)!==rootMount)throw refuse();
       parent=child;
     }
-    const file=await open(rootOf(parent)+'/'+parts.at(-1),flags);
-    held.push(file);
+    // O_PATH pins the inode without opening a device/FIFO. Only after fstat
+    // proves a regular file do we reopen that exact descriptor for reading.
+    const pinned=await open(rootOf(parent)+'/'+parts.at(-1),pathOnly|constants.O_NOFOLLOW);
+    held.push(pinned);
     const canonical=join(root,...parts);
-    const first=await file.stat({bigint:true});
+    const first=await pinned.stat({bigint:true});
     if(!first.isFile()||first.nlink!==1n||first.size>BigInt(maxBytes)||
-      await mount(file)!==rootMount||await realpath(rootOf(file))!==canonical)throw refuse();
+      await mount(pinned)!==rootMount||await realpath(rootOf(pinned))!==canonical)throw refuse();
     await checkScope();
+    if(await realpath(rootOf(pinned))!==canonical)throw refuse();
+    const file=await open(rootOf(pinned),constants.O_RDONLY|constants.O_NONBLOCK);
+    held.push(file);
+    const opened=await file.stat({bigint:true});
+    if(!opened.isFile()||opened.dev!==first.dev||opened.ino!==first.ino||opened.nlink!==1n)throw refuse();
     const bytes=Buffer.alloc(maxBytes+1);
     let size=0;
     while(size<bytes.length){

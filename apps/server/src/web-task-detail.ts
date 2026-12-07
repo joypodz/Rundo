@@ -9,6 +9,11 @@ export const webTaskDetailHtml=`
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
 <button id="diff-approve" disabled>认可此 Mock 差异</button>
 <button id="diff-reject" disabled>驳回此 Mock 差异</button>
+<form id="diff-simulate-form" autocomplete="off">
+<label for="diff-simulate-base">预演时再提供准确的原文本</label>
+<textarea id="diff-simulate-base" rows="2" maxlength="4096"></textarea>
+<button id="diff-simulate" type="submit" disabled>在内存预演已认可的差异</button>
+</form>
 <form id="artifact-form" autocomplete="off">
 <label for="artifact-name">本地 Mock 文本产物名称</label><input id="artifact-name" placeholder="result.txt" maxlength="80" required>
 <label for="artifact-text">文本内容</label><textarea id="artifact-text" maxlength="12000" required rows="3"></textarea>
@@ -27,12 +32,13 @@ function clearTaskExtras(){
   detailId=undefined;childDraft=artifactDraft=diffDraft=diffReview=undefined;artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output'])by(name).textContent='';
-  for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after'])by(name).value='';
+  for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
 }
 function detailControls(current,selected){
   by('child-submit').disabled=!(current&&selected?.state==='running');
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
+  by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
 }
 function renderDetail(id,nodes){
   if(detailId!==id){
@@ -156,6 +162,27 @@ by('artifact-form').addEventListener('submit',event=>{
     return '已保存本机 Mock 文本产物。';
   });
 });
+async function digestText(text){
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+by('diff-simulate-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const id=chosenTask(),review=diffReview,before=by('diff-simulate-base').value;
+  if(!review||review.taskId!==id||review.state!=='approved'||before.length>4096)return;
+  return act(async run=>{
+    const baseDigest=await digestText(before);
+    if(operation!==run||run.signal.aborted)throw Error('stale');
+    const outcome=await request(run,reviewPath(id,review.artifact)+'/simulate','POST',{
+      reviewId:review.id,actionDigest:review.actionDigest,before,baseDigest,
+    });
+    if(outcome.scope!=='memory-only'||outcome.mockOnly!==true||outcome.filesWritten!==false||
+      typeof outcome.text!=='string'||outcome.text.length>4096||!digest.test(outcome.resultDigest))throw Error('simulation');
+    by('artifact-output').textContent=outcome.text;
+    by('diff-simulate-base').value='';
+    return '内存预演已完成，没有写入文件。';
+  });
+});
 by('diff-form').addEventListener('submit',event=>{
   event.preventDefault();
   const id=chosenTask(),target=by('diff-target').value.trim(),before=by('diff-before').value,after=by('diff-after').value;
@@ -164,9 +191,8 @@ by('diff-form').addEventListener('submit',event=>{
   return act(async run=>{
     const fingerprint=JSON.stringify([id,target,before,after]);
     if(diffDraft?.fingerprint!==fingerprint)diffDraft={fingerprint,requestId:crypto.randomUUID()};
-    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(before));
+    const baseDigest=await digestText(before);
     if(operation!==run||run.signal.aborted)throw Error('stale');
-    const baseDigest=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
     const result=await request(run,path(id)+'/diff-plans','POST',{target,before,after,baseDigest,requestId:diffDraft.requestId});
     if(result.applied!==false||result.mockOnly!==true||!artifactRef.test(result.ref))throw Error('diff');
     diffDraft=undefined;
