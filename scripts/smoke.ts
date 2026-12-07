@@ -167,6 +167,11 @@ try{
   const snapshot={v:1,nextAfter:1,events:[{seq:1,state:'busy'}]};
   assert.deepEqual(await (await post(device,resume)).json(),snapshot);
   assert.deepEqual(await probeDeviceSocket(resume),snapshot);
+  assert.equal((await post('/v1/mock/route',{execution:'local',nodeId:base.nodeId})).status,404);
+  assert.equal((await post(device,{...frame,seq:2,state:'idle'})).status,200);
+  assert.deepEqual(await (await post('/v1/mock/route',{execution:'local',nodeId:base.nodeId})).json(),
+    {v:1,plan:{agentId:'preview-mock-device',execution:'local',nodeId:base.nodeId},dispatched:false});
+  assert.equal((await post('/v1/mock/route',{execution:'local',nodeId:base.nodeId,requires:['recovery']})).status,404);
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
   const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};

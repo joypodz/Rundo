@@ -32,6 +32,16 @@ export class MockDevices {
   }
   close(){this.db.close();}
 
+  idleNodes(who:Principal){
+    const gate=this.pairingRequired?`AND EXISTS(SELECT 1 FROM mock_pair_bindings b
+      WHERE b.tenant=d.tenant AND b.actor=d.actor AND b.node_id=d.node_id)`:'';
+    // Discovery projects only ready node IDs, never a lease credential or stale state.
+    return this.db.prepare(`SELECT d.node_id AS nodeId FROM mock_devices d
+      JOIN mock_device_events e ON e.lease_id=d.lease_id AND e.seq=d.last_seq
+      WHERE d.tenant=? AND d.actor=? AND d.expires_at>? AND e.state='idle' ${gate}
+      ORDER BY d.node_id LIMIT ${maxDevices}`).all(who.tenant,who.actor,this.now()).map(row=>String(row.nodeId));
+  }
+
   request(who:Principal,input:MockDeviceRequest){
     // Serialize lease ownership and stream writes; a stale lease cannot append after replacement.
     this.db.exec('BEGIN IMMEDIATE');

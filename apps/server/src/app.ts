@@ -69,6 +69,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       const features=(['recovery','cancellation','steering'] as const).filter(feature=>flags[feature]);
       const catalog:MockOffer[]=[{id:api.driverId,execution:api.driver.capabilities.execution,features,
         authorized:api.driverId==='preview-mock',available:true}];
+      if(api.driverId==='preview-mock'&&(request.execution==='local'||request.nodeId||request.agentId==='preview-mock-device')){
+        for(const nodeId of mockDevices.idleNodes(c.get('principal')))
+          catalog.push({id:'preview-mock-device',execution:'local',nodeId,features:[],authorized:true,available:true});
+      }
       const plan=chooseMockRoute(catalog,request);
       return plan?c.json({v:1,plan,dispatched:false}):c.json({error:'没有满足约束的可用模拟执行端'},404);
     }catch(error){

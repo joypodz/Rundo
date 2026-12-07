@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
@@ -31,4 +32,32 @@ test('operator route preview does not dispatch tasks and refuses impossible pref
   assert.deepEqual(await (await route({requires:['cancellation']})).json(),
     {v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal(driver.starts,0);
+});
+
+test('local Mock route chooses only a scoped and idle node without claiming execution capabilities',async t=>{
+  let now=1000;
+  const db=new Ledger(':memory:'),devices=new MockDevices(':memory:',()=>now);
+  t.after(()=>{db.close();devices.close();});
+  const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'};
+  const plane=new ControlPlane(db,new MockDriver(),'preview-mock');
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='owner'?owner:other,devices);
+  const ask=(value:unknown,actor='owner')=>app.request('/v1/mock/route',{method:'POST',headers:{
+    authorization:actor,'content-type':'application/json',
+  },body:JSON.stringify(value)});
+  const first={v:1 as const,nodeId:'b-node'},second={v:1 as const,nodeId:'a-node'};
+  for(const node of [first,second]){
+    const {leaseId}=devices.request(owner,{...node,op:'register',requestId:randomUUID()});
+    assert.ok(leaseId);
+    devices.request(owner,{...node,op:'status',leaseId,seq:1,state:'idle'});
+  }
+  assert.equal((await ask({execution:'local'},'other')).status,404);
+  assert.deepEqual(await (await ask({execution:'local'})).json(),
+    {v:1,plan:{agentId:'preview-mock-device',execution:'local',nodeId:'a-node'},dispatched:false});
+  assert.deepEqual(await (await ask({nodeId:'b-node'})).json(),
+    {v:1,plan:{agentId:'preview-mock-device',execution:'local',nodeId:'b-node'},dispatched:false});
+  assert.equal((await ask({nodeId:'b-node',execution:'hosted'})).status,400);
+  assert.equal((await ask({nodeId:'b-node',requires:['steering']})).status,404);
+  now+=180_000;
+  assert.equal((await ask({execution:'local'})).status,404);
+  assert.equal(db.runnable('').length,0);
 });
