@@ -18,7 +18,10 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 ```sh
 pnpm install --frozen-lockfile
 pnpm check
+pnpm smoke
 ```
+
+`pnpm smoke` 会用临时目录和回环端口启动并重启 Mock 服务，验证设备状态重放、签名接单和原线程回执。结束时自动清理，不接触已有数据或外部服务。
 
 本机 Mock 演示只需一条命令：
 
