@@ -1,6 +1,8 @@
 export const webTaskDetailHtml=`
 <section aria-labelledby="tree-heading"><h2 id="tree-heading">子任务与产物</h2>
-<p id="detail-task">先打开一个任务。点击任务节点可切换。</p><ul id="web-tree"></ul>
+<p id="detail-task">先打开一个任务。点击任务节点可切换。</p>
+<p>连接线表示实际父子关系；可打开节点并跟随 Mock 状态。此处不展示终端输出或计费用量。</p>
+<ul id="web-tree" class="task-topology" aria-label="任务与子任务拓扑"></ul>
 <div class="actions"><button id="child-check" disabled>核对子任务</button><button id="child-wait" disabled>等待子任务（最多 10 秒）</button></div>
 <pre id="child-status"></pre>
 <form id="child-form" autocomplete="off"><label for="child-prompt">子任务内容</label>
@@ -65,12 +67,27 @@ function renderDetail(id,nodes){
   }
   childrenInTree=[...new Set(nodes.filter(row=>row.depth>0).map(row=>row.id))].slice(0,8);
   const tree=by('web-tree');tree.textContent='';
+  const groups=new Map();
   for(const row of nodes){
-    const container=document.createElement('li'),button=document.createElement('button');
-    button.type='button';button.textContent=(row.depth?'↳ '.repeat(row.depth):'')+row.id+' · '+row.state;
-    button.addEventListener('click',()=>{if(detailId!==id||operation)return;target.value=row.id;return view();});
-    container.append(button);tree.append(container);
+    const branch=groups.get(row.parentId)??[];branch.push(row);groups.set(row.parentId,branch);
   }
+  function draw(parent,rows){
+    for(const row of rows){
+      const container=document.createElement('li'),button=document.createElement('button');
+      button.type='button';button.textContent=(row.depth?'子任务':'当前任务')+' '+row.id+' · '+row.state+
+        (row.approval==='pending'?' · 待审批':'');
+      if(row.id===id)button.setAttribute('aria-current','true');
+      button.addEventListener('click',()=>{if(detailId!==id||operation)return;target.value=row.id;return view();});
+      container.append(button);
+      const children=groups.get(row.id);
+      if(children?.length){
+        const list=document.createElement('ul');draw(list,children);container.append(list);
+      }
+      parent.append(container);
+    }
+  }
+  draw(tree,groups.get(null)??[]);
+
 }
 function chosenTask(){
   const id=target.value.trim();

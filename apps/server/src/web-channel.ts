@@ -112,6 +112,12 @@ section{border:1px solid #8887;border-radius:.7rem;padding:1rem;margin-bottom:1r
 form{display:grid;gap:.6rem;justify-items:start;margin-bottom:.75rem}
 label{font-weight:600}input,textarea,select{box-sizing:border-box;width:100%;font:inherit;padding:.55rem}
 button{font:inherit;padding:.35rem .7rem}button:not(:disabled){cursor:pointer}
+.task-topology,.task-topology ul{list-style:none;margin:.4rem 0;padding-inline-start:0}
+.task-topology ul{margin-inline-start:.5rem;padding-inline-start:1rem;border-inline-start:1px solid #888c}
+.task-topology li{position:relative;margin:.3rem 0}
+.task-topology ul>li:before{content:'';position:absolute;inset-inline-start:-1rem;top:1.1rem;width:1rem;border-top:1px solid #888c}
+.task-topology button{max-width:100%;text-align:start;overflow-wrap:anywhere}
+.task-topology button[aria-current="true"]{font-weight:700}
 .actions{display:flex;gap:.5rem;flex-wrap:wrap}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #8887;padding-top:.6rem}
 `;
@@ -200,6 +206,19 @@ function record(value,expected){
   if(!task||!uuid.test(task.id)||!states.has(task.state)||(expected&&task.id!==expected))throw Error('task');
   return task;
 }
+function validatedTopology(root,rows){
+  if(!Array.isArray(rows)||rows.length<1||rows.length>9)throw Error('tree bounds');
+  const known=new Map();
+  for(const row of rows){
+    if(!row||typeof row.id!=='string'||!uuid.test(row.id)||known.has(row.id)||!states.has(row.state)||
+      ![0,1,2].includes(row.depth)||!(row.approvalState===null||decisions.has(row.approvalState)))throw Error('tree node');
+    if(row.depth===0){
+      if(row.id!==root||row.parentId!==null||known.size)throw Error('tree root');
+    }else if(known.get(row.parentId)?.depth!==row.depth-1)throw Error('tree parent');
+    known.set(row.id,{id:row.id,parentId:row.parentId,depth:row.depth,state:row.state,approval:row.approvalState});
+  }
+  return [...known.values()];
+}
 async function inspect(run,id){
   if(selected?.id!==id){by('web-recovery').textContent='';by('web-task-context').textContent='';}
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
@@ -210,7 +229,8 @@ async function inspect(run,id){
   by('web-recovery').textContent=paused?'正在等原执行恢复确认；不会重新派发。':task.state==='submitting'?
     '还没有收到执行确认；不要重新提交任务。':'';
 
-  if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
+  if(!Array.isArray(c.events))throw Error('trace');
+  const nodes=validatedTopology(id,b.nodes);
   const context=[];
   if(task.agentPreference!==undefined){
     if(typeof task.agentPreference!=='string'||task.agentPreference.length>64||!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(task.agentPreference))throw Error('Agent metadata');
@@ -225,8 +245,6 @@ async function inspect(run,id){
   by('web-task-context').textContent=context.join('\n');
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
-  const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
-    .map(n=>({id:n.id,depth:n.depth,state:n.state}));
   renderDetail(id,nodes);
   const events=c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
     (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))

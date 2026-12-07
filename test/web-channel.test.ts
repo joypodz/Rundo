@@ -38,6 +38,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const style=await (await app.request('/web.css')).text();
   assert.match(style,/grid-template-columns:minmax\(0,1fr\)/);
   assert.match(style,/@media\(min-width:74rem\)/);
+  assert.match(style,/\.task-topology ul>li:before/);
   const script=await (await app.request('/web.js')).text();
   type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
   const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
@@ -55,23 +56,27 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   };
   const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
+  type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
+    append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
   const diffChecks:{checked:boolean}[]=[];
-  const node=(tag:string)=>{
-    const item={type:'',textContent:'',checked:false,handler:undefined as Handler|undefined,
-    append(open:{textContent:string;handler?:Handler}|string){if(typeof open==='string')return;list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
-    addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}};
+  const node=(tag:string):DomNode=>{
+    const item:DomNode={tag,type:'',textContent:'',checked:false,children:[],attributes:new Map(),
+      append(open){if(typeof open==='string')return;this.children.push(open);list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
+      addEventListener(_event,h){this.handler=h;},setAttribute(name,value){this.attributes.set(name,value);}};
     if(tag==='input')diffChecks.push(item);
     return item;
   };
-  let confirmRevoke=false,truncateArtifact=false;
+  const topology:DomNode[]=[];
+  const topologyList={set textContent(_value:string){topology.length=0;},append(item:DomNode){topology.push(item);}};
+  let confirmRevoke=false,truncateArtifact=false,corruptTree=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const noteItems:string[]=[];
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -88,6 +93,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         if(finish)await finish();
       }
       const response=await app.request(url,config);
+      if(corruptTree&&url.endsWith('/tree')&&response.ok){
+        const unsafe=await response.json() as {nodes:{depth:number;parentId:string|null}[]};
+        const child=unsafe.nodes.find(row=>row.depth>0);
+        if(child)child.parentId=randomUUID();
+        return Response.json(unsafe);
+      }
       if(truncateArtifact&&/^\/v1\/artifacts\/[a-f0-9-]+$/.test(url)){
         await response.body?.cancel();
         return new Response('partial',{headers:response.headers});
@@ -325,7 +336,35 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('artifact-output').textContent,'');
   await fire('approve');
   assert.equal(details().approval,'approved');
+  await plane.tick(who,child.id);
+  const grandchild=plane.spawnMockChild(who,child.id,{requestId:randomUUID(),prompt:'nested synthetic fixture'});
+  assert.ok(grandchild);
+  element('web-id').value=first.id;
+  await fire('find-form','submit');
+  const [rootNode]=topology;
+  assert.equal(rootNode.children[0].attributes.get('aria-current'),'true');
+  const nestedChild=rootNode.children[1].children[0];
+  assert.match(nestedChild.children[0].textContent,new RegExp(child.id));
+  const leaf=nestedChild.children[1].children[0].children[0];
+  assert.match(leaf.textContent,new RegExp(grandchild.id+'.*待审批'));
+  assert.doesNotMatch(leaf.textContent,/nested synthetic fixture|Token/);
+  corruptTree=true;
+  await fire('refresh');
+  assert.match(element('web-status').textContent,/没有取得确认/);
+  assert.equal(topology[0],rootNode);
+  corruptTree=false;
+  assert.ok(leaf.handler);
+  await leaf.handler({preventDefault(){}});
+  assert.equal(details().id,grandchild.id);
+  element('web-id').value=child.id;
+  await fire('find-form','submit');
   await fire('cancel');
+  const cancelling=db.get(who,child.id);
+  assert.equal(cancelling?.state,'cancel_requested');
+  assert.ok(cancelling?.externalId);
+  driver.finish(cancelling.externalId,'cancelled');
+  await plane.tick(who,child.id);
+  await fire('refresh');
   assert.equal(details().state,'cancelled');
   element('web-id').value=first.id;
   await fire('find-form','submit');
@@ -335,7 +374,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('child-check').disabled,false);
   await fire('child-check');
   const rows=JSON.parse(element('child-status').textContent) as {id:string;state:string}[];
-  assert.deepEqual(Object.fromEntries(rows.map(row=>[row.id,row.state])),{[child.id]:'cancelled',[sibling.id]:'queued'});
+  assert.deepEqual(Object.fromEntries(rows.map(row=>[row.id,row.state])),{[child.id]:'cancelled',[sibling.id]:'queued',[grandchild.id]:'cancelled'});
   assert.match(element('web-status').textContent,/有子任务还未结束/);
   await plane.cancel(who,sibling.id);
   await fire('child-wait');
