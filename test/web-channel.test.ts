@@ -117,6 +117,17 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
+  await fire('refresh');
+  await fire('steer-list');
+  assert.equal(element('steer-send').disabled,false);
+  element('steer-text').value='private steering fixture';
+  await fire('steer-form','submit');
+  assert.match(element('steer-output').textContent,/pending/);
+  assert.doesNotMatch(element('steer-output').textContent,/private steering/);
+  await plane.tick(who,first.id);
+  await fire('steer-list');
+  assert.match(element('steer-output').textContent,/acknowledged/);
+
   const mockNode={v:1 as const,nodeId:'web-fixture-node'};
   const {leaseId}=devices.request(who,{...mockNode,op:'register',requestId:randomUUID()});
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'status',seq:1,state:'idle'});
