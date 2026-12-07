@@ -43,7 +43,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,
     api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined,
-    schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined));
+    schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined,
+    hosted?who=>hosted.pendingMockBrowserHandoffs(who):undefined));
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'sqlite',billing:'not-connected',
     nodes:mockDevices?.pulse(c.get('principal'))??null}));
   app.route('/',mockFastTextRoutes());

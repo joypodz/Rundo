@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
 import {approveHostedPlan} from './policy.ts';
 import {MockHostedProvision} from './mock-provision.ts';
-import {mockActiveTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
+import {mockActiveTask,mockProvisionLeaseTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
 import {MockTemplateCache} from './mock-template-cache.ts';
 
 const deny=()=>Error('模拟沙盒许可无法领取或核对');
@@ -12,6 +12,7 @@ type Lease={
   createdAt:number;expiresAt:number;reservedCredits:number;
 };
 type Handoff={id:string;state:'pending'|'held'|'resumed';revision:number;expiresAt:number};
+export type MockHandoffAttention={id:string;taskId:string;leaseId:string;state:"pending"|"held";revision:number};
 const fields='id,task_id AS taskId,workspace_id AS workspaceId,digest,state,created_at AS createdAt,expires_at AS expiresAt,reserved_credits AS reservedCredits';
 const view=(lease:Lease)=>({
   id:lease.id,taskId:lease.taskId,workspaceId:lease.workspaceId,state:lease.state,expiresAt:lease.expiresAt,
@@ -129,6 +130,18 @@ export class MockHostedLeases {
   private handoffView(row:Handoff,live:boolean){
     return {id:row.id,state:live?row.state:'ended' as const,revision:row.revision,expiresAt:row.expiresAt,
       mockOnly:true as const,browserOpened:false as const,credentialsAccepted:false as const};
+  }
+  pendingMockBrowserHandoffs(who:Principal):MockHandoffAttention[]{
+    if(!this.taskBound)return [];
+    const now=this.clock();
+    // Read only actionable metadata; use the same task and approval predicate as opening the card.
+    return this.db.prepare(`SELECT h.id,l.task_id AS taskId,l.id AS leaseId,h.state,h.revision
+      FROM mock_hosted_leases l JOIN mock_hosted_browser_handoffs h ON h.lease_id=l.id
+      JOIN mock_hosted_provisions p ON p.lease_id=l.id
+      WHERE l.tenant=? AND l.actor=? AND l.state='active' AND l.created_at<=? AND l.expires_at>?
+        AND p.state='ready' AND p.resource_until>? AND h.expires_at>?
+        AND h.state IN ('pending','held') ${mockProvisionLeaseTask}
+      ORDER BY h.expires_at,h.id LIMIT 10`).all(who.tenant,who.actor,now,now,now,now) as unknown as MockHandoffAttention[];
   }
   mockBrowserHandoff(who:Principal,id:string){
     const z=this.handoffData(who,id,this.clock());

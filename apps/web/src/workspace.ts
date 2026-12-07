@@ -444,11 +444,14 @@ function view(event){
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
 by('inbox-read').addEventListener('click',()=>act(async run=>{
-  const {groups,pendingPlans=[],hasMorePlans=false,schedules=null}=await request(run,'/v1/web/inbox');
+  const {groups,pendingPlans=[],hasMorePlans=false,schedules=null,mockHandoffs=[]}=await request(run,'/v1/web/inbox');
   const expected=['human_required','running','info'],labels=['需要核对','后台进行中','已结束'];
   if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
     !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
       Number.isSafeInteger(row.revision)&&row.revision>=1&&row.revision<=1000))throw Error('inbox');
+  if(!Array.isArray(mockHandoffs)||mockHandoffs.length>10||!mockHandoffs.every(row=>row&&
+    [row.id,row.taskId,row.leaseId].every(x=>typeof x==='string'&&uuid.test(x))&&
+    (row.state==='pending'&&row.revision===1||row.state==='held'&&row.revision===2)))throw Error('Mock handoff inbox');
   if(schedules!==null&&(!Number.isSafeInteger(schedules.scheduled)||schedules.scheduled<0||schedules.scheduled>16||
     !Number.isSafeInteger(schedules.observePending)||schedules.observePending<0||schedules.observePending>128))throw Error('schedules');
   const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
@@ -468,6 +471,12 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
     }
     const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
     const list=document.createElement('ul');
+    if(i===0)for(const card of mockHandoffs){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=(card.state==='held'?'查看待交还演练 ':'查看待接管演练 ')+card.taskId;
+      open.addEventListener('click',()=>openInboxHandoff(card));
+      item.append(open);list.append(item);
+    }
     if(i===0)for(const plan of pendingPlans){
       const item=document.createElement('li'),open=document.createElement('button');
       open.type='button';open.textContent='查看待确认计划 '+plan.id+'（版本 '+plan.revision+'）';
@@ -481,7 +490,7 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
       open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
       item.append(open);list.append(item);
     }
-    if((!group.tasks.length&&(i!==0||!pendingPlans.length))||group.hasMore){
+    if((!group.tasks.length&&(i!==0||!pendingPlans.length&&!mockHandoffs.length))||group.hasMore){
       const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用本栏筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
     }
     box.append(list);

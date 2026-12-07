@@ -1,6 +1,7 @@
 import {Hono,type Context,type Env} from 'hono';
 import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
+import type {MockHandoffAttention} from './cloud-runner/mock-leases.ts';
 import {makeWebScript,webHtml,webCss} from '@rundo/web/assets';
 
 const webScript=makeWebScript(WebChannelSource);
@@ -28,7 +29,8 @@ type WebRows=ReadonlyArray<Record<string,unknown>>;
 type WebFeed={webInbox(who:Principal):WebRows|Promise<WebRows>;webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
   Promise<ReadonlyArray<Record<string,unknown>>>};
 export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed,pending?:(who:Principal)=>WebRows,
-  scheduleAttention?:(who:Principal)=>{scheduled:number;observePending:number}){
+  scheduleAttention?:(who:Principal)=>{scheduled:number;observePending:number},
+  handoffAttention?:(who:Principal)=>MockHandoffAttention[]){
   const app=new Hono<E>();
   app.get('/v1/web/inbox',async c=>{
     try{
@@ -39,7 +41,8 @@ export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:W
       });
       const planRows=pending?.(owner)??[];
       const pendingPlans=planRows.slice(0,10).map(({id,revision})=>({id,revision}));
-      return c.json({groups,pendingPlans,hasMorePlans:planRows.length>10,...(scheduleAttention?{schedules:scheduleAttention(owner)}:{})});
+      return c.json({groups,pendingPlans,hasMorePlans:planRows.length>10,...(scheduleAttention?{schedules:scheduleAttention(owner)}:{}),
+        ...(handoffAttention?{mockHandoffs:handoffAttention(owner)}:{})});
     }catch{return c.json({error:'暂时无法读取注意力收件箱'},503);}
   });
   app.get('/v1/web/tasks',async c=>{
