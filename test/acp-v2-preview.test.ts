@@ -75,3 +75,57 @@ test('ACP v2 preview does not silently downgrade or run a follow-on request',asy
   await assert.rejects(rpc.invoke('session/new',{}),/关闭/);
   assert.deepEqual(used,['initialize']);
 });
+
+
+test('ACP v2 resumes the same session without turning ambiguous prompt or old stop reason into new work',()=>{
+  const session=new AcpV2PreviewSession(directory,features);
+  session.requestSession();session.acceptSession({sessionId:'ours'});
+  session.requestPrompt(randomUUID(),'synthetic disconnected request');
+  assert.equal(session.requestResume(features).method,'session/resume');
+  assert.equal(session.snapshot().foreground,'unknown');
+  assert.throws(()=>session.acceptResume({}),/拒绝/);
+  assert.equal(session.observe('session/update',{sessionId:'other',update:{sessionUpdate:'state_update',state:'idle'}}),false);
+  assert.equal(session.observe('session/update',{sessionId:'ours',update:{sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'}}),true);
+  assert.throws(()=>session.acceptResume({sessionId:'other'}),/拒绝/);
+  session.acceptResume({});
+  assert.equal(session.snapshot().sessionStopReason,undefined);
+  assert.equal(session.snapshot().messageId,undefined);
+  assert.equal(session.snapshot().phase,'pending');
+  assert.throws(()=>session.acceptPrompt({messageId:'late-old-connection'}),/拒绝/);
+  assert.throws(()=>session.requestPrompt(randomUUID(),'do not resend'),/拒绝/);
+  assert.deepEqual(session.requestResume(features),{method:'session/resume',params:{sessionId:'ours',cwd:directory,mcpServers:[]}});
+  session.failResume();
+  assert.equal(session.observe('session/update',{sessionId:'ours',update:{sessionUpdate:'state_update',state:'running'}}),false);
+  assert.throws(()=>session.requestCancel(),/拒绝/);
+  session.requestResume(features);
+  session.observe('session/update',{sessionId:'ours',update:{sessionUpdate:'state_update',state:'running'}});
+  session.acceptResume({});
+  assert.deepEqual(session.requestCancel(),{method:'session/cancel',params:{sessionId:'ours'}});
+});
+
+test('ACP v2 resume expects current-state update before RPC reply and never sends a new prompt',async()=>{
+  const {PassThrough}=await import('node:stream');
+  const stdout=new PassThrough(),stdin=new PassThrough(),session=new AcpV2PreviewSession(directory,features);
+  session.requestSession();session.acceptSession({sessionId:'same'});
+  session.requestPrompt('initial-request','inert');
+  session.acceptPrompt({messageId:'known'});
+  const calls:string[]=[];
+  const rpc=new JsonLineRpc(stdout,stdin,'jsonrpc',(method,params)=>{session.observe(method,params);});
+  stdin.on('data',value=>{
+    const request=JSON.parse(String(value));
+    calls.push(request.method);
+    assert.equal(request.method,'session/resume');
+    assert.deepEqual(request.params,{sessionId:'same',cwd:directory,mcpServers:[]});
+    stdout.write([
+      {jsonrpc:'2.0',method:'session/update',params:{sessionId:'same',update:{sessionUpdate:'state_update',state:'requires_action'}}},
+      {jsonrpc:'2.0',id:request.id,result:{}},
+    ].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  });
+  try{
+    const request=session.requestResume(features);
+    session.acceptResume(await rpc.invoke(request.method,request.params));
+    assert.deepEqual(calls,['session/resume']);
+    assert.equal(session.snapshot().foreground,'requires_action');
+    assert.equal(session.snapshot().messageId,'known');
+  }finally{rpc.close();}
+});

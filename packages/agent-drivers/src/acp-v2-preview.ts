@@ -33,6 +33,8 @@ export class AcpV2PreviewSession {
   private action:Foreground='idle';
   private stop:string|undefined;
   private cancellationRequested=false;
+  private unansweredAtDisconnect=false;
+  private resume:'none'|'waiting'|'observed'|'failed'='none';
 
   constructor(cwd:string,features:FeatureFlags){
     if(features.version!==2||!features.sessions||features.authenticationAdvertised||!isAbsolute(cwd)||
@@ -49,7 +51,7 @@ export class AcpV2PreviewSession {
     this.sessionId=value.sessionId;this.phase='open';
   }
   requestPrompt(key:string,text:string):Request{
-    if(this.phase!=='open'||this.action!=='idle'||!this.sessionId||!wireId(key)||
+    if(this.resume!=='none'||this.phase!=='open'||this.action!=='idle'||!this.sessionId||!wireId(key)||
       typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>12_000)throw failure();
     // A keyed prompt can deduplicate insertion only while the provider retains
     // the key. This preview does not automatically resend after ambiguous loss.
@@ -58,7 +60,7 @@ export class AcpV2PreviewSession {
     return {method:'session/prompt',params:{sessionId:this.sessionId,idempotencyKey:key,prompt:[{type:'text',text}]}};
   }
   acceptPrompt(value:unknown){
-    if(this.phase!=='pending'||!record(value)||!wireId(value.messageId))throw failure();
+    if(this.resume!=='none'||this.unansweredAtDisconnect||this.phase!=='pending'||!record(value)||!wireId(value.messageId))throw failure();
     this.messageId=value.messageId;this.phase='accepted';
   }
   observe(method:string,params:unknown){
@@ -67,14 +69,39 @@ export class AcpV2PreviewSession {
     const update=params.update;
     const next=states.find(item=>item===update.state);
     if(!next)return false;
+    if(this.resume==='failed')return false;
     this.action=next;
+    if(this.resume!=='none'){
+      this.resume='observed';
+      // A resumed idle stop reason is historical context, never a new completion.
+      return true;
+    }
     // Idle describes the aggregate session, not completion of a particular
     // prompt. Project only a recognized reason; don't infer one from silence.
     this.stop=next==='idle'&&typeof update.stopReason==='string'&&stopReasons.has(update.stopReason)?update.stopReason:undefined;
     return true;
   }
+  requestResume(features:FeatureFlags):Request{
+    if(!this.sessionId||!['none','failed'].includes(this.resume)||features.version!==2||!features.sessions||features.authenticationAdvertised)
+      throw failure();
+    if(this.phase==='pending')this.unansweredAtDisconnect=true;
+    this.resume='waiting';this.action='unknown';this.stop=undefined;
+    // Restore the original session only. Never grant tools or replay prompts/history.
+    return {method:'session/resume',params:{sessionId:this.sessionId,cwd:this.cwd,mcpServers:[]}};
+  }
+  acceptResume(value:unknown){
+    if(this.resume!=='observed'||!record(value)||
+      (value.sessionId!==undefined&&value.sessionId!==this.sessionId))throw failure();
+    this.resume='none';
+    // Resume does not show whether an unanswered prompt was inserted or its key survived.
+    // The original pending/accepted phase and message ID are left unchanged.
+  }
+  failResume(){
+    if(this.resume==='none')throw failure();
+    this.resume='failed';this.action='unknown';this.stop=undefined;
+  }
   requestCancel():Request{
-    if(!this.sessionId||!['pending','accepted'].includes(this.phase)||
+    if(this.resume!=='none'||!this.sessionId||!['pending','accepted'].includes(this.phase)||
       (this.action!=='running'&&this.action!=='requires_action')||this.cancellationRequested)throw failure();
     this.cancellationRequested=true;
     return {method:'session/cancel',params:{sessionId:this.sessionId}};
