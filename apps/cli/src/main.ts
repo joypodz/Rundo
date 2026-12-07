@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {ArtifactReferences} from '@rundo/protocol';
 import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
-import { doctorOffline } from './commands/doctor.ts';
+import { doctorCapabilities,doctorOffline } from './commands/doctor.ts';
 import { workspaceCommand } from './commands/workspace.ts';
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
-  'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo up --local | init | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
   'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
@@ -48,8 +48,10 @@ async function main([command, value, ...extra]: string[]) {
     console.log(JSON.stringify({localPreview:true,created:result.created}));
     return;
   }
-  if(command==='doctor'&&value!==undefined){
-    if(value!=='--offline'||extra.length!==0)throw new Error('用法：doctor [--offline]');
+  if(command==='doctor'&&value!==undefined&&
+    (extra.length!==0||!['--offline','--capabilities'].includes(value)))
+    throw new Error('用法：doctor [--offline|--capabilities]');
+  if(command==='doctor'&&value==='--offline'){
     console.log(JSON.stringify(await doctorOffline()));
     return;
   }
@@ -73,6 +75,7 @@ async function main([command, value, ...extra]: string[]) {
     return;
   }
   if (command === 'doctor') {
+    if(value==='--capabilities'){console.log(JSON.stringify(await doctorCapabilities(port)));return;}
     const response = await fetch(origin + '/health', {signal:AbortSignal.timeout(5000),redirect:'error'});
     if (!response.ok) process.exitCode = 1;
     console.log(await response.text());

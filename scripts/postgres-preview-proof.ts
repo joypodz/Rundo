@@ -64,6 +64,10 @@ try{
     return /不会改用 SQLite/.test(stderr)&&!stderr.includes(badPassword);
   });
   assert.equal((await call('/v1/mock/capabilities',undefined,false)).status,401);
+  const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean};realProviders:boolean};
+  assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
+  assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.realProviders,false);
   const message={channel:'cli',installation:'test',thread:'proof',messageId:randomUUID(),text:'synthetic preview'};
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};

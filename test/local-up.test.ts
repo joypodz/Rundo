@@ -44,6 +44,10 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   const enabled=(await capabilities.json() as {local:{deviceWebSocket:boolean;schedules:boolean}}).local;
   assert.equal(enabled.deviceWebSocket,false);
   assert.equal(enabled.schedules,false);
+  const doctor=await request('doctor','--capabilities') as {storage:string;realProviders:boolean;local:{schedules:boolean}};
+  assert.equal(doctor.storage,'sqlite');
+  assert.equal(doctor.realProviders,false);
+  assert.equal(doctor.local.schedules,false);
   proc.kill('SIGTERM');
   assert.deepEqual(await exited,[0,null]);
   await assert.rejects(fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(1000)}));
