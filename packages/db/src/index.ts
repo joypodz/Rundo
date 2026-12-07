@@ -412,3 +412,4 @@ export class Ledger implements Outbox {
 
 export { MockDevices, MockDeviceError } from './mock-device.ts';
 export { MockPairing } from './mock-pair.ts';
+export type { ExecutionRepository } from './execution-port.ts';

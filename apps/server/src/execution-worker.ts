@@ -1,0 +1,66 @@
+import {z} from 'zod';
+import {RemoteStatus,type Principal} from '@rundo/protocol';
+import type {ExecutionRepository} from '@rundo/db';
+import type {Driver} from '@rundo/agent-drivers';
+
+const RemoteId=z.string().trim().min(1).max(128);
+
+export class ExecutionWorker {
+  private readonly store:ExecutionRepository;
+  private readonly driver:Driver;
+  private readonly driverId:string;
+  constructor(store:ExecutionRepository,driver:Driver,driverId:string){
+    this.store=store;this.driver=driver;this.driverId=driverId;
+  }
+  async tick(who:Principal,id:string){
+    const task=await this.store.get(who,id);
+    if(!task||task.driverId!==this.driverId)return task;
+    const key=id+':start';
+    if(task.state==='queued' && task.approval?.state==='pending'){
+      await this.store.expireApproval(who,id);
+      return this.store.get(who,id);
+    }
+    // Record the attempt before calling the provider. A lost response is ambiguous, not permission to retry.
+    if(task.state==='queued' && await this.store.begin(who,id)){
+      try{
+        const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
+        await this.store.attach(who,id,RemoteId.parse(run.externalId));
+      }catch{
+        // A lost acknowledgement backs off reconciliation, never schedules another start.
+        await this.store.deferRecovery(who,id);
+      }
+    }else if(task.state==='submitting' && this.driver.capabilities.recoveryLookup && this.driver.lookup){
+      try{
+        const run=await this.driver.lookup(key);
+        if(run){await this.store.attach(who,id,RemoteId.parse(run.externalId));await this.store.clearRecovery(who,id);}
+        else await this.store.deferRecovery(who,id);
+      }catch{await this.store.deferRecovery(who,id);}
+    }else if(task.externalId && (task.state==='running'||task.state==='cancel_requested')){
+      let remote;
+      try{remote=RemoteStatus.parse(await this.driver.getStatus(task.externalId));}
+      catch{await this.store.deferRecovery(who,id);return this.store.get(who,id);}
+      // A cancel request only changes intent. The provider's terminal observation controls the result.
+      if(remote.state!=='running')await this.store.finish(who,id,task.externalId,remote);
+      else if(task.state==='cancel_requested' && this.driver.capabilities.cancellation && this.driver.requestCancel){
+        try{await this.driver.requestCancel(task.externalId,id+':cancel');await this.store.clearRecovery(who,id);}
+        catch{await this.store.deferRecovery(who,id);}
+      }else{
+        await this.store.clearRecovery(who,id);
+        if(task.state==='running'&&this.driver.capabilities.mockSteering&&this.driver.steerMock){
+          const next=await this.store.claimMockSteer(who,id);
+          if(next){
+            try{await this.driver.steerMock(task.externalId,next.id,next.instruction);}
+            catch{await this.store.settleMockSteer(who,id,next.id,'review');return this.store.get(who,id);}
+            await this.store.settleMockSteer(who,id,next.id,'acknowledged');
+          }
+        }
+      }
+    }
+    return this.store.get(who,id);
+  }
+  async cancel(who:Principal,id:string){
+    const task=await this.store.flagCancel(who,id);
+    if(task?.state==='cancel_requested')return this.tick(who,id);
+    return task;
+  }
+}
