@@ -56,7 +56,8 @@ type ReadStore=SessionTreeStore & {
 };
 
 export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now,
-  inputs?:(who:Principal,id:string)=>unknown[]|undefined|Promise<unknown[]|undefined>){
+  inputs?:(who:Principal,id:string)=>unknown[]|undefined|Promise<unknown[]|undefined>,
+  direct?:(who:Principal,id:string)=>boolean){
   const app=new Hono<E>();
   const sessions=new Map<string,Session>();
   const wait=makeSessionWait(ledger);
@@ -118,10 +119,13 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
     if(id===null)return c.body(null,202);
     if(msg.method==='ping')return ok(id,{});
     if(!entry.session.ready)return fail(id,-32002,'Session is not initialized');
-    if(msg.method==='tools/list')return ok(id,{tools:[...tools,...(inputs?[inputTool]:[]),...(actions?mutationTools:[])]});
+    const directRoot=direct?.(who,root)===true;
+    if(msg.method==='tools/list')return ok(id,{tools:directRoot?tools.slice(0,2):[...tools,...(inputs?[inputTool]:[]),...(actions?mutationTools:[])]});
     if(msg.method!=='tools/call')return fail(id,-32601,'Unknown method');
     const target=call.safeParse(msg.params);
     if(!target.success)return fail(id,-32602,'Invalid tool arguments');
+    if(directRoot&&!['session_read','session_trace'].includes(target.data.name))
+      return fail(id,-32602,'Child tools are unavailable in direct mode');
     const args=target.data.arguments??{};
     if(target.data.name==='session_read'){
       if(Object.keys(args).length)return fail(id,-32602,'Invalid tool arguments');

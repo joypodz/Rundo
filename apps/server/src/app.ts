@@ -104,7 +104,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined,Date.now,
-    (who,id)=>api.ledger.childInputs(who,id)));
+    (who,id)=>api.ledger.childInputs(who,id),(who,id)=>api.ledger.isDirectTask(who,id)));
   if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/mock/device-offers/:id/events',c=>{
     const offer=z.uuid().safeParse(c.req.param('id'));
     const overview=offer.success?mockDevices.offerOverview(c.get('principal'),offer.data):undefined;

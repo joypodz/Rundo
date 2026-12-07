@@ -38,7 +38,7 @@ function clearTaskExtras(){
 }
 function detailControls(current,selected){
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
-  by('child-submit').disabled=!(current&&selected?.state==='running');
+  by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct');
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
   by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
@@ -46,7 +46,7 @@ function detailControls(current,selected){
 function renderDetail(id,nodes){
   if(detailId!==id){
     clearTaskExtras();resetHosted();resetRisk();resetRouting();resetSteering();detailId=id;
-    by('detail-task').textContent='当前任务：'+id;
+    by('detail-task').textContent='当前任务：'+id+(selected?.mode==='direct'?'（直连 Mock，不允许子任务）':'');
   }
   childrenInTree=[...new Set(nodes.filter(row=>row.depth>0).map(row=>row.id))].slice(0,8);
   const tree=by('web-tree');tree.textContent='';
@@ -81,7 +81,7 @@ by('child-wait').addEventListener('click',()=>observeChildren(10));
 by('child-form').addEventListener('submit',event=>{
   event.preventDefault();
   const id=chosenTask(),text=by('child-prompt').value.trim();
-  if(!id||selected.state!=='running'||!text||text.length>12000)return;
+  if(!id||selected.state!=='running'||selected.mode==='direct'||!text||text.length>12000)return;
   return act(async run=>{
     const refs=[...selectedRefs].filter(ref=>artifactRefs.has(ref)).sort(),fingerprint=JSON.stringify([id,text,refs]);
     if(!childDraft||childDraft.fingerprint!==fingerprint)childDraft={fingerprint,requestId:crypto.randomUUID()};

@@ -31,6 +31,9 @@ export const webHtml=`<!doctype html>
 <section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
+<label for="web-mode">提交方式</label>
+<select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
+<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
 ${webPlanCardHtml}
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
@@ -87,7 +90,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  by('send').disabled=!ready;by('find').disabled=!ready;
+  by('send').disabled=by('web-mode').disabled=!ready;by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
@@ -98,7 +101,7 @@ function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
   clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
-  input.value='';prompt.value='';target.value='';output.textContent='';by('web-recovery').textContent='';
+  input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
 }
 by('lock').addEventListener('click',lock);
@@ -115,7 +118,7 @@ by('unlock-form').addEventListener('submit',event=>{
   event.preventDefault();
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
-  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
+  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
   clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
@@ -146,7 +149,7 @@ async function inspect(run,id){
     '还没有收到执行确认；不要重新提交任务。':'';
 
   if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
-  selected={id,state:task.state,approval:decisions.has(task.approval?.state)?task.approval.state:null};
+  selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
     .map(n=>({id:n.id,depth:n.depth,state:n.state}));
   renderDetail(id,nodes);
@@ -197,12 +200,21 @@ by('inspect-runtime').addEventListener('click',()=>act(async run=>{
 }));
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const text=prompt.value.trim();
-  if(!text||text.length>12000)return;
+  const text=prompt.value.trim(),mode=by('web-mode').value||'manual';
+  if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
   return act(async run=>{
-    // Keep the same ID if the response was lost before the browser confirmed admission.
-    if(!draft||draft.text!==text)draft={text,messageId:crypto.randomUUID()};
-    const {id}=record(await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},...draft}));
+    // Never silently reroute a submission whose acknowledgement may have been lost.
+    if(draft?.text===text&&draft.mode!==mode)return '原提交尚未确认，请先用原方式重试。';
+    if(!draft||draft.text!==text)draft={text,mode,messageId:crypto.randomUUID()};
+    if(mode==='direct'){
+      const cap=await request(run,'/v1/mock/capabilities');
+      if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
+        draft=undefined;return '当前预览未开启直连 Mock；没有提交。';
+      }
+    }
+    const payload=mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
+      await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},text,messageId:draft.messageId});
+    const {id}=record(payload);
     draft=undefined;prompt.value='';target.value=id;
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';

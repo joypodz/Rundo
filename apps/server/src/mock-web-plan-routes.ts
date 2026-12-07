@@ -1,6 +1,6 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
+import {MockWebDirectRequest,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
 import {Conflict} from '@rundo/db';
 import type {ControlPlane} from './control-plane.ts';
 
@@ -11,6 +11,13 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
     if(error instanceof Conflict)return c.json({error:'模拟计划有冲突'},409);
     return c.json({error:'模拟计划暂不可用'},503);
   };
+  app.post('/v1/mock/web-direct',async c=>{
+    try{
+      const input=MockWebDirectRequest.parse(await c.req.json());
+      const result=api.ledger.receiveWebDirect(who(c),input.requestId,input.prompt,api.approvalPolicy);
+      return c.json(result,result.duplicate?200:201);
+    }catch(error){return failure(c,error);}
+  });
   const path='/v1/mock/web-plans';
   app.post(path,async c=>{
     try{

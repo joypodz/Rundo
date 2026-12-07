@@ -405,7 +405,14 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('plan-confirm');
   assert.equal(JSON.parse(element('plan-output').textContent).任务.length,1);
   assert.equal(element('plan-confirm').disabled,true);
+  element('web-mode').value='direct';
+  element('web-prompt').value='direct Web smoke';
+  await fire('submit-form','submit');
+  assert.equal(details().mode,'direct');
+  assert.equal(element('child-submit').disabled,true);
+  assert.match(element('detail-task').textContent,/不允许子任务/);
   await fire('lock');
+  assert.equal(element('web-mode').value,'manual');
   assert.equal(element('plan-output').textContent,'');
   assert.equal(element('send').disabled,true);
   assert.equal(element('inspect-runtime').disabled,true);
