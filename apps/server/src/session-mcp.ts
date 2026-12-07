@@ -33,7 +33,7 @@ const inputTool={name:'session_inputs',description:'List metadata for artifacts 
   inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}};
 const grantedInputs=z.array(z.object({
   ref:z.string().refine(ref=>ref.startsWith('artifact://')&&z.uuid().safeParse(ref.slice(11)).success),
-  name:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md)$/),
+  name:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md|csv)$/),
   bytes:z.number().int().min(1).max(16384),
 })).max(8);
 const mutationTools=[

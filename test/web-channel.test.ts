@@ -78,13 +78,14 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const markdownBody=node('fixture-markdown-container');
   const markdownPanel={hidden:true};
+  const csvBody=node('fixture-csv-body'),csvPanel={hidden:true};
   const noteItems:string[]=[];
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -297,6 +298,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(markdownBody.children.at(-2)?.textContent,'合成报告');
   assert.equal(markdownBody.children.at(-1)?.children[0].textContent,'测试行');
   assert.equal(element('report-selection').value,report);
+  const csv='模型,值\r\n合成,=2+2';
+  db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'sheet.csv',text:csv});
+  await fire('artifact-list');
+  const openSheet=buttons.get('sheet.csv');assert.ok(openSheet);
+  await openSheet({preventDefault(){}});
+  assert.equal(csvPanel.hidden,false);
+  assert.equal(markdownPanel.hidden,true);
+  assert.equal(csvBody.children.at(-1)?.children[0].children[1].children[1].textContent,'=2+2');
+  assert.equal(element('report-selection').value,'模型,值\n合成,=2+2');
   const longText='合成日志\n'.repeat(1100);
   db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'large.log',text:longText});
   await fire('artifact-list');
@@ -305,6 +315,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await openPreview({preventDefault(){}});
   assert.equal(element('report-note-save').disabled,true);
   assert.equal(markdownPanel.hidden,true);
+  assert.equal(csvPanel.hidden,true);
   assert.deepEqual(noteItems,[]);
   assert.notEqual(element('artifact-output').textContent,longText);
   assert.match(element('web-status').textContent,/截断/);

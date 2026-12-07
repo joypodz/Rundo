@@ -103,6 +103,9 @@ main{max-width:110rem;margin:auto;padding:2rem 1rem}
 .settings-grid>nav [aria-pressed="true"]{font-weight:700}
 @media(min-width:38rem){.settings-grid{grid-template-columns:10rem minmax(0,1fr)}.settings-grid>nav button{width:100%;text-align:start}}
 .canvas>h2{margin:0 0 .75rem}
+.csv-scroll{max-width:100%;overflow:auto}
+.csv-scroll table{border-collapse:collapse;width:max-content;max-width:100%}
+.csv-scroll td{border:1px solid #8887;padding:.3rem .6rem;white-space:pre-wrap;max-width:20rem;vertical-align:top}
 #markdown-body p,#markdown-body blockquote{white-space:pre-wrap}
 #markdown-body blockquote{margin-inline:0;border-inline-start:3px solid #888c;padding-inline-start:.75rem}
 #markdown-body h4,#markdown-body h5,#markdown-body h6{margin:.8rem 0 .4rem}

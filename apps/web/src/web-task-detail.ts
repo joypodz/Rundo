@@ -1,3 +1,4 @@
+import {webCsvPreviewHtml,webCsvPreviewScript} from './web-csv-preview.ts';
 import {webMarkdownPreviewHtml,webMarkdownPreviewScript} from './web-markdown-preview.ts';
 
 export const webTaskDetailHtml=`
@@ -14,6 +15,7 @@ export const webTaskDetailHtml=`
 <button id="artifact-list" disabled>列出当前任务的产物</button>
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
 ${webMarkdownPreviewHtml}
+${webCsvPreviewHtml}
 <section id="report-notes" hidden aria-labelledby="report-notes-heading">
 <h3 id="report-notes-heading">本机报告批注（SQLite Mock）</h3>
 <p>在下方选中最多 512 个字符。批注仅保存到这个本机报告，不发送给 Agent。</p>
@@ -37,8 +39,8 @@ ${webMarkdownPreviewHtml}
 </form>
 <form id="file-import-form" autocomplete="off">
 <label for="artifact-file">选择本机文本文件</label>
-<input type="file" id="artifact-file" accept=".txt,.md" disabled>
-<p>只接收一个最多 16 KiB 的 UTF-8 文本或 Markdown。选择不会上传；保存后仅当前任务能查看，项目内可明确引用。</p>
+<input type="file" id="artifact-file" accept=".txt,.md,.csv" disabled>
+<p>只接收一个最多 16 KiB 的 UTF-8 文本、Markdown 或 CSV。选择不会上传；保存后仅当前任务能查看，项目内可明确引用。</p>
 <button id="artifact-file-save" disabled type="submit">保存所选文件为私有产物</button>
 </form><form id="diff-form" autocomplete="off">
 <label for="diff-target">模拟文件名称</label><input id="diff-target" maxlength="55" placeholder="example.ts" required>
@@ -50,12 +52,12 @@ ${webMarkdownPreviewHtml}
 <button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
 
-export const webTaskDetailScript=webMarkdownPreviewScript+String.raw`
+export const webTaskDetailScript=webMarkdownPreviewScript+webCsvPreviewScript+String.raw`
 let diffSelectionStale=false,reportFocus,reportDraft;
 let detailId,childDraft,artifactDraft,fileDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();clearCsvPreview();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','artifact-file','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
@@ -141,7 +143,7 @@ async function showArtifactList(run,id){
   const list=by('web-artifacts');list.textContent='';artifactRefs=new Set();
   for(const item of artifacts){
     const match=artifactRef.exec(item?.ref);
-    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md)$/.test(item.name)||
+    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md|csv)$/.test(item.name)||
       !Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>16384)throw Error('artifact');
     const [ref,resource]=match;artifactRefs.add(ref);
     const cell=document.createElement('li'),open=document.createElement('button');
@@ -151,7 +153,7 @@ async function showArtifactList(run,id){
       return act(async active=>{
         diffReview=undefined;
         const payload=await showArtifactPreview(active,resource,item.name);
-        if(/\.(?:txt|md)$/.test(item.name)){
+        if(/\.(?:txt|md|csv)$/.test(item.name)){
           const text=payload.text.replace(/\r\n?/g,'\n');
           reportFocus={task:id,resource,text};by('report-selection').value=text;by('report-notes').hidden=false;
         }
@@ -173,7 +175,7 @@ async function showArtifactList(run,id){
       return act(async active=>{
         const text=await readPrivateArtifactText(active,resource,item.name,item.bytes);
         if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
-        diffReview=undefined;clearReportNotes();clearMarkdownPreview();by('artifact-output').textContent=text;
+        diffReview=undefined;clearReportNotes();clearMarkdownPreview();clearCsvPreview();by('artifact-output').textContent=text;
         return '已读取完整的本机私有产物，没有外发。';
       });
     });
@@ -222,12 +224,13 @@ async function readPrivateArtifactText(run,id,name,bytes){
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 async function showArtifactPreview(run,resource,name){
-  clearReportNotes();clearMarkdownPreview();
+  clearReportNotes();clearMarkdownPreview();clearCsvPreview();
   const payload=await request(run,'/v1/artifacts/'+resource+'/preview');
   if(payload?.kind!=='artifact_preview'||payload.name!==name||typeof payload.text!=='string'||
     payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
   by('artifact-output').textContent=payload.text;
   if(name.endsWith('.md'))renderMarkdownPreview(payload.text);
+  if(name.endsWith('.csv'))renderCsvPreview(payload.text,payload.truncated);
   return payload;
 }
 const reviewPath=(id,artifact)=>path(id)+'/artifacts/'+artifact+'/mock-review';
@@ -272,11 +275,11 @@ function chosenLocalFile(){
   const files=by('artifact-file').files;
   if(files?.length!==1)return;
   const file=files[0];
-  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(txt|md)$/.test(file.name)&&
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(txt|md|csv)$/.test(file.name)&&
     Number.isSafeInteger(file.size)&&file.size>=1&&file.size<=16384?file:undefined;
 }
 by('artifact-file').addEventListener('change',()=>{
-  if(!chosenLocalFile()&&by('artifact-file').files?.length)by('artifact-output').textContent='请选择小于或等于 16 KiB 的 .txt / .md 文件，文件名仅可用英文字母、数字、下划线或连字符。';
+  if(!chosenLocalFile()&&by('artifact-file').files?.length)by('artifact-output').textContent='请选择小于或等于 16 KiB 的 .txt / .md / .csv 文件，文件名仅可用英文字母、数字、下划线或连字符。';
   controls();
 });
 by('file-import-form').addEventListener('submit',event=>{

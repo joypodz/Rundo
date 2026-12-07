@@ -227,7 +227,7 @@ export class Ledger implements Outbox {
   }
   mockReportForAnnotation(who:Principal,taskId:string,artifactId:string){
     return this.db.prepare(`SELECT a.name,a.text FROM mock_artifacts a JOIN tasks t ON t.id=a.task_id
-      WHERE a.id=? AND t.id=? AND t.tenant=? AND t.actor=? AND (a.name GLOB '*.txt' OR a.name GLOB '*.md')`)
+      WHERE a.id=? AND t.id=? AND t.tenant=? AND t.actor=? AND (a.name GLOB '*.txt' OR a.name GLOB '*.md' OR a.name GLOB '*.csv')`)
       .get(artifactId,taskId,who.tenant,who.actor) as {name:string;text:string}|undefined;
   }
   mockReportAnnotations(who:Principal,taskId:string,artifactId:string){
