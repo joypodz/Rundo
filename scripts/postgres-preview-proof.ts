@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp,rm,stat} from 'node:fs/promises';
 import {createServer} from 'node:net';
@@ -23,7 +23,9 @@ const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'script
 const work=await mkdtemp(join(tmpdir(),'rundo-pg-preview-proof-'));
 const port=await availablePort(),origin='http://127.0.0.1:'+port;
 const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
+const fixtureSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
+  RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,
   RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres',
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
 const start=()=>spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
@@ -34,9 +36,9 @@ async function stop(){
   try{await exited;}finally{clearTimeout(guard);}
 }
 const exec=promisify(execFile);
-const call=async(path:string,data?:unknown,authorized=true)=>{
+const call=async(path:string,data?:unknown,authorized=true,extra:Record<string,string>={})=>{
   return fetch(origin+path,{method:data===undefined?'GET':'POST',body:data===undefined?undefined:JSON.stringify(data),
-    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json'},signal:AbortSignal.timeout(3000)});
+    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json',...extra},signal:AbortSignal.timeout(3000)});
 };
 async function ready(){
   let healthy=false;
@@ -164,8 +166,32 @@ try{
   assert.ok(list.artifacts.every(item=>item.text===undefined));
   assert.deepEqual(await (await call('/v1/tasks/'+task.id+'/children')).json(),
     {children:[{id:childId,depth:1,state:'cancelled',approvalState:'withdrawn'}]});
+  const thread='-1000712345:42:81';
+  const telegramPath='/v1/mock/channels/telegram';
+  const keyword='/rundo@RundoFixtureBot';
+  const chat={id:-1000712345,type:'supergroup'};
+  const notification={update_id:23456,message:{message_id:81,chat,message_thread_id:42,
+    from:{id:712345,is_bot:false},text:keyword+' synthetic',entities:[{type:'bot_command',offset:0,length:keyword.length}]}};
+  const telegramAuth={'x-telegram-bot-api-secret-token':createHmac('sha256',Buffer.from(fixtureSecret,'hex'))
+    .update('rundo/fixture/telegram/v1').digest('hex')};
+  assert.equal((await call(telegramPath,notification,false,telegramAuth)).status,401);
+  assert.equal((await call(telegramPath,notification,true)).status,401);
+  const queued=await call(telegramPath,notification,true,telegramAuth);assert.equal(queued.status,201);
+  const {id:telegramId}=await queued.json() as {id:string};
+  assert.deepEqual(await (await call(telegramPath,notification,true,telegramAuth)).json(),{id:telegramId,duplicate:true});
+  assert.equal((await call(telegramPath,{...notification,message:{...notification.message,message_id:82}},true,telegramAuth)).status,409);
+  const telegramTask=(await (await call('/v1/tasks/'+telegramId)).json() as {task:{approval:{id:string;actionDigest:string}}}).task;
+  assert.equal((await call('/v1/tasks/'+telegramId+'/approval',{approvalId:telegramTask.approval.id,
+    actionDigest:telegramTask.approval.actionDigest,decision:'approve'})).status,200);
+  assert.match(await (await call('/v1/tasks/'+telegramId+'/events')).text(),/event: terminal/);
+  const pull=telegramPath+'/receipts?thread='+encodeURIComponent(thread);
+  assert.deepEqual(await (await call(pull)).json(),{messages:[{id:telegramId+':terminal',taskId:telegramId,state:'succeeded'}]});
+  const ack=telegramPath+'/receipts/ack';
+  const replies=await Promise.all(Array.from({length:2},()=>call(ack,{thread,id:telegramId+':terminal'})));
+  assert.deepEqual((await Promise.all(replies.map(x=>x.json() as Promise<{duplicate:boolean}>))).map(x=>x.duplicate).sort(),[false,true]);
+  assert.deepEqual(await (await call(pull)).json(),{messages:[]});
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、私有产物并发和拒绝静默回退。');
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、私有产物并发和拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

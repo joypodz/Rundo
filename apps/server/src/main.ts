@@ -37,7 +37,8 @@ if(storage.kind==='postgres'){
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
-  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(plane,mockChannelSecret);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(
+    (scope,who,event)=>plane.receiveExternal(scope,who,event,()=>true),mockChannelSecret);
   const authenticate=(authorization:string|undefined)=>{
     const got=Buffer.from(authorization||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;

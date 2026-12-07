@@ -10,7 +10,9 @@ import {artifactRoutes} from './artifact-routes.ts';
 import {PostgresChildren} from '@rundo/db/postgres-children';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
-import type {Queryable} from '@rundo/db/postgres-outbox';
+import {PostgresOutbox,type Queryable} from '@rundo/db/postgres-outbox';
+import {makeProtocolFixture} from './protocol-fixture.ts';
+import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
@@ -29,6 +31,9 @@ const lockNamespace=2_015_127_887;
 
 export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
+  const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
+  if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
+    throw Error('模拟渠道须使用独立的 64 位十六进制密钥');
   let closing=false;
   const {Pool}=require('pg') as {Pool:new(settings:Record<string,unknown>)=>Pool};
   const pool=new Pool({connectionString:config.url,options:'-c search_path='+config.schema,
@@ -48,6 +53,9 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   }
   const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
   const mock=new PostgresMockDriver(pool);
+  const approvalTtl=process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined;
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(
+    (_scope,who,event)=>inbox.receive(who,event,driverId,approvalTtl,true),mockChannelSecret);
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
@@ -64,6 +72,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
+  if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool)));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.
   const wait=makeSessionWait(db);
@@ -76,11 +85,11 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,channelFixture:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,channelFixture:Boolean(protocolFixture)},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');
-    const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
+    const result=await inbox.receive(owner,input,driverId,approvalTtl);
     return c.json(result,result.duplicate?200:201);
   });
   app.get('/v1/tasks/:id',async c=>{

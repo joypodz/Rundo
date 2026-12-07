@@ -1,0 +1,57 @@
+import {Hono,type Context,type Env} from 'hono';
+import {z} from 'zod';
+import {Conflict} from '@rundo/db';
+import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
+import {ProtocolFixtureSources,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
+import type {makeProtocolFixture} from './protocol-fixture.ts';
+
+type Maybe<T>=T|Promise<T>;
+type Receipts={
+  mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
+  ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope):Maybe<{id:string;duplicate:boolean}|undefined>;
+};
+const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>Object.hasOwn(ProtocolFixtureSources,name);
+const thread=(name:string,value:unknown):value is string=>typeof value==='string'&&
+  (name==='telegram'?Boolean(parseTelegramThread(value)):/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/.test(value));
+const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
+
+export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>Principal,
+  fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts){
+  const app=new Hono<E>();
+  app.post('/v1/mock/channels/:provider',async c=>{
+    const name=c.req.param('provider');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    try{
+      const result=await fixture(name,principal(c),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
+      if(result.kind==='unauthenticated')return c.json({error:'模拟渠道认证无效'},401);
+      if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
+      if(result.kind==='ignored')return c.body(null,204);
+      if(result.kind==='challenge')return c.json({challenge:result.challenge});
+      return c.json({id:result.id,duplicate:result.duplicate},result.duplicate?200:201);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      return c.json({error:'暂时无法接收模拟渠道事件'},503);
+    }
+  });
+  app.get('/v1/mock/channels/:provider/receipts',async c=>{
+    const name=c.req.param('provider'),id=c.req.query('thread');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+    try{return c.json({messages:await receipts.mockReceipts(principal(c),id,ProtocolFixtureSources[name])});}
+    catch{return c.json({error:'暂时无法读取模拟回执'},503);}
+  });
+  app.post('/v1/mock/channels/:provider/receipts/ack',async c=>{
+    const name=c.req.param('provider');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    try{
+      const {thread:id,id:receiptId}=acknowledgement.parse(await c.req.json());
+      if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+      const saved=await receipts.ackMockReceipt(principal(c),id,receiptId,ProtocolFixtureSources[name]);
+      return saved?c.json(saved):c.json({error:'模拟回执不存在或不可确认'},404);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟回执格式无效'},400);
+      return c.json({error:'暂时无法确认模拟回执'},503);
+    }
+  });
+  return app;
+}

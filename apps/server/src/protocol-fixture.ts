@@ -2,14 +2,16 @@ import {createHmac} from 'node:crypto';
 import {slackIngress} from '@rundo/channels/slack-ingress';
 import {telegramIngress} from '@rundo/channels/telegram-ingress';
 import {feishuIngress} from '@rundo/channels/feishu-ingress';
-import {ProtocolFixtureSources,type Principal} from '@rundo/protocol';
-import type {ControlPlane} from './control-plane.ts';
+import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} from '@rundo/protocol';
 
-export function makeProtocolFixture(api:ControlPlane,secret:string){
+
+type Admission={task:{id:string};duplicate:boolean}|undefined;
+export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,event:Inbound)=>Admission|Promise<Admission>,secret:string){
+  if(!/^[0-9a-f]{64}$/.test(secret))throw Error('RUNDO_MOCK_CHANNEL_SECRET 必须是 64 位小写十六进制');
   const key=Buffer.from(secret,'hex');
   const derive=(name:string)=>createHmac('sha256',key).update('rundo/fixture/'+name+'/v1').digest('hex');
   const signingSecret=derive('slack'),encryptKey=derive('feishu'),verificationToken=derive('feishu-token'),telegramSecret=derive('telegram');
-  return (provider:'slack'|'feishu'|'telegram',owner:Principal,body:Uint8Array,header:(key:string)=>string)=>{
+  return async(provider:'slack'|'feishu'|'telegram',owner:Principal,body:Uint8Array,header:(key:string)=>string)=>{
     // Fixed synthetic provider identities, never provisioned apps, tenants, chats or users.
     const decoded=provider==='slack'?
       slackIngress({signingSecret,scope:{tenant:owner.tenant,...ProtocolFixtureSources.slack},
@@ -25,8 +27,10 @@ export function makeProtocolFixture(api:ControlPlane,secret:string){
         findActor:id=>id==='ou_fixture'?owner:undefined,acceptsChat:id=>id==='oc_fixture'})(
         body,header('x-lark-request-timestamp'),header('x-lark-request-nonce'),header('x-lark-signature'));
     if(decoded.kind!=='accepted')return decoded;
-    const result=api.receiveExternal(decoded.scope,decoded.actor,decoded.event,
-      (actor,event)=>actor.actor===owner.actor&&actor.tenant===owner.tenant&&event.channel===provider);
+    if(decoded.actor.actor!==owner.actor||decoded.actor.tenant!==owner.tenant||decoded.scope.tenant!==owner.tenant||
+      decoded.event.channel!==provider||decoded.scope.installation!==decoded.event.installation)
+      return {kind:'ignored'} as const;
+    const result=await admit(decoded.scope,owner,decoded.event);
     return result?{kind:'queued' as const,id:result.task.id,duplicate:result.duplicate}:({kind:'ignored'} as const);
   };
 }

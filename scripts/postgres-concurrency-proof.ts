@@ -182,6 +182,23 @@ try{
   if(race[0].status==='fulfilled'&&race[0].value)
     assert.equal((await runners[0].get(owner,race[0].value.id))?.state,'cancelled');
   else assert.ok(race[0].status==='rejected'&&/父任务尚未运行/.test(String(race[0].reason)));
+  const telegram={channel:'telegram',installation:'telegram-fixture'} as const;
+  const replaying={...event,...telegram,messageId:'telegram-update',thread:'-1000712345:42:81'};
+  const competing=await Promise.allSettled([
+    a.receive(owner,replaying,'mock',undefined,true),
+    b.receive(owner,{...replaying,thread:'-1000712345:42:82'},'mock',undefined,true),
+  ]);
+  const winner=competing.find(x=>x.status==='fulfilled');
+  assert.ok(winner&&winner.status==='fulfilled');
+  assert.equal(competing.filter(x=>x.status==='fulfilled').length,1);
+  const winnerId=winner.value.task.id;
+  assert.equal(await aa.begin(owner,winnerId),true);
+  await aa.attach(owner,winnerId,'telegram-concurrency-proof');
+  await aa.finish(owner,winnerId,'telegram-concurrency-proof',{state:'succeeded',summary:'synthetic'});
+  const send=await outboxes[0].claimDelivery({tenant:owner.tenant,...telegram},now,1000,2);
+  assert.equal(send?.id,winnerId+':terminal');
+  assert.equal(await outboxes[1].ackMockReceipt(owner,winner.value.task.thread,send!.id,telegram),undefined);
+  assert.deepEqual(await outboxes[1].mockReceipts(owner,winner.value.task.thread,telegram),[]);
   console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测与 SKIP LOCKED 回执领取。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);

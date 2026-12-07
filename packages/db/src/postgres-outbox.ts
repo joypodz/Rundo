@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {DeliveryClaim,DeliverySettlement,Outbox} from '@rundo/channels';
-import type {ExternalScope} from '@rundo/protocol';
+import type {ExternalScope,PreviewReceiptScope,Principal} from '@rundo/protocol';
 
 /** Compatible with an injected PostgreSQL client, without a driver dependency in the local preview. */
 export interface Queryable {
@@ -24,6 +24,25 @@ export const postgresOutboxMigration=`
 export class PostgresOutbox implements Outbox {
   private readonly database:Queryable;
   constructor(database:Queryable){this.database=database;}
+
+  async mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope){
+    return (await this.database.query<{id:string;taskId:string;state:string}>(`
+      SELECT id,task_id AS "taskId",task_state AS state FROM rundo_outbox
+      WHERE tenant=$1 AND actor=$2 AND channel=$3 AND installation=$4 AND thread=$5
+        AND state='ready' AND attempts=0 ORDER BY due_at,id LIMIT 50
+    `,[who.tenant,who.actor,source.channel,source.installation,thread])).rows;
+  }
+  async ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope){
+    const {rows}=await this.database.query<{id:string;duplicate:boolean}>(`
+      WITH scoped AS (
+        SELECT id,state FROM rundo_outbox WHERE tenant=$1 AND actor=$2 AND channel=$3 AND installation=$4
+          AND thread=$5 AND id=$6 AND attempts=0
+          AND (state='ready' OR (state='sent' AND receipt=$7)) FOR UPDATE
+      ) UPDATE rundo_outbox o SET state='sent',receipt=$7 FROM scoped s WHERE s.id=o.id
+        RETURNING o.id,s.state='sent' AS duplicate
+    `,[who.tenant,who.actor,source.channel,source.installation,thread,id,'mock-local:'+id]);
+    return rows[0];
+  }
 
   async claimDelivery(scope:ExternalScope,now:number,leaseMs:number,maxAttempts:number){
     const {tenant,channel,installation}=scope;
