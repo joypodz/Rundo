@@ -1,4 +1,4 @@
-# Rundo V1.5
+# Rundo
 
 Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。当前是从空主线重新实现的第一条 **Mock 验收链路**，不是生产部署。
 
@@ -26,7 +26,7 @@ export RUNDO_PREVIEW_TOKEN="$(node -e 'process.stdout.write(require("node:crypto
 pnpm dev
 ```
 
-在共享相同环境变量的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。只监听 `127.0.0.1`，不要通过代理公开。默认数据目录 `.rundo-v15`，不会读写旧原型数据库。
+在共享相同环境变量的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。只监听 `127.0.0.1`，不要通过代理公开。默认数据目录 `.rundo-local`，不会读写旧原型数据库。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录。
 
 ## 范围
 

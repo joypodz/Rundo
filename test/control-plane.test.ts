@@ -34,7 +34,7 @@ test('重投仅接单一次，完成回执只进原线程且不能跨用户访�
 });
 
 test('远端接单丢响应后重启可查原执行，不会新建执行；取消必须确认',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'rundo-v15-'));const path=join(dir,'ledger.sqlite');
+  const dir=await mkdtemp(join(tmpdir(),'rundo-ledger-'));const path=join(dir,'ledger.sqlite');
   let ledger=new Ledger(path);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver();driver.loseStartReply=true;
   let cp=new ControlPlane(ledger,driver,'mock');

@@ -12,7 +12,7 @@ const secret=process.env.RUNDO_PREVIEW_TOKEN;
 if(!secret || secret.length<32)throw new Error('本地预览需要至少 32 字符的 RUNDO_PREVIEW_TOKEN');
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
-const path=resolve(process.env.RUNDO_DATA_DIR||'.rundo-v15');
+const path=resolve(process.env.RUNDO_DATA_DIR||'.rundo-local');
 await mkdir(path,{recursive:true,mode:0o700});
 const db=new Ledger(join(path,'ledger.sqlite'));
 const mock=new MockDriver();
@@ -22,7 +22,7 @@ const app=makeApp(plane,request=>{
   const got=Buffer.from(request.headers.get('authorization')||'');
   return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
 });
-const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo V1.5 local Mock API ready'));
+const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
 let closing=false;
