@@ -50,6 +50,9 @@ async function post(path:string,payload:object,headers:Record<string,string>={})
 const device='/v1/mock/devices',channel='/v1/mock/channel';
 try{
   await start();
+  const pairing=await post('/v1/mock/pair',{v:1,nodeId:'smoke-device',op:'issue'});
+  assert.equal(pairing.status,200);
+  const {challengeId,code}=await pairing.json() as {challengeId:string;code:string};
   const base={v:1,nodeId:'smoke-device'};
   const opened=await post(device,{...base,op:'register',requestId:randomUUID()});
   assert.equal(opened.status,200);
@@ -58,6 +61,9 @@ try{
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:false});
   await stop();
   await start();
+  const redeem={...base,op:'redeem',challengeId,code};
+  assert.equal((await post('/v1/mock/pair',redeem)).status,200);
+  assert.equal((await post('/v1/mock/pair',redeem)).status,409);
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:true});
   assert.deepEqual(await (await post(device,{...base,leaseId,op:'resume',after:0})).json(),
     {v:1,nextAfter:1,events:[{seq:1,state:'busy'}]});
@@ -85,7 +91,7 @@ try{
   assert.equal(tree.status,200);
   assert.doesNotMatch(await tree.text(),/synthetic loopback task/);
   assert.equal((await get('/console')).status,200);
-  console.log('Rundo 回环验收通过：重启续传、签名接单、原线程回执、只读任务树和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

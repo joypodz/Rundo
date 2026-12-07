@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
-import { Ledger, MockDevices } from '@rundo/db';
+import { Ledger, MockDevices, MockPairing } from '@rundo/db';
 import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
@@ -18,6 +18,7 @@ await mkdir(path,{recursive:true,mode:0o700});
 const dbPath=join(path,'ledger.sqlite');
 const db=new Ledger(dbPath);
 const devices=new MockDevices(dbPath);
+const pairing=new MockPairing(dbPath,secret);
 const mock=new MockDriver();
 const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
 const expected=Buffer.from('Bearer '+secret);
@@ -27,7 +28,7 @@ const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,
 const app=makeApp(plane,request=>{
   const got=Buffer.from(request.headers.get('authorization')||'');
   return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-},devices,mockIngress);
+},devices,mockIngress,pairing);
 const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
@@ -52,7 +53,7 @@ const timer=setInterval(()=>{
 const stop=()=>{
   if(closing)return;
   closing=true;clearInterval(timer);
-  server.close(async()=>{await active;devices.close();db.close();});
+  server.close(async()=>{await active;pairing.close();devices.close();db.close();});
 };
 process.once('SIGTERM',stop);
 process.once('SIGINT',stop);

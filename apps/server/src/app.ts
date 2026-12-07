@@ -1,14 +1,14 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { Conflict, MockDeviceError, type MockDevices } from '@rundo/db';
-import { MockDeviceRequest, type Principal } from '@rundo/protocol';
+import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
+import { MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {previewHtml,previewCss,previewScript} from './console.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   for(const [route,type,payload] of [
@@ -38,6 +38,17 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='offline'?404:409);
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
       return c.json({error:'暂时无法记录模拟设备状态'},503);
+    }
+  });
+  if(mockPairing)app.post('/v1/mock/pair',async c=>{
+    try{
+      const outcome=mockPairing.request(c.get('principal'),MockPairRequest.parse(await c.req.json()));
+      if(outcome.kind==='refused')return c.json({error:'模拟配对不能继续'},409);
+      if(outcome.kind==='limit')return c.json({error:'模拟配对名额用尽'},429);
+      return c.json(outcome);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟配对消息格式无效'},400);
+      return c.json({error:'暂时无法保存模拟配对'},503);
     }
   });
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
