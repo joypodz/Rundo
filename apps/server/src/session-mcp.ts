@@ -1,0 +1,112 @@
+import {randomBytes} from 'node:crypto';
+import {Hono,type Context,type Env} from 'hono';
+import {z} from 'zod';
+import type {Ledger} from '@rundo/db';
+import type {Principal} from '@rundo/protocol';
+import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+
+const version='2025-06-18',leaseMs=300_000;
+const rpc=z.strictObject({
+  jsonrpc:z.literal('2.0'),
+  id:z.union([z.string().min(1).max(128),z.number().int().safe()]).optional(),
+  method:z.string().min(1).max(80),params:z.record(z.string(),z.unknown()).optional(),
+});
+const init=z.object({protocolVersion:z.string().max(30),clientInfo:z.object({
+  name:z.string().min(1).max(100),version:z.string().min(1).max(40),
+}),capabilities:z.record(z.string(),z.unknown())});
+const call=z.object({name:z.string().min(1).max(80),arguments:z.record(z.string(),z.unknown()).optional()});
+const span=z.strictObject({id:z.uuid(),after:z.number().int().min(0).safe().default(0)});
+const tools=[
+  {name:'session_read',description:'Read metadata in this scoped Mock task tree',
+    inputSchema:{type:'object',properties:{},additionalProperties:false}},
+  {name:'session_trace',description:'Read durable state events for one scoped task',
+    inputSchema:{type:'object',properties:{id:{type:'string'},after:{type:'integer',minimum:0}},required:['id'],additionalProperties:false}},
+  {name:'session_await',description:'Wait for up to ten seconds on child task state',
+    inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'string'}},seconds:{type:'integer',minimum:0,maximum:10}},
+      required:['ids','seconds'],additionalProperties:false}},
+];
+type Session={tenant:string;actor:string;root:string;expires:number;ready:boolean};
+type RpcId=string|number|null;
+
+export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Context<E>)=>Principal,now=Date.now){
+  const app=new Hono<E>();
+  const sessions=new Map<string,Session>();
+  const wait=makeSessionWait(ledger);
+  const path='/v1/mock/tasks/:root/mcp';
+  const bound=(c:Context<E>,who:Principal,root:string)=>{
+    for(const [id,session] of sessions)if(session.expires<=now())sessions.delete(id);
+    const key=c.req.header('MCP-Session-Id');
+    const session=key?sessions.get(key):undefined;
+    if(!session||session.tenant!==who.tenant||session.actor!==who.actor||session.root!==root)return undefined;
+    return {key:key!,session};
+  };
+  app.get(path,c=>c.body(null,405,{Allow:'POST, DELETE'}));
+  app.delete(path,c=>{
+    const entry=bound(c,principal(c),c.req.param('root'));
+    if(!entry)return c.body(null,404);
+    sessions.delete(entry.key);
+    return c.body(null,204);
+  });
+  app.post(path,async c=>{
+    const who=principal(c),root=c.req.param('root');
+    const fail=(id:RpcId,code:number,message:string,status:400|404|405|429|200=200)=>
+      c.json({jsonrpc:'2.0',id,error:{code,message}},status);
+    const ok=(id:RpcId,result:unknown)=>c.json({jsonrpc:'2.0',id,result});
+    const content=(id:RpcId,data:unknown)=>ok(id,{content:[{type:'text',text:JSON.stringify(data)}]});
+    if(!ledger.ownsTask(who,root))return fail(null,-32004,'Scoped task unavailable',404);
+    let frame:unknown;
+    try{frame=await c.req.json();}catch{return fail(null,-32700,'Invalid JSON',400);}
+    const checked=rpc.safeParse(frame);
+    if(!checked.success)return fail(null,-32600,'Invalid request',400);
+    const msg=checked.data,id=msg.id??null;
+    const entry=bound(c,who,root);
+    if(msg.method==='initialize'){
+      if(id===null||c.req.header('MCP-Session-Id')||!init.safeParse(msg.params).success)
+        return fail(id,-32602,'Invalid initialization',400);
+      const count=[...sessions.values()].filter(s=>s.tenant===who.tenant&&s.actor===who.actor).length;
+      if(sessions.size>=32||count>=3)return fail(id,-32029,'Too many scoped sessions',429);
+      const token=randomBytes(32).toString('hex');
+      sessions.set(token,{...who,root,expires:now()+leaseMs,ready:false});
+      c.header('MCP-Session-Id',token);
+      return ok(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'rundo-mock',version:'0.1.0'}});
+    }
+    if(!entry)return fail(id,-32004,'Scoped session unavailable',404);
+    const wire=c.req.header('MCP-Protocol-Version');
+    if(wire&&wire!==version)return fail(id,-32602,'Unsupported protocol version',400);
+    if(msg.method==='notifications/initialized'&&id===null){
+      entry.session.ready=true;return c.body(null,202);
+    }
+    if(id===null)return c.body(null,202);
+    if(msg.method==='ping')return ok(id,{});
+    if(!entry.session.ready)return fail(id,-32002,'Session is not initialized');
+    if(msg.method==='tools/list')return ok(id,{tools});
+    if(msg.method!=='tools/call')return fail(id,-32601,'Unknown method');
+    const target=call.safeParse(msg.params);
+    if(!target.success)return fail(id,-32602,'Invalid tool arguments');
+    const args=target.data.arguments??{};
+    if(target.data.name==='session_read'){
+      if(Object.keys(args).length)return fail(id,-32602,'Invalid tool arguments');
+      return content(id,{nodes:ledger.taskTree(who,root)});
+    }
+    if(target.data.name==='session_trace'){
+      const range=span.safeParse(args);
+      if(!range.success)return fail(id,-32602,'Invalid trace arguments');
+      const {id:taskId,after}=range.data;
+      if(!ledger.taskTree(who,root).some(node=>node.id===taskId))return fail(id,-32004,'Task is not in this tree');
+      const rows=ledger.trace(who,taskId,after),events=rows.slice(0,50);
+      return content(id,{events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
+    }
+    if(target.data.name==='session_await'){
+      const input=WaitRequest.safeParse(args);
+      if(!input.success)return fail(id,-32602,'Invalid wait arguments');
+      try{
+        const result=await wait(who,root,input.data,c.req.raw.signal);
+        return result?content(id,result):fail(id,-32004,'Task is not in this tree');
+      }catch(error){
+        return error instanceof WaitLimit?fail(id,-32029,'Too many scoped waits',429):fail(id,-32603,'Wait unavailable');
+      }
+    }
+    return fail(id,-32602,'Unknown tool name');
+  });
+  return app;
+}

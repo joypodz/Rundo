@@ -127,3 +127,7 @@ PostgreSQL 回环预览也能以同一受限 SSE 接口从 Last-Event-ID 重放�
 `node scripts/codex-offline-handshake-proof.ts <已安装 Codex 的绝对路径>` 可在 Linux 上复验真正的 App Server 初始化。脚本使用独立网络命名空间、空凭据目录和临时工作目录；隔离不能启动时不回退。已在云端安装的 Codex CLI 上通过离线握手。继续创建只读临时线程时，当前测试环境不允许 Codex 沙箱的回环初始化，因此未通过该阶段；没有关闭或放宽沙箱绕过，也没有调用模型。
 
 PostgreSQL 预览支持与 SQLite 相同的私有文本产物 API。数据库会在同一语句为归属任务预留一个产物名额；并发重投只占一次，同任务第九份不能通过。通过真实回环 PostgreSQL 及并发 HTTP 请求验证，没有启用对象存储或对外分享。
+
+## Mock 会话工具桥
+
+`/v1/mock/tasks/:root/mcp` 是本地预览的受限 JSON-RPC 工具桥，按 [MCP 生命周期](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) 先初始化再列出工具。令牌认证之外，短时会话还绑定租户、操作者和任务根节点。当前仅提供元数据读取、轨迹重放和限时等待，不授予文件、命令、转向或真实 Agent 权限。仅验证 JSON 工具调用子集，不声明对任意 MCP 客户端或远端部署兼容。

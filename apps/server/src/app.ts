@@ -9,6 +9,7 @@ import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {artifactRoutes} from './artifact-routes.ts';
+import {sessionMcpRoutes} from './session-mcp.ts';
 import {previewConsole} from './console.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing){
@@ -52,6 +53,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法预览路由'},503);
     }
   });
+  if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
   if(mockDevices)app.post('/v1/mock/devices',async c=>{
     try{
       return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
