@@ -178,6 +178,17 @@ export class Ledger implements Outbox {
       JOIN tasks t ON t.id=c.task_id JOIN approvals a ON a.task_id=t.id
       WHERE c.parent_id=? AND t.tenant=? AND t.actor=? ORDER BY c.task_id`).all(id,who.tenant,who.actor);
   }
+  taskTree(who:Principal,id:string){
+    // Seed the traversal only from an authorized task, and project metadata rather than task contents.
+    return this.db.prepare(`WITH RECURSIVE subtree(id,parentId,depth) AS (
+      SELECT id,NULL,0 FROM tasks WHERE id=? AND tenant=? AND actor=?
+      UNION ALL SELECT c.task_id,c.parent_id,s.depth+1 FROM subtree s JOIN task_children c ON c.parent_id=s.id
+      WHERE s.depth<2
+    ) SELECT s.id,s.parentId,s.depth,t.state,a.state AS approvalState FROM subtree s
+      JOIN tasks t ON t.id=s.id LEFT JOIN approvals a ON a.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? ORDER BY s.depth,s.id LIMIT 9`)
+      .all(id,who.tenant,who.actor,who.tenant,who.actor);
+  }
   private cancelSubtree(who:Principal,id:string,includeSelf:boolean){
     // Called inside the same write transaction as the parent stop/terminal transition.
     const nodes=this.db.prepare(`WITH RECURSIVE descendants(id) AS (

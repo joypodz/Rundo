@@ -81,6 +81,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const children=api.ledger.children(c.get('principal'),c.req.param('id'));
     return children?c.json({children}):c.json({error:'任务不存在'},404);
   });
+  app.get('/v1/tasks/:id/tree',c=>{
+    const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'));
+    return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
+  });
   app.get('/v1/tasks/:id/trace',c=>{
     const raw=c.req.query('after')??'0',after=Number(raw);
     if(!/^(0|[1-9][0-9]{0,15})$/.test(raw)||!Number.isSafeInteger(after))

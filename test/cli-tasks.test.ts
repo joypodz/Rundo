@@ -45,6 +45,10 @@ test('CLI over loopback creates scoped children and makes independent approval d
   assert.deepEqual(await run('spawn',root.id,'request-1','child prompt'),{id:child.id,duplicate:true});
   const siblings=await run('children',root.id);
   assert.deepEqual(siblings.children,[{id:child.id,depth:1,state:'queued',approvalState:'pending'}]);
+  assert.deepEqual(await run('tree',root.id),{nodes:[
+    {id:root.id,parentId:null,depth:0,state:'running',approvalState:'approved'},
+    {id:child.id,parentId:root.id,depth:1,state:'queued',approvalState:'pending'},
+  ]});
   assert.equal((await run('reject',child.id)).task.state,'cancelled');
   assert.equal((await run('status',child.id)).task.approval.state,'rejected');
   assert.equal(driver.starts,1);

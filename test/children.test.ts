@@ -51,6 +51,19 @@ test('child request is scoped, capped, independently approved, and does not crea
   approve(plane,grandchild);
   await plane.tick(who,grandchild);
   assert.throws(()=>plane.spawnMockChild(who,grandchild,childInput('too deep')),Conflict);
+  const treePath='/v1/tasks/'+root+'/tree';
+  assert.equal((await app.request(treePath,{headers:{authorization:'stranger'}})).status,404);
+  const tree=await app.request(treePath,{headers:{authorization:'owner'}});
+  assert.deepEqual(await tree.json(),{nodes:[
+    {id:root,parentId:null,depth:0,state:'running',approvalState:null},
+    {id:child,parentId:root,depth:1,state:'running',approvalState:'approved'},
+    {id:grandchild,parentId:child,depth:2,state:'running',approvalState:'approved'},
+  ]});
+  const narrowed=await app.request('/v1/tasks/'+child+'/tree',{headers:{authorization:'owner'}});
+  assert.deepEqual(await narrowed.json(),{nodes:[
+    {id:child,parentId:null,depth:0,state:'running',approvalState:'approved'},
+    {id:grandchild,parentId:child,depth:1,state:'running',approvalState:'approved'},
+  ]});
   // Completed descendants still consume the budget.
   await plane.cancel(who,grandchild);
   driver.finish(plane.get(who,grandchild)!.externalId!,'cancelled');

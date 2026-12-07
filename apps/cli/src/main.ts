@@ -4,10 +4,10 @@ import { agentCommand } from './commands/agent.ts';
 
 const usage = [
   'pnpm rundo up --local | init | doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
-  'pnpm rundo children <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
+  'pnpm rundo children <task-id> | tree <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
-const taskCommands=new Set(['submit','status','trace','cancel','children','spawn','approve','reject']);
+const taskCommands=new Set(['submit','status','trace','cancel','children','tree','spawn','approve','reject']);
 
 async function main([command, value, ...extra]: string[]) {
   if (command === 'agent') {
@@ -74,6 +74,7 @@ async function main([command, value, ...extra]: string[]) {
     return show(await request(task+'/children','POST',{requestId,prompt:prompt.join(' ')}));
   }
   if(extra.length)throw new Error('该命令只接受一个任务标识');
+  if(command==='tree')return show(await request(task+'/tree','GET'));
   if(command==='children')return show(await request(task+'/children','GET'));
   if(command==='status')return show(await request(task,'GET'));
   if(command==='cancel')return show(await request(task+'/cancel','POST'));
