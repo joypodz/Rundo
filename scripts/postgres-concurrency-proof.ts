@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
+import {PostgresChildren} from '../packages/db/src/postgres-children.ts';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
 import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgres-intake.ts';
 import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
@@ -91,7 +92,83 @@ try{
     assert.equal(live?.id,receipts.rows[1].id); // A separately locked row must not block this receiver.
     assert.equal(live?.thread,'proof');
   }finally{await first.query('ROLLBACK',[]);}
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、熔断探测与 SKIP LOCKED 回执领取。');
+
+  let childNow=now+10_000;
+  const kids=[new PostgresChildren(first,()=>childNow),new PostgresChildren(second,()=>childNow)];
+  const runners=[new PostgresExecutionRepository(first,()=>childNow),new PostgresExecutionRepository(second,()=>childNow)];
+  const makeRoot=async()=>{
+    const {task}=await a.receive(owner,{...event,channel:'cli',messageId:randomUUID()},'mock');
+    assert.equal(await runners[0].begin(owner,task.id),true);
+    await runners[0].attach(owner,task.id,randomUUID());
+    return task.id;
+  };
+  const denied=await a.receive(owner,{...event,messageId:randomUUID()},'mock',undefined,true);
+  assert.equal(await runners[0].begin(owner,denied.task.id),true);
+  await runners[0].attach(owner,denied.task.id,'not-a-child-parent');
+  assert.equal(await kids[0].spawn(owner,denied.task.id,{requestId:randomUUID(),prompt:'fixture'},'mock'),undefined);
+  const root=await makeRoot();
+  const childRequest={requestId:randomUUID(),prompt:'synthetic child'};
+  const [childA,childB]=await Promise.all(kids.map(x=>x.spawn(owner,root,childRequest,'mock')));
+  assert.ok(childA&&childB);
+  assert.equal(childA.id,childB.id);
+  assert.equal([childA,childB].filter(x=>!x.duplicate).length,1);
+  assert.equal(await kids[0].spawn({...owner,actor:'foreign'},root,childRequest,'mock'),undefined);
+  assert.equal(await kids[1].list({...owner,actor:'foreign'},root),undefined);
+  await assert.rejects(kids[0].spawn(owner,root,{...childRequest,prompt:'mismatched'},'mock'),/不同请求/);
+  await assert.rejects(kids[0].spawn(owner,root,{...childRequest,artifactRefs:['artifact://'+randomUUID()]},'mock'),/尚不支持/);
+  const allowChild=async(id:string)=>{
+    const gate=(await runners[0].get(owner,id))!.approval!;
+    await runners[0].decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+  };
+  assert.equal(await runners[0].begin(owner,childA.id),false);
+  await allowChild(childA.id);
+  assert.equal(await runners[0].begin(owner,childA.id),true);
+  await runners[0].attach(owner,childA.id,'child-exec');
+  const grand=await kids[0].spawn(owner,childA.id,{requestId:randomUUID(),prompt:'synthetic grandchild'},'mock');
+  assert.ok(grand);
+  await allowChild(grand.id);
+  assert.equal(await runners[0].begin(owner,grand.id),true);
+  await runners[0].attach(owner,grand.id,'grand-exec');
+  await assert.rejects(kids[1].spawn(owner,grand.id,childRequest,'mock'),/最大深度/);
+  assert.deepEqual((await runners[0].taskTree(owner,childA.id)).map(x=>[x.id,x.depth]),[[childA.id,0],[grand.id,1]]);
+  const contender=async(k:PostgresChildren)=>{
+    let admitted=0;
+    for(let i=0;i<5;i++){
+      try{await k.spawn(owner,root,{requestId:randomUUID(),prompt:'synthetic sibling'},'mock');admitted++;}
+      catch(error){assert.match(String(error),/超过会话树子任务总数/);}
+    }
+    return admitted;
+  };
+  assert.equal((await Promise.all(kids.map(contender))).reduce((sum,n)=>sum+n,0),6);
+  assert.equal((await runners[0].taskTree(owner,root)).length,9);
+  assert.equal((await runners[0].flagCancel(owner,root))?.state,'cancel_requested');
+  assert.equal((await runners[1].get(owner,childA.id))?.state,'cancel_requested');
+  assert.equal((await runners[1].get(owner,grand.id))?.state,'cancel_requested');
+  assert.equal((await kids[1].list(owner,root))?.filter(c=>c.approvalState==='withdrawn').length,6);
+  assert.equal((await runners[1].get(owner,grand.id))?.externalId,'grand-exec');
+  assert.equal((await first.query<{count:string}>("SELECT count(*) FROM rundo_outbox WHERE task_id=$1",[grand.id])).rows[0].count,'0');
+
+  const otherRoot=await makeRoot();
+  const expiry=await kids[1].spawn(owner,otherRoot,{requestId:randomUUID(),prompt:'lease proof'},'mock');
+  assert.ok(expiry);await allowChild(expiry.id);
+  childNow+=50_000;
+  assert.deepEqual(await kids[1].renew(owner,expiry.id),{expiresAt:childNow+300_000});
+  childNow+=300_000;
+  assert.equal(await runners[0].begin(owner,expiry.id),false);
+  await assert.rejects(kids[1].renew(owner,expiry.id),/不可续期/);
+  await kids[0].expire();
+  assert.equal((await runners[1].get(owner,expiry.id))?.state,'cancelled');
+
+  const raceRoot=await makeRoot(),raceTask=(await runners[0].get(owner,raceRoot))!;
+  const race=await Promise.allSettled([
+    kids[1].spawn(owner,raceRoot,{requestId:randomUUID(),prompt:'admission race'},'mock'),
+    runners[0].finish(owner,raceRoot,raceTask.externalId!,{state:'succeeded',summary:'fixture'}),
+  ]);
+  assert.equal(race[1].status,'fulfilled');
+  if(race[0].status==='fulfilled'&&race[0].value)
+    assert.equal((await runners[0].get(owner,race[0].value.id))?.state,'cancelled');
+  else assert.ok(race[0].status==='rejected'&&/父任务尚未运行/.test(String(race[0].reason)));
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测与 SKIP LOCKED 回执领取。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);

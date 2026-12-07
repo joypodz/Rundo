@@ -79,6 +79,12 @@ try{
     await delay(20);
   }
   assert.ok(originalId,'PostgreSQL Mock execution attached before restart');
+  const childRequest={requestId:randomUUID(),prompt:'synthetic child'};
+  const childResponse=await call('/v1/tasks/'+task.id+'/children',childRequest);
+  assert.equal(childResponse.status,201);
+  const {id:childId}=await childResponse.json() as {id:string};
+  assert.equal((await call('/v1/tasks/'+task.id+'/children',childRequest)).status,200);
+  assert.equal((await call('/v1/tasks/'+childId+'/lease',{})).status,200);
   await stop();
   child=start();exited=once(child,'exit');
   await ready();
@@ -103,6 +109,7 @@ try{
   const tree=await call('/v1/tasks/'+task.id+'/tree');
   assert.deepEqual(await tree.json(),{nodes:[
     {id:task.id,parentId:null,depth:0,state:'succeeded',approvalState:'approved'},
+    {id:childId,parentId:task.id,depth:1,state:'cancelled',approvalState:'withdrawn'},
   ]});
   assert.equal((await call('/v1/tasks/'+task.id+'/tree',undefined,false)).status,401);
   const view=await call('/console');
@@ -124,9 +131,10 @@ try{
   const list=await (await call(artifactPath)).json() as {artifacts:Array<{text?:string}>};
   assert.equal(list.artifacts.length,8);
   assert.ok(list.artifacts.every(item=>item.text===undefined));
-  assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
+  assert.deepEqual(await (await call('/v1/tasks/'+task.id+'/children')).json(),
+    {children:[{id:childId,depth:1,state:'cancelled',approvalState:'withdrawn'}]});
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、私有产物并发和拒绝静默回退。');
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、私有产物并发和拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

@@ -7,10 +7,11 @@ import {z} from 'zod';
 import {Conflict} from '@rundo/db';
 import {PostgresArtifacts,postgresArtifactMigration} from '@rundo/db/postgres-artifacts';
 import {artifactRoutes} from './artifact-routes.ts';
+import {PostgresChildren} from '@rundo/db/postgres-children';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import type {Queryable} from '@rundo/db/postgres-outbox';
-import {ApprovalDecision,Inbound} from '@rundo/protocol';
+import {ApprovalDecision,Inbound,MockChildRequest} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
@@ -43,7 +44,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
   }
-  const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool);
+  const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
   const mock=new PostgresMockDriver(pool);
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
@@ -64,7 +65,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:false,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,artifacts:true,channelFixture:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,artifacts:true,channelFixture:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
@@ -81,6 +82,18 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.post('/v1/tasks/:id/cancel',async c=>{
     const task=await worker.cancel(owner,c.req.param('id'));
     return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.post('/v1/tasks/:id/children',async c=>{
+    const child=await children.spawn(owner,c.req.param('id'),MockChildRequest.parse(await c.req.json()),driverId);
+    return child?c.json(child,child.duplicate?200:201):c.json({error:'父任务不存在'},404);
+  });
+  app.get('/v1/tasks/:id/children',async c=>{
+    const list=await children.list(owner,c.req.param('id'));
+    return list?c.json({children:list}):c.json({error:'父任务不存在'},404);
+  });
+  app.post('/v1/tasks/:id/lease',async c=>{
+    const result=await children.renew(owner,c.req.param('id'));
+    return result?c.json(result):c.json({error:'子任务不存在'},404);
   });
   app.get('/v1/tasks/:id/tree',async c=>{
     const nodes=await db.taskTree(owner,c.req.param('id'));
@@ -106,13 +119,14 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const rows=await db.trace(owner,id,after),events=rows.slice(0,50);
     return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
   });
-  let active:Promise<void>|undefined,cursor='';
+  let active:Promise<void>|undefined,cursor='',nextSweep=0;
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?app.fetch(request,...rest):
     new Response('This preview only accepts direct local requests.',{status:403}),hostname:'127.0.0.1',port},
     ()=>console.log('Rundo local PostgreSQL Mock API ready'));
   const timer=setInterval(()=>{
     if(closing||active)return;
     active=(async()=>{
+      if(Date.now()>=nextSweep){await children.expire();nextSweep=Date.now()+1000;}
       const rows=await db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
       for(const {id,...who} of rows)await worker.tick(who,id);

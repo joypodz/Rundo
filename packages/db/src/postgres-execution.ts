@@ -1,6 +1,7 @@
 import type {ApprovalDecision,Principal,RemoteStatus} from '@rundo/protocol';
 import {Conflict,type Approval,type Task} from './index.ts';
 import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
+import {postgresChildrenMigration} from './postgres-children.ts';
 import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
 
 export const postgresExecutionMigration=postgresOutboxMigration+`
@@ -58,7 +59,7 @@ export const postgresExecutionMigration=postgresOutboxMigration+`
     WHERE NOT EXISTS(SELECT 1 FROM rundo_task_trace e WHERE e.task_id=t.id)
     ON CONFLICT DO NOTHING;
 
-`;
+`+postgresChildrenMigration;
 
 const scoped='tenant=$1 AND actor=$2 AND id=$3';
 const terminalDelivery=`
@@ -105,10 +106,16 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}};
   }
   async taskTree(who:Principal,id:string){
-    // The PostgreSQL preview models root tasks only, but uses the same metadata-only read contract.
-    const {rows}=await this.database.query<{id:string;parentId:null;depth:number;state:string;approvalState:string|null}>(`
-      SELECT t.id,NULL AS "parentId",0 AS depth,t.state,g.state AS "approvalState"
-      FROM rundo_tasks t LEFT JOIN rundo_approvals g ON g.task_id=t.id WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3
+    const {rows}=await this.database.query<{id:string;parentId:string|null;depth:number;state:string;approvalState:string|null}>(`
+      WITH RECURSIVE subtree(id,parent,depth) AS (
+        SELECT id,NULL::text,0 FROM rundo_tasks WHERE tenant=$1 AND actor=$2 AND id=$3
+        UNION ALL
+        SELECT c.task_id,c.parent_id,s.depth+1 FROM subtree s JOIN rundo_task_children c ON c.parent_id=s.id
+        WHERE s.depth<2
+      )
+      SELECT t.id,s.parent AS "parentId",s.depth,t.state,g.state AS "approvalState"
+      FROM subtree s JOIN rundo_tasks t ON t.id=s.id LEFT JOIN rundo_approvals g ON g.task_id=t.id
+      WHERE t.tenant=$1 AND t.actor=$2 ORDER BY s.depth,s.id LIMIT 9
     `,[who.tenant,who.actor,id]);
     return rows;
   }
@@ -138,8 +145,10 @@ export class PostgresExecutionRepository implements ExecutionRepository {
   async begin(who:Principal,id:string){
     const {rows}=await this.database.query(`
       UPDATE rundo_tasks SET state='submitting' WHERE ${scoped} AND state='queued' AND NOT cancel_pending
-        AND NOT EXISTS(SELECT 1 FROM rundo_approvals WHERE task_id=rundo_tasks.id AND state<>'approved') RETURNING id
-    `,[who.tenant,who.actor,id]);
+        AND NOT EXISTS(SELECT 1 FROM rundo_approvals WHERE task_id=rundo_tasks.id AND state<>'approved')
+        AND NOT EXISTS(SELECT 1 FROM rundo_task_children WHERE task_id=rundo_tasks.id AND expires_at<=$4)
+        RETURNING id
+    `,[who.tenant,who.actor,id,this.now()]);
     return rows.length===1;
   }
   async expireApproval(who:Principal,id:string){
