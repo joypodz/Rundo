@@ -19,7 +19,9 @@ export const webHtml=`<!doctype html>
 <section aria-labelledby="credential-heading"><h2 id="credential-heading">本机连接</h2>
 <form id="unlock-form" autocomplete="off"><label for="web-token">预览令牌</label>
 <input id="web-token" type="password" required maxlength="256" autocomplete="off">
-<button>连接</button><button type="button" id="lock">锁定</button></form></section>
+<button>连接</button><button type="button" id="lock">锁定</button></form>
+<button type="button" id="inspect-runtime" disabled>查看本机功能</button>
+<pre id="runtime-output" aria-label="本机预览功能"></pre></section>
 <section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
@@ -71,6 +73,7 @@ const decisions=new Set(['pending','approved','rejected','expired','withdrawn'])
 let token='',operation,selected,draft,historyCursor;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
+  by('inspect-runtime').disabled=!ready;
   by('send').disabled=!ready;by('find').disabled=!ready;
   by('history').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
@@ -80,7 +83,7 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -93,7 +96,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();by('runtime-output').textContent='';output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -149,6 +152,21 @@ async function act(work,ms=5000){
     if(operation===run){operation=undefined;controls();}
   }
 }
+by('inspect-runtime').addEventListener('click',()=>act(async run=>{
+  const info=await request(run,'/v1/mock/capabilities');
+  if(info?.v!==1||info.mode!=='mock-only'||info.realProviders!==false||
+    !['sqlite','postgres'].includes(info.storage))throw Error('runtime');
+  const label={children:'子任务',schedules:'只读定时任务',pairing:'设备配对',
+    deviceOffers:'模拟设备指派',artifacts:'私有产物',agentCatalog:'本机 Agent 声明',
+    hostedReservations:'托管沙盒租约演练',hostedCredentialRehearsal:'合成凭据演练',fastText:'本机短文本'};
+  const flags=Object.entries(label).map(([flag,title])=>title+'：'+(info.local?.[flag]===true?'可用':'未开启'));
+  flags.push('运行中模拟转向：'+(info.driver?.steering===true?'可用':'未开启'));
+  by('runtime-output').textContent=[
+    '存储：'+(info.storage==='sqlite'?'SQLite（默认）':'PostgreSQL（可选）'),
+    '运行模式：仅 Mock，不连接真实服务',...flags,
+  ].join('\n');
+  return '已核对当前预览实例的功能。';
+}));
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
   const text=prompt.value.trim();

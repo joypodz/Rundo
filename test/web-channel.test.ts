@@ -79,9 +79,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   }
   const details=()=>JSON.parse(element('web-output').textContent);
   assert.equal(element('send').disabled,true);
+  assert.equal(element('inspect-runtime').disabled,true);
   element('web-token').value=token;
   await fire('unlock-form','submit');
   assert.equal(element('web-token').value,'');
+  await fire('inspect-runtime');
+  assert.match(element('runtime-output').textContent,/SQLite（默认）/);
+  assert.match(element('runtime-output').textContent,/本机 Agent 声明：未开启/);
+  assert.match(element('runtime-output').textContent,/设备配对：可用/);
+  assert.doesNotMatch(element('runtime-output').textContent,/web-fixture/);
   element('pair-node').value='proof-pair-node';
   await fire('pair-node','input');
   await fire('pair-status');
@@ -285,7 +291,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
 
   await fire('lock');
   assert.equal(element('send').disabled,true);
+  assert.equal(element('inspect-runtime').disabled,true);
   assert.equal(element('web-output').textContent,'');
+  assert.equal(element('runtime-output').textContent,'');
   assert.equal(element('web-id').value,'');
 });
 

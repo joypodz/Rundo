@@ -11,9 +11,11 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 | `packages/channels` | 持久外发接口、权限复核与原线程回执分发 |
 | `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
 
+[查看各目录的职责和入口](docs/project-layout.md)
+
 ## 快速体验 Web Channel
 
-安装项目依赖后运行 `pnpm demo:web`。它只启动本机 Mock 预览，显示网页地址和当次临时令牌文件的位置，默认开启模拟启动审批。退出时清理临时数据，不读取或修改你现有的 Rundo 账本，也不需要 PostgreSQL 或真实账号。
+安装项目依赖后运行 `pnpm demo:web`。它只启动本机 Mock 预览，显示网页地址和当次临时令牌文件的位置，默认开启模拟启动审批。填入预览令牌后，点「查看本机功能」可核对当前存储和启用的 Mock 功能。退出时清理临时数据，不读取或修改你现有的 Rundo 账本，也不需要 PostgreSQL 或真实账号。
 
 ## 开发检查
 
