@@ -56,7 +56,9 @@ ${webTaskScheduleHtml}
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
 <label for="web-mode">提交方式</label>
 <select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
-<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
+<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option>
+<option value="plan">智能分派 Mock（先生成待确认草案）</option></select>
+<p id="composer-mode-hint" aria-live="polite"></p>
 <label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
 <button id="mention-open" type="button" disabled>选择引用（@）</button>
 <button id="mention-close" type="button" hidden>关闭引用选择</button>
@@ -147,8 +149,14 @@ function controls(){
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
   approvalSettingsControls(ready);settingsControls(ready);
-  by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
-  by('mention-open').disabled=by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
+  by('send').disabled=by('web-mode').disabled=!ready;
+  const mode=by('web-mode').value||'manual';
+  by('web-project').disabled=!ready;
+  by('send').textContent=mode==='plan'?'生成待确认草案':'提交 Mock 任务';
+  by('composer-mode-hint').textContent=mode==='plan'?'只生成草案，不提交任务；请先完成当前计划的编辑。':
+    mode==='direct'?'直连不创建子任务。':'';
+
+  by('mention-open').disabled=!(ready&&mode!=='plan');by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
   by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
   by('project-history-open').disabled=!ready;
   by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
@@ -329,7 +337,7 @@ async function renderProjectMentions(run,projectId,epoch){
   return result.artifacts.length;
 }
 function openMentions(onlyProject=false){
-  if(!token||operation)return;
+  if(!token||operation||by('web-mode').value==='plan')return;
   const projectId=by('web-project').value.trim(),project=canPickProject(projectId,by('web-mode').value);
   if(onlyProject&&!project)return;
   closeMentions();
@@ -371,7 +379,13 @@ by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
   const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim(),
     artifactRefs=[...projectArtifacts.keys()].sort(),agent=agentMention;
-  if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
+  if(!text||text.length>12000||!['manual','direct','plan'].includes(mode))return;
+  if(mode==='plan'&&(text.length>4000||projectId||artifactRefs.length||agent)){
+    status.textContent='模拟计划只接受最多 4000 字符的任务目标。请先清除项目和 Agent 或产物引用。';return;
+  }
+  if(mode==='plan'&&planDirty){
+    status.textContent='当前计划仍有未保存的调整。请先保存或重新读取当前计划。';return;
+  }
   if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
     status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
   }
@@ -379,6 +393,14 @@ by('submit-form').addEventListener('submit',event=>{
     // Never silently reroute a submission whose acknowledgement may have been lost.
     if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||draft.agent!==agent||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
     if(!draft||draft.text!==text)draft={text,mode,projectId,artifactRefs,agent,messageId:crypto.randomUUID()};
+    if(mode==='plan'){
+      if(!await planAvailable(run)){draft=undefined;return '此预览不支持模拟分派计划；没有提交。';}
+      const result=await request(run,planBase,'POST',{prompt:text,requestId:draft.messageId});
+      showPlan(result);planConfirmDraft=undefined;draft=undefined;
+      clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';
+      by('plan-id').focus?.();
+      return currentPlan.state==='draft'?'草案已保存，尚未提交任何任务。':'已读取之前确认过的计划。';
+    }
     if(mode==='direct'||projectId||agent){
       const cap=await request(run,'/v1/mock/capabilities');
       if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){

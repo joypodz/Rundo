@@ -80,7 +80,7 @@ by('settings-open').addEventListener('click',()=>{
     by('settings-pairing').hidden=!pairing;by('settings-channels').hidden=!channel;by('settings-no-nodes').hidden=pairing||channel;
     by('settings-approval').hidden=!webLite;by('settings-no-approval').hidden=webLite;
     by('settings-modes').textContent=webLite?
-      (cap.local.children===true?'普通 Mock、直连 Mock 和需确认的 Mock 分派计划可用。直连不会创建子任务。':
+      (cap.local.children===true?'可在输入框切换普通 Mock、直连 Mock 和智能分派草案。直连不会创建子任务。':
         '普通 Mock 和直连 Mock 可用；此实例未启用模拟分派计划。'):
       '当前实例只提供普通 Mock 提交。';
     by('settings-schedules').textContent=cap.local.schedules===true?

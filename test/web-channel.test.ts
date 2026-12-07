@@ -58,7 +58,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
   };
-  const sent:string[]=[],filePosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
@@ -119,6 +119,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
           filePosts.push(payload.requestId);
           if(loseFileAck){loseFileAck=false;throw Error('lost file acknowledgement');}
         }
+      }
+      if(config.method==='POST'&&url==='/v1/mock/web-plans'){
+        planPosts.push(JSON.parse(String(config.body)).requestId);
+        if(losePlanAck){losePlanAck=false;throw Error('lost Mock plan acknowledgement');}
       }
       if(url==='/v1/tasks'&&config.method==='POST'){
         sent.push(JSON.parse(String(config.body)).messageId);
@@ -555,8 +559,33 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
 
 
 
-  element('plan-prompt').value='synthetic Web plan';
-  await fire('plan-create','submit');
+  const beforePlans=db.pendingWebPlans(who).length,beforePlanTasks=db.webTasks(who,'','all').length;
+  element('web-mode').value='plan';
+  await fire('web-mode','change');
+  assert.equal(element('send').textContent,'生成待确认草案');
+  element('web-project').value='project-blocked';
+  element('web-prompt').value='synthetic Web plan';
+  await fire('submit-form','submit');
+  assert.match(element('web-status').textContent,/清除项目/);
+  assert.equal(planPosts.length,0);
+  element('web-project').value='';
+  losePlanAck=true;
+  await fire('submit-form','submit');
+  assert.match(element('web-status').textContent,/没有取得确认/);
+  assert.equal(db.pendingWebPlans(who).length,beforePlans+1);
+  assert.equal(db.webTasks(who,'','all').length,beforePlanTasks);
+  element('web-mode').value='direct';
+  await fire('web-mode','change');
+  await fire('submit-form','submit');
+  assert.match(element('web-status').textContent,/原提交尚未确认/);
+  assert.equal(db.webTasks(who,'','all').length,beforePlanTasks);
+  element('web-mode').value='plan';
+  await fire('web-mode','change');
+  await fire('submit-form','submit');
+  assert.equal(planPosts.length,2);
+  assert.equal(planPosts[0],planPosts[1]);
+  assert.equal(db.pendingWebPlans(who).length,beforePlans+1);
+  assert.equal(db.webTasks(who,'','all').length,beforePlanTasks);
   const planId=element('plan-id').value;
   assert.match(element('web-status').textContent,/尚未提交任何任务/);
   const planPath='/v1/mock/web-plans/'+planId;
