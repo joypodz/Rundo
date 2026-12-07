@@ -5,6 +5,7 @@ import { Conflict, MockDeviceError, type MockDevices } from '@rundo/db';
 import { MockDeviceRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
+import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>){
   const app=new Hono<{Variables:{principal:Principal}}>();
@@ -88,6 +89,18 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }catch(error){
       if(error instanceof Conflict)return c.json({error:error.message},409);
       return c.json({error:'暂时无法续期'},503);
+    }
+  });
+  const wait=makeSessionWait(api.ledger);
+  app.post('/v1/tasks/:id/await',async c=>{
+    try{
+      const input=WaitRequest.parse(await c.req.json());
+      const state=await wait(c.get('principal'),c.req.param('id'),input,c.req.raw.signal);
+      return state?c.json(state):c.json({error:'会话树内找不到指定子任务'},404);
+    }catch(error){
+      if(error instanceof WaitLimit)return c.json({error:'等待请求太多'},429);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'等待请求格式无效'},400);
+      return c.json({error:'暂时无法查询子任务'},503);
     }
   });
   app.get('/v1/tasks/:id/tree',c=>{
