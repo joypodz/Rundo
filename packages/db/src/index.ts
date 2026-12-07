@@ -3,7 +3,7 @@ import {openLedgerSchema} from './schema.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {MockChannelSource} from '@rundo/protocol';
-import type { ExternalScope,ApprovalDecision,Inbound,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
+import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
 export interface Approval {
@@ -49,6 +49,33 @@ export class Ledger implements Outbox {
       ORDER BY e.seq LIMIT 51`).all(id,who.tenant,who.actor,after) as unknown as Array<{
         seq:number; kind:'snapshot'|'state'|'approval'; state:string;
       }>;
+  }
+  writeMockArtifact(who:Principal,taskId:string,input:MockArtifact){
+    return this.tx(()=>{
+      if(!this.ownsTask(who,taskId)||this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(taskId))return undefined;
+      const fingerprint=createHash('sha256').update(JSON.stringify([input.name,input.text])).digest('hex');
+      const previous=this.db.prepare('SELECT id,fingerprint FROM mock_artifacts WHERE task_id=? AND request_id=?')
+        .get(taskId,input.requestId);
+      if(previous){
+        if(previous.fingerprint!==fingerprint)throw new Conflict('产物请求标识已被用于其他内容');
+        return {ref:'artifact://'+previous.id,duplicate:true};
+      }
+      const count=this.db.prepare('SELECT count(*) AS count FROM mock_artifacts WHERE task_id=?').get(taskId);
+      if(Number(count?.count)>=8)throw new Conflict('任务的本地产物数已达上限');
+      const id=randomUUID();
+      this.db.prepare('INSERT INTO mock_artifacts VALUES(?,?,?,?,?,?,?)')
+        .run(id,taskId,input.requestId,input.name,input.text,Buffer.byteLength(input.text),fingerprint);
+      return {ref:'artifact://'+id,duplicate:false};
+    });
+  }
+  mockArtifacts(who:Principal,taskId:string){
+    if(!this.ownsTask(who,taskId))return undefined;
+    return this.db.prepare(`SELECT 'artifact://'||x.id AS ref,x.name,x.bytes FROM mock_artifacts x JOIN tasks t ON t.id=x.task_id
+      WHERE x.task_id=? AND t.tenant=? AND t.actor=? ORDER BY x.id`).all(taskId,who.tenant,who.actor);
+  }
+  readMockArtifact(who:Principal,id:string){
+    return this.db.prepare(`SELECT x.name,x.text FROM mock_artifacts x JOIN tasks t ON t.id=x.task_id
+      WHERE x.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor) as {name:string;text:string}|undefined;
   }
   ownsTask(who:Principal,id:string){
     return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));

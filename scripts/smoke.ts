@@ -90,8 +90,17 @@ try{
   const tree=await get('/v1/tasks/'+id+'/tree');
   assert.equal(tree.status,200);
   assert.doesNotMatch(await tree.text(),/synthetic loopback task/);
+  const probe=await post('/v1/tasks',{channel:'cli',installation:'smoke',thread:'local',messageId:randomUUID(),text:'fixture'});
+  assert.equal(probe.status,201);
+  const {task}=await probe.json() as {task:{id:string}};
+  const artifact=await post('/v1/tasks/'+task.id+'/artifacts',{requestId:randomUUID(),name:'sample.txt',text:'sanitized sample'});
+  assert.equal(artifact.status,201);
+  const {ref}=await artifact.json() as {ref:string};
+  const file=await get('/v1/artifacts/'+ref.slice('artifact://'.length));
+  assert.match(file.headers.get('Content-Disposition')??'',/^attachment;/);
+  assert.equal(await file.text(),'sanitized sample');
   assert.equal((await get('/console')).status,200);
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、文本产物和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;
