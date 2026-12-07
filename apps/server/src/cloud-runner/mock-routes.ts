@@ -14,6 +14,7 @@ const marker=(name:string)=>createHash('sha256').update('rundo/mock-hosted/v1:'+
 export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
   tasks:{get(actor:Principal,id:string):Task|undefined},leases:MockHostedLeases){
   const app=new Hono<E>();
+  const provision=leases.fixedProvision();
   const plan=(actor:Principal,input:z.infer<typeof planRequest>)=>{
     const task=tasks.get(actor,input.taskId);
     if(!task||task.driverId!=='preview-mock'||!['cli','vscode','web'].includes(task.channel))return undefined;
@@ -49,6 +50,27 @@ export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟预约需要明确确认'},400);
       return c.json({error:'模拟预约不可用或达到配额'},409);
     }
+  });
+  app.post('/v1/mock/hosted/leases/:id/provision',async c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id'));
+      const input=confirmation.parse(await c.req.json()),actor=who(c);
+      const result=plan(actor,input);
+      if(!result)return c.json({error:'模拟预约任务不存在'},404);
+      if(result.view.actionDigest!==input.actionDigest)return c.json({error:'模拟预约计划已变更'},409);
+      const resource=await provision.provision(actor,id,result.intent,result.policy,
+        {actionDigest:input.actionDigest,decision:'approve',validUntil:Date.now()+30_000});
+      return resource?c.json({resource,mockOnly:true,providerStarted:false}):c.json({error:'模拟资源不可用'},409);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟资源启动需要明确确认'},400);
+      return c.json({error:'模拟资源启动未获本地授权'},409);
+    }
+  });
+  app.get('/v1/mock/hosted/leases/:id/provision',c=>{
+    const id=z.uuid().safeParse(c.req.param('id'));
+    if(!id.success)return c.json({error:'模拟资源不存在'},404);
+    const resource=provision.observe(who(c),id.data);
+    return resource?c.json({resource,mockOnly:true,providerStarted:false}):c.json({error:'模拟资源不存在'},404);
   });
   const state=(release:boolean)=>(c:Context<E>)=>{
     const id=z.uuid().safeParse(c.req.param('id'));

@@ -12,7 +12,7 @@ const policy={principal,agentId:intent.agentId,workspaceId:intent.workspaceId,te
 test('Hosted plans pin exact template and workspace, force readonly for scheduled work, and never request egress or secrets',()=>{
   const plan=proposeHostedPlan(intent,policy);
   assert.deepEqual(plan,{actionDigest:plan.actionDigest,taskId:'task1',agentId:'approved-agent',workspaceId:'scratch-id',
-    imageDigest:d('c'),mode:'readonly',seconds:60,reservedCredits:120,network:'none',credentials:'none',snapshot:'none'});
+    templateId:'locked-template',imageDigest:d('c'),mode:'readonly',seconds:60,reservedCredits:120,network:'none',credentials:'none',snapshot:'none'});
   for(const input of [
     {...intent,mode:'interactive'}, {...intent,mode:'autonomous'}, {...intent,workspaceId:'/workspace/A'},
     {...intent,workspaceId:'other'}, {...intent,templateId:'other'}, {...intent,agentId:'other'},

@@ -19,7 +19,7 @@ const approval=z.strictObject({
   actionDigest:digest,decision:z.literal('approve'),validUntil:epoch,
 });
 export type HostedPlan=Readonly<{
-  actionDigest:string;taskId:string;agentId:string;workspaceId:string;imageDigest:string;
+  actionDigest:string;taskId:string;agentId:string;workspaceId:string;templateId:string;imageDigest:string;
   mode:z.infer<typeof mode>;seconds:number;reservedCredits:number;
   network:'none';credentials:'none';snapshot:'none';
 }>;
@@ -47,7 +47,7 @@ export function proposeHostedPlan(rawIntent:unknown,rawPolicy:unknown):HostedPla
     grant.allowInteractive,'network:none','credentials:none','snapshot:none',
   ])).digest('hex');
   return Object.freeze({actionDigest,taskId:ask.taskId,agentId:ask.agentId,workspaceId:ask.workspaceId,
-    imageDigest:grant.imageDigest,mode:ask.mode,seconds,reservedCredits,network:'none',credentials:'none',snapshot:'none'});
+    templateId:ask.templateId,imageDigest:grant.imageDigest,mode:ask.mode,seconds,reservedCredits,network:'none',credentials:'none',snapshot:'none'});
 }
 
 /** The caller must obtain the current policy and approval from trusted storage. */

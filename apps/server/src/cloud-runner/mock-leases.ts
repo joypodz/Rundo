@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
 import {approveHostedPlan} from './policy.ts';
+import {MockHostedProvision} from './mock-provision.ts';
 
 const deny=()=>Error('模拟沙盒许可无法领取或核对');
 type Lease={
@@ -27,6 +28,14 @@ export class MockHostedLeases {
       UNIQUE(tenant,actor,task_id),CHECK(expires_at>created_at)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS mock_hosted_lease_due ON mock_hosted_leases(expires_at) WHERE state='active';`);
+  }
+  fixedProvision(){
+    // The route is always wired to this inert fixture, never a vendor transport.
+    return new MockHostedProvision(this.db,async request=>({
+      resourceId:'fixture_'+randomUUID(),
+      observation:{actionDigest:request.actionDigest,workspaceId:request.workspaceId,imageDigest:request.imageDigest,
+        mode:request.mode,network:'none',credentials:'none',snapshot:'none',expiresAt:request.expiresBy},
+    }),this.now);
   }
   private clock(){
     const now=this.now();

@@ -170,9 +170,22 @@ try{
   const {lease:hosted,providerStarted}=await reserved.json() as {lease:{id:string;taskId:string;state:string};providerStarted:boolean};
   assert.equal(providerStarted,false);
   assert.equal(hosted.taskId,restart.id);
+  const provisionPath=reserve+'/'+hosted.id+'/provision',provisionInput={...hostedRequest,actionDigest,approved:true};
+  assert.equal((await post(provisionPath,{...provisionInput,approved:false})).status,400);
+  const provisioned=await post(provisionPath,provisionInput);
+  assert.equal(provisioned.status,200);
+  const synthetic=await provisioned.json() as {resource:{state:string;resourceId:string};mockOnly:boolean;providerStarted:boolean};
+  assert.equal(synthetic.mockOnly,true);
+  assert.equal(synthetic.providerStarted,false);
+  assert.equal(synthetic.resource.state,'ready');
+  assert.match(synthetic.resource.resourceId,/^fixture_[a-f0-9-]{36}$/);
 
   await stop();
   await start();
+  assert.deepEqual(await (await get(provisionPath)).json(),synthetic);
+  assert.deepEqual(await (await post(provisionPath,provisionInput)).json(),synthetic);
+  assert.equal((await post(reserve+'/'+hosted.id+'/release',{})).status,200);
+  assert.deepEqual(await (await get(provisionPath)).json(),{resource:{state:'review'},mockOnly:true,providerStarted:false});
   const restartProof=await get('/v1/tasks/'+restart.id+'/events');
   assert.match(await restartProof.text(),/event: terminal/);
   const recovered=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};
