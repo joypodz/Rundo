@@ -50,7 +50,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   let confirmRevoke=false,truncateArtifact=false;
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','project-history-items','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='web-inbox'?inbox:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -430,7 +430,19 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().mode,'direct');
   assert.equal(element('child-submit').disabled,true);
   assert.match(element('detail-task').textContent,/不允许子任务/);
+  element('web-mode').value='manual';
+  element('web-project').value='browser-fixture';
+  element('web-prompt').value='synthetic tagged task';
+  await fire('submit-form','submit');
+  const tagged=details();
+  assert.equal(tagged.projectId,'browser-fixture');
+  element('project-history-id').value='browser-fixture';
+  await fire('project-history-form','submit');
+  assert.match(element('web-status').textContent,/不会自动把历史加入任务/);
+  assert.ok(buttons.has(tagged.id+' · queued'));
   await fire('lock');
+  assert.equal(element('web-project').value,'');
+  assert.equal(element('project-history-id').value,'');
   assert.equal(element('web-mode').value,'manual');
   assert.equal(element('plan-output').textContent,'');
   assert.equal(element('send').disabled,true);

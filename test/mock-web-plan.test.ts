@@ -126,3 +126,37 @@ test('direct Mock intake is durable, cannot be spoofed, and denies child tools',
   }
   assert.equal(ledger.taskTree(owner,task.id).length,1);
 });
+
+test('project admission binds its scope to the request and groups private metadata after restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-project-')),dbPath=join(dir,'ledger.sqlite');
+  let ledger=new Ledger(dbPath);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const appFor=()=>makeApp(new ControlPlane(ledger,new MockDriver(),'preview-mock',()=>60_000,true),req=>{
+    const actor=req.headers.get('authorization');
+    return actor?{tenant:'fixture',actor}:undefined;
+  });
+  let app=appFor();
+  const url='/v1/mock/web-project-tasks';
+  const send=(body:unknown,actor='owner')=>app.request(url,{method:'POST',
+    headers:{authorization:actor,'content-type':'application/json'},body:JSON.stringify(body)});
+  const read=(query:string,actor='owner')=>app.request(url+'?'+query,{headers:{authorization:actor}});
+  const draft={requestId:randomUUID(),prompt:'private project content',projectId:'one'};
+  assert.equal((await send({...draft,projectId:'hidden/path'})).status,400);
+  assert.equal((await read('projectId=one','')).status,401);
+  const first=await send(draft);assert.equal(first.status,201);
+  const {task}=await first.json() as {task:{id:string;projectId:string}};
+  assert.equal(task.projectId,'one');
+  assert.equal((await send({...draft,projectId:'two'})).status,409);
+  assert.equal((await send({...draft,requestId:randomUUID(),projectId:'two'})).status,201);
+  assert.equal((await send({...draft,requestId:randomUUID()},'other')).status,201);
+  ledger.close();ledger=new Ledger(dbPath);app=appFor();
+  const again=await send(draft);assert.equal(again.status,200);
+  assert.equal((await again.json() as {task:{id:string}}).task.id,task.id);
+  const owned=await read('projectId=one');assert.equal(owned.status,200);
+  const raw=await owned.text();
+  assert.doesNotMatch(raw,/private project content|actor|digest/);
+  assert.deepEqual(JSON.parse(raw),{projectId:'one',tasks:[{id:task.id,state:'queued',approval:'pending'}],nextAfter:null});
+  assert.deepEqual((await (await read('projectId=one&after='+task.id)).json() as {tasks:unknown[]}).tasks,[]);
+  const other=await (await read('projectId=one','other')).text();
+  assert.ok(!other.includes(task.id));
+});

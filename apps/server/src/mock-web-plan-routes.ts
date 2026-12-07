@@ -1,6 +1,6 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {MockWebDirectRequest,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
+import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
 import {Conflict} from '@rundo/db';
 import type {ControlPlane} from './control-plane.ts';
 
@@ -16,6 +16,23 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       const input=MockWebDirectRequest.parse(await c.req.json());
       const result=api.ledger.receiveWebDirect(who(c),input.requestId,input.prompt,api.approvalPolicy);
       return c.json(result,result.duplicate?200:201);
+    }catch(error){return failure(c,error);}
+  });
+  const projectPath='/v1/mock/web-project-tasks';
+  app.post(projectPath,async c=>{
+    try{
+      const input=MockWebProjectTask.parse(await c.req.json());
+      const result=api.ledger.receiveWebProject(who(c),input,api.approvalPolicy);
+      return c.json(result,result.duplicate?200:201);
+    }catch(error){return failure(c,error);}
+  });
+  app.get(projectPath, c=>{
+    try{
+      const projectId=MockWebProjectId.parse(c.req.query('projectId'));
+      const after=c.req.query('after')??'';
+      if(after&&!z.uuid().safeParse(after).success)return c.json({error:'无效任务游标'},400);
+      const rows=api.ledger.webProjectTasks(who(c),projectId,after),tasks=rows.slice(0,30);
+      return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
   const path='/v1/mock/web-plans';

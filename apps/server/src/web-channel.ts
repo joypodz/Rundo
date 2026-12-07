@@ -34,6 +34,7 @@ export const webHtml=`<!doctype html>
 <label for="web-mode">提交方式</label>
 <select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
 <option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
+<label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
 ${webPlanCardHtml}
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
@@ -42,7 +43,14 @@ ${webPlanCardHtml}
 <select id="history-filter" disabled><option value="all">全部</option><option value="approval">待审批</option>
 <option value="active">未结束</option><option value="finished">已结束</option></select>
 <button id="history" disabled>读取记录</button> <button id="more" disabled>下一页</button>
-<ul id="task-list" aria-label="当前页任务"></ul></section>
+<ul id="task-list" aria-label="当前页任务"></ul>
+<form id="project-history-form" autocomplete="off">
+<label for="project-history-id">按项目查看任务</label>
+<input id="project-history-id" maxlength="40" required>
+<button id="project-history-open" disabled>查看项目记录</button>
+<button id="project-history-more" type="button" disabled>下一页项目记录</button>
+</form>
+<ul id="project-history-items"></ul></section>
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
@@ -82,15 +90,18 @@ const input=by('web-token'),prompt=by('web-prompt'),target=by('web-id');
 const status=by('web-status'),output=by('web-output');
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const digest=/^[a-f0-9]{64}$/;
+const projectPattern=/^[a-z0-9][a-z0-9-]{0,39}$/;
 const terminal=new Set(['succeeded','failed','cancelled']);
 const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
-let token='',operation,selected,draft,historyCursor;
+let token='',operation,selected,draft,historyCursor,projectCursor;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  by('send').disabled=by('web-mode').disabled=!ready;by('find').disabled=!ready;
+  by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
+  by('project-history-open').disabled=!ready;
+  by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
@@ -98,8 +109,10 @@ function controls(){
   detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
+function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
+function resetProject(){by('web-project').value=by('project-history-id').value='';clearProjectHistory();}
 function lock(){
-  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -119,7 +132,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -149,7 +162,8 @@ async function inspect(run,id){
     '还没有收到执行确认；不要重新提交任务。':'';
 
   if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
-  selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
+  selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),
+    ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
     .map(n=>({id:n.id,depth:n.depth,state:n.state}));
   renderDetail(id,nodes);
@@ -200,19 +214,23 @@ by('inspect-runtime').addEventListener('click',()=>act(async run=>{
 }));
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const text=prompt.value.trim(),mode=by('web-mode').value||'manual';
+  const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim();
   if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
+  if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
+    status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
+  }
   return act(async run=>{
     // Never silently reroute a submission whose acknowledgement may have been lost.
-    if(draft?.text===text&&draft.mode!==mode)return '原提交尚未确认，请先用原方式重试。';
-    if(!draft||draft.text!==text)draft={text,mode,messageId:crypto.randomUUID()};
-    if(mode==='direct'){
+    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId))return '原提交尚未确认，请先用原方式重试。';
+    if(!draft||draft.text!==text)draft={text,mode,projectId,messageId:crypto.randomUUID()};
+    if(mode==='direct'||projectId){
       const cap=await request(run,'/v1/mock/capabilities');
       if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
-        draft=undefined;return '当前预览未开启直连 Mock；没有提交。';
+        draft=undefined;return '当前预览未开启此提交方式；没有提交。';
       }
     }
     const payload=mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
+      projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId}):
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},text,messageId:draft.messageId});
     const {id}=record(payload);
     draft=undefined;prompt.value='';target.value=id;
@@ -279,6 +297,32 @@ function history(next){
     return tasks.length?'已读取 Web 任务记录。':'没有 Web 任务记录。';
   });
 }
+function projectHistory(next){
+  const projectId=by('project-history-id').value.trim();
+  if(!projectPattern.test(projectId)){status.textContent='请输入合法的项目 ID。';return;}
+  return act(async run=>{
+    const cap=await request(run,'/v1/mock/capabilities');
+    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
+      return '当前预览不提供项目记录。';
+    const after=next?projectCursor:undefined;
+    const value=await request(run,'/v1/mock/web-project-tasks?projectId='+projectId+(after?'&after='+after:''));
+    if(projectId!==by('project-history-id').value.trim()||value?.projectId!==projectId||!Array.isArray(value.tasks)||
+      value.tasks.length>30||!(value.nextAfter===null||uuid.test(value.nextAfter))||
+      !value.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)))throw Error('project history');
+    const list=by('project-history-items');list.textContent='';
+    for(const row of value.tasks){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
+      item.append(open);list.append(item);
+    }
+    projectCursor=value.nextAfter;
+    return value.tasks.length?'已读取项目记录，不会自动把历史加入任务。':'此项目没有任务。';
+  });
+}
+by('project-history-id').addEventListener('input',()=>{clearProjectHistory();controls();});
+by('project-history-form').addEventListener('submit',event=>{event.preventDefault();return projectHistory(false);});
+by('project-history-more').addEventListener('click',()=>projectHistory(true));
 by('history-filter').addEventListener('change',()=>{clearHistory();controls();});
 by('history').addEventListener('click',()=>history(false));
 by('more').addEventListener('click',()=>history(true));

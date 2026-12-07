@@ -8,7 +8,7 @@ import {MockDiffReviews} from './mock-diff-review.ts';
 import {MockWebPlans} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -18,7 +18,7 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; recovery?:{pausedUntil:number};
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; recovery?:{pausedUntil:number};
 }
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
@@ -41,6 +41,8 @@ export class Ledger implements Outbox {
     this.riskReviews=new MockRiskReviews(this.db,this.now);
     this.diffReviews=new MockDiffReviews(this.db,this.now);
     this.webPlans=new MockWebPlans(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_projects(task_id TEXT PRIMARY KEY REFERENCES tasks(id),project_id TEXT NOT NULL) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS mock_web_projects_id ON mock_web_projects(project_id,task_id)`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_direct_tasks(task_id TEXT PRIMARY KEY REFERENCES tasks(id)) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
       tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
@@ -56,6 +58,10 @@ export class Ledger implements Outbox {
     try{const result=op();this.db.exec('COMMIT');return result;}
     catch(error){this.db.exec('ROLLBACK');throw error;}
   }
+  private webProject(who:Principal,id:string){
+    return this.db.prepare(`SELECT p.project_id AS id FROM mock_web_projects p JOIN tasks t ON t.id=p.task_id
+      WHERE p.task_id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor)?.id as string|undefined;
+  }
   isDirectTask(who:Principal,id:string){
     return Boolean(this.db.prepare(`SELECT 1 FROM mock_direct_tasks d JOIN tasks t ON t.id=d.task_id
       WHERE d.task_id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor));
@@ -68,7 +74,8 @@ export class Ledger implements Outbox {
       .get(id) as unknown as Approval|undefined;
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
-    return {...task,...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+    const projectId=this.webProject(who,id);
+    return {...task,...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
     if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
@@ -114,6 +121,14 @@ export class Ledger implements Outbox {
         SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
       )
       SELECT id,state,approval,priority FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
+  }
+  webProjectTasks(who:Principal,projectId:string,after:string){
+    const {channel,installation,thread}=WebChannelSource;
+    return this.db.prepare(`SELECT t.id,t.state,a.state AS approval FROM mock_web_projects p
+      JOIN tasks t ON t.id=p.task_id LEFT JOIN approvals a ON a.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
+        AND p.project_id=? AND t.id>? ORDER BY t.id LIMIT 31`)
+      .all(who.tenant,who.actor,channel,installation,thread,projectId,after);
   }
   webTasks(who:Principal,after:string,filter="all"){
     const {channel,installation,thread}=WebChannelSource;
@@ -234,7 +249,13 @@ export class Ledger implements Outbox {
     if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
     return this.tx(()=>this.receiveInTransaction(who,event,'preview-mock',ttl,false,true));
   }
-  private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean,direct=false){
+  receiveWebProject(who:Principal,input:MockWebProjectTask,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
+    const event={...WebChannelSource,messageId:MockWebProjectPrefix+input.requestId,text:input.prompt};
+    const ttl=approvalPolicy?.(who,event);
+    if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
+    return this.tx(()=>this.receiveInTransaction(who,event,'preview-mock',ttl,false,false,input.projectId));
+  }
+  private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean,direct=false,projectId?:string){
     const {channel,installation,thread,messageId,text}=event;
     if(external&&this.priorMockControl(who,event))throw new Conflict('渠道消息已用于控制操作');
     if(external&&!messageId.startsWith(MockFragmentPrefix)&&this.fragments.contains(who,event))
@@ -250,7 +271,7 @@ export class Ledger implements Outbox {
     if(prior){
       if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(prior.id!))
         throw new Conflict('内部子任务不是渠道消息');
-      if(prior.digest!==digest||this.isDirectTask(who,String(prior.id))!==direct)throw new Conflict('消息标识已用于不同请求');
+      if(prior.digest!==digest||this.isDirectTask(who,String(prior.id))!==direct||this.webProject(who,String(prior.id))!==projectId)throw new Conflict('消息标识已用于不同请求');
       const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
       if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
       return {task:this.get(who,String(prior.id))!,duplicate:true};
@@ -264,6 +285,7 @@ export class Ledger implements Outbox {
         .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
     }
     if(direct)this.db.prepare('INSERT INTO mock_direct_tasks VALUES(?)').run(id);
+    if(projectId)this.db.prepare('INSERT INTO mock_web_projects VALUES(?,?)').run(id,projectId);
     if(external)this.db.prepare('INSERT INTO external_sources VALUES(?)').run(id);
     // The receipt must survive the same commit as the task; returning a task ID is the ack.
     this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
