@@ -156,6 +156,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
+  for(let i=0;i<4;i++)db.deferRecovery(who,first.id);
+  await fire('refresh');
+  assert.match(element('web-recovery').textContent,/不会重新派发/);
+  assert.deepEqual(details().recovery,{pausedUntil:now+120_000});
+  db.clearRecovery(who,first.id);
+  await fire('refresh');
+  assert.equal(element('web-recovery').textContent,'');
   await fire('refresh');
   await fire('steer-list');
   assert.equal(element('steer-send').disabled,false);

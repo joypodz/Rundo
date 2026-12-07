@@ -36,6 +36,7 @@ export const webHtml=`<!doctype html>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
 <div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
 <button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
+<p id="web-recovery" aria-live="polite"></p>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
 ${webTaskSteerHtml}
@@ -87,18 +88,21 @@ function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
   clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
-  input.value='';prompt.value='';target.value='';output.textContent='';
+  input.value='';prompt.value='';target.value='';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
 }
 by('lock').addEventListener('click',lock);
 window.addEventListener('pagehide',lock);
-target.addEventListener('input',controls);
+target.addEventListener('input',()=>{
+  if(selected?.id!==target.value.trim())by('web-recovery').textContent='';
+  controls();
+});
 by('unlock-form').addEventListener('submit',event=>{
   event.preventDefault();
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -118,8 +122,15 @@ function record(value,expected){
   return task;
 }
 async function inspect(run,id){
+  if(selected?.id!==id)by('web-recovery').textContent='';
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
+  if(target.value.trim()!==id)throw Error('stale task');
+  const pausedUntil=task.recovery?.pausedUntil;
+  const paused=!terminal.has(task.state)&&Number.isSafeInteger(pausedUntil)&&pausedUntil>0;
+  by('web-recovery').textContent=paused?'正在等原执行恢复确认；不会重新派发。':task.state==='submitting'?
+    '还没有收到执行确认；不要重新提交任务。':'';
+
   if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
   selected={id,state:task.state,approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
@@ -132,6 +143,7 @@ async function inspect(run,id){
   selected.cursor=cursor;
 
   output.textContent=JSON.stringify({...selected,
+    ...(paused?{recovery:{pausedUntil}}:{}),
     ...(terminal.has(task.state)&&typeof task.summary==='string'?{summary:task.summary.slice(0,500)}:{}),
     nodes,
     events,
