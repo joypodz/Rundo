@@ -123,3 +123,5 @@ PostgreSQL 仓库也已能按租户和操作者读取任务轨迹，并以有效
 PostgreSQL 回环预览也能以同一受限 SSE 接口从 Last-Event-ID 重放真实持久化轨迹。SQLite 和 PostgreSQL 都用同一个状态流控制器；只读流不开启子任务或 Provider 能力。
 
 两种存储共用只读控制台和树接口。PostgreSQL 预览只返回根任务元数据，不假装支持子任务；已验证控制台的身份与内容边界，VS Code 真实宿主仍未验收。
+
+`node scripts/codex-offline-handshake-proof.ts <已安装 Codex 的绝对路径>` 可在 Linux 上复验真正的 App Server 初始化。脚本使用独立网络命名空间、空凭据目录和临时工作目录；隔离不能启动时不回退。已在云端安装的 Codex CLI 上通过离线握手。继续创建只读临时线程时，当前测试环境不允许 Codex 沙箱的回环初始化，因此未通过该阶段；没有关闭或放宽沙箱绕过，也没有调用模型。
