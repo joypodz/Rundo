@@ -1,3 +1,4 @@
+import {webActionSettingsHtml} from './web-action-settings.ts';
 import {webStepSettingsHtml} from './web-step-settings.ts';
 import {webDepthSettingsHtml} from './web-depth-settings.ts';
 import {webComposerPreferenceHtml} from './web-composer-preferences.ts';
@@ -40,6 +41,7 @@ ${webStepSettingsHtml}
 <section id="settings-safety" hidden aria-labelledby="settings-safety-heading">
 <h3 id="settings-safety-heading">审批与安全</h3>
 <div id="settings-approval" hidden>${webApprovalSettingsHtml}</div>
+${webActionSettingsHtml}
 <p id="settings-no-approval">此实例未开启 Web 本机审批设置。</p>
 <p id="settings-schedules"></p>
 <p>此预览没有真实计费，不能设置每日花费上限，也不会调用真实服务。</p>
@@ -64,7 +66,7 @@ function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
   settingsTab('');
-  for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps'])by(id).hidden=true;
+  for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
 function settingsFeedback(message){if(settingsActive)by('settings-feedback').textContent=message;}
@@ -87,6 +89,7 @@ by('settings-open').addEventListener('click',()=>{
     by('settings-composer-default').hidden=!webLite;
     by('settings-depth').hidden=!(webLite&&cap.local.children===true);
     by('settings-steps').hidden=!(webLite&&cap.local.children===true);
+    by('settings-action-budget').hidden=!webLite;
     by('settings-approval').hidden=!webLite;by('settings-no-approval').hidden=webLite;
     by('settings-modes').textContent=webLite?
       (cap.local.children===true?'可在输入框切换普通 Mock、直连 Mock 和智能分派草案。直连不会创建子任务。':

@@ -212,6 +212,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(sent[0],sent[1]);
   assert.equal(first.approval,'pending');
   assert.equal(first.state,'queued');
+  assert.match(element('web-task-context').textContent,/Mock 动作已用 0 \/ 30/);
   assert.equal(element('approve').disabled,false);
   assert.doesNotMatch(element('web-output').textContent,/synthetic prompt|web-fixture-token|actionDigest/);
   await plane.tick(who,first.id);
@@ -756,6 +757,18 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('settings-open');
   await fire('settings-show-safety');
   assert.equal(element('settings-approval').hidden,false);
+  assert.equal(element('settings-action-budget').hidden,false);
+  await fire('action-limit-read');
+  assert.equal(element('action-limit-value').value,'30');
+  element('action-limit-value').value='31';
+  await fire('action-limit-value','input');
+  assert.equal(element('action-limit-save').disabled,true);
+  element('action-limit-value').value='2';
+  await fire('action-limit-value','input');
+  assert.equal(element('action-limit-save').disabled,false);
+  await fire('action-limit-save');
+  assert.match(element('action-limit-current').textContent,/最多 2 个/);
+  assert.match(element('settings-feedback').textContent,/只影响新任务树/);
   await fire('web-policy-read');
   assert.equal(element('web-policy-mode').value,'inherit');
   element('web-policy-mode').value='strict';

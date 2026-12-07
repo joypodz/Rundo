@@ -1,3 +1,4 @@
+import {webActionSettingsScript} from './web-action-settings.ts';
 import {webComposerFastTextHtml,webComposerFastTextScript} from './web-composer-fast-text.ts';
 import {webStepSettingsScript} from './web-step-settings.ts';
 import {webDepthSettingsScript} from './web-depth-settings.ts';
@@ -153,7 +154,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);composerFastTextControls(ready);depthControls(ready);stepPoolControls(ready);
+  approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);composerFastTextControls(ready);depthControls(ready);stepPoolControls(ready);actionSettingControls(ready);
   by('send').disabled=by('web-mode').disabled=!ready;
   const mode=by('web-mode').value||'manual';
   by('web-project').disabled=!ready;
@@ -187,7 +188,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -208,7 +209,7 @@ by('unlock-form').addEventListener('submit',event=>{
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   if(token&&token!==value){prompt.value='';target.value='';}
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
+  resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -264,6 +265,11 @@ async function inspect(run,id){
     context.push(...value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）'));
   }
   if(task.childDepthLimit===1)context.push('此任务树最多 1 层子任务。');
+  if(task.mockActionBudget!==undefined){
+    const {limit,used}=task.mockActionBudget??{};
+    if(!Number.isInteger(limit)||limit<1||limit>30||!Number.isInteger(used)||used<0||used>limit)throw Error('Mock action budget');
+    context.push('Mock 动作已用 '+used+' / '+limit+'（仅子任务与转向，不是计费）');
+  }
   by('web-task-context').textContent=context.join('\n');
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
@@ -563,5 +569,5 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webActionSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 }

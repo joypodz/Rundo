@@ -18,8 +18,9 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; recovery?:{pausedUntil:number};
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; mockActionBudget?:{limit:number;used:number}; recovery?:{pausedUntil:number};
 }
+const defaultMockActionLimit=30;
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 
@@ -45,6 +46,14 @@ export class Ledger implements Outbox {
       id TEXT NOT NULL UNIQUE,artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),request_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
       PRIMARY KEY(artifact_id,request_id)
+    ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_action_settings (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,action_limit INTEGER NOT NULL CHECK(action_limit BETWEEN 1 AND 30),
+      revision INTEGER NOT NULL,PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS mock_web_action_budgets (
+      root_id TEXT PRIMARY KEY REFERENCES tasks(id),action_limit INTEGER NOT NULL CHECK(action_limit BETWEEN 1 AND 30),
+      used INTEGER NOT NULL CHECK(used>=0 AND used<=action_limit)
     ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_step_settings (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,step_mask INTEGER NOT NULL CHECK(step_mask BETWEEN 1 AND 7),
@@ -108,7 +117,11 @@ export class Ledger implements Outbox {
       FROM tasks t LEFT JOIN task_children c ON c.task_id=t.id
       JOIN mock_web_depth_limits lim ON lim.root_id=COALESCE(c.root_id,t.id)
       WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
-    return {...task,...(tree&&{childDepthLimit:1 as const,...(tree.position===1&&{childDepthBlocked:true as const})}),...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+    const budget=this.db.prepare(`SELECT b.action_limit AS limit_value,b.used FROM tasks t
+      LEFT JOIN task_children c ON c.task_id=t.id
+      JOIN mock_web_action_budgets b ON b.root_id=COALESCE(c.root_id,t.id)
+      WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
+    return {...task,...(budget&&{mockActionBudget:{limit:Number(budget.limit_value),used:Number(budget.used)}}),...(tree&&{childDepthLimit:1 as const,...(tree.position===1&&{childDepthBlocked:true as const})}),...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
     if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
@@ -126,6 +139,28 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  webMockActionSetting(who:Principal){
+    const row=this.db.prepare('SELECT action_limit AS limit_value,revision FROM mock_web_action_settings WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return {limit:Number(row?.limit_value??defaultMockActionLimit),revision:Number(row?.revision??0)};
+  }
+  setWebMockActionSetting(who:Principal,limit:number,expected:number){
+    return this.tx(()=>{
+      const current=this.webMockActionSetting(who);
+      if(current.revision!==expected)throw new Conflict('Mock 动作配额已变更，请先重新读取');
+      if(limit===current.limit)return current;
+      this.db.prepare(`INSERT INTO mock_web_action_settings VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET action_limit=excluded.action_limit,revision=excluded.revision`)
+        .run(who.tenant,who.actor,limit,current.revision+1);
+      return this.webMockActionSetting(who);
+    });
+  }
+  private chargeWebMockAction(taskId:string){
+    const root=this.db.prepare('SELECT root_id FROM task_children WHERE task_id=?').get(taskId)?.root_id??taskId;
+    if(this.db.prepare('UPDATE mock_web_action_budgets SET used=used+1 WHERE root_id=? AND used<action_limit').run(root).changes===1)return;
+    if(this.db.prepare('SELECT 1 FROM mock_web_action_budgets WHERE root_id=?').get(root))
+      throw new Conflict('此 Mock 任务树已达到动作配额');
   }
   private webMockStepMask(who:Principal){
     const row=this.db.prepare('SELECT step_mask AS mask,revision FROM mock_web_step_settings WHERE tenant=? AND actor=?')
@@ -202,7 +237,8 @@ export class Ledger implements Outbox {
   editWebPlan(who:Principal,id:string,input:MockWebPlanEdit){return this.tx(()=>this.webPlans.edit(who,id,input));}
   confirmWebPlan(who:Principal,id:string,input:MockWebPlanConfirm,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
     // A confirmed plan first admits one parent; its workers wait until this parent really starts.
-    return this.tx(()=>this.webPlans.confirm(who,id,input,prompt=>{
+    return this.tx(()=>this.webPlans.confirm(who,id,input,(prompt,workers)=>{
+      if(workers>this.webMockActionSetting(who).limit)throw new Conflict('已选 Worker 超过新任务的 Mock 动作配额');
       const event={...WebChannelSource,messageId:MockWebPlanPrefix+id+':root',text:'Mock plan root: '+prompt};
       const ttl=approvalPolicy?.(who,event);
       if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
@@ -347,6 +383,7 @@ export class Ledger implements Outbox {
         throw new Conflict('任务没有在运行、正在停止或租约已到期');
       const count=this.db.prepare('SELECT count(*) AS count FROM mock_steering WHERE task_id=?').get(taskId);
       if(Number(count?.count)>=8)throw new Conflict('任务转向次数已达上限');
+      this.chargeWebMockAction(taskId);
       const id=randomUUID();
       this.db.prepare("INSERT INTO mock_steering VALUES(?,?,?,?,?,'pending',NULL)").run(id,taskId,requestId,instruction,fingerprint);
       return {id,duplicate:false};
@@ -462,6 +499,7 @@ export class Ledger implements Outbox {
       thread===WebChannelSource.thread;
     const webStrict=webMock&&this.webApprovalSetting(who).mode==='strict';
     // This snapshot keeps a settings change from silently altering an existing tree.
+    if(webMock)this.db.prepare('INSERT INTO mock_web_action_budgets VALUES(?,?,0)').run(id,this.webMockActionSetting(who).limit);
     if(webMock&&!direct&&this.webDepthSetting(who).depth===1)
       this.db.prepare('INSERT INTO mock_web_depth_limits VALUES(?,1)').run(id);
     const effectiveTtl=approvalTtlMs??(webStrict?900_000:undefined);
@@ -537,6 +575,7 @@ export class Ledger implements Outbox {
           .get(artifact,who.tenant,who.actor,parentId,parentId);
         if(!visible)throw new Conflict('产物不在父任务授权范围内');
       }
+      this.chargeWebMockAction(parentId);
       const id=randomUUID(),text=input.prompt;
       const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
       this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)

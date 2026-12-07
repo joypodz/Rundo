@@ -358,3 +358,80 @@ test('an owner can restrict templates for future Mock plans without rewriting dr
   assert.match(db.get(owner,String(tasks![0].id))?.text??'',/^Mock plan step prepare/);
   assert.equal(driver.starts,1);
 });
+
+test('a Web Mock tree limits distinct child admissions and steering without charging replays',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-budget-')),file=join(dir,'ledger.sqlite');
+  let db=new Ledger(file);
+  const devices=new MockDevices(':memory:'),driver=new MockDriver();
+  t.after(async()=>{devices.close();db.close();await rm(dir,{recursive:true,force:true});});
+  const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'another'};
+  let plane!:ControlPlane;
+  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  },devices);
+  let app=make();
+  const settings='/v1/mock/web-action-setting';
+  const request=(path:string,body?:unknown,actor='owner')=>app.request(path,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const root=()=>plane.receive(owner,{...WebChannelSource,text:'synthetic task',messageId:randomUUID()}).task.id;
+  const oldRoot=root();
+  assert.equal((await request(settings,undefined,'')).status,401);
+  assert.equal((await request(settings,{limit:31,revision:0})).status,400);
+  assert.equal((await request(settings,{limit:2,revision:0})).status,200);
+  assert.equal((await request(settings,{limit:3,revision:0})).status,409);
+  assert.equal(db.webMockActionSetting(other).limit,30);
+  const limited=root();
+  assert.deepEqual(db.get(owner,oldRoot)?.mockActionBudget,{limit:30,used:0});
+  await plane.tick(owner,limited);
+  const children='/v1/tasks/'+limited+'/children',steering='/v1/tasks/'+limited+'/steering';
+  const newChild={requestId:randomUUID(),prompt:'first action'};
+  const first=await request(children,newChild);
+  assert.equal(first.status,201);
+  const {id:child}=await first.json() as {id:string};
+  assert.equal((await request(children,newChild)).status,200);
+  assert.deepEqual(db.get(owner,child)?.mockActionBudget,{limit:2,used:1});
+  const steer={requestId:randomUUID(),text:'second action'};
+  assert.equal((await request(steering,steer)).status,202);
+  assert.equal((await request(steering,{...steer,requestId:randomUUID()})).status,409);
+  assert.equal((await request(children,{...newChild,requestId:randomUUID()})).status,409);
+  assert.equal(db.children(owner,limited)?.length,1);
+  assert.deepEqual(db.get(owner,limited)?.mockActionBudget,{limit:2,used:2});
+  assert.equal((await request(settings,{limit:30,revision:1})).status,200);
+  db.close();db=new Ledger(file);app=make();
+  assert.equal((await request(steering,steer)).status,200);
+  assert.equal((await request(children,newChild)).status,200);
+  assert.deepEqual(db.get(owner,limited)?.mockActionBudget,{limit:2,used:2});
+  assert.equal(db.get(other,limited),undefined);
+  assert.deepEqual(db.get(owner,root())?.mockActionBudget,{limit:30,used:0});
+});
+
+test('a confirmed Mock plan cannot admit more workers than its new tree can create',async t=>{
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',undefined,true);
+  const app=makeApp(plane,r=>r.headers.has('authorization')?owner:undefined);
+  const post=(path:string,body:unknown)=>app.request(path,{method:'POST',headers:{authorization:'test','content-type':'application/json'},
+    body:JSON.stringify(body)});
+  const base='/v1/mock/web-plans';
+  assert.equal((await post('/v1/mock/web-action-setting',{limit:1,revision:0})).status,200);
+  const draft=await post(base,{requestId:randomUUID(),prompt:'synthetic planned action'});
+  type View={plan:{id:string;revision:number;digest:string;steps:{id:string;node:string}[];rootTaskId?:string}};
+  const {plan}=await draft.json() as View;
+  const confirm=(value:View['plan'])=>post(base+'/'+plan.id+'/confirm',{
+    revision:value.revision,digest:value.digest,requestId:randomUUID(),
+  });
+  assert.equal((await confirm(plan)).status,409);
+  assert.equal(db.webTasks(owner,'','all').length,0);
+  assert.equal(driver.starts,0);
+  const edited=await post(base+'/'+plan.id+'/edit',{
+    revision:plan.revision,digest:plan.digest,choices:plan.steps.map(({id,node},i)=>({id,node,enabled:i===0})),
+  });
+  assert.equal(edited.status,200);
+  const result=await confirm((await edited.json() as View).plan);
+  assert.equal(result.status,200);
+  const root=(await result.json() as View).plan.rootTaskId;assert.ok(root);
+  await plane.tick(owner,root);
+  assert.equal(db.children(owner,root)?.length,1);
+  assert.deepEqual(db.get(owner,root)?.mockActionBudget,{limit:1,used:1});
+});

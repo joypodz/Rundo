@@ -72,13 +72,14 @@ export class MockWebPlans {
       .run(revision,version,JSON.stringify(choices),id);
     return {kind:'ok',plan:this.read(who,id)} as const;
   }
-  confirm(who:Principal,id:string,input:MockWebPlanConfirm,admit:(prompt:string)=>string){
+  confirm(who:Principal,id:string,input:MockWebPlanConfirm,admit:(prompt:string,workers:number)=>string){
     const row=this.load(who,id);
     if(!row)return {kind:'missing'} as const;
     if(row.revision!==input.revision||row.digest!==input.digest)return {kind:'conflict'} as const;
     if(row.confirmation)return row.confirmation===input.requestId?{kind:'ok',plan:this.view(row),duplicate:true} as const:
       {kind:'conflict'} as const;
-    const root=admit(row.prompt);
+    const workers=(JSON.parse(row.choices) as MockWebPlanStep[]).filter(step=>step.enabled).length;
+    const root=admit(row.prompt,workers);
     this.db.prepare('INSERT INTO mock_web_plan_roots VALUES(?,?)').run(id,root);
     this.db.prepare('UPDATE mock_web_plans SET confirmation=? WHERE id=?').run(input.requestId,id);
     return {kind:'ok',plan:this.read(who,id),duplicate:false} as const;
