@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { Conflict } from '@rundo/db';
-import type { Principal } from '@rundo/protocol';
+import { Conflict, MockDeviceError, type MockDevices } from '@rundo/db';
+import { MockDeviceRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.use('/v1/*',async(c,next)=>{
@@ -16,6 +16,15 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  if(mockDevices)app.post('/v1/mock/devices',async c=>{
+    try{
+      return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
+    }catch(error){
+      if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='offline'?404:409);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
+      return c.json({error:'暂时无法记录模拟设备状态'},503);
+    }
+  });
   app.post('/v1/tasks',async c=>{
     try{
       const result=api.receive(c.get('principal'),await c.req.json());

@@ -303,3 +303,5 @@ export class Ledger implements Outbox {
       JOIN tasks t ON t.id=o.task_id WHERE t.tenant=? AND t.actor=? AND o.kind=? ORDER BY o.rowid`).all(who.tenant,who.actor,kind);
   }
 }
+
+export { MockDevices, MockDeviceError } from './mock-device.ts';
