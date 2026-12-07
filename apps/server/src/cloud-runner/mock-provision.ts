@@ -2,9 +2,10 @@ import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {Principal} from '@rundo/protocol';
 import {approveHostedPlan,matchesHostedIsolation} from './policy.ts';
+import {mockProvisionLeaseTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
 
 type State='starting'|'ready'|'review';
-type Lease={id:string;digest:string;createdAt:number;expiresAt:number;state:string};
+type Lease={id:string;taskId:string;digest:string;createdAt:number;expiresAt:number;state:string};
 type Provision={state:State;resourceId?:string;resourceUntil?:number};
 type Options={
   templateId:string;imageDigest:string;actionDigest:string;workspaceId:string;
@@ -23,8 +24,9 @@ export class MockHostedProvision {
   private readonly db:DatabaseSync;
   private readonly createFixture:MockTransport;
   private readonly now:()=>number;
-  constructor(db:DatabaseSync,createFixture:MockTransport,now=Date.now){
-    this.db=db;this.createFixture=createFixture;this.now=now;
+  private readonly taskBound:boolean;
+  constructor(db:DatabaseSync,createFixture:MockTransport,now=Date.now,taskBound=false){
+    this.db=db;this.createFixture=createFixture;this.now=now;this.taskBound=taskBound;
     db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_provisions(
       lease_id TEXT PRIMARY KEY,
       state TEXT NOT NULL CHECK(state IN ('starting','ready','review')),
@@ -34,15 +36,15 @@ export class MockHostedProvision {
     ) WITHOUT ROWID;`);
   }
   private lease(who:Principal,leaseId:string){
-    return this.db.prepare(`SELECT id,digest,state,created_at AS createdAt,expires_at AS expiresAt FROM mock_hosted_leases
+    return this.db.prepare(`SELECT id,task_id AS taskId,digest,state,created_at AS createdAt,expires_at AS expiresAt FROM mock_hosted_leases
       WHERE tenant=? AND actor=? AND id=?`).get(who.tenant,who.actor,leaseId) as unknown as Lease|undefined;
   }
-  private read(lease:Lease){
+  private read(who:Principal,lease:Lease){
     const row=this.db.prepare('SELECT state,resource_id AS resourceId,resource_until AS resourceUntil FROM mock_hosted_provisions WHERE lease_id=?')
       .get(lease.id) as unknown as Provision|undefined;
     if(!row)return undefined;
     const now=this.now();
-    if(lease.state!=='active'||now<lease.createdAt||lease.expiresAt<=now||(row.state==='ready'&&row.resourceUntil!<=now)){
+    if(lease.state!=='active'||(this.taskBound&&!mockTaskCanHoldLease(this.db,who,lease.taskId,true))||now<lease.createdAt||lease.expiresAt<=now||(row.state==='ready'&&row.resourceUntil!<=now)){
       // A lost launch is never attempted again. A prior ready fixture is also no longer usable.
       this.review(lease.id);
       return {state:'review' as const};
@@ -54,23 +56,25 @@ export class MockHostedProvision {
       .run(leaseId);
   }
   observe(rawWho:unknown,leaseId:string){
-    const lease=this.lease(Principal.parse(rawWho),leaseId);
-    return lease?this.read(lease):undefined;
+    const who=Principal.parse(rawWho),lease=this.lease(who,leaseId);
+    return lease?this.read(who,lease):undefined;
   }
   async provision(rawWho:unknown,leaseId:string,intent:unknown,policy:unknown,decision:unknown){
     const who=Principal.parse(rawWho),startedAt=this.now(),plan=approveHostedPlan(intent,policy,decision,startedAt);
     if(plan.mode!=='readonly')throw rejected();
     const lease=this.lease(who,leaseId);
     if(!lease||lease.digest!==plan.actionDigest)throw rejected();
-    const prior=this.read(lease);
+    const prior=this.read(who,lease);
     if(prior)return prior;
     const timeoutMs=Math.min(plan.seconds*1000,lease.expiresAt-startedAt);
-    if(lease.state!=='active'||startedAt<lease.createdAt||timeoutMs<1000)throw rejected();
+    if(lease.state!=='active'||startedAt<lease.createdAt||timeoutMs<1000||
+      (this.taskBound&&!mockTaskCanHoldLease(this.db,who,lease.taskId,true)))throw rejected();
     // Persist the outbound intent before any I/O. No replay is assumed safe for an ambiguous create.
+    const binding=this.taskBound?mockProvisionLeaseTask:'';
     const claimed=this.db.prepare(`INSERT INTO mock_hosted_provisions(lease_id,state)
-      SELECT id,'starting' FROM mock_hosted_leases WHERE id=? AND state='active' AND expires_at>? AND digest=?
-      ON CONFLICT(lease_id) DO NOTHING`).run(lease.id,startedAt+999,plan.actionDigest);
-    if(claimed.changes!==1)return this.read(this.lease(who,leaseId)??lease);
+      SELECT l.id,'starting' FROM mock_hosted_leases l WHERE l.id=? AND l.state='active' AND l.expires_at>? AND l.digest=?
+        ${binding} ON CONFLICT(lease_id) DO NOTHING`).run(lease.id,startedAt+999,plan.actionDigest);
+    if(claimed.changes!==1)return this.read(who,this.lease(who,leaseId)??lease);
     const signal=AbortSignal.timeout(Math.min(timeoutMs,3000));
     try{
       const interrupted=new Promise<never>((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
@@ -85,9 +89,9 @@ export class MockHostedProvision {
         proof.data.observation.expiresAt<=lease.expiresAt){
         this.db.prepare(`UPDATE mock_hosted_provisions SET state='ready',resource_id=?,resource_until=?
           WHERE lease_id=? AND state='starting' AND EXISTS (
-            SELECT 1 FROM mock_hosted_leases WHERE id=? AND state='active' AND expires_at>? AND digest=?
+            SELECT 1 FROM mock_hosted_leases l WHERE l.id=? AND l.state='active' AND l.expires_at>? AND l.digest=? ${binding}
           )`).run(proof.data.resourceId,proof.data.observation.expiresAt,leaseId,leaseId,now,plan.actionDigest);
-        return this.read(this.lease(who,leaseId)??current);
+        return this.read(who,this.lease(who,leaseId)??current);
       }
     }catch{/* A timeout, bad response or transport error does not authorize another create. */}
     this.review(leaseId);

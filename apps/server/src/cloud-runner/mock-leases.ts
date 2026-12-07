@@ -3,6 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
 import {approveHostedPlan} from './policy.ts';
 import {MockHostedProvision} from './mock-provision.ts';
+import {mockActiveTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
 
 const deny=()=>Error('模拟沙盒许可无法领取或核对');
 type Lease={
@@ -19,8 +20,9 @@ const view=(lease:Lease)=>({
 export class MockHostedLeases {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
-  constructor(db:DatabaseSync,now=Date.now){
-    this.db=db;this.now=now;
+  private readonly taskBound:boolean;
+  constructor(db:DatabaseSync,now=Date.now,taskBound=false){
+    this.db=db;this.now=now;this.taskBound=taskBound;
     db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_leases (
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,task_id TEXT NOT NULL,workspace_id TEXT NOT NULL,
       digest TEXT NOT NULL,reserved_credits INTEGER NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,
@@ -35,7 +37,7 @@ export class MockHostedLeases {
       resourceId:'fixture_'+randomUUID(),
       observation:{actionDigest:request.actionDigest,workspaceId:request.workspaceId,imageDigest:request.imageDigest,
         mode:request.mode,network:'none',credentials:'none',snapshot:'none',expiresAt:request.expiresBy},
-    }),this.now);
+    }),this.now,this.taskBound);
   }
   private clock(){
     const now=this.now();
@@ -62,6 +64,7 @@ export class MockHostedLeases {
     const plan=approveHostedPlan(intent,policy,decision,now);
     return this.transaction(()=>{
       this.expireOwner(actor,now);
+      if(this.taskBound&&!mockTaskCanHoldLease(this.db,actor,plan.taskId))throw deny();
       const prev=this.db.prepare(`SELECT ${fields} FROM mock_hosted_leases WHERE tenant=? AND actor=? AND task_id=?`)
         .get(actor.tenant,actor.actor,plan.taskId) as unknown as Lease|undefined;
       // Retry may recover a committed receipt, but cannot reopen an expired or
@@ -83,7 +86,11 @@ export class MockHostedLeases {
     const now=this.clock();
     return this.transaction(()=>{
       this.expireOwner(who,now);
-      const record=this.lookup(who,id);
+      let record=this.lookup(who,id);
+      if(this.taskBound&&record?.state==='active'&&!mockTaskCanHoldLease(this.db,who,record.taskId)){
+        this.db.prepare("UPDATE mock_hosted_leases SET state='released' WHERE id=? AND state='active'").run(record.id);
+        record=this.lookup(who,id);
+      }
       return record&&now>=record.createdAt?view(record):undefined;
     });
   }
@@ -99,6 +106,14 @@ export class MockHostedLeases {
   }
   reap(){
     const now=this.clock();
+    if(this.taskBound){
+      // Remove authority even if an operator never polls the resource after cancellation.
+      this.db.prepare(`UPDATE mock_hosted_leases SET state='released' WHERE id IN (
+        SELECT l.id FROM mock_hosted_leases l WHERE l.state='active' AND NOT EXISTS (
+          SELECT 1 FROM tasks t WHERE t.id=l.task_id AND t.tenant=l.tenant AND t.actor=l.actor
+          AND ${mockActiveTask}
+        ) ORDER BY l.expires_at LIMIT 25)`).run();
+    }
     return this.db.prepare(`UPDATE mock_hosted_leases SET state='expired'
       WHERE id IN(SELECT id FROM mock_hosted_leases WHERE state='active' AND expires_at<=? ORDER BY expires_at LIMIT 25)`)
       .run(now).changes;

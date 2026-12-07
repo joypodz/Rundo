@@ -33,7 +33,7 @@ if(storage.kind==='postgres'){
   const db=new Ledger(dbPath);
   const hostedDatabase=process.env.RUNDO_MOCK_HOSTED==='1'?new DatabaseSync(dbPath):undefined;
   hostedDatabase?.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
-  const hosted=hostedDatabase?new MockHostedLeases(hostedDatabase):undefined;
+  const hosted=hostedDatabase?new MockHostedLeases(hostedDatabase,Date.now,true):undefined;
   const requirePairing=process.env.RUNDO_MOCK_REQUIRE_PAIRING;
   if(requirePairing!==undefined&&requirePairing!=='0'&&requirePairing!=='1')
     throw new Error('RUNDO_MOCK_REQUIRE_PAIRING 必须为 0 或 1');

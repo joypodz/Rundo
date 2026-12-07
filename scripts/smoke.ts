@@ -182,15 +182,16 @@ try{
 
   await stop();
   await start();
-  assert.deepEqual(await (await get(provisionPath)).json(),synthetic);
-  assert.deepEqual(await (await post(provisionPath,provisionInput)).json(),synthetic);
-  assert.equal((await post(reserve+'/'+hosted.id+'/release',{})).status,200);
-  assert.deepEqual(await (await get(provisionPath)).json(),{resource:{state:'review'},mockOnly:true,providerStarted:false});
   const restartProof=await get('/v1/tasks/'+restart.id+'/events');
   assert.match(await restartProof.text(),/event: terminal/);
   const recovered=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};
   assert.equal(recovered.task.state,'succeeded');
   assert.equal(recovered.task.externalId,originalId);
+  assert.deepEqual(await (await get(provisionPath)).json(),{resource:{state:'review'},mockOnly:true,providerStarted:false});
+  const retired=await (await get(reserve+'/'+hosted.id)).json() as {lease:{state:string}};
+  assert.equal(retired.lease.state,'released');
+  assert.equal((await post(reserve,provisionInput)).status,409);
+  assert.equal((await post(reserve+'/'+hosted.id+'/release',{})).status,200);
   assert.equal((await post('/v1/mock/pair',redeem)).status,409);
   const redeemPending={...pendingPair,challengeId:pendingCode.challengeId,code:pendingCode.code,op:'redeem'};
   assert.equal((await post('/v1/mock/pair',redeemPending)).status,200);
