@@ -41,16 +41,32 @@ test('state streams bound sessions and release slots on cancellation or timeout'
   const db=new Ledger(':memory:');t.after(()=>db.close());
   const task=new ControlPlane(db,new MockDriver(),'mock').receive(who,inbound).task;
   const open=makeTaskEvents(db,200),cancel=new AbortController();
-  const one=open(who,task.id,1,cancel.signal),two=open(who,task.id,1,cancel.signal);
-  assert.equal(open(who,task.id,1,cancel.signal).kind,'busy');
+  const one=await open(who,task.id,1,cancel.signal),two=await open(who,task.id,1,cancel.signal);
+  assert.equal((await open(who,task.id,1,cancel.signal)).kind,'busy');
   if(one.kind!=='stream'||two.kind!=='stream')throw Error('missing stream');
   await one.body.cancel();
-  const third=open(who,task.id,1,cancel.signal);
+  const third=await open(who,task.id,1,cancel.signal);
   assert.equal(third.kind,'stream');
   if(third.kind==='stream')await third.body.cancel();
   const response=new Response(two.body);
   assert.equal(await response.text(),'');
-  const final=open(who,task.id,1,cancel.signal);
+  const final=await open(who,task.id,1,cancel.signal);
   assert.equal(final.kind,'stream');
   cancel.abort();
+});
+
+test('an async terminal update occurring between reads does not drop its final trace event',async()=>{
+  let first=true;
+  const open=makeTaskEvents({
+    ownsTask:async()=>true,
+    taskState:async()=>'succeeded',
+    trace:async(_who,_id,after)=>{
+      if(first){first=false;return [];}
+      return after<4?[{seq:4,kind:'state',state:'succeeded'}]:[];
+    },
+  });
+  const result=await open(who,'test',3,new AbortController().signal);
+  if(result.kind!=='stream')throw Error('stream missing');
+  const text=await new Response(result.body).text();
+  assert.match(text,/id: 4\nevent: task[\s\S]*event: terminal/);
 });

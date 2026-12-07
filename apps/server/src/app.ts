@@ -203,12 +203,12 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
   });
   const taskEvents=makeTaskEvents(api.ledger);
-  app.get('/v1/tasks/:id/events',c=>{
+  app.get('/v1/tasks/:id/events',async c=>{
     const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
     const after=parseEventCursor(query??replay??'0');
     if(after===undefined||(query!==undefined&&replay!==undefined&&query!==replay))
       return c.json({error:'无效游标'},400);
-    const channel=taskEvents(c.get('principal'),c.req.param('id'),after,c.req.raw.signal);
+    const channel=await taskEvents(c.get('principal'),c.req.param('id'),after,c.req.raw.signal);
     if(channel.kind==='missing')return c.json({error:'任务不存在'},404);
     if(channel.kind==='busy')return c.json({error:'状态流连接太多'},429);
     c.header('Content-Type','text/event-stream; charset=utf-8');

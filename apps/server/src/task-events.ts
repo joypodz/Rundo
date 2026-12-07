@@ -1,17 +1,23 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import type {Ledger} from '@rundo/db';
 import type {Principal} from '@rundo/protocol';
+
+type Result<T>=T|Promise<T>;
+type TaskEvents={
+  ownsTask(who:Principal,id:string):Result<boolean>;
+  taskState(who:Principal,id:string):Result<string|undefined>;
+  trace(who:Principal,id:string,after:number):Result<Array<{seq:number;kind:string;state:string}>>;
+};
 
 const terminal=new Set(['succeeded','failed','cancelled']);
 const encode=new TextEncoder();
 export const parseEventCursor=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&Number.isSafeInteger(Number(value))
   ?Number(value):undefined;
 
-export function makeTaskEvents(ledger:Ledger,windowMs=10_000){
+export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
   let total=0;
   const held=new Map<string,number>();
-  return (who:Principal,id:string,after:number,signal:AbortSignal)=>{
-    if(!ledger.ownsTask(who,id))return {kind:'missing' as const};
+  return async(who:Principal,id:string,after:number,signal:AbortSignal)=>{
+    if(!await ledger.ownsTask(who,id))return {kind:'missing' as const};
     const key=JSON.stringify([who.tenant,who.actor]);
     if(total>=16||(held.get(key)??0)>=2)return {kind:'busy' as const};
     total++;held.set(key,(held.get(key)??0)+1);
@@ -41,9 +47,13 @@ export function makeTaskEvents(ledger:Ledger,windowMs=10_000){
       async pull(ctrl){
         try{
           while(!stopped){
-            const rows=ledger.trace(who,id,cursor).slice(0,30);
-            const state=ledger.taskState(who,id);
+            let rows=(await ledger.trace(who,id,cursor)).slice(0,30);
+            const state=await ledger.taskState(who,id);
+            if(stopped)return;
             if(!state){close();return;}
+            // The async store can commit a terminal transition between reads. Drain its trace before closing.
+            if(!rows.length&&terminal.has(state))rows=(await ledger.trace(who,id,cursor)).slice(0,30);
+            if(stopped)return;
             if(rows.length){
               cursor=rows.at(-1)!.seq;
               // Only the metadata projection is streamed. The durable sequence is the resume cursor.

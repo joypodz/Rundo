@@ -99,6 +99,11 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     if(!Number.isSafeInteger(expires))throw Error('PostgreSQL 审批截止时间格式无效');
     return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}};
   }
+  async taskState(who:Principal,id:string){
+    return (await this.database.query<{state:Task['state']}>(`SELECT state FROM rundo_tasks WHERE ${scoped}`,
+      [who.tenant,who.actor,id])).rows[0]?.state;
+  }
+  async ownsTask(who:Principal,id:string){return Boolean(await this.taskState(who,id));}
   async trace(who:Principal,id:string,after:number){
     const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
       SELECT e.seq,e.kind,e.state FROM rundo_task_trace e JOIN rundo_tasks t ON t.id=e.task_id

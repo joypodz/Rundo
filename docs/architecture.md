@@ -119,3 +119,5 @@ PostgreSQL 仓库也已能按租户和操作者读取任务轨迹，并以有效
 
 
 `scripts/postgres-preview-proof.ts` 连接临时 PostgreSQL 17，验收可选 Rundo 服务启动、同 schema 排他、接单、审批和终态轨迹。只监听回环且仍使用内置 Mock。此验证不覆盖生产部署、跨机器网络、真实 Agent 或 PostgreSQL 与 SQLite 之间的数据迁移。
+
+PostgreSQL 回环预览也能以同一受限 SSE 接口从 Last-Event-ID 重放真实持久化轨迹。SQLite 和 PostgreSQL 都用同一个状态流控制器；只读流不开启子任务或 Provider 能力。

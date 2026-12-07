@@ -72,6 +72,14 @@ try{
     await delay(30);
   }
   assert.deepEqual(states,['queued','pending','approved','submitting','running','succeeded']);
+  const stream=await fetch(origin+'/v1/tasks/'+task.id+'/events',{headers:{
+    authorization:'Bearer '+token,'Last-Event-ID':'3',
+  },signal:AbortSignal.timeout(2000)});
+  assert.equal(stream.status,200);
+  const events=await stream.text();
+  assert.match(events,/id: 4\nevent: task/);
+  assert.match(events,/event: terminal/);
+  assert.doesNotMatch(events,/id: 3\n|synthetic preview/);
   assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
   console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态和拒绝静默回退。');
