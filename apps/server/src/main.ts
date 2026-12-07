@@ -15,12 +15,14 @@ import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
 import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import { attachMockDeviceSocket } from './mock-device-socket.ts';
+import {listenMockDeviceTls,mockDeviceTlsServer} from './mock-device-tls.ts';
 
 const storage=readStorageConfig();
 process.umask(0o077);
-const secret=await previewToken();
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
+const secureDevice=await mockDeviceTlsServer(process.env,port,storage.kind==='sqlite');
+const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
   await startPostgresPreview(storage,port,secret);
@@ -59,10 +61,19 @@ if(storage.kind==='postgres'){
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
     devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret);
+  let stopDeviceSocket:(()=>void)|undefined;
+  if(secureDevice){
+    stopDeviceSocket=attachMockDeviceSocket(secureDevice.server,devices,secureDevice.port,authenticate);
+    try{await listenMockDeviceTls(secureDevice);}
+    catch(error){
+      stopDeviceSocket();pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();
+      throw error;
+    }
+  }
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
-  const stopDeviceSocket=webSocketEnabled?attachMockDeviceSocket(server,devices,port,authenticate):undefined;
+  if(webSocketEnabled&&!secureDevice)stopDeviceSocket=attachMockDeviceSocket(server,devices,port,authenticate);
   let active:Promise<void>|undefined;
   let cursor='';
   let nextLeaseSweep=0,nextScheduleSweep=0;
@@ -85,6 +96,8 @@ if(storage.kind==='postgres'){
   const stop=()=>{
     if(closing)return;
     closing=true;clearInterval(timer);stopDeviceSocket?.();
+    secureDevice?.server.close();
+    secureDevice?.server.closeAllConnections();
     server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();});
   };
   process.once('SIGTERM',stop);

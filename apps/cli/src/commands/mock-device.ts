@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
+import {mockDeviceTlsPort,readMockTlsPem} from '@rundo/protocol/local-preview';
 import {MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
 
 type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};
@@ -67,10 +68,11 @@ export async function flushMockDevice(nodeId:string,states:readonly DeviceState[
   throw new Error('模拟设备未完成');
 }
 
-async function localLink(port:number,token:string,deadline:AbortSignal):Promise<Link>{
+async function localLink(port:number,token:string,deadline:AbortSignal,ca?:Buffer):Promise<Link>{
   const signal=()=>AbortSignal.any([deadline,AbortSignal.timeout(timeoutMs)]);
   deadline.throwIfAborted();
-  const ws=new WebSocket('ws://127.0.0.1:'+port+'/v1/mock/devices/ws',{
+  const ws=new WebSocket((ca?'wss':'ws')+'://127.0.0.1:'+port+'/v1/mock/devices/ws',{
+    ...(ca?{ca,rejectUnauthorized:true,minVersion:'TLSv1.2' as const}:{}),
     headers:{authorization:'Bearer '+token},handshakeTimeout:timeoutMs,followRedirects:false,
     perMessageDeflate:false,maxPayload:16*1024,
   });
@@ -83,8 +85,10 @@ async function localLink(port:number,token:string,deadline:AbortSignal):Promise<
     res.resume();req.destroy();ws.terminate();
   });
   try{await once(ws,'open',{signal:signal()});}
-  catch{
+  catch(error){
     ws.terminate();
+    if(ca&&error instanceof Error&&'code' in error&&/CERT|CERTIFICATE|ISSUER|VERIFY|SELF_SIGNED/.test(String(error.code)))
+      throw new MockDeviceProtocolError('Mock WSS 的证书信任或身份验证失败；未尝试明文连接。');
     if(permanent)throw new MockDeviceProtocolError('本地模拟设备入口不可用或未授权。');
     throw new Retryable();
   }
@@ -116,8 +120,15 @@ export async function mockDeviceCommand(args:string[],port:number,token:()=>Prom
   if(mode!=='mock'||!nodeId||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(nodeId)||
     !states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy'))
     throw new MockDeviceProtocolError('用法：device mock <node-id> <idle|busy> [idle|busy ...]（最多 64 个状态）');
+  const rawPort=process.env.RUNDO_MOCK_DEVICE_TLS_PORT,file=process.env.RUNDO_MOCK_DEVICE_TLS_CA_FILE;
+  let ca:Buffer|undefined,devicePort=port;
+  if(rawPort!==undefined||file!==undefined){
+    if(!file)throw new MockDeviceProtocolError('Mock WSS 客户端必须明确提供受信 CA 文件。');
+    devicePort=mockDeviceTlsPort(rawPort,port);
+    ca=await readMockTlsPem(file);
+  }
   const secret=await token();
   // Stop before the three-minute lease horizon; never re-register after expiry.
   const deadline=AbortSignal.timeout(170_000);
-  return flushMockDevice(nodeId,states,()=>localLink(port,secret,deadline),ms=>delay(ms,undefined,{signal:deadline}));
+  return flushMockDevice(nodeId,states,()=>localLink(devicePort,secret,deadline,ca),ms=>delay(ms,undefined,{signal:deadline}));
 }

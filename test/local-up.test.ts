@@ -22,6 +22,9 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   delete env.RUNDO_PREVIEW_TOKEN;
   delete env.RUNDO_MOCK_CHANNEL_SECRET;
   delete env.RUNDO_MOCK_DEVICE_WS;
+  delete env.RUNDO_MOCK_DEVICE_TLS_PORT;
+  delete env.RUNDO_MOCK_DEVICE_TLS_CERT_FILE;
+  delete env.RUNDO_MOCK_DEVICE_TLS_KEY_FILE;
   delete env.RUNDO_MOCK_REQUIRE_PAIRING;
   delete env.RUNDO_MOCK_SCHEDULES;
   delete env.RUNDO_MOCK_HOSTED;

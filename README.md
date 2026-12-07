@@ -25,6 +25,8 @@ pnpm smoke
 
 如需演练模拟设备，可运行 `RUNDO_MOCK_DEVICE_WS=1 pnpm rundo up --local`，在另一终端运行 `pnpm rundo device mock demo idle busy idle`。只向本机 SQLite Mock 预览提交有限状态，不启动或注册真实 Agent。请为每次演练使用不同节点名，或等待原模拟租约到期。
 
+如需本机加密演练，在 SQLite 服务端额外设定 `RUNDO_MOCK_DEVICE_TLS_PORT`（例如 `8791`，不能与 HTTP 端口相同）、`RUNDO_MOCK_DEVICE_TLS_CERT_FILE` 和 `RUNDO_MOCK_DEVICE_TLS_KEY_FILE`。客户端运行 `device mock` 时设定同一 TLS 端口和 `RUNDO_MOCK_DEVICE_TLS_CA_FILE`，不需要服务端私钥。证书必须覆盖 IP `127.0.0.1`；私钥应为当前用户可读的 `0600` 文件。加密模式关闭普通预览端口的 WebSocket 升级；常规本机 HTTP API 保持不变，不提供公网接入。
+
 初次使用可运行 `pnpm rundo init --workspace <name> <directory>`，同时初始化本地令牌、登记你明确选择的目录，并离线探测常见 Agent 命令。不会启动 Agent、读取工作区正文或改写既有授权；同一目录与别名可安全重跑。
 
 预览启动后，`pnpm rundo doctor --capabilities` 显示当前存储和已启用的 Mock 能力，例如是否启用了设备 WebSocket、定时任务或模拟渠道。它需要本地预览令牌，不读取 Agent 配置或发起真实执行。

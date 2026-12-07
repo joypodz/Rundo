@@ -1,73 +1,104 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
-import {createServer} from 'node:https';
+import {chmod,mkdtemp,readFile,rm} from 'node:fs/promises';
+import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import WebSocket from 'ws';
-import {attachMockDeviceSocket} from '../apps/server/src/mock-device-socket.ts';
-import {MockDevices} from '../packages/db/src/index.ts';
 
-const home=await mkdtemp(join(tmpdir(),'rundo-device-tls-'));
-try{
-  const certFile=join(home,'fixture.pem'),keyFile=join(home,'fixture.key');
-  await promisify(execFile)('/usr/bin/openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes',
-    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-days','1',
-    '-keyout',keyFile,'-out',certFile],{timeout:5000,env:{PATH:'/usr/bin:/bin'}});
-  const cert=await readFile(certFile),key=await readFile(keyFile);
-  const server=createServer({cert,key,minVersion:'TLSv1.2'}).listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const port=(server.address() as {port:number}).port;
-  const token='Bearer '+randomBytes(32).toString('hex');
-  const db=new MockDevices(':memory:');
-  const detach=attachMockDeviceSocket(server,db,port,raw=>raw===token?{tenant:'fixture',actor:'owner'}:undefined);
-  const url='wss://127.0.0.1:'+port+'/v1/mock/devices/ws';
-  const clients:WebSocket[]=[];
-  const connect=(ca:Buffer|Buffer[],authorization:string)=>{
-    const client=new WebSocket(url,{ca,headers:{authorization},handshakeTimeout:1500});
-    clients.push(client);
-    return client;
-  };
-  const round=async(client:WebSocket,value:object)=>{
-    const message=once(client,'message');
-    client.send(JSON.stringify(value));
-    return JSON.parse(String((await message)[0]));
-  };
+const exec=promisify(execFile);
+const fixture=await mkdtemp(join(tmpdir(),'rundo-device-tls-'));
+const entry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
+const clients:WebSocket[]=[];
+const reserves=[createServer(),createServer()];
+const [httpPort,tlsPort]=await Promise.all(reserves.map(async reservation=>{
+  await once(reservation.listen(0,'127.0.0.1'),'listening');
+  return (reservation.address() as {port:number}).port;
+}));
+await Promise.all(reserves.map(reservation=>new Promise<void>(resolve=>reservation.close(()=>resolve()))));
+const certFile=join(fixture,'fixture.pem'),keyFile=join(fixture,'fixture.key');
+const token=randomBytes(32).toString('hex');
+const base:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin',HOME:fixture,PORT:String(httpPort),RUNDO_DATA_DIR:join(fixture,'state'),
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_DEVICE_TLS_PORT:String(tlsPort)};
+const serverEnv={...base,RUNDO_MOCK_DEVICE_TLS_CERT_FILE:certFile,RUNDO_MOCK_DEVICE_TLS_KEY_FILE:keyFile};
+const endpoint='/v1/mock/devices/ws',url='wss://127.0.0.1:'+tlsPort+endpoint;
+let server:ReturnType<typeof spawn>|undefined,exited:Promise<unknown[]>|undefined;
+async function start(){
+  server=spawn(process.execPath,[entry,'up','--local'],{env:serverEnv,stdio:['ignore','pipe','pipe']});
+  exited=once(server,'exit');
+  await new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Rundo WSS startup timed out')),5000);
+    server!.once('exit',code=>{clearTimeout(timer);reject(Error('Rundo WSS startup exited: '+code));});
+    server!.stdout!.on('data',bytes=>{if(String(bytes).includes('API ready')){clearTimeout(timer);resolve();}});
+  });
+}
+async function stop(){
+  if(!server||!exited)return;
+  const timer=setTimeout(()=>server?.kill('SIGKILL'),2500);
   try{
-    const untrusted=connect([],token);
-    await assert.rejects(once(untrusted,'open'),error=>{
-      const code=(error as {code?:string}).code;
-      return code==='DEPTH_ZERO_SELF_SIGNED_CERT'||code==='SELF_SIGNED_CERT_IN_CHAIN';
-    });
-    await new Promise<void>((resolve,reject)=>{
-      const wrong=connect(cert,'Bearer wrong-fixture');
-      wrong.once('error',reject);
-      wrong.once('open',()=>reject(Error('unexpected authorization')));
-      wrong.once('unexpected-response',(request,response)=>{
-        response.resume();
-        if(response.statusCode===401)resolve();else reject(Error('expected HTTP 401'));
-        request.destroy();
-      });
-    });
-    const first=connect(cert,token);
-    await once(first,'open');
-    const node={v:1,nodeId:'tls-fixture'};
-    const {leaseId}=await round(first,{...node,op:'register',requestId:randomUUID()});
-    assert.match(leaseId,/^[0-9a-f-]{36}$/);
-    assert.deepEqual(await round(first,{...node,leaseId,op:'status',seq:1,state:'busy'}),{v:1,ack:1,duplicate:false});
-    const closed=once(first,'close');first.close();await closed;
-    const second=connect(cert,token);
-    await once(second,'open');
-    assert.deepEqual(await round(second,{...node,leaseId,op:'resume',after:0}),
-      {v:1,nextAfter:1,events:[{seq:1,state:'busy'}]});
-    console.log('加密回环 Mock WebSocket 验收通过：证书信任、令牌鉴权与原租约续传。未配置公网端点。');
-  }finally{
-    for(const client of clients)client.terminate();
-    detach();
-    await new Promise<void>(resolve=>server.close(()=>resolve()));
-    db.close();
-  }
-}finally{await rm(home,{recursive:true,force:true});}
+    server.kill('SIGTERM');
+    assert.deepEqual(await exited,[0,null]);
+  }finally{clearTimeout(timer);server=undefined;exited=undefined;}
+}
+function connect(address:string,ca?:Buffer|Buffer[],authorization='Bearer '+token){
+  const client=new WebSocket(address,{ca,headers:{authorization},handshakeTimeout:1500});
+  clients.push(client);
+  return client;
+}
+const refused=async(address:string,ca?:Buffer,authorization?:string)=>new Promise<number>((resolve,reject)=>{
+  const client=connect(address,ca,authorization);
+  client.once('error',reject);
+  client.once('open',()=>reject(Error('unexpected upgrade')));
+  client.once('unexpected-response',(request,response)=>{
+    response.resume();resolve(response.statusCode!);request.destroy();
+  });
+});
+const round=async(client:WebSocket,value:object)=>{
+  const reply=once(client,'message',{signal:AbortSignal.timeout(1500)});
+  client.send(JSON.stringify(value));
+  return JSON.parse(String((await reply)[0]));
+};
+try{
+  await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=localhost',
+    '-addext','subjectAltName=IP:127.0.0.1','-days','1','-keyout',keyFile,'-out',certFile],
+    {timeout:5000,env:{PATH:process.env.PATH}});
+  const run=(env:NodeJS.ProcessEnv,...args:string[])=>exec(process.execPath,[entry,...args],{env,timeout:5000});
+  await chmod(keyFile,0o644);
+  await assert.rejects(run(serverEnv,'up','--local'),/私有普通文件/);
+  await chmod(keyFile,0o600);
+  await start();
+  const health=await fetch('http://127.0.0.1:'+httpPort+'/health',{signal:AbortSignal.timeout(1500)});
+  assert.deepEqual(await health.json(),{ok:true,mode:'mock'});
+  assert.equal(await refused('ws://127.0.0.1:'+httpPort+endpoint),404);
+  const cert=await readFile(certFile);
+  const untrusted=connect(url,[]);
+  await assert.rejects(once(untrusted,'open'),error=>{
+    const code=(error as {code?:string}).code;
+    return code==='DEPTH_ZERO_SELF_SIGNED_CERT'||code==='SELF_SIGNED_CERT_IN_CHAIN';
+  });
+  assert.equal(await refused(url,cert,'Bearer wrong-fixture'),401);
+  assert.equal(await refused('wss://127.0.0.1:'+tlsPort+'/health',cert),404);
+  await assert.rejects(run(base,'device','mock','cli-fixture','idle'),/明确提供受信 CA 文件/);
+  const cli=await run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:certFile},'device','mock','cli-fixture','idle','busy');
+  assert.deepEqual(JSON.parse(cli.stdout),{nodeId:'cli-fixture',acknowledged:2,mockOnly:true});
+  const first=connect(url,cert);
+  await once(first,'open');
+  const node={v:1,nodeId:'tls-fixture'};
+  const {leaseId}=await round(first,{...node,op:'register',requestId:randomUUID()});
+  assert.match(leaseId,/^[0-9a-f-]{36}$/);
+  assert.deepEqual(await round(first,{...node,leaseId,op:'status',seq:1,state:'busy'}),{v:1,ack:1,duplicate:false});
+  await stop();
+  await start();
+  const second=connect(url,cert);
+  await once(second,'open');
+  assert.deepEqual(await round(second,{...node,leaseId,op:'resume',after:0}),
+    {v:1,nextAfter:1,events:[{seq:1,state:'busy'}]});
+  console.log('Mock WSS 本机进程验收通过：CLI 证书信任、令牌、无明文入口、重启后原租约续传。');
+}finally{
+  for(const client of clients)client.terminate();
+  try{await stop();}finally{await rm(fixture,{recursive:true,force:true});}
+}

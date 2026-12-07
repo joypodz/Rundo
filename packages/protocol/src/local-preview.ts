@@ -70,3 +70,30 @@ export async function initLocalPreview(env:NodeJS.ProcessEnv=process.env){
     return {created};
   }finally{await rm(scratch,{recursive:true,force:true});}
 }
+
+/** Bound PEM reads and reject leaf links and nonregular files before reading. */
+export async function readMockTlsPem(path:string,privateKey=false){
+  try{
+    const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try{
+      const info=await file.stat();
+      const max=64*1024;
+      if(!info.isFile()||info.size<1||info.size>max||(privateKey&&(unsafe(info)||info.nlink!==1)))throw Error();
+      const bytes=Buffer.alloc(max+1);
+      let used=0;
+      while(used<bytes.length){
+        const {bytesRead}=await file.read(bytes,used,bytes.length-used);
+        if(!bytesRead)break;
+        used+=bytesRead;
+      }
+      if(used!==info.size)throw Error();
+      return bytes.subarray(0,used);
+    }finally{await file.close();}
+  }catch{throw Error(privateKey?'Mock TLS 私钥必须是当前用户持有的私有普通文件。':'无法读取有效的本机 Mock TLS PEM 文件。');}
+}
+
+export function mockDeviceTlsPort(raw:string|undefined,httpPort:number){
+  if(!raw||!(/^[1-9][0-9]{0,4}$/).test(raw)||Number(raw)>65535||Number(raw)===httpPort)
+    throw Error('RUNDO_MOCK_DEVICE_TLS_PORT 必须是与预览 HTTP 不同的有效端口。');
+  return Number(raw);
+}
