@@ -1,4 +1,6 @@
-import {Hono} from 'hono';
+import {Hono,type Context,type Env} from 'hono';
+import {WebChannelSource,type Principal} from '@rundo/protocol';
+import {z} from 'zod';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -13,6 +15,10 @@ export const webHtml=`<!doctype html>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+<section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
+<p>重新打开网页后，可以从这里找回提交过的任务。</p>
+<button id="history" disabled>读取记录</button> <button id="more" disabled>下一页</button>
+<ul id="task-list" aria-label="当前页任务"></ul></section>
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
@@ -45,15 +51,18 @@ const digest=/^[a-f0-9]{64}$/;
 const terminal=new Set(['succeeded','failed','cancelled']);
 const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
-let token='',operation,selected,draft;
+let token='',operation,selected,draft,historyCursor;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   by('send').disabled=!ready;by('find').disabled=!ready;
+  by('history').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
 }
+function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
+  clearHistory();
   operation?.abort();operation=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -66,7 +75,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -123,8 +132,7 @@ by('submit-form').addEventListener('submit',event=>{
   return act(async run=>{
     // Keep the same ID if the response was lost before the browser confirmed admission.
     if(!draft||draft.text!==text)draft={text,messageId:crypto.randomUUID()};
-    const {id}=record(await request(run,'/v1/tasks','POST',{channel:'web',installation:'preview',
-      thread:'web-console',...draft}));
+    const {id}=record(await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},...draft}));
     draft=undefined;prompt.value='';target.value=id;
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';
@@ -136,6 +144,25 @@ function view(event){
   if(!uuid.test(id))return;
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
+function history(next){
+  return act(async run=>{
+    const after=next?historyCursor:undefined;
+    const {tasks,nextAfter}=await request(run,'/v1/web/tasks'+(after?'?after='+after:''));
+    if(!Array.isArray(tasks)||tasks.length>30||!(nextAfter===null||uuid.test(nextAfter)))throw Error('history');
+    const list=by('task-list');list.textContent='';
+    for(const row of tasks){
+      if(!row||!uuid.test(row.id)||!states.has(row.state))throw Error('history row');
+      const cell=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.addEventListener('click',()=>{target.value=row.id;return view();});
+      cell.append(open);list.append(cell);
+    }
+    historyCursor=nextAfter;
+    return tasks.length?'已读取 Web 任务记录。':'没有 Web 任务记录。';
+  });
+}
+by('history').addEventListener('click',()=>history(false));
+by('more').addEventListener('click',()=>history(true));
 by('find-form').addEventListener('submit',view);
 by('refresh').addEventListener('click',view);
 function change(kind){
@@ -186,6 +213,22 @@ export function webChannel(){
     c.header('Referrer-Policy','no-referrer');
     c.header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     return c.body(value);
+  });
+  return app;
+}
+
+
+type WebFeed={webTasks(who:Principal,after:string):ReadonlyArray<Record<string,unknown>>|
+  Promise<ReadonlyArray<Record<string,unknown>>>};
+export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed){
+  const app=new Hono<E>();
+  app.get('/v1/web/tasks',async c=>{
+    const cursor=c.req.query('after')??'';
+    if(cursor&&!z.uuid().safeParse(cursor).success)return c.json({error:'无效任务游标'},400);
+    try{
+      const rows=await store.webTasks(who(c),cursor),tasks=rows.slice(0,30);
+      return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null});
+    }catch{return c.json({error:'暂时无法读取 Web 任务记录'},503);}
   });
   return app;
 }

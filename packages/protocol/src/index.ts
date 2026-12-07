@@ -78,3 +78,5 @@ export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './
 export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
 export {PreviewCapabilities} from './preview-capabilities.ts';
 export const MockFragmentPrefix='rundo:fragment:';
+
+export const WebChannelSource=Object.freeze({channel:'web',installation:'preview',thread:'web-console'} as const);

@@ -21,7 +21,7 @@ import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
-import {webChannel} from './web-channel.ts';
+import {webChannel,webTaskFeed} from './web-channel.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
 
@@ -75,6 +75,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
+  app.route('/',webTaskFeed(()=>owner,db));
   app.route('/',mockFastTextRoutes());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));

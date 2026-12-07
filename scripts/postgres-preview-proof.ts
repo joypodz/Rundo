@@ -210,6 +210,15 @@ try{
   assert.deepEqual((await Promise.all(replies.map(x=>x.json() as Promise<{duplicate:boolean}>))).map(x=>x.duplicate).sort(),[false,true]);
   assert.deepEqual(await (await call(pull)).json(),{messages:[]});
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
+  const webInput={channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden Web fixture'};
+  const webMutation=await call('/v1/tasks',webInput);
+  assert.equal(webMutation.status,201);
+  const webTask=await webMutation.json() as {task:{id:string}};
+  const webHistory=await call('/v1/web/tasks');
+  assert.equal(webHistory.status,200);
+  const historyText=await webHistory.text();
+  assert.match(historyText,new RegExp(webTask.task.id));
+  assert.doesNotMatch(historyText,/hidden Web fixture/);
   console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、私有产物并发和拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}

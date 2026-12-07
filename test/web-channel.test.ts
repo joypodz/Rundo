@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import vm from 'node:vm';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
@@ -29,12 +30,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
     };
   };
-  const sent:string[]=[];let loseNext=false;
+  const sent:string[]=[],list:string[]=[];let loseNext=false;
+  const node=()=>({type:'',textContent:'',append(open:{textContent:string}){list.push(open.textContent);},addEventListener(){}});
   vm.runInNewContext(script,{
-    document:{getElementById:element},window:{addEventListener:()=>{}},crypto,
+    document:{getElementById:(name:string)=>name==='task-list'?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
     AbortController,setTimeout,clearTimeout,
     fetch:async(url:string,config:RequestInit)=>{
-      assert.ok(url.startsWith('/v1/tasks'));assert.ok(!url.includes(token));
+      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
       const response=await app.request(url,config);
       if(url==='/v1/tasks'&&config.method==='POST'){
@@ -90,8 +92,47 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('cancel');
   assert.equal(details().id,cancelled.id);
   assert.equal(details().state,'cancelled');
+  await fire('history');
+  assert.ok(list.some(row=>row.startsWith(first.id+' · ')));
   await fire('lock');
   assert.equal(element('send').disabled,true);
   assert.equal(element('web-output').textContent,'');
   assert.equal(element('web-id').value,'');
+});
+
+test('Web feed scopes history to owner and Web source, projects metadata, and bounds pages',async t=>{
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const who={tenant:'fixture',actor:'owner'},other={...who,actor:'other'};
+  const plane=new ControlPlane(db,new MockDriver(),'mock');
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer fixture'?who:undefined);
+  const seed=(owner=who,channel:'web'|'cli'='web',thread='web-console')=>plane.receive(owner,{
+    channel,installation:'preview',thread,messageId:randomUUID(),text:'not displayed',
+  }).task.id;
+  const included=Array.from({length:31},()=>seed()).sort();
+  seed(other);seed(who,'cli');seed(who,'web','separate');
+  const get=(query='',authorization='Bearer fixture')=>app.request('/v1/web/tasks'+query,{headers:{authorization}});
+  assert.equal((await get('','')).status,401);
+  assert.equal((await get('?after=bogus')).status,400);
+  const page=await get();
+  assert.equal(page.headers.get('cache-control'),'no-store');
+  const body=await page.json() as {tasks:{id:string;state:string;approval:null}[];nextAfter:string};
+  assert.deepEqual(body.tasks,included.slice(0,30).map(id=>({id,state:'queued',approval:null})));
+  const next=await (await get('?after='+body.nextAfter)).json();
+  assert.deepEqual(next,{tasks:[{id:included[30],state:'queued',approval:null}],nextAfter:null});
+});
+
+test('optional PostgreSQL Web feed uses a bound metadata-only database query',async()=>{
+  const {PostgresExecutionRepository}=await import('../packages/db/src/postgres-execution.ts');
+  const who={tenant:'team',actor:'owner'},cursor=randomUUID();
+  const store=new PostgresExecutionRepository({
+    async query<Row extends Record<string,unknown>>(sql:string,params:unknown[]){
+      assert.deepEqual(params,['team','owner','web','preview','web-console',cursor]);
+      assert.match(sql,/tenant=\$1 AND t\.actor=\$2/);
+      assert.match(sql,/NOT EXISTS.*rundo_task_children/);
+      assert.match(sql,/LIMIT 31/);
+      assert.doesNotMatch(sql,/t\.text|action_digest/);
+      return {rows:[] as Row[]};
+    },
+  });
+  assert.deepEqual(await store.webTasks(who,cursor),[]);
 });

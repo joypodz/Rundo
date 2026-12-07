@@ -17,7 +17,7 @@ import type {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
-import {webChannel} from './web-channel.ts';
+import {webChannel,webTaskFeed} from './web-channel.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string){
   const app=new Hono<{Variables:{principal:Principal}}>();
@@ -34,6 +34,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   app.route('/',mockFastTextRoutes());
   if(mockAgentCallbacks)app.route('/',mockAgentStatusRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),api.ledger,mockAgentSecret!));

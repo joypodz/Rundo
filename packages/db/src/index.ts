@@ -5,7 +5,7 @@ import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -49,6 +49,14 @@ export class Ledger implements Outbox {
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
     return {...task,...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+  }
+  webTasks(who:Principal,after:string){
+    const {channel,installation,thread}=WebChannelSource;
+    return this.db.prepare(`SELECT t.id,t.state,a.state AS approval FROM tasks t
+      LEFT JOIN approvals a ON a.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
+        AND t.id>? AND NOT EXISTS(SELECT 1 FROM task_children c WHERE c.task_id=t.id)
+      ORDER BY t.id LIMIT 31`).all(who.tenant,who.actor,channel,installation,thread,after);
   }
   trace(who:Principal,id:string,after:number){
     // Scope the lookup and page together; a missing or other owner's task is indistinguishable.
