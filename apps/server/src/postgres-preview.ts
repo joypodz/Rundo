@@ -11,7 +11,7 @@ import {PostgresChildren} from '@rundo/db/postgres-children';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import type {Queryable} from '@rundo/db/postgres-outbox';
-import {ApprovalDecision,Inbound,MockChildRequest} from '@rundo/protocol';
+import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
@@ -76,9 +76,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,artifacts:true,channelFixture:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,channelFixture:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
+    if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');
     const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
     return c.json(result,result.duplicate?200:201);
   });

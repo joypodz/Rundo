@@ -20,7 +20,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -74,6 +74,10 @@ try{
   assert.equal(capabilities.local.pairing,true);
   assert.equal(capabilities.local.deviceWebSocket,true);
   assert.equal(capabilities.local.pairedDevicesRequired,true);
+  const scheduled=await post('/v1/mock/schedules',{requestId:randomUUID(),mode:'readonly',intervalSeconds:5,
+    maxRuns:1,prompt:'synthetic scheduled status'});
+  assert.equal(scheduled.status,201);
+  const scheduleId=(await scheduled.json() as {schedule:{id:string}}).schedule.id;
   const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
   assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
@@ -294,7 +298,21 @@ try{
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  let scheduleResult:undefined|{id:string;state:string;issuedRuns:number;lastTaskId:string};
+  for(let i=0;i<120;i++){
+    const listing=await (await get('/v1/mock/schedules')).text();
+    assert.doesNotMatch(listing,/synthetic scheduled status/);
+    const rows=(JSON.parse(listing) as {schedules:Array<NonNullable<typeof scheduleResult>>}).schedules;
+    scheduleResult=rows.find(row=>row.id===scheduleId);
+    if(scheduleResult?.state==='complete')break;
+    await delay(45);
+  }
+  assert.equal(scheduleResult?.state,'complete');
+  assert.equal(scheduleResult?.issuedRuns,1);
+  assert.ok(scheduleResult?.lastTaskId);
+  const scheduleTrace=await get('/v1/tasks/'+scheduleResult.lastTaskId+'/events');
+  assert.match(await scheduleTrace.text(),/event: terminal/);
+  console.log('Rundo 回环验收通过：只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

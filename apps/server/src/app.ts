@@ -13,8 +13,9 @@ import {sessionMcpRoutes} from './session-mcp.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {previewConsole} from './console.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false){
   const app=new Hono<{Variables:{principal:Principal}}>();
+  const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.route('/',previewConsole());
   app.use('/v1/*',async(c,next)=>{
@@ -37,10 +38,29 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     v:1,mode:'mock-only',
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),pairing:Boolean(mockPairing),
-      pairedDevicesRequired:mockDevices?.pairingRequired??false,
+      pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
       artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
     realProviders:false,
   }));
+  if(schedulePreview){
+    app.get('/v1/mock/schedules',c=>c.json({schedules:api.ledger.mockSchedules(c.get('principal'))}));
+    app.post('/v1/mock/schedules',async c=>{
+      try{
+        const saved=api.ledger.createMockSchedule(c.get('principal'),await c.req.json());
+        return c.json(saved,saved.duplicate?200:201);
+      }catch(error){
+        if(error instanceof Conflict)return c.json({error:error.message},409);
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'定时任务格式无效'},400);
+        return c.json({error:'暂时无法保存模拟定时任务'},503);
+      }
+    });
+    app.post('/v1/mock/schedules/:id/stop',c=>{
+      const id=z.uuid().safeParse(c.req.param('id'));
+      if(!id.success)return c.json({error:'定时任务不存在'},404);
+      const stopped=api.ledger.stopMockSchedule(c.get('principal'),id.data);
+      return stopped?c.json({schedule:stopped}):c.json({error:'定时任务不存在'},404);
+    });
+  }
   if(mockDevices)app.post('/v1/mock/route',async c=>{
     try{
       const request=MockRouteRequest.parse(await c.req.json());

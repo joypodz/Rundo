@@ -43,21 +43,26 @@ if(storage.kind==='postgres'){
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
   };
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
+  const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
   const stopDeviceSocket=webSocketEnabled?attachMockDeviceSocket(server,devices,port,authenticate):undefined;
   let active:Promise<void>|undefined;
   let cursor='';
-  let nextLeaseSweep=0;
+  let nextLeaseSweep=0,nextScheduleSweep=0;
   let closing=false;
   const timer=setInterval(()=>{
     if(active||closing)return;
     active=(async()=>{
       const now=Date.now();
       if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
+      if(schedulesEnabled&&now>=nextScheduleSweep){
+        nextScheduleSweep=now+1000;
+        db.tickMockSchedules(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
+      }
       const rows=db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
       for(const {id,...who} of rows)await plane.tick(who,id);

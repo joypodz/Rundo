@@ -1,9 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
 import {recoveryWatchdog} from './execution-port.ts';
+import {MockScheduleRows} from './mock-schedule.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {MockChannelSource,type PreviewReceiptScope} from '@rundo/protocol';
+import {MockChannelSource,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -21,11 +22,13 @@ const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS dri
 export class Ledger implements Outbox {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
+  private readonly schedules:MockScheduleRows;
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
     try{openLedgerSchema(this.db,this.now(),childLeaseMs,childLifetimeMs);}
     catch(error){this.db.close();throw error;}
+    this.schedules=new MockScheduleRows(this.db,this.now);
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -141,32 +144,43 @@ export class Ledger implements Outbox {
     return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));
   }
   receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number,external=false){
+    return this.tx(()=>this.receiveInTransaction(who,event,driverId,approvalTtlMs,external));
+  }
+  private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean){
     const {channel,installation,thread,messageId,text}=event;
     const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
-    return this.tx(()=>{
-      const prior=this.db.prepare('SELECT id,digest FROM tasks WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?')
-        .get(who.tenant,channel,installation,thread,messageId);
-      if(prior){
-        if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(prior.id!))
-          throw new Conflict('内部子任务不是渠道消息');
-        if(prior.digest!==digest)throw new Conflict('消息标识已用于不同请求');
-        const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
-        if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
-        return {task:this.get(who,String(prior.id))!,duplicate:true};
-      }
-      const id=randomUUID();
-      this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
-        VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,channel,installation,thread,messageId,text,digest,driverId);
-      if(approvalTtlMs!==undefined){
-        const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
-        this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
-          .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
-      }
-      if(external)this.db.prepare('INSERT INTO external_sources VALUES(?)').run(id);
-      // The receipt must survive the same commit as the task; returning a task ID is the ack.
-      this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
-      return {task:this.get(who,id)!,duplicate:false};
-    });
+    const prior=this.db.prepare('SELECT id,digest FROM tasks WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?')
+      .get(who.tenant,channel,installation,thread,messageId);
+    if(prior){
+      if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(prior.id!))
+        throw new Conflict('内部子任务不是渠道消息');
+      if(prior.digest!==digest)throw new Conflict('消息标识已用于不同请求');
+      const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
+      if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
+      return {task:this.get(who,String(prior.id))!,duplicate:true};
+    }
+    const id=randomUUID();
+    this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,channel,installation,thread,messageId,text,digest,driverId);
+    if(approvalTtlMs!==undefined){
+      const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
+      this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
+        .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
+    }
+    if(external)this.db.prepare('INSERT INTO external_sources VALUES(?)').run(id);
+    // The receipt must survive the same commit as the task; returning a task ID is the ack.
+    this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
+    return {task:this.get(who,id)!,duplicate:false};
+  }
+  createMockSchedule(who:Principal,input:unknown){
+    const parsed=MockScheduleRequest.parse(input);
+    return this.tx(()=>this.schedules.create(who,parsed));
+  }
+  mockSchedules(who:Principal){return this.schedules.list(who);}
+  stopMockSchedule(who:Principal,id:string){return this.tx(()=>this.schedules.stop(who,id));}
+  tickMockSchedules(approvalTtlMs?:number){
+    return this.tx(()=>this.schedules.tick((who,event)=>
+      this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,false).task.id));
   }
   spawnChild(who:Principal,parentId:string,input:MockChildRequest,driverId:string){
     return this.tx(()=>{

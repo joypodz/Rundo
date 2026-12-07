@@ -1,4 +1,4 @@
-import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,Principal } from '@rundo/protocol';
+import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,MockScheduleInstallation,Principal } from '@rundo/protocol';
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
@@ -17,6 +17,7 @@ export class ControlPlane {
   }
   receive(who:Principal,event:unknown){
     const actor=Principal.parse(who),input=Inbound.parse(event);
+    if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');
     if(ExternalScope.safeParse({tenant:actor.tenant,channel:input.channel,installation:input.installation}).success)
       throw new Conflict('外部消息必须经专用适配器验证');
     return this.accept(actor,input,false);
@@ -33,11 +34,11 @@ export class ControlPlane {
     return this.ledger.receive(actor,input,this.driverId,ttl,external);
   }
   spawnMockChild(who:Principal,parentId:string,input:unknown){
-    if(!this.allowMockChildren)return undefined;
+    if(!this.allowMockChildren||this.get(who,parentId)?.installation===MockScheduleInstallation)return undefined;
     return this.ledger.spawnChild(Principal.parse(who),parentId,MockChildRequest.parse(input),this.driverId);
   }
   submitMockSteer(who:Principal,id:string,requestId:string,text:string){
-    if(!this.driver.capabilities.mockSteering||!this.driver.steerMock)return undefined;
+    if(!this.driver.capabilities.mockSteering||!this.driver.steerMock||this.get(who,id)?.installation===MockScheduleInstallation)return undefined;
     return this.ledger.enqueueMockSteer(who,id,requestId,text,this.driverId);
   }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}

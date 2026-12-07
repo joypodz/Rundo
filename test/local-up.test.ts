@@ -23,6 +23,7 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   delete env.RUNDO_MOCK_CHANNEL_SECRET;
   delete env.RUNDO_MOCK_DEVICE_WS;
   delete env.RUNDO_MOCK_REQUIRE_PAIRING;
+  delete env.RUNDO_MOCK_SCHEDULES;
   await assert.rejects(exec(process.execPath,[entry,'up','--remote'],{env,timeout:5_000}),/up --local/);
   await assert.rejects(stat(env.RUNDO_DATA_DIR!));
   const proc=spawn(process.execPath,[entry,'up','--local'],{env,stdio:['ignore','pipe','pipe']});
@@ -40,7 +41,9 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   const authorization='Bearer '+(await readFile(join(env.RUNDO_DATA_DIR!,'local.token'),'utf8')).trim();
   const capabilities=await fetch('http://127.0.0.1:'+port+'/v1/mock/capabilities',{headers:{authorization}});
   assert.equal(capabilities.status,200);
-  assert.equal((await capabilities.json() as {local:{deviceWebSocket:boolean}}).local.deviceWebSocket,false);
+  const enabled=(await capabilities.json() as {local:{deviceWebSocket:boolean;schedules:boolean}}).local;
+  assert.equal(enabled.deviceWebSocket,false);
+  assert.equal(enabled.schedules,false);
   proc.kill('SIGTERM');
   assert.deepEqual(await exited,[0,null]);
   await assert.rejects(fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(1000)}));
