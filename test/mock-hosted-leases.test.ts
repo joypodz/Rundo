@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
+
+const d=(n:string)=>n.repeat(64);
+const principal={tenant:'fixture',actor:'owner'};
+const base={principal,agentId:'agent',workspaceId:'workspace',templateId:'template'};
+const policy={...base,revision:d('a'),imageDigest:d('b'),allowInteractive:false,limits:{seconds:20,maxCredits:10},creditsPerSecond:1};
+const intent=(taskId:string)=>({...base,taskId,taskDigest:d('c'),cause:'schedule',mode:'readonly',limits:{seconds:10,maxCredits:10}});
+const decision=(raw:ReturnType<typeof intent>)=>({actionDigest:proposeHostedPlan(raw,policy).actionDigest,validUntil:99999,decision:'approve'});
+
+test('synthetic hosted leases preserve reservation identity on restart and never reopen a terminal lease',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-hosted-lease-')),path=join(dir,'test.sqlite');
+  let clock=1000,db=new DatabaseSync(path),store=new MockHostedLeases(db,()=>clock);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const first=intent('first'),second=intent('second'),third=intent('third');
+  assert.throws(()=>store.acquire({...principal,actor:'other'},first,policy,decision(first)),/无法/);
+  assert.throws(()=>store.acquire(principal,first,policy,{...decision(first),actionDigest:d('e')}),/有效授权/);
+  const acquired=store.acquire(principal,first,policy,decision(first));
+  assert.equal(acquired.duplicate,false);assert.equal(acquired.expiresAt,11000);
+  const again=store.acquire(principal,second,policy,decision(second));
+  assert.throws(()=>store.acquire(principal,third,policy,decision(third)),/无法/);
+  assert.equal(store.observe({...principal,tenant:'foreign'},acquired.id),undefined);
+  assert.equal(store.release({...principal,actor:'foreign'},acquired.id),undefined);
+  db.close();db=new DatabaseSync(path);store=new MockHostedLeases(db,()=>clock);
+  assert.deepEqual(store.acquire(principal,first,policy,decision(first)),{...acquired,duplicate:true});
+  assert.equal(store.release(principal,again.id)?.state,'released');
+  assert.equal(store.release(principal,again.id)?.state,'released');
+  const after=store.acquire(principal,third,policy,decision(third));
+  assert.notEqual(after.id,again.id);
+  clock=11_000;
+  assert.equal(store.reap(),2);
+  assert.equal(store.observe(principal,acquired.id)?.state,'expired');
+  assert.deepEqual(store.acquire(principal,first,policy,decision(first)),{...acquired,state:'expired',duplicate:true});
+  const changed={...first,taskDigest:d('d')};
+  assert.throws(()=>store.acquire(principal,changed,policy,decision(changed)),/无法/);
+  assert.equal(store.release(principal,acquired.id)?.state,'expired');
+  clock=999;
+  assert.equal(store.observe(principal,acquired.id),undefined);
+});
