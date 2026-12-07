@@ -50,6 +50,15 @@ export class MockDevices {
   }
   close(){this.db.close();}
 
+  pulse(who:Principal){
+    const gate=this.pairingRequired?`AND EXISTS(SELECT 1 FROM mock_pair_bindings b
+      WHERE b.tenant=d.tenant AND b.actor=d.actor AND b.node_id=d.node_id)`:'';
+    const rows=this.db.prepare(`SELECT e.state FROM mock_devices d LEFT JOIN mock_device_events e
+      ON e.lease_id=d.lease_id AND e.seq=d.last_seq
+      WHERE d.tenant=? AND d.actor=? AND d.expires_at>? ${gate} LIMIT ${maxDevices}`)
+      .all(who.tenant,who.actor,this.now());
+    return {online:rows.length,idle:rows.filter(row=>row.state==='idle').length,busy:rows.filter(row=>row.state==='busy').length};
+  }
   idleNodes(who:Principal){
     const gate=this.pairingRequired?`AND EXISTS(SELECT 1 FROM mock_pair_bindings b
       WHERE b.tenant=d.tenant AND b.actor=d.actor AND b.node_id=d.node_id)`:'';

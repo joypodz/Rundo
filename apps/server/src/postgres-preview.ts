@@ -79,6 +79,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
   app.route('/',webTaskFeed(()=>owner,db));
+  app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'postgres',billing:'not-connected',nodes:null}));
   app.route('/',mockFastTextRoutes());
   app.route('/',mockAgentCatalog(()=>listRegisteredAgents(previewDataDir())));
   app.route('/',mockWorkspaceRisk());

@@ -43,6 +43,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,
     api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined,
     schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined));
+  app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'sqlite',billing:'not-connected',
+    nodes:mockDevices?.pulse(c.get('principal'))??null}));
   app.route('/',mockFastTextRoutes());
   if(api.driverId==='preview-mock')app.route('/',mockWebPlanRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api));
   if(readAgents)app.route('/',mockAgentCatalog(readAgents));
