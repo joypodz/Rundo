@@ -25,6 +25,13 @@ export class PostgresOutbox implements Outbox {
   private readonly database:Queryable;
   constructor(database:Queryable){this.database=database;}
 
+  async reviewMockReceipts(who:Principal,thread:string,source:PreviewReceiptScope){
+    return (await this.database.query<{id:string;taskId:string;taskState:string;attempts:number}>(`
+      SELECT id,task_id AS "taskId",task_state AS "taskState",attempts FROM rundo_outbox
+      WHERE tenant=$1 AND actor=$2 AND channel=$3 AND installation=$4 AND thread=$5
+        AND state='review' ORDER BY due_at,id LIMIT 50
+    `,[who.tenant,who.actor,source.channel,source.installation,thread])).rows;
+  }
   async mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope){
     return (await this.database.query<{id:string;taskId:string;state:string}>(`
       SELECT id,task_id AS "taskId",task_state AS state FROM rundo_outbox

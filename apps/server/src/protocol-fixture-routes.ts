@@ -9,6 +9,7 @@ import type {makeProtocolFixture} from './protocol-fixture.ts';
 type Maybe<T>=T|Promise<T>;
 type Receipts={
   mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
+  reviewMockReceipts(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
   ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope):Maybe<{id:string;duplicate:boolean}|undefined>;
 };
 type Approvals={
@@ -50,6 +51,13 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
     if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
     try{return c.json({messages:await receipts.mockReceipts(principal(c),id,ProtocolFixtureSources[name])});}
     catch{return c.json({error:'暂时无法读取模拟回执'},503);}
+  });
+  app.get('/v1/mock/channels/:provider/receipts/review',async c=>{
+    const name=c.req.param('provider'),id=c.req.query('thread');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+    try{return c.json({review:await receipts.reviewMockReceipts(principal(c),id,ProtocolFixtureSources[name])});}
+    catch{return c.json({error:'暂时无法读取待核对回执'},503);}
   });
   app.post('/v1/mock/channels/:provider/receipts/ack',async c=>{
     const name=c.req.param('provider');
