@@ -39,6 +39,7 @@ export class Ledger {
     `);
   }
   close(){this.db.close();}
+  // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
   private tx<T>(op:()=>T){
     this.db.exec('BEGIN IMMEDIATE');
     try{const result=op();this.db.exec('COMMIT');return result;}
@@ -70,10 +71,12 @@ export class Ledger {
         this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
           .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
       }
+      // The receipt must survive the same commit as the task; returning a task ID is the ack.
       this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');
       return {task:this.get(who,id)!,duplicate:false};
     });
   }
+  // The database is the final approval gate, including concurrent worker ticks.
   begin(who:Principal,id:string){
     return this.db.prepare(`UPDATE tasks SET state='submitting' WHERE id=? AND tenant=? AND actor=? AND state='queued'
       AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=tasks.id AND state<>'approved')`)
@@ -108,6 +111,7 @@ export class Ledger {
       else this.db.prepare("UPDATE approvals SET state='approved',decided_at=?,decided_by=? WHERE task_id=?").run(now,who.actor,id);
       return this.get(who,id);
     });
+    // Report expiry after COMMIT so the caller’s conflict cannot roll back the cancellation.
     if(result==='expired')throw new Conflict('审批已过期，任务未执行');
     return result;
   }

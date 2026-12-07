@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import {readdir,readFile} from 'node:fs/promises';
+import {dirname,isAbsolute,relative,resolve,sep} from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
+
+type Workspace={
+  name:string; group:'apps'|'packages'; dir:string;
+  exports?:Record<string,string>; dependencies?:Record<string,string>; devDependencies?:Record<string,string>;
+};
+const root=fileURLToPath(new URL('../',import.meta.url));
+const within=(base:string,target:string)=>{
+  const path=relative(base,target);
+  return path!== '..' && !path.startsWith('..'+sep) && !isAbsolute(path);
+};
+
+function imports(file:string,body:string){
+  const source=ts.createSourceFile(file,body,ts.ScriptTarget.Latest,true);
+  const result:string[]=[];
+  const add=(node:ts.Node|undefined)=>{
+    if(node && ts.isStringLiteralLike(node))result.push(node.text);
+  };
+  const visit=(node:ts.Node)=>{
+    if(ts.isImportDeclaration(node)||ts.isExportDeclaration(node))add(node.moduleSpecifier);
+    else if(ts.isImportEqualsDeclaration(node)&&ts.isExternalModuleReference(node.moduleReference))add(node.moduleReference.expression);
+    else if(ts.isImportTypeNode(node)&&ts.isLiteralTypeNode(node.argument))add(node.argument.literal);
+    else if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression)&&node.expression.text==='require')))add(node.arguments[0]);
+    ts.forEachChild(node,visit);
+  };
+  visit(source);
+  return result;
+}
+
+function violation(workspace:Workspace,file:string,name:string,all:Map<string,Workspace>){
+  if(name.startsWith('.')||isAbsolute(name)){
+    return within(workspace.dir,resolve(dirname(file),name))?undefined:'use another workspace’s named public API, not a relative path';
+  }
+  if(name.startsWith('node:'))return undefined;
+  const segments=name.split('/');
+  const packageName=segments.splice(0,name.startsWith('@')?2:1).join('/');
+  const dep=all.get(packageName);
+  if(dep?.group==='apps' && dep!==workspace)return 'an app is an entry point, not a shared library';
+  if(dep && !Object.hasOwn(dep.exports??{},segments.length?'./'+segments.join('/') : '.'))return 'workspace subpath is not public';
+  if(dep!==workspace && !Object.hasOwn(workspace.dependencies??{},packageName))return 'declare the runtime dependency in the consuming workspace manifest';
+}
+
+async function workspaces(){
+  const all=new Map<string,Workspace>();
+  for(const group of ['apps','packages'] as const){
+    for(const entry of await readdir(resolve(root,group),{withFileTypes:true})){
+      if(!entry.isDirectory())continue;
+      const dir=resolve(root,group,entry.name);
+      const config=JSON.parse(await readFile(resolve(dir,'package.json'),'utf8')) as Omit<Workspace,'group'|'dir'>;
+      assert.match(config.name,/^@rundo\/[a-z][a-z0-9-]*$/);
+      assert.ok(!all.has(config.name),`Duplicate workspace: ${config.name}`);
+      all.set(config.name,{...config,group,dir});
+    }
+  }
+  return all;
+}
+
+test('Monorepo 跨目录依赖走已声明的公共入口，不绕过包边界',async()=>{
+  const all=await workspaces();
+  for(const workspace of all.values()){
+    const base=resolve(workspace.dir,'src');
+    for(const found of await readdir(base,{recursive:true,withFileTypes:true})){
+      if(!found.isFile()||!/\.[cm]?[jt]sx?$/.test(found.name))continue;
+      const file=resolve(found.parentPath,found.name);
+      for(const specifier of imports(file,await readFile(file,'utf8'))){
+        assert.equal(violation(workspace,file,specifier,all),undefined,`${relative(root,file)} → ${specifier} violates the workspace boundary`);
+      }
+    }
+  }
+});
+
+test('边界检查覆盖动态字面量导入、未导出的子路径和不该共享的应用入口',async()=>{
+  const all=await workspaces(), server=all.get('@rundo/server')!;
+  const file=resolve(server.dir,'src/fake.ts');
+  const result=imports(file,"import('@rundo/agent-drivers/private'); export * from '../../../packages/db/src/index.ts'; type T=import('@rundo/protocol').Runner;");
+  assert.equal(result.length,3);
+  assert.match(violation(server,file,result[0],all)!,/not public/);
+  assert.match(violation(server,file,result[1],all)!,/relative path/);
+  assert.equal(violation(server,file,result[2],all),undefined);
+  assert.match(violation(server,file,'@rundo/cli',all)!,/entry point/);
+});

@@ -29,6 +29,7 @@ export class ControlPlane {
       this.ledger.expireApproval(who,id);
       return this.get(who,id);
     }
+    // Record the attempt before calling the provider. A lost response is ambiguous, not permission to retry.
     if(task.state==='queued' && this.ledger.begin(who,id)){
       try{
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
@@ -43,6 +44,7 @@ export class ControlPlane {
       let remote;
       try{remote=RemoteStatus.parse(await this.driver.getStatus(task.externalId));}
       catch{return this.get(who,id);}
+      // A cancel request only changes intent. The provider's terminal observation controls the result.
       if(remote.state!=='running')this.ledger.finish(who,id,task.externalId,remote);
       else if(task.state==='cancel_requested' && this.driver.capabilities.cancellation && this.driver.requestCancel){
         try{await this.driver.requestCancel(task.externalId,id+':cancel');}
