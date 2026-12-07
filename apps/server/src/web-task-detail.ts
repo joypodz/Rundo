@@ -77,7 +77,8 @@ async function showArtifactList(run,id){
   const list=by('web-artifacts');list.textContent='';artifactRefs=new Set();
   for(const item of artifacts){
     const match=artifactRef.exec(item?.ref);
-    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||item.name.length>80)throw Error('artifact');
+    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff)$/.test(item.name)||
+      !Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>16384)throw Error('artifact');
     const [ref,resource]=match;artifactRefs.add(ref);
     const cell=document.createElement('li'),open=document.createElement('button');
     open.type='button';open.textContent=item.name;
@@ -97,7 +98,18 @@ async function showArtifactList(run,id){
       if(selectedRefs.has(ref))selectedRefs.delete(ref);else selectedRefs.add(ref);
       grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
     });
-    cell.append(open);cell.append(grant);
+    const full=document.createElement('button');
+    full.type='button';full.textContent='查看完整文本：'+item.name;
+    full.addEventListener('click',()=>{
+      if(chosenTask()!==id||!artifactRefs.has(ref))return;
+      return act(async active=>{
+        const text=await readPrivateArtifactText(active,resource,item.name,item.bytes);
+        if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
+        diffReview=undefined;by('artifact-output').textContent=text;
+        return '已读取完整的本机私有产物，没有外发。';
+      });
+    });
+    cell.append(open);cell.append(full);cell.append(grant);
     if(item.name.endsWith('.diff')){
       const review=document.createElement('button');
       review.type='button';review.textContent='审查差异：'+item.name;
@@ -116,6 +128,30 @@ async function showArtifactList(run,id){
     list.append(cell);
   }
   return artifacts.length;
+}
+async function readPrivateArtifactText(run,id,name,bytes){
+  const response=await fetch('/v1/artifacts/'+id,{
+    method:'GET',cache:'no-store',redirect:'error',credentials:'omit',signal:run.signal,
+    headers:{authorization:'Bearer '+token},
+  });
+  if(!response.ok){const error=Error('artifact request');error.status=response.status;throw error;}
+  if(!response.body||!/^text\/plain(?:;|$)/i.test(response.headers.get('content-type')??'')||
+    response.headers.get('content-disposition')!=='attachment; filename="'+name+'"'){
+    await response.body?.cancel();throw Error('artifact response');
+  }
+  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  let got=0,text='';
+  try{
+    while(true){
+      const value=await reader.read();
+      if(value.done)break;
+      got+=value.value.byteLength;
+      if(got>bytes||operation!==run)throw Error('artifact size or stale selection');
+      text+=decoder.decode(value.value,{stream:true});
+    }
+    if(got!==bytes||operation!==run)throw Error('artifact incomplete');
+    return text+decoder.decode();
+  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 async function showArtifactPreview(run,resource,name){
   const payload=await request(run,'/v1/artifacts/'+resource+'/preview');

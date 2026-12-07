@@ -46,7 +46,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
-  let confirmRevoke=false;
+  let confirmRevoke=false,truncateArtifact=false;
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
@@ -65,6 +65,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         if(finish)await finish();
       }
       const response=await app.request(url,config);
+      if(truncateArtifact&&/^\/v1\/artifacts\/[a-f0-9-]+$/.test(url)){
+        await response.body?.cancel();
+        return new Response('partial',{headers:response.headers});
+      }
       if(url==='/v1/tasks'&&config.method==='POST'){
         sent.push(JSON.parse(String(config.body)).messageId);
         if(loseNext){loseNext=false;throw Error('lost after commit');}
@@ -196,6 +200,24 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.ok(artifact);
   await artifact({preventDefault(){}});
   assert.equal(element('artifact-output').textContent,'<b>Mock artifact</b>');
+  const longText='合成日志\n'.repeat(1100);
+  db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'large.log',text:longText});
+  await fire('artifact-list');
+  const openPreview=buttons.get('large.log'),openFull=buttons.get('查看完整文本：large.log');
+  assert.ok(openPreview&&openFull);
+  await openPreview({preventDefault(){}});
+  assert.notEqual(element('artifact-output').textContent,longText);
+  assert.match(element('web-status').textContent,/截断/);
+  await openFull({preventDefault(){}});
+  assert.equal(element('artifact-output').textContent,longText);
+  assert.match(element('web-status').textContent,/没有外发/);
+  await openPreview({preventDefault(){}});
+  const capped=element('artifact-output').textContent;
+  truncateArtifact=true;
+  await openFull({preventDefault(){}});
+  assert.equal(element('artifact-output').textContent,capped);
+  assert.match(element('web-status').textContent,/没有取得确认/);
+  truncateArtifact=false;
   element('diff-target').value='example.ts';
   element('diff-before').value='old test line';
   element('diff-after').value='new test line';
