@@ -124,11 +124,18 @@ try{
   const file=await get('/v1/artifacts/'+ref.slice('artifact://'.length));
   assert.match(file.headers.get('Content-Disposition')??'',/^attachment;/);
   assert.equal(await file.text(),'sanitized sample');
+  const resumed=await fetch(origin+'/v1/tasks/'+task.id+'/events',{
+    headers:{authorization:'Bearer '+token,'Last-Event-ID':'2'},signal:AbortSignal.timeout(3000),
+  });
+  assert.equal(resumed.status,200);
+  const stream=await resumed.text();
+  assert.match(stream,/event: terminal/);
+  assert.doesNotMatch(stream,/id: 1\n|id: 2\n|sanitized sample/);
   assert.equal((await get('/console')).status,200);
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

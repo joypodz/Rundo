@@ -130,6 +130,10 @@ export class Ledger implements Outbox {
     this.db.prepare(`UPDATE mock_steering SET instruction='',state=CASE WHEN state='sending' THEN 'review' ELSE 'cancelled' END
       WHERE task_id=? AND state IN ('pending','sending')`).run(taskId);
   }
+  taskState(who:Principal,id:string){
+    return this.db.prepare('SELECT state FROM tasks WHERE id=? AND tenant=? AND actor=?')
+      .get(id,who.tenant,who.actor)?.state as RunState|undefined;
+  }
   ownsTask(who:Principal,id:string){
     return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));
   }

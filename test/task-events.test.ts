@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {Ledger} from '../packages/db/src/index.ts';
+import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {makeApp} from '../apps/server/src/app.ts';
+import {makeTaskEvents} from '../apps/server/src/task-events.ts';
+
+const who={tenant:'one',actor:'owner'};
+const inbound={channel:'cli',installation:'test',thread:'thread',messageId:'unique',text:'private sample'};
+test('state stream replays from the persisted cursor and never exposes task content',async t=>{
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock');
+  const task=plane.receive(who,inbound).task;
+  await plane.tick(who,task.id);
+  const app=makeApp(plane,req=>{
+    const actor=req.headers.get('authorization');
+    return actor?{...who,actor}:undefined;
+  });
+  const path='/v1/tasks/'+task.id+'/events';
+  assert.equal((await app.request(path)).status,401);
+  assert.equal((await app.request(path,{headers:{authorization:'other'}})).status,404);
+  assert.equal((await app.request(path+'?after=1',{headers:{authorization:'owner','Last-Event-ID':'2'}})).status,400);
+  const streamed=await app.request(path,{headers:{authorization:'owner','Last-Event-ID':'2'}});
+  assert.match(streamed.headers.get('Content-Type')!,/^text\/event-stream/);
+  const reader=streamed.body!.getReader();
+  const first=new TextDecoder().decode((await reader.read()).value);
+  assert.match(first,/id: 3\nevent: task/);
+  assert.doesNotMatch(first,/id: 1|id: 2|private sample/);
+  driver.finish(plane.get(who,task.id)!.externalId!);
+  await plane.tick(who,task.id);
+  const rest=await new Response(new ReadableStream({
+    async pull(controller){const {done,value}=await reader.read();if(done)controller.close();else controller.enqueue(value);}
+  })).text();
+  assert.match(rest,/id: 4\nevent: task/);
+  assert.match(rest,/event: terminal\ndata: {"state":"succeeded"}/);
+  assert.doesNotMatch(rest,/private sample/);
+});
+
+test('state streams bound sessions and release slots on cancellation or timeout',async t=>{
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const task=new ControlPlane(db,new MockDriver(),'mock').receive(who,inbound).task;
+  const open=makeTaskEvents(db,200),cancel=new AbortController();
+  const one=open(who,task.id,1,cancel.signal),two=open(who,task.id,1,cancel.signal);
+  assert.equal(open(who,task.id,1,cancel.signal).kind,'busy');
+  if(one.kind!=='stream'||two.kind!=='stream')throw Error('missing stream');
+  await one.body.cancel();
+  const third=open(who,task.id,1,cancel.signal);
+  assert.equal(third.kind,'stream');
+  if(third.kind==='stream')await third.body.cancel();
+  const response=new Response(two.body);
+  assert.equal(await response.text(),'');
+  const final=open(who,task.id,1,cancel.signal);
+  assert.equal(final.kind,'stream');
+  cancel.abort();
+});

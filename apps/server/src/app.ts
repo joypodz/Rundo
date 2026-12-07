@@ -6,6 +6,7 @@ import { MockArtifact, MockDeviceRequest, MockPairRequest, type Principal } from
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {previewHtml,previewCss,previewScript} from './console.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing){
@@ -182,6 +183,20 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.get('/v1/tasks/:id/tree',c=>{
     const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'));
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
+  });
+  const taskEvents=makeTaskEvents(api.ledger);
+  app.get('/v1/tasks/:id/events',c=>{
+    const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
+    const after=parseEventCursor(query??replay??'0');
+    if(after===undefined||(query!==undefined&&replay!==undefined&&query!==replay))
+      return c.json({error:'无效游标'},400);
+    const channel=taskEvents(c.get('principal'),c.req.param('id'),after,c.req.raw.signal);
+    if(channel.kind==='missing')return c.json({error:'任务不存在'},404);
+    if(channel.kind==='busy')return c.json({error:'状态流连接太多'},429);
+    c.header('Content-Type','text/event-stream; charset=utf-8');
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    return c.body(channel.body);
   });
   app.get('/v1/tasks/:id/trace',c=>{
     const raw=c.req.query('after')??'0',after=Number(raw);
