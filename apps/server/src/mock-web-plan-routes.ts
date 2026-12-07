@@ -57,6 +57,17 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
+  const depthPath='/v1/mock/web-depth-setting';
+  const depthChoice=z.strictObject({depth:z.union([z.literal(1),z.literal(2)]),revision:z.number().int().nonnegative().safe()});
+  if(api.allowMockChildren){
+    app.get(depthPath,c=>c.json({setting:api.ledger.webDepthSetting(who(c)),mockOnly:true}));
+    app.post(depthPath,async c=>{
+      try{
+        const {depth,revision}=depthChoice.parse(await c.req.json());
+        return c.json({setting:api.ledger.setWebDepthSetting(who(c),depth,revision),mockOnly:true});
+      }catch(error){return failure(c,error);}
+    });
+  }
   const composerPath='/v1/mock/web-composer-default';
   const composer=z.strictObject({mode:z.enum(['manual','direct','plan']),revision:z.number().int().nonnegative().safe()});
   const composerView=(setting:ReturnType<typeof api.ledger.webComposerDefault>)=>({

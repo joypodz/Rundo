@@ -18,7 +18,7 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; recovery?:{pausedUntil:number};
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; recovery?:{pausedUntil:number};
 }
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
@@ -45,6 +45,13 @@ export class Ledger implements Outbox {
       id TEXT NOT NULL UNIQUE,artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),request_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
       PRIMARY KEY(artifact_id,request_id)
+    ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_depth_settings (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,depth INTEGER NOT NULL CHECK(depth IN (1,2)),
+      revision INTEGER NOT NULL,PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS mock_web_depth_limits (
+      root_id TEXT PRIMARY KEY REFERENCES tasks(id),depth INTEGER NOT NULL CHECK(depth=1)
     ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_composer_defaults (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('manual','direct','plan')),
@@ -93,7 +100,11 @@ export class Ledger implements Outbox {
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
     const projectId=this.webProject(who,id),agentPreference=this.db.prepare('SELECT agent FROM mock_web_agent_preferences WHERE task_id=?').get(id)?.agent as string|undefined;
-    return {...task,...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+    const tree=this.db.prepare(`SELECT lim.depth AS limit_depth,COALESCE(c.depth,0) AS position
+      FROM tasks t LEFT JOIN task_children c ON c.task_id=t.id
+      JOIN mock_web_depth_limits lim ON lim.root_id=COALESCE(c.root_id,t.id)
+      WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
+    return {...task,...(tree&&{childDepthLimit:1 as const,...(tree.position===1&&{childDepthBlocked:true as const})}),...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
     if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
@@ -111,6 +122,22 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  webDepthSetting(who:Principal){
+    const row=this.db.prepare('SELECT depth,revision FROM mock_web_depth_settings WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return {depth:row?.depth===1?1 as const:2 as const,revision:Number(row?.revision??0)};
+  }
+  setWebDepthSetting(who:Principal,depth:1|2,expected:number){
+    return this.tx(()=>{
+      const current=this.webDepthSetting(who);
+      if(current.revision!==expected)throw new Conflict('嵌套限制已变更，请先重新读取');
+      if(current.depth===depth)return current;
+      this.db.prepare(`INSERT INTO mock_web_depth_settings VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET depth=excluded.depth,revision=excluded.revision`)
+        .run(who.tenant,who.actor,depth,current.revision+1);
+      return this.webDepthSetting(who);
+    });
   }
   webComposerDefault(who:Principal){
     const row=this.db.prepare('SELECT mode,revision FROM mock_web_composer_defaults WHERE tenant=? AND actor=?')
@@ -407,8 +434,12 @@ export class Ledger implements Outbox {
     this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
       VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,channel,installation,thread,messageId,text,digest,driverId);
     // Explicit strict mode is additive: it never weakens the server's approval policy.
-    const webStrict=driverId==='preview-mock'&&!external&&channel===WebChannelSource.channel&&installation===WebChannelSource.installation&&
-      thread===WebChannelSource.thread&&this.webApprovalSetting(who).mode==='strict';
+    const webMock=driverId==='preview-mock'&&!external&&channel===WebChannelSource.channel&&installation===WebChannelSource.installation&&
+      thread===WebChannelSource.thread;
+    const webStrict=webMock&&this.webApprovalSetting(who).mode==='strict';
+    // This snapshot keeps a settings change from silently altering an existing tree.
+    if(webMock&&!direct&&this.webDepthSetting(who).depth===1)
+      this.db.prepare('INSERT INTO mock_web_depth_limits VALUES(?,1)').run(id);
     const effectiveTtl=approvalTtlMs??(webStrict?900_000:undefined);
     if(effectiveTtl!==undefined){
       const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
@@ -471,7 +502,7 @@ export class Ledger implements Outbox {
       const parentLease=this.db.prepare('SELECT expires_at,deadline FROM child_leases WHERE task_id=?').get(parentId);
       if(parent.state!=='running'||parent.cancelPending||(parentLease&&Number(parentLease.expires_at)<=now))
         throw new Conflict('父任务尚未运行、正在停止或租约已到期');
-      if(depth>2)throw new Conflict('超过子任务最大深度');
+      if(depth>(parent.childDepthLimit??2))throw new Conflict('超过当前任务树的子任务最大深度');
       // A lifetime tree budget, not a live-count limit, prevents unbounded churn.
       const budget=this.db.prepare('SELECT count(*) AS total FROM task_children WHERE root_id=?').get(rootId);
       if(Number(budget?.total)>=8)throw new Conflict('超过会话树子任务总数');

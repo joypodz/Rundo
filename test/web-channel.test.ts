@@ -706,6 +706,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   element('web-prompt').value='Draft must stay untouched';
   await fire('settings-open');
   await fire('settings-show-orchestration');
+  assert.equal(element('settings-depth').hidden,false);
+  await fire('depth-read');
+  assert.equal(element('depth-value').value,'2');
+  element('depth-value').value='1';
+  await fire('depth-value','change');
+  assert.equal(element('depth-save').disabled,false);
+  await fire('depth-save');
+  assert.match(element('settings-feedback').textContent,/只影响新建/);
+  assert.match(element('depth-current').textContent,/最多 1 层/);
   await fire('composer-default-read');
   element('composer-default-mode').value='plan';
   await fire('composer-default-mode','change');

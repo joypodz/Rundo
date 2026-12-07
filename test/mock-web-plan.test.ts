@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
@@ -251,4 +252,52 @@ test('Web composer defaults are principal-scoped, revision-fenced and never alte
   assert.equal((await request({mode:'plan',revision:1})).status,409);
   assert.equal((await request({mode:'direct',revision:1})).status,200);
   assert.equal(ledger.webComposerDefault(owner).mode,'direct');
+});
+
+test('Web Mock child depth never exceeds the snapshot bound to its root at admission',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-depth-')),file=join(dir,'ledger.sqlite');
+  let db=new Ledger(file);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'another'},driver=new MockDriver();
+  let plane:ControlPlane;
+  const make=(enabled=true)=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,enabled),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  });
+  let app=make();
+  const path='/v1/mock/web-depth-setting';
+  const call=(p:string,body?:unknown,actor='owner')=>app.request(p,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const root=(who=owner)=>plane.receive(who,{...WebChannelSource,text:'synthetic root',messageId:randomUUID()}).task.id;
+  const startedChild=async(rootId:string)=>{
+    await plane.tick(owner,rootId);
+    const child=plane.spawnMockChild(owner,rootId,{requestId:randomUUID(),prompt:'synthetic child'})!.id;
+    const approval=plane.get(owner,child)!.approval!;
+    plane.approve(owner,child,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
+    await plane.tick(owner,child);
+    return child;
+  };
+  const oldRoot=root();
+  assert.equal((await call(path,undefined,'')).status,401);
+  assert.equal((await call(path,{depth:3,revision:0})).status,400);
+  assert.equal((await call(path,{depth:1,revision:0})).status,200);
+  assert.equal((await call(path,{depth:2,revision:0})).status,409);
+  assert.deepEqual(await (await call(path,undefined,other.actor)).json(),{setting:{depth:2,revision:0},mockOnly:true});
+  const fixedRoot=root(),otherRoot=root(other);
+  assert.equal(db.get(owner,fixedRoot)?.childDepthLimit,1);
+  assert.equal(db.get(other,otherRoot)?.childDepthLimit,undefined);
+  assert.equal(db.get(owner,oldRoot)?.childDepthLimit,undefined);
+  const child=await startedChild(fixedRoot),oldChild=await startedChild(oldRoot);
+  assert.equal(db.get(owner,child)?.childDepthBlocked,true);
+  assert.equal((await call('/v1/tasks/'+child+'/children',{requestId:randomUUID(),prompt:'forbidden nested'})).status,409);
+  assert.equal((await call('/v1/tasks/'+oldChild+'/children',{requestId:randomUUID(),prompt:'allowed in older tree'})).status,201);
+  assert.equal((await call(path,{depth:2,revision:1})).status,200);
+  db.close();db=new Ledger(file);app=make();
+  assert.equal(db.get(owner,child)?.childDepthBlocked,true);
+  assert.equal((await call('/v1/tasks/'+child+'/children',{requestId:randomUUID(),prompt:'still forbidden after restart'})).status,409);
+  assert.deepEqual(db.children(owner,child),[]);
+  assert.equal(db.get(owner,root())?.childDepthLimit,undefined);
+  app=make(false);
+  assert.equal((await call(path)).status,404);
 });

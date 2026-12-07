@@ -64,7 +64,7 @@ function clearTaskExtras(){
 }
 function detailControls(current,selected){
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
-  by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct');
+  by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct'&&!selected.childDepthBlocked);
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-blocks-read').disabled=by('diff-blocks-reset').disabled=by('diff-save').disabled=!current;
   by('diff-blocks-reset').hidden=!(diffBlocks||diffSelectionStale);
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
