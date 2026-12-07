@@ -5,7 +5,7 @@ import { agentCommand } from './commands/agent.ts';
 const usage = [
   'pnpm rundo init | doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
-  'pnpm rundo agent create <name> | agent validate [file]',
+  'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
 const taskCommands=new Set(['submit','status','trace','cancel','children','spawn','approve','reject']);
 

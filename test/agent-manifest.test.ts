@@ -58,3 +58,27 @@ test('真实 CLI 脚手架不覆写文件，离线校验不执行 entry、也不
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test('offline registry accepts validated manifests only, never executes or overwrites them', async () => {
+  const cwd=await mkdtemp(join(tmpdir(),'rundo-registry-'));
+  try{
+    const home=join(cwd,'state'),file=join(cwd,'source.json');
+    const local=(...args:string[])=>spawnSync(process.execPath,[cli,'agent',...args],{
+      cwd,encoding:'utf8',timeout:5000,env:{...process.env,RUNDO_DATA_DIR:home},
+    });
+    assert.deepEqual(JSON.parse(local('list').stdout),{agents:[]});
+    await writeFile(file,JSON.stringify({...acp,entry:'never-executed PRIVATE-MARKER'}));
+    const added=local('add',file);
+    assert.equal(added.status,0,added.stderr);
+    assert.deepEqual(JSON.parse(added.stdout),{registered:acp.name});
+    await writeFile(file,JSON.stringify({...acp,capabilities:{...acp.capabilities,tags:['different']}}));
+    assert.equal(local('add',file).status,1);
+    const list=local('list');
+    assert.equal(list.status,0,list.stderr);
+    assert.doesNotMatch(list.stdout,/PRIVATE-MARKER|never-executed/);
+    assert.deepEqual(JSON.parse(list.stdout).agents[0].capabilities.tags,['review']);
+    await writeFile(file,JSON.stringify({...acp,name:'bad-agent',secrets:['literal']}));
+    assert.equal(local('add',file).status,1);
+    assert.equal(JSON.parse(local('list').stdout).agents.length,1);
+  }finally{await rm(cwd,{recursive:true,force:true});}
+});
