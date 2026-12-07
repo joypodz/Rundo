@@ -31,6 +31,8 @@ export async function readManifest(file: string,privateOnly=false) {
 export const errorCode=(error:unknown)=>error instanceof Error&&'code' in error?error.code:undefined;
 export const publicFields=(manifest:AgentManifest)=>({
   name:manifest.name,driver:manifest.driver,runtime:manifest.runtime,capabilities:manifest.capabilities,
+  ...(manifest.authSchema?{authPresentation:{authType:manifest.authSchema.authType,
+    fields:manifest.authSchema.fields.map(({kind,required})=>({kind,required}))}}:{}),
 });
 
 export async function checkHome(dir:string){

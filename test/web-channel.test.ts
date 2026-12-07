@@ -23,7 +23,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
   const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
   const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,pairing,false,undefined,false,true,undefined,hosted,undefined,false,credential,async()=>[{name:'fixture-agent',driver:'http-sse',runtime:'cloud',
-    capabilities:{tags:['text'],costTier:'low',supportsSteer:false}}]);
+    capabilities:{tags:['text'],costTier:'low',supportsSteer:false},authPresentation:{authType:'api-key',fields:[{kind:'secret',required:true}]}}]);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -180,6 +180,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('settings-providers').hidden,false);
   assert.equal(element('settings-catalog').hidden,false);
   assert.equal(element('settings-orchestration').hidden,true);
+  await fire('catalog-read');
+  assert.match(element('catalog-output').textContent,/API 密钥（不接收凭据）/);
+  assert.match(element('catalog-output').textContent,/密钥（必填声明）/);
   await fire('settings-show-orchestration');
   assert.equal(element('settings-providers').hidden,true);
   assert.match(element('settings-modes').textContent,/直连不会创建子任务/);

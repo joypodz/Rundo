@@ -22,7 +22,15 @@ test('Agent 协议校验驱动与运行端组合，环境变量只收名称', ()
   assert.deepEqual(AgentManifest.parse(acp).requiredEnv, []);
   assert.equal(AgentManifest.parse({ ...endpoint, requiredEnv: ['EXAMPLE_TOKEN'] }).entry, endpoint.entry);
   assert.ok(AgentManifest.safeParse({ ...endpoint, driver: 'webhook' }).success);
+  assert.equal(AgentManifest.parse({...acp,authSchema:{authType:'native-login',checkCommand:'fixture auth',fields:[]}}).authSchema?.authType,'native-login');
+  const field={name:'DECLARED_SECRET',kind:'secret',required:true};
+  assert.equal(AgentManifest.parse({...endpoint,authSchema:{authType:'api-key',fields:[field]}}).authSchema?.authType,'api-key');
   for (const invalid of [
+    {...endpoint,authSchema:{authType:'native-login',fields:[]}},
+    {...acp,authSchema:{authType:'native-login',checkCommand:'inspect\nlaunch',fields:[]}},
+    {...endpoint,authSchema:{authType:'api-key',fields:[{...field,value:'synthetic'}]}},
+    {...endpoint,authSchema:{authType:'bearer-header',fields:[{...field,kind:'url'}]}},
+    {...endpoint,authSchema:{authType:'oauth',fields:[field,field]}},
     { ...acp, name: '../../bin' },
     { ...acp, runtime: 'cloud' },
     { ...acp, driver: 'custom-js' },
@@ -44,11 +52,14 @@ test('真实 CLI 脚手架不覆写文件，离线校验不执行 entry、也不
     assert.equal(run(cwd, 'create', 'another-agent').status, 1);
     assert.equal(await readFile(manifest, 'utf8'), original);
     const entry = 'node -e "require(\'fs\').writeFileSync(\'marker\', \'ran\')"';
-    await writeFile(manifest, JSON.stringify({ ...acp, entry }));
+    await writeFile(manifest, JSON.stringify({ ...acp, entry,
+      authSchema:{authType:'native-login',checkCommand:'PRIVATE_CHECK_MARKER',loginGuide:'PRIVATE_GUIDE_MARKER',fields:[]},
+    }));
     const validated = run(cwd, 'validate');
     assert.equal(validated.status, 0);
     assert.equal(JSON.parse(validated.stdout).name, 'example-agent');
-    assert.doesNotMatch(validated.stdout, /marker/);
+    assert.deepEqual(JSON.parse(validated.stdout).authPresentation,{authType:'native-login',fields:[]});
+    assert.doesNotMatch(validated.stdout, /marker/i);
     await assert.rejects(readFile(join(cwd, 'marker')), { code: 'ENOENT' });
     await writeFile(manifest, ' '.repeat(16 * 1024 + 1));
     const oversized = run(cwd, 'validate');

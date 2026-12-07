@@ -22,6 +22,7 @@ test('registered Agent declarations are visible in the authorized Web API withou
   await writeFile(first,JSON.stringify({
     name:'catalog-agent',displayName:'Fixture',version:'0.1.0',driver:'http-sse',runtime:'cloud',
     entry:'https://example.invalid/must-not-return',requiredEnv:['PRIVATE_AGENT_TEST_TOKEN'],capabilities:capability,
+    authSchema:{authType:'api-key',fields:[{name:'PRIVATE_FIELD_NAME',kind:'secret',required:true}]},
   }));
   await agentCommand(['add',first],dir,env);
   const driver=new MockDriver(),owner={tenant:'test',actor:'owner'};
@@ -33,9 +34,9 @@ test('registered Agent declarations are visible in the authorized Web API withou
   const response=await app.request('/v1/mock/agents',{headers:{authorization:'Bearer test'}});
   assert.equal(response.status,200);
   const raw=await response.text();
-  assert.doesNotMatch(raw,/example.invalid|PRIVATE_AGENT_TEST_TOKEN|must-not-return/);
+  assert.doesNotMatch(raw,/example.invalid|PRIVATE_AGENT_TEST_TOKEN|PRIVATE_FIELD_NAME|must-not-return/);
   assert.deepEqual(JSON.parse(raw),{agents:[{name:'catalog-agent',driver:'http-sse',runtime:'cloud',
-    capabilities:capability}],declarationOnly:true,executionEnabled:false});
+    capabilities:capability,authPresentation:{authType:'api-key',fields:[{kind:'secret',required:true}]}}],declarationOnly:true,executionEnabled:false});
   if(process.platform!=='win32'){
     const registered=join(storage,'agents','catalog-agent.json');
     const disallowed=async()=>{

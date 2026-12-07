@@ -3,6 +3,20 @@ import { z } from 'zod';
 export const AgentName = z.string().regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/).max(64);
 const EnvName = z.string().regex(/^[A-Z_][A-Z0-9_]*$/).max(128);
 const Version = z.string().max(96).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/);
+const AuthField=z.strictObject({
+  name:EnvName,kind:z.enum(['secret','url','text']),required:z.boolean().default(false),
+});
+const authFields=z.array(AuthField).max(8);
+const AuthDeclaration=z.discriminatedUnion('authType',[
+  z.strictObject({
+    authType:z.literal('native-login'),fields:z.tuple([]).default([]),
+    checkCommand:z.string().trim().min(1).max(512).regex(/^[^\r\n\x00]+$/).optional(),
+    loginGuide:z.string().trim().min(1).max(512).optional(),
+  }),
+  z.strictObject({authType:z.literal('api-key'),fields:authFields}),
+  z.strictObject({authType:z.literal('oauth'),fields:authFields}),
+  z.strictObject({authType:z.literal('bearer-header'),fields:authFields}),
+]);
 const Profile = {
   name: AgentName,
   displayName: z.string().trim().min(1).max(128),
@@ -13,6 +27,7 @@ const Profile = {
     costTier: z.enum(['low', 'medium', 'high']),
   }),
   requiredEnv: z.array(EnvName).max(32).default([]),
+  authSchema:AuthDeclaration.optional(),
 };
 
 const Endpoint = z.url({ protocol: /^https$/ }).refine((value) => {
@@ -31,6 +46,15 @@ export const AgentManifest = z.discriminatedUnion('driver', [
 ]).superRefine((manifest, ctx) => {
   if (new Set(manifest.capabilities.tags).size !== manifest.capabilities.tags.length) {
     ctx.addIssue({ code: 'custom', path: ['capabilities', 'tags'], message: 'Duplicate tag' });
+  }
+  const auth=manifest.authSchema;
+  if(auth){
+    if(auth.authType==='native-login'&&manifest.runtime!=='local')
+      ctx.addIssue({code:'custom',path:['authSchema','authType'],message:'Native login is a local declaration only'});
+    if(new Set(auth.fields.map(field=>field.name)).size!==auth.fields.length)
+      ctx.addIssue({code:'custom',path:['authSchema','fields'],message:'Duplicate authentication field name'});
+    if((auth.authType==='api-key'||auth.authType==='bearer-header')&&!auth.fields.some(field=>field.kind==='secret'))
+      ctx.addIssue({code:'custom',path:['authSchema','fields'],message:'Missing secret field declaration'});
   }
   if (new Set(manifest.requiredEnv).size !== manifest.requiredEnv.length) {
     ctx.addIssue({ code: 'custom', path: ['requiredEnv'], message: 'Duplicate environment variable name' });
