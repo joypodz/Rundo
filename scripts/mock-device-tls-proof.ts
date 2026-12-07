@@ -27,8 +27,8 @@ const base:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin',HOME:fixture,PORT:String(http
 const serverEnv={...base,RUNDO_MOCK_DEVICE_TLS_CERT_FILE:certFile,RUNDO_MOCK_DEVICE_TLS_KEY_FILE:keyFile};
 const endpoint='/v1/mock/devices/ws',url='wss://127.0.0.1:'+tlsPort+endpoint;
 let server:ReturnType<typeof spawn>|undefined,exited:Promise<unknown[]>|undefined;
-async function start(){
-  server=spawn(process.execPath,[entry,'up','--local'],{env:serverEnv,stdio:['ignore','pipe','pipe']});
+async function start(env:NodeJS.ProcessEnv=serverEnv){
+  server=spawn(process.execPath,[entry,'up','--local'],{env,stdio:['ignore','pipe','pipe']});
   exited=once(server,'exit');
   await new Promise<void>((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Rundo WSS startup timed out')),5000);
@@ -78,6 +78,12 @@ try{
   await chmod(keyFile,0o644);
   await assert.rejects(run(serverEnv,'up','--local'),/私有普通文件/);
   await chmod(keyFile,0o600);
+  const occupied=createServer().listen(tlsPort,'127.0.0.1');
+  await once(occupied,'listening');
+  try{
+    await assert.rejects(run(serverEnv,'up','--local'),/不会降级到明文/);
+    await assert.rejects(fetch('http://127.0.0.1:'+httpPort+'/health',{signal:AbortSignal.timeout(1500)}));
+  }finally{await new Promise<void>(resolve=>occupied.close(()=>resolve()));}
   await start();
   const health=await fetch('http://127.0.0.1:'+httpPort+'/health',{signal:AbortSignal.timeout(1500)});
   assert.deepEqual(await health.json(),{ok:true,mode:'mock'});
@@ -115,7 +121,18 @@ try{
   const third=connect(url,cert);
   await once(third,'open');
   assert.notEqual((await round(third,{...node,op:'register',requestId:randomUUID()})).leaseId,leaseId);
-  console.log('Mock WSS 本机进程验收通过：无明文降级、重启后续传、撤销和重新配对后旧租约失效。');
+  await stop();
+  const wrongCert=join(fixture,'wrong.pem'),wrongKey=join(fixture,'wrong.key');
+  await exec('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=wrong.local',
+    '-addext','subjectAltName=IP:127.0.0.2','-days','1','-keyout',wrongKey,'-out',wrongCert],
+    {timeout:5000,env:{PATH:process.env.PATH}});
+  await chmod(wrongKey,0o600);
+  await start({...serverEnv,RUNDO_MOCK_DEVICE_TLS_CERT_FILE:wrongCert,RUNDO_MOCK_DEVICE_TLS_KEY_FILE:wrongKey});
+  const wrongIdentity=connect(url,await readFile(wrongCert));
+  await assert.rejects(once(wrongIdentity,'open'),error=>(error as {code?:string}).code==='ERR_TLS_CERT_ALTNAME_INVALID');
+  await assert.rejects(run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:wrongCert,NODE_TLS_REJECT_UNAUTHORIZED:'0'},
+    'device','mock','cli-fixture','idle'),/身份验证失败/);
+  console.log('Mock WSS 本机进程验收通过：端口冲突及证书身份不降级、重启续传、重新配对后旧租约失效。');
 }finally{
   for(const client of clients)client.terminate();
   try{await stop();}finally{await rm(fixture,{recursive:true,force:true});}

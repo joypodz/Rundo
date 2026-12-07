@@ -14,7 +14,7 @@
 
 ## 干净副本验收
 
-在干净的 Git 工作区运行 `bash scripts/verify-clean-preview.sh`。脚本打印并验证准确的 Git 树，在临时目录使用项目锁文件安装依赖、运行全量检查和回环验收，不使用已有的 Rundo 令牌或个人 Node 配置。需要离线时，加上 `--offline --store-dir <依赖仓库绝对路径> --cache-dir <包元数据缓存绝对路径>`。它不会调用真实模型、安装编辑器、连接渠道或发布仓库。
+在干净的 Git 工作区运行 `bash scripts/verify-clean-preview.sh`。脚本打印并验证准确的 Git 树，在临时目录使用项目锁文件安装依赖、运行全量检查和回环验收，不使用已有的 Rundo 令牌或个人 Node 配置。需要离线时，加上 `--offline --store-dir <依赖仓库绝对路径> --cache-dir <包元数据缓存绝对路径>`。可追加 `--mock-transports` 验证本机 WSS（需 OpenSSL），或在支持用户与网络命名空间的 Linux 上追加 `--isolated-plugin` 验证固定子进程。后者不能证明任意插件安全；命名空间不可用时直接失败。脚本不会调用真实模型、安装编辑器、连接渠道或发布仓库。
 
 ## 往真实环境推进时的检查
 
