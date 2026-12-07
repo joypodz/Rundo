@@ -21,6 +21,7 @@ import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockAgentCatalog} from './web-agent-catalog.ts';
 import {mockWebPlanRoutes} from './mock-web-plan-routes.ts';
+import {mockReportAnnotationRoutes} from './mock-report-annotations.ts';
 import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
@@ -190,6 +191,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     });
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
     app.route('/',mockDiffReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
+    if(api.driverId==='preview-mock')app.route('/',mockReportAnnotationRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   }
   if(protocolFixture)app.route('/',protocolFixtureRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),protocolFixture,api.ledger,api.ledger,fragmentFixture));

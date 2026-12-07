@@ -39,15 +39,17 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(style,/@media\(min-width:74rem\)/);
   const script=await (await app.request('/web.js')).text();
   type Handler=(event:{preventDefault():void})=>void|Promise<void>;
-  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;actions:Map<string,Handler>}>();
+  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
   const element=(name:string)=>{
     let el=elements.get(name);
-    if(!el){el={value:'',textContent:'',disabled:false,checked:false,actions:new Map()};elements.set(name,el);}
+    if(!el){el={value:'',textContent:'',disabled:false,checked:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
     return {...el,addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
       get value(){return el!.value;},set value(v){el!.value=v;},
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
       get checked(){return el!.checked;},set checked(v){el!.checked=v;},
+      get selectionStart(){return el!.selectionStart;},set selectionStart(v){el!.selectionStart=v;},
+      get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
   };
   const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
@@ -62,11 +64,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   };
   let confirmRevoke=false,truncateArtifact=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
+  const noteItems:string[]=[];
+  const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:name==='report-note-items'?notesList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -225,12 +229,25 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.ok(artifact);
   await artifact({preventDefault(){}});
   assert.equal(element('artifact-output').textContent,'<b>Mock artifact</b>');
+  assert.equal(element('report-selection').value,'<b>Mock artifact</b>');
+  element('report-note-text').value='只阅读，不外发';
+  await fire('report-note-form','submit');
+  assert.match(element('artifact-output').textContent,/请先选中/);
+  element('report-selection').selectionStart=3;
+  element('report-selection').selectionEnd=7;
+  await fire('report-note-form','submit');
+  assert.match(element('web-status').textContent,/批注已保存/);
+  assert.deepEqual(noteItems,['「Mock」：只阅读，不外发']);
+  await fire('report-notes-read');
+  assert.deepEqual(noteItems,['「Mock」：只阅读，不外发']);
   const longText='合成日志\n'.repeat(1100);
   db.writeMockArtifact(who,first.id,{requestId:randomUUID(),name:'large.log',text:longText});
   await fire('artifact-list');
   const openPreview=buttons.get('large.log'),openFull=buttons.get('查看完整文本：large.log');
   assert.ok(openPreview&&openFull);
   await openPreview({preventDefault(){}});
+  assert.equal(element('report-note-save').disabled,true);
+  assert.deepEqual(noteItems,[]);
   assert.notEqual(element('artifact-output').textContent,longText);
   assert.match(element('web-status').textContent,/截断/);
   await openFull({preventDefault(){}});

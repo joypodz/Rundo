@@ -9,6 +9,15 @@ export const webTaskDetailHtml=`
 <button id="child-submit" type="submit" disabled>创建子任务</button></form>
 <button id="artifact-list" disabled>列出当前任务的产物</button>
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
+<section id="report-notes" hidden aria-labelledby="report-notes-heading">
+<h3 id="report-notes-heading">本机报告批注（SQLite Mock）</h3>
+<p>在下方选中最多 512 个字符。批注仅保存到这个本机报告，不发送给 Agent。</p>
+<label for="report-selection">报告文本预览</label><textarea id="report-selection" rows="5" readonly></textarea>
+<form id="report-note-form" autocomplete="off">
+<label for="report-note-text">批注内容</label><textarea id="report-note-text" rows="2" maxlength="500" required></textarea>
+<button id="report-note-save" type="submit" disabled>保存本机批注</button></form>
+<button type="button" id="report-notes-read" disabled>读取批注</button><ul id="report-note-items"></ul>
+</section>
 <button id="diff-approve" disabled>认可此 Mock 差异</button>
 <button id="diff-reject" disabled>驳回此 Mock 差异</button>
 <form id="diff-simulate-form" autocomplete="off">
@@ -31,11 +40,11 @@ export const webTaskDetailHtml=`
 </form></section>`;
 
 export const webTaskDetailScript=String.raw`
-let diffSelectionStale=false;
+let diffSelectionStale=false,reportFocus,reportDraft;
 let detailId,childDraft,artifactDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
@@ -47,6 +56,7 @@ function detailControls(current,selected){
   by('diff-blocks-reset').hidden=!(diffBlocks||diffSelectionStale);
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
   by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
+  by('report-note-save').disabled=by('report-notes-read').disabled=!(current&&reportFocus);
 }
 function renderDetail(id,nodes){
   if(detailId!==id){
@@ -103,7 +113,7 @@ async function showArtifactList(run,id){
   const list=by('web-artifacts');list.textContent='';artifactRefs=new Set();
   for(const item of artifacts){
     const match=artifactRef.exec(item?.ref);
-    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff)$/.test(item.name)||
+    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md)$/.test(item.name)||
       !Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>16384)throw Error('artifact');
     const [ref,resource]=match;artifactRefs.add(ref);
     const cell=document.createElement('li'),open=document.createElement('button');
@@ -113,6 +123,10 @@ async function showArtifactList(run,id){
       return act(async active=>{
         diffReview=undefined;
         const payload=await showArtifactPreview(active,resource,item.name);
+        if(/\.(?:txt|md)$/.test(item.name)){
+          const text=payload.text.replace(/\r\n?/g,'\n');
+          reportFocus={task:id,resource,text};by('report-selection').value=text;by('report-notes').hidden=false;
+        }
         return payload.truncated?'已显示截断预览。':'已显示产物预览。';
       });
     });
@@ -131,7 +145,7 @@ async function showArtifactList(run,id){
       return act(async active=>{
         const text=await readPrivateArtifactText(active,resource,item.name,item.bytes);
         if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
-        diffReview=undefined;by('artifact-output').textContent=text;
+        diffReview=undefined;clearReportNotes();by('artifact-output').textContent=text;
         return '已读取完整的本机私有产物，没有外发。';
       });
     });
@@ -180,6 +194,7 @@ async function readPrivateArtifactText(run,id,name,bytes){
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 async function showArtifactPreview(run,resource,name){
+  clearReportNotes();
   const payload=await request(run,'/v1/artifacts/'+resource+'/preview');
   if(payload?.kind!=='artifact_preview'||payload.name!==name||typeof payload.text!=='string'||
     payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
@@ -228,6 +243,49 @@ async function digestText(text){
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
+function clearReportNotes(){
+  reportFocus=reportDraft=undefined;
+  by('report-notes').hidden=true;by('report-selection').value='';by('report-note-text').value='';
+  by('report-note-items').textContent='';
+}
+const reportNotePath=focus=>path(focus.task)+'/artifacts/'+focus.resource+'/annotations';
+async function renderReportNotes(run,focus){
+  const result=await request(run,reportNotePath(focus));
+  if(reportFocus!==focus||chosenTask()!==focus.task||result.mockOnly!==true||!Array.isArray(result.notes)||result.notes.length>16)
+    throw Error('annotations');
+  const target=by('report-note-items');target.textContent='';
+  for(const row of result.notes){
+    if(!uuid.test(row.id)||!Number.isInteger(row.start)||!Number.isInteger(row.end)||row.start<0||row.end>focus.text.length||
+      row.end<=row.start||row.quote!==focus.text.slice(row.start,row.end)||typeof row.note!=='string'||row.note.length>500)
+      throw Error('annotation');
+    const item=document.createElement('li');item.textContent='「'+row.quote+'」：'+row.note;target.append(item);
+  }
+}
+by('report-notes-read').addEventListener('click',()=>{
+  const focus=reportFocus;
+  if(!focus||chosenTask()!==focus.task)return;
+  return act(async run=>{await renderReportNotes(run,focus);return '已读取本机批注。';});
+});
+by('report-note-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const focus=reportFocus,box=by('report-selection'),note=by('report-note-text').value.trim();
+  if(!focus||chosenTask()!==focus.task||!note||note.length>500)return;
+  const start=box.selectionStart,end=box.selectionEnd;
+  if(!Number.isInteger(start)||!Number.isInteger(end)||end<=start||end-start>512||!focus.text.slice(start,end).trim()){
+    by('artifact-output').textContent='请先选中要批注的报告文字。';return;
+  }
+  return act(async run=>{
+    const marker=JSON.stringify([focus.task,focus.resource,start,end,note]);
+    if(reportDraft?.marker!==marker)reportDraft={marker,requestId:crypto.randomUUID()};
+    const previewDigest=await digestText(focus.text);
+    if(operation!==run||run.signal.aborted||reportFocus!==focus)throw Error('stale');
+    const saved=await request(run,reportNotePath(focus),'POST',{start,end,note,previewDigest,requestId:reportDraft.requestId});
+    if(saved.mockOnly!==true||!uuid.test(saved.id))throw Error('annotation');
+    reportDraft=undefined;by('report-note-text').value='';
+    await renderReportNotes(run,focus);
+    return '批注已保存到本机报告，没有外发。';
+  });
+});
 by('diff-simulate-form').addEventListener('submit',event=>{
   event.preventDefault();
   const id=chosenTask(),review=diffReview,before=by('diff-simulate-base').value;

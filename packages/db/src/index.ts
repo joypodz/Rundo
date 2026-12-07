@@ -41,6 +41,11 @@ export class Ledger implements Outbox {
     this.riskReviews=new MockRiskReviews(this.db,this.now);
     this.diffReviews=new MockDiffReviews(this.db,this.now);
     this.webPlans=new MockWebPlans(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_report_annotations (
+      id TEXT NOT NULL UNIQUE,artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),request_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
+      PRIMARY KEY(artifact_id,request_id)
+    ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_approval_settings (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('inherit','strict')),
       revision INTEGER NOT NULL, PRIMARY KEY(tenant,actor)
@@ -218,6 +223,35 @@ export class Ledger implements Outbox {
   readMockArtifact(who:Principal,id:string){
     return this.db.prepare(`SELECT x.name,x.text FROM mock_artifacts x JOIN tasks t ON t.id=x.task_id
       WHERE x.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor) as {name:string;text:string}|undefined;
+  }
+  mockReportForAnnotation(who:Principal,taskId:string,artifactId:string){
+    return this.db.prepare(`SELECT a.name,a.text FROM mock_artifacts a JOIN tasks t ON t.id=a.task_id
+      WHERE a.id=? AND t.id=? AND t.tenant=? AND t.actor=? AND (a.name GLOB '*.txt' OR a.name GLOB '*.md')`)
+      .get(artifactId,taskId,who.tenant,who.actor) as {name:string;text:string}|undefined;
+  }
+  mockReportAnnotations(who:Principal,taskId:string,artifactId:string){
+    if(!this.mockReportForAnnotation(who,taskId,artifactId))return undefined;
+    return this.db.prepare('SELECT id,start,end,quote,note FROM mock_report_annotations WHERE artifact_id=? ORDER BY start,end,id').all(artifactId);
+  }
+  writeMockReportAnnotation(who:Principal,taskId:string,artifactId:string,input:{
+    requestId:string;previewDigest:string;start:number;end:number;quote:string;note:string;
+  }){
+    return this.tx(()=>{
+      if(!this.mockReportForAnnotation(who,taskId,artifactId))return undefined;
+      const fingerprint=createHash('sha256').update(JSON.stringify([input.previewDigest,input.start,input.end,input.quote,input.note])).digest('hex');
+      const previous=this.db.prepare('SELECT id,fingerprint FROM mock_report_annotations WHERE artifact_id=? AND request_id=?')
+        .get(artifactId,input.requestId);
+      if(previous){
+        if(previous.fingerprint!==fingerprint)throw new Conflict('批注请求标识已用于其他内容');
+        return {id:String(previous.id),duplicate:true};
+      }
+      const count=this.db.prepare('SELECT count(*) AS count FROM mock_report_annotations WHERE artifact_id=?').get(artifactId);
+      if(Number(count?.count)>=16)throw new Conflict('此报告已达到本机批注上限');
+      const id=randomUUID();
+      this.db.prepare('INSERT INTO mock_report_annotations VALUES(?,?,?,?,?,?,?,?)')
+        .run(id,artifactId,input.requestId,fingerprint,input.start,input.end,input.quote,input.note);
+      return {id,duplicate:false};
+    });
   }
   private mockSteerLeaseExpired(taskId:string){
     return Boolean(this.db.prepare('SELECT 1 FROM child_leases WHERE task_id=? AND expires_at<=?').get(taskId,this.now()));
