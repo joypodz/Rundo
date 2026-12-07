@@ -2,14 +2,14 @@ import type {DatabaseSync} from 'node:sqlite';
 import {mockFragmentsMigration} from './mock-fragments.ts';
 import {mockScheduleMigration} from './mock-schedule.ts';
 
-const applicationId=0x52554e44,version=8;
+const applicationId=0x52554e44,version=9;
 const knownTables=new Set(['tasks','approvals','outbox','external_sources','deliveries','task_children',
-  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_device_offers','mock_device_offer_events','mock_pair_challenges','mock_pair_bindings','mock_device_grants','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules','mock_fragment_groups','mock_fragment_parts','mock_hosted_leases','mock_agent_status','mock_risk_reviews','mock_template_cache','mock_hosted_provisions','mock_channel_controls','mock_diff_reviews','mock_credential_rehearsals','mock_web_plans','mock_direct_tasks','mock_web_plan_roots','mock_observe_schedules','mock_observe_proposals','mock_web_projects','mock_web_project_context','mock_web_approval_settings','mock_report_annotations','mock_web_agent_preferences','mock_web_composer_defaults','mock_web_depth_settings','mock_web_depth_limits','mock_web_step_settings','mock_web_plan_step_limits','mock_web_action_settings','mock_web_action_budgets','mock_web_watchdog_settings','mock_web_watchdog_roots','mock_web_watchdog_stops','mock_hosted_browser_handoffs']);
+  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_device_offers','mock_device_offer_events','mock_pair_challenges','mock_pair_bindings','mock_device_grants','mock_artifacts','mock_steering','mock_child_inputs','mock_schedules','mock_fragment_groups','mock_fragment_parts','mock_hosted_leases','mock_agent_status','mock_risk_reviews','mock_template_cache','mock_hosted_provisions','mock_channel_controls','mock_diff_reviews','mock_credential_rehearsals','mock_web_plans','mock_direct_tasks','mock_web_plan_roots','mock_observe_schedules','mock_observe_proposals','mock_web_projects','mock_web_project_context','mock_web_approval_settings','mock_report_annotations','mock_web_agent_preferences','mock_web_composer_defaults','mock_web_depth_settings','mock_web_depth_limits','mock_web_step_settings','mock_web_plan_step_limits','mock_web_action_settings','mock_web_action_budgets','mock_web_watchdog_settings','mock_web_watchdog_roots','mock_web_watchdog_stops','mock_hosted_browser_handoffs','mock_execution_timings']);
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
   const schema=Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if(app===applicationId&&[1,2,3,4,5,6,7,version].includes(schema))return schema;
+  if(app===applicationId&&[1,2,3,4,5,6,7,8,version].includes(schema))return schema;
   if(app!==0||schema!==0)throw new Error('此数据库不是受支持的 Rundo 账本格式');
   const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all();
   if(tables.some(table=>!knownTables.has(String(table.name))))throw new Error('不能在其他应用的数据库中初始化 Rundo');
@@ -143,6 +143,13 @@ export function openLedgerSchema(db:DatabaseSync,now:number,childLeaseMs:number,
           CHECK(state IN ('running','succeeded','failed','cancelled'))
       ) WITHOUT ROWID;
       PRAGMA user_version=8;
+    `);
+    if(current<9)db.exec(`
+      CREATE TABLE IF NOT EXISTS mock_execution_timings(
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id),started_at INTEGER NOT NULL CHECK(started_at>=0),
+        settled_at INTEGER CHECK(settled_at>=started_at)
+      ) WITHOUT ROWID;
+      PRAGMA user_version=9;
     `);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}

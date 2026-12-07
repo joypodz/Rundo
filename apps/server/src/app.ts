@@ -277,7 +277,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   app.get('/v1/tasks/:id/tree',c=>{
-    const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'));
+    const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'),c.req.query('mockTiming')==='1');
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
   });
   const taskEvents=makeTaskEvents(api.ledger);

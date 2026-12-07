@@ -20,6 +20,7 @@ export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
   text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; mockActionBudget?:{limit:number;used:number}; mockWatchdogStopRequested?:true; recovery?:{pausedUntil:number};
 }
+type TreeNode={id:string;parentId:string|null;depth:number;state:string;approvalState:string|null;mockObservedMs?:number};
 const defaultMockActionLimit=30;
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
@@ -633,17 +634,28 @@ export class Ledger implements Outbox {
       JOIN tasks t ON t.id=c.task_id JOIN approvals a ON a.task_id=t.id
       WHERE c.parent_id=? AND t.tenant=? AND t.actor=? ORDER BY c.task_id`).all(id,who.tenant,who.actor);
   }
-  taskTree(who:Principal,id:string){
+  taskTree(who:Principal,id:string,includeMockTiming=false):TreeNode[]{
     // Seed the traversal only from an authorized task, and project metadata rather than task contents.
-    return this.db.prepare(`WITH RECURSIVE subtree(id,parentId,depth) AS (
+    const rows=this.db.prepare(`WITH RECURSIVE subtree(id,parentId,depth) AS (
       SELECT id,NULL,0 FROM tasks WHERE id=? AND tenant=? AND actor=?
       UNION ALL SELECT c.task_id,c.parent_id,s.depth+1 FROM subtree s JOIN task_children c ON c.parent_id=s.id
       WHERE s.depth<2
-    ) SELECT s.id,s.parentId,s.depth,t.state,a.state AS approvalState FROM subtree s
+    ) SELECT s.id,s.parentId,s.depth,t.state,a.state AS approvalState
+      ${includeMockTiming?',m.started_at AS startedAt,m.settled_at AS settledAt':''} FROM subtree s
       JOIN tasks t ON t.id=s.id LEFT JOIN approvals a ON a.task_id=t.id
+      ${includeMockTiming?`LEFT JOIN mock_execution_timings m ON m.task_id=t.id AND t.driver_id='preview-mock'`:''}
       WHERE t.tenant=? AND t.actor=? ORDER BY s.depth,s.id LIMIT 9`)
       .all(id,who.tenant,who.actor,who.tenant,who.actor) as unknown as
-        Array<{id:string;parentId:string|null;depth:number;state:string;approvalState:string|null}>;
+        Array<TreeNode&{startedAt?:number|null;settledAt?:number|null}>;
+    if(!includeMockTiming)return rows;
+    const now=this.now();
+    return rows.map(({startedAt,settledAt,...node})=>{
+      const end=['running','cancel_requested'].includes(node.state)?now:settledAt;
+      if(typeof startedAt!=='number'||!Number.isSafeInteger(startedAt)||startedAt<0||
+        typeof end!=='number'||!Number.isSafeInteger(end)||end<startedAt)return node;
+      // Report only the observed wall-clock interval, never a guessed provider duration or usage.
+      return {...node,mockObservedMs:end-startedAt};
+    });
   }
   renewChildLease(who:Principal,id:string){
     return this.tx(()=>{
@@ -738,6 +750,10 @@ export class Ledger implements Outbox {
       const changed=this.db.prepare(`UPDATE tasks SET external_id=?,state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
         WHERE id=? AND tenant=? AND actor=? AND state='submitting'`).run(externalId,id,who.tenant,who.actor);
       if(changed.changes===0||this.taskState(who,id)!=='running')return;
+      const now=this.now();
+      if(Number.isSafeInteger(now)&&now>=0)this.db.prepare(`INSERT OR IGNORE INTO mock_execution_timings(task_id,started_at)
+        SELECT id,? FROM tasks WHERE id=? AND tenant=? AND actor=? AND driver_id='preview-mock'`)
+        .run(now,id,who.tenant,who.actor);
       // On an acknowledged or reconciled start, worker creation shares the root attach transaction.
       this.webPlans.beginWorkers(who,id,(planId,step,prompt)=>{
         const child=this.spawnChildInTransaction(who,id,{requestId:'plan:'+planId+':'+step.id,
@@ -788,6 +804,9 @@ export class Ledger implements Outbox {
     const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
       AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
     if(changed){
+      const now=this.now();
+      if(Number.isSafeInteger(now)&&now>=0)this.db.prepare('UPDATE mock_execution_timings SET settled_at=? WHERE task_id=? AND started_at<=?')
+        .run(now,id,now);
       this.cancelMockSteering(id);
       this.clearRecovery(who,id);
       this.terminal(id,status.state);

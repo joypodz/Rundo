@@ -277,13 +277,16 @@ function validatedTopology(root,rows){
     if(row.depth===0){
       if(row.id!==root||row.parentId!==null||known.size)throw Error('tree root');
     }else if(known.get(row.parentId)?.depth!==row.depth-1)throw Error('tree parent');
-    known.set(row.id,{id:row.id,parentId:row.parentId,depth:row.depth,state:row.state,approval:row.approvalState});
+    if(row.mockObservedMs!==undefined&&(!Number.isSafeInteger(row.mockObservedMs)||row.mockObservedMs<0||
+      !['running','cancel_requested','succeeded','failed','cancelled'].includes(row.state)))throw Error('Mock execution timing');
+    known.set(row.id,{id:row.id,parentId:row.parentId,depth:row.depth,state:row.state,approval:row.approvalState,
+      ...(row.mockObservedMs!==undefined?{mockObservedMs:row.mockObservedMs}:{})});
   }
   return [...known.values()];
 }
 async function inspect(run,id){
   if(selected?.id!==id){by('web-recovery').textContent='';by('web-task-context').textContent='';}
-  const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
+  const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree?mockTiming=1'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
   if(target.value.trim()!==id)throw Error('stale task');
   const pausedUntil=task.recovery?.pausedUntil;

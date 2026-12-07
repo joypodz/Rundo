@@ -113,7 +113,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       if(url.startsWith('/v1/mock/hosted/'))hostedRequests.push(config.method+' '+url);
       const response=await app.request(url,config);
       if(unsafeSettings&&url==='/v1/mock/capabilities'&&response.ok)return Response.json({...(await response.json()),realProviders:true});
-      if(corruptTree&&url.endsWith('/tree')&&response.ok){
+      if(corruptTree&&url.endsWith('/tree?mockTiming=1')&&response.ok){
         const unsafe=await response.json() as {nodes:{depth:number;parentId:string|null}[]};
         const child=unsafe.nodes.find(row=>row.depth>0);
         if(child)child.parentId=randomUUID();
@@ -289,9 +289,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   inboxSections.length=0;
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
+  now+=123;
   for(let i=0;i<4;i++)db.deferRecovery(who,first.id);
   await fire('refresh');
   assert.match(element('web-recovery').textContent,/不会重新派发/);
+  assert.equal(details().nodes[0].mockObservedMs,123);
+  assert.match(topology[0]!.children[0]!.textContent,/已观察 123 毫秒/);
   assert.deepEqual(details().recovery,{pausedUntil:now+120_000});
   await fire('inbox-read');
   assert.ok(buttons.has(first.id+' · 恢复待核对（未重新派发）'));
