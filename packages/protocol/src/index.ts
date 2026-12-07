@@ -51,3 +51,5 @@ export const ExternalScope=z.strictObject({
 export type ExternalScope=z.infer<typeof ExternalScope>;
 export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
 export type TerminalRunState=z.infer<typeof TerminalRunState>;
+
+export { AgentManifest, AgentName } from './agent.ts';

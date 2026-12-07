@@ -18,7 +18,11 @@ importers:
         specifier: ~5.9.3
         version: 5.9.3
 
-  apps/cli: {}
+  apps/cli:
+    dependencies:
+      '@rundo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
 
   apps/server:
     dependencies:

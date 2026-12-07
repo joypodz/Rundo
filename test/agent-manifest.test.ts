@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { AgentManifest } from '../packages/protocol/src/index.ts';
+
+const cli = fileURLToPath(new URL('../apps/cli/src/main.ts', import.meta.url));
+const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [cli, 'agent', ...args], {
+  cwd, encoding: 'utf8', timeout: 5000, env: { ...process.env, PORT: 'none' },
+});
+const profile = {
+  name: 'example-agent', displayName: '示例 Agent', version: '1.2.3',
+  capabilities: { tags: ['review'], supportsSteer: true, costTier: 'medium' },
+};
+const acp = { ...profile, driver: 'acp', runtime: 'local', entry: 'example-agent --acp' };
+const endpoint = { ...profile, driver: 'http-sse', runtime: 'cloud', entry: 'https://example.test/api' };
+
+test('Agent 协议校验驱动与运行端组合，环境变量只收名称', () => {
+  assert.deepEqual(AgentManifest.parse(acp).requiredEnv, []);
+  assert.equal(AgentManifest.parse({ ...endpoint, requiredEnv: ['EXAMPLE_TOKEN'] }).entry, endpoint.entry);
+  assert.ok(AgentManifest.safeParse({ ...endpoint, driver: 'webhook' }).success);
+  for (const invalid of [
+    { ...acp, name: '../../bin' },
+    { ...acp, runtime: 'cloud' },
+    { ...acp, driver: 'custom-js' },
+    { ...acp, requiredEnv: ['KEY=literal-secret'] },
+    { ...acp, capabilities: { ...profile.capabilities, tags: ['review', 'review'] } },
+    { ...endpoint, entry: 'http://example.test/api' },
+    { ...endpoint, entry: 'https://user:secret@example.test/api' },
+    { ...endpoint, entry: 'https://example.test/api?token=secret' },
+    { ...endpoint, secrets: ['literal-secret'] },
+  ]) assert.equal(AgentManifest.safeParse(invalid).success, false);
+});
+
+test('真实 CLI 脚手架不覆写文件，离线校验不执行 entry、也不输出命令', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'rundo-manifest-'));
+  try {
+    const manifest = join(cwd, 'rundo-agent.json');
+    assert.equal(run(cwd, 'create', 'test-agent').status, 0);
+    const original = await readFile(manifest, 'utf8');
+    assert.equal(run(cwd, 'create', 'another-agent').status, 1);
+    assert.equal(await readFile(manifest, 'utf8'), original);
+    const entry = 'node -e "require(\'fs\').writeFileSync(\'marker\', \'ran\')"';
+    await writeFile(manifest, JSON.stringify({ ...acp, entry }));
+    const validated = run(cwd, 'validate');
+    assert.equal(validated.status, 0);
+    assert.equal(JSON.parse(validated.stdout).name, 'example-agent');
+    assert.doesNotMatch(validated.stdout, /marker/);
+    await assert.rejects(readFile(join(cwd, 'marker')), { code: 'ENOENT' });
+    await writeFile(manifest, ' '.repeat(16 * 1024 + 1));
+    const oversized = run(cwd, 'validate');
+    assert.equal(oversized.status, 1);
+    assert.match(oversized.stderr, /16 KiB/);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
