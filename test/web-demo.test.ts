@@ -55,14 +55,19 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
     {artifacts:{name:string;ref:string;bytes:number}[]};
   assert.equal(picks.artifacts.length,1);
   assert.equal(picks.artifacts[0].name,'capsule.txt');
-  const using=await local('/v1/mock/web-project-tasks',{
-    requestId:'501e5738-43cf-4c5e-9e7e-60072d539ba4',projectId:'demo-project',
+  const catalog=await (await local('/v1/mock/agents')).text();
+  assert.match(catalog,/demo-agent/);
+  assert.doesNotMatch(catalog,/example.invalid|never-dispatched/);
+  const using=await local('/v1/mock/web-referenced-task',{
+    requestId:'501e5738-43cf-4c5e-9e7e-60072d539ba4',projectId:'demo-project',mode:'manual',agent:'demo-agent',
     prompt:'verify scope only',artifactRefs:[picks.artifacts[0].ref],
   });
   assert.equal(using.status,201);
-  const linked=(await using.json() as {task:{id:string;text:string;approval:{state:string}}}).task;
+  const linked=(await using.json() as {task:{id:string;text:string;approval:{state:string};agentPreference:string;driverId:string}}).task;
   assert.equal(linked.text,'verify scope only');
   assert.equal(linked.approval.state,'pending');
+  assert.equal(linked.agentPreference,'demo-agent');
+  assert.equal(linked.driverId,'preview-mock');
   const context=await local('/v1/mock/web-project-tasks/'+linked.id+'/context');
   assert.deepEqual(await context.json(),{artifacts:picks.artifacts});
   const api=await fetch(new URL('/v1/tasks',url),{method:'POST',signal:AbortSignal.timeout(1500),

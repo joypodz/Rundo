@@ -59,6 +59,10 @@ ${webTaskScheduleHtml}
 <select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
 <option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
 <label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
+<button id="mention-open" type="button" disabled>选择引用（@）</button>
+<button id="mention-close" type="button" hidden>关闭引用选择</button>
+<div id="agent-picks" aria-label="Agent 声明"></div>
+<p id="agent-selected" aria-live="polite"></p><button id="agent-clear" type="button" hidden>移除 Agent 引用</button>
 <button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
 <div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
@@ -69,7 +73,7 @@ ${webPlanCardHtml}
 <div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
 <button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
 <p id="web-recovery" aria-live="polite"></p>
-<pre id="web-task-context" aria-label="此任务显式引用的产物"></pre>
+<pre id="web-task-context" aria-label="此任务显式引用的内容"></pre>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskTimelineHtml}
 </div>
@@ -124,13 +128,14 @@ const terminal=new Set(['succeeded','failed','cancelled']);
 const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
 let token='',operation,selected,draft,historyCursor,projectCursor;
-let projectArtifacts=new Map();
+let projectArtifacts=new Map(),agentMention,mentionEpoch=0;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
   approvalSettingsControls(ready);
   by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
+  by('mention-open').disabled=by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
   by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
   by('project-history-open').disabled=!ready;
   by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
@@ -142,11 +147,17 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
+function closeMentions(){
+  mentionEpoch++;by('agent-picks').textContent=by('project-artifact-picks').textContent='';by('mention-close').hidden=true;
+}
+function clearAgentMention(){
+  agentMention=undefined;by('agent-selected').textContent='';
+}
 function clearProjectArtifacts(){
   projectArtifacts=new Map();by('project-artifact-picks').textContent='';by('project-artifact-selected').textContent='';
 }
 function resetProject(){
-  by('web-project').value=by('project-history-id').value='';clearProjectHistory();clearProjectArtifacts();
+  by('web-project').value=by('project-history-id').value='';clearProjectHistory();clearProjectArtifacts();clearAgentMention();closeMentions();
   by('web-task-context').textContent='';
 }
 function lock(){
@@ -200,12 +211,18 @@ async function inspect(run,id){
     '还没有收到执行确认；不要重新提交任务。':'';
 
   if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
+  const context=[];
+  if(task.agentPreference!==undefined){
+    if(typeof task.agentPreference!=='string'||task.agentPreference.length>64||!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(task.agentPreference))throw Error('Agent metadata');
+    context.push('@'+task.agentPreference+'（仅声明引用，仍由 Mock 执行）');
+  }
   if(typeof task.projectId==='string'&&projectPattern.test(task.projectId)){
     const value=await request(run,'/v1/mock/web-project-tasks/'+id+'/context');
     if(target.value.trim()!==id||!Array.isArray(value?.artifacts)||value.artifacts.length>3||
       !value.artifacts.every(validProjectArtifact))throw Error('project context');
-    by('web-task-context').textContent=value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）').join('\n');
-  }else by('web-task-context').textContent='';
+    context.push(...value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）'));
+  }
+  by('web-task-context').textContent=context.join('\n');
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
@@ -261,60 +278,94 @@ function validProjectArtifact(row){
   return row&&typeof row.ref==='string'&&row.ref.startsWith('artifact://')&&uuid.test(row.ref.slice(11))&&
     typeof row.name==='string'&&row.name.length<=80&&Number.isSafeInteger(row.bytes)&&row.bytes>=1&&row.bytes<=16384;
 }
-function pickProjectArtifacts(){
-  const projectId=by('web-project').value.trim();
-  if(!projectPattern.test(projectId)||!['manual',''].includes(by('web-mode').value))return;
+const canPickProject=(id,mode)=>projectPattern.test(id)&&['manual',''].includes(mode);
+function consumeMentionTrigger(){if(prompt.value.endsWith('@'))prompt.value=prompt.value.slice(0,-1);}
+async function renderProjectMentions(run,projectId,epoch){
+  const result=await request(run,'/v1/mock/web-project-artifacts?projectId='+projectId);
+  if(epoch!==mentionEpoch||projectId!==by('web-project').value.trim())return;
+  if(result?.projectId!==projectId||!Array.isArray(result.artifacts)||
+    result.artifacts.length>20||!result.artifacts.every(validProjectArtifact))throw Error('project artifact list');
+  const picker=by('project-artifact-picks');
+  for(const item of result.artifacts){
+    const select=document.createElement('button');select.type='button';select.textContent='引用产物：'+item.name;
+    select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+    select.addEventListener('click',()=>{
+      if(operation||!token||epoch!==mentionEpoch||projectId!==by('web-project').value.trim()||
+        !canPickProject(projectId,by('web-mode').value))return;
+      if(projectArtifacts.has(item.ref))projectArtifacts.delete(item.ref);
+      else if(projectArtifacts.size>=3){status.textContent='一次最多引用 3 份产物。';return;}
+      else{projectArtifacts.set(item.ref,item.name);consumeMentionTrigger();}
+      select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+      by('project-artifact-selected').textContent=[...projectArtifacts.values()].join('、');
+    });
+    picker.append(select);
+  }
+  return result.artifacts.length;
+}
+function openMentions(onlyProject=false){
+  if(!token||operation)return;
+  const projectId=by('web-project').value.trim(),project=canPickProject(projectId,by('web-mode').value);
+  if(onlyProject&&!project)return;
+  closeMentions();
+  const epoch=mentionEpoch;by('mention-close').hidden=false;
   return act(async run=>{
     const cap=await request(run,'/v1/mock/capabilities');
+    if(epoch!==mentionEpoch)return '已关闭引用选择。';
     if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
-      return '当前预览不提供项目产物。';
-    const result=await request(run,'/v1/mock/web-project-artifacts?projectId='+projectId);
-    if(projectId!==by('web-project').value.trim()||result?.projectId!==projectId||!Array.isArray(result.artifacts)||
-      result.artifacts.length>20||!result.artifacts.every(validProjectArtifact))throw Error('project artifact list');
-    const picker=by('project-artifact-picks');picker.textContent='';
-    for(const item of result.artifacts){
-      const select=document.createElement('button');select.type='button';select.textContent='引用产物：'+item.name;
-      select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
-      select.addEventListener('click',()=>{
-        if(operation||!token||projectId!==by('web-project').value.trim()||!['manual',''].includes(by('web-mode').value))return;
-        if(projectArtifacts.has(item.ref))projectArtifacts.delete(item.ref);
-        else if(projectArtifacts.size>=3){status.textContent='一次最多引用 3 份产物。';return;}
-        else {projectArtifacts.set(item.ref,item.name);if(prompt.value.endsWith('@'))prompt.value=prompt.value.slice(0,-1);}
-        select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
-        by('project-artifact-selected').textContent=[...projectArtifacts.values()].join('、');
-      });
-      picker.append(select);
+      return '当前预览不提供可选引用。';
+    if(!onlyProject&&cap.local?.agentCatalog===true){
+      const agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
+      if(epoch!==mentionEpoch)return '已关闭引用选择。';
+      const picker=by('agent-picks');
+      for(const agent of agents){
+        const button=document.createElement('button');
+        button.type='button';button.textContent='引用 Agent：'+agent.name;
+        button.addEventListener('click',()=>{
+          if(!token||operation||epoch!==mentionEpoch)return;
+          agentMention=agent.name;consumeMentionTrigger();
+          by('agent-selected').textContent='@'+agent.name+'（仅引用，仍由 Mock 执行）';
+          by('agent-picks').textContent='';controls();
+        });
+        picker.append(button);
+      }
     }
-    return result.artifacts.length?'请选择要引用的产物；不会自动读原文。':'此项目没有可引用的产物。';
+    if(project)await renderProjectMentions(run,projectId,epoch);
+    return epoch===mentionEpoch?'请选择引用。不会读取产物原文或运行已登记 Agent。':'已关闭引用选择。';
   });
 }
-for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{clearProjectArtifacts();controls();});
-by('web-project').addEventListener('input',()=>{clearProjectArtifacts();controls();});
-by('project-artifacts').addEventListener('click',pickProjectArtifacts);
-prompt.addEventListener('input',()=>{if(prompt.value.endsWith('@')&&!operation&&token)return pickProjectArtifacts();});
+for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{clearProjectArtifacts();closeMentions();controls();});
+by('web-project').addEventListener('input',()=>{clearProjectArtifacts();closeMentions();controls();});
+by('project-artifacts').addEventListener('click',()=>openMentions(true));
+by('mention-open').addEventListener('click',()=>openMentions());
+by('mention-close').addEventListener('click',closeMentions);
+by('agent-clear').addEventListener('click',()=>{if(!operation){clearAgentMention();controls();}});
+prompt.addEventListener('input',event=>{if(!event.isComposing&&prompt.value.endsWith('@'))return openMentions();});
+prompt.addEventListener('keydown',event=>{if(event.key==='Escape')closeMentions();});
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
   const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim(),
-    artifactRefs=[...projectArtifacts.keys()].sort();
+    artifactRefs=[...projectArtifacts.keys()].sort(),agent=agentMention;
   if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
   if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
     status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
   }
   return act(async run=>{
     // Never silently reroute a submission whose acknowledgement may have been lost.
-    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
-    if(!draft||draft.text!==text)draft={text,mode,projectId,artifactRefs,messageId:crypto.randomUUID()};
-    if(mode==='direct'||projectId){
+    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||draft.agent!==agent||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
+    if(!draft||draft.text!==text)draft={text,mode,projectId,artifactRefs,agent,messageId:crypto.randomUUID()};
+    if(mode==='direct'||projectId||agent){
       const cap=await request(run,'/v1/mock/capabilities');
       if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
         draft=undefined;return '当前预览未开启此提交方式；没有提交。';
       }
     }
-    const payload=mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
+    const payload=agent?await request(run,'/v1/mock/web-referenced-task','POST',{
+      requestId:draft.messageId,prompt:text,mode,projectId:projectId||undefined,artifactRefs,agent}):
+      mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
       projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId,artifactRefs:draft.artifactRefs}):
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},text,messageId:draft.messageId});
     const {id}=record(payload);
-    draft=undefined;clearProjectArtifacts();prompt.value='';target.value=id;
+    draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';target.value=id;
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';
   });

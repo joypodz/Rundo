@@ -8,7 +8,7 @@ import {MockDiffReviews} from './mock-diff-review.ts';
 import {MockWebPlans} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -18,7 +18,7 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; recovery?:{pausedUntil:number};
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; recovery?:{pausedUntil:number};
 }
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
@@ -56,6 +56,7 @@ export class Ledger implements Outbox {
         task_id TEXT NOT NULL REFERENCES mock_web_projects(task_id),artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),
         PRIMARY KEY(task_id,artifact_id)
       ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_agent_preferences(task_id TEXT PRIMARY KEY REFERENCES tasks(id),agent TEXT NOT NULL) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_direct_tasks(task_id TEXT PRIMARY KEY REFERENCES tasks(id)) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
       tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
@@ -87,8 +88,8 @@ export class Ledger implements Outbox {
       .get(id) as unknown as Approval|undefined;
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
-    const projectId=this.webProject(who,id);
-    return {...task,...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+    const projectId=this.webProject(who,id),agentPreference=this.db.prepare('SELECT agent FROM mock_web_agent_preferences WHERE task_id=?').get(id)?.agent as string|undefined;
+    return {...task,...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
     if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
@@ -326,26 +327,36 @@ export class Ledger implements Outbox {
     const event={...WebChannelSource,messageId:MockWebProjectPrefix+input.requestId,text:input.prompt};
     const ttl=approvalPolicy?.(who,event);
     if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
+    return this.tx(()=>this.bindWebProjectArtifacts(who,input.projectId,input.artifactRefs,
+      this.receiveInTransaction(who,event,'preview-mock',ttl,false,false,input.projectId)));
+  }
+  receiveWebReferenced(who:Principal,input:MockWebReferencedTask,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
+    const event={...WebChannelSource,messageId:MockWebReferencedPrefix+input.requestId,text:input.prompt};
+    const ttl=approvalPolicy?.(who,event);
+    if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
     return this.tx(()=>{
-      const refs=(input.artifactRefs??[]).map(ref=>ref.slice(11)).sort();
-      const result=this.receiveInTransaction(who,event,'preview-mock',ttl,false,false,input.projectId);
-      if(result.duplicate){
-        const prior=this.db.prepare('SELECT artifact_id FROM mock_web_project_context WHERE task_id=? ORDER BY artifact_id')
-          .all(result.task.id).map(row=>String(row.artifact_id));
-        if(JSON.stringify(prior)!==JSON.stringify(refs))throw new Conflict('任务请求已绑定其他产物引用');
-        return result;
-      }
-      for(const ref of refs){
-        const allowed=this.db.prepare(`SELECT 1 FROM mock_artifacts a JOIN tasks t ON t.id=a.task_id
-          JOIN mock_web_projects p ON p.task_id=t.id
-          WHERE a.id=? AND t.tenant=? AND t.actor=? AND p.project_id=?`).get(ref,who.tenant,who.actor,input.projectId);
-        if(!allowed)throw new Conflict('产物不在当前项目的授权范围内');
-        this.db.prepare('INSERT INTO mock_web_project_context VALUES(?,?)').run(result.task.id,ref);
-      }
-      return result;
+      const recorded=this.receiveInTransaction(who,event,'preview-mock',ttl,false,input.mode==='direct',input.projectId,input.agent);
+      return input.projectId?this.bindWebProjectArtifacts(who,input.projectId,input.artifactRefs,recorded):recorded;
     });
   }
-  private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean,direct=false,projectId?:string){
+  private bindWebProjectArtifacts(who:Principal,projectId:string,artifactRefs:readonly string[]|undefined,result:{task:Task;duplicate:boolean}){
+    const refs=(artifactRefs??[]).map(ref=>ref.slice(11)).sort();
+    if(result.duplicate){
+      const prior=this.db.prepare('SELECT artifact_id FROM mock_web_project_context WHERE task_id=? ORDER BY artifact_id')
+        .all(result.task.id).map(row=>String(row.artifact_id));
+      if(JSON.stringify(prior)!==JSON.stringify(refs))throw new Conflict('任务请求已绑定其他产物引用');
+      return result;
+    }
+    for(const ref of refs){
+      const allowed=this.db.prepare(`SELECT 1 FROM mock_artifacts a JOIN tasks t ON t.id=a.task_id
+        JOIN mock_web_projects p ON p.task_id=t.id
+        WHERE a.id=? AND t.tenant=? AND t.actor=? AND p.project_id=?`).get(ref,who.tenant,who.actor,projectId);
+      if(!allowed)throw new Conflict('产物不在当前项目的授权范围内');
+      this.db.prepare('INSERT INTO mock_web_project_context VALUES(?,?)').run(result.task.id,ref);
+    }
+    return result;
+  }
+  private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean,direct=false,projectId?:string,agentPreference?:string){
     const {channel,installation,thread,messageId,text}=event;
     if(external&&this.priorMockControl(who,event))throw new Conflict('渠道消息已用于控制操作');
     if(external&&!messageId.startsWith(MockFragmentPrefix)&&this.fragments.contains(who,event))
@@ -362,9 +373,11 @@ export class Ledger implements Outbox {
       if(this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(prior.id!))
         throw new Conflict('内部子任务不是渠道消息');
       if(prior.digest!==digest||this.isDirectTask(who,String(prior.id))!==direct||this.webProject(who,String(prior.id))!==projectId)throw new Conflict('消息标识已用于不同请求');
+      const task=this.get(who,String(prior.id));
+      if(!task||task.agentPreference!==agentPreference)throw new Conflict('消息已绑定其他 Agent 声明');
       const externalPrior=this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(String(prior.id));
       if(Boolean(externalPrior)!==external)throw new Conflict('消息所属接单模式不匹配');
-      return {task:this.get(who,String(prior.id))!,duplicate:true};
+      return {task,duplicate:true};
     }
     const id=randomUUID();
     this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
@@ -380,6 +393,7 @@ export class Ledger implements Outbox {
     }
     if(direct)this.db.prepare('INSERT INTO mock_direct_tasks VALUES(?)').run(id);
     if(projectId)this.db.prepare('INSERT INTO mock_web_projects VALUES(?,?)').run(id,projectId);
+    if(agentPreference)this.db.prepare('INSERT INTO mock_web_agent_preferences VALUES(?,?)').run(id,agentPreference);
     if(external)this.db.prepare('INSERT INTO external_sources VALUES(?)').run(id);
     // The receipt must survive the same commit as the task; returning a task ID is the ack.
     this.db.prepare('INSERT INTO outbox VALUES(?,?,?,?)').run(id+':accepted',id,'accepted','queued');

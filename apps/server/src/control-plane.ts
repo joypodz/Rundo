@@ -1,4 +1,4 @@
-import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,Principal } from '@rundo/protocol';
+import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '@rundo/protocol';
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
@@ -17,7 +17,7 @@ export class ControlPlane {
   }
   receive(who:Principal,event:unknown){
     const actor=Principal.parse(who),input=Inbound.parse(event);
-    if(input.messageId.startsWith(MockWebPlanPrefix)||input.messageId.startsWith(MockWebDirectPrefix)||input.messageId.startsWith(MockWebProjectPrefix))throw new Conflict('此接单标识仅用于内部模拟计划');
+    if(input.messageId.startsWith(MockWebPlanPrefix)||input.messageId.startsWith(MockWebDirectPrefix)||input.messageId.startsWith(MockWebProjectPrefix)||input.messageId.startsWith(MockWebReferencedPrefix))throw new Conflict('此接单标识仅用于内部模拟计划');
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');
     if(ExternalScope.safeParse({tenant:actor.tenant,channel:input.channel,installation:input.installation}).success)
       throw new Conflict('外部消息必须经专用适配器验证');

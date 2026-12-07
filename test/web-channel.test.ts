@@ -22,7 +22,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   t.after(async()=>{credential.close();hostedDb.close();pairing.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
   const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
-  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,pairing,false,undefined,false,true,undefined,hosted,undefined,false,credential);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,pairing,false,undefined,false,true,undefined,hosted,undefined,false,credential,async()=>[{name:'fixture-agent',driver:'http-sse',runtime:'cloud',
+    capabilities:{tags:['text'],costTier:'low',supportsSteer:false}}]);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -38,7 +39,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(style,/grid-template-columns:minmax\(0,1fr\)/);
   assert.match(style,/@media\(min-width:74rem\)/);
   const script=await (await app.request('/web.js')).text();
-  type Handler=(event:{preventDefault():void})=>void|Promise<void>;
+  type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
   const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
   const element=(name:string)=>{
     let el=elements.get(name);
@@ -70,7 +71,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:name==='report-note-items'?notesList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -98,10 +99,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       return response;
     },
   });
-  async function fire(name:string,event='click'){
+  async function fire(name:string,event='click',state:{isComposing?:boolean;key?:string}={}){
     const action=element(name).actions.get(event);
     assert.ok(action,name);
-    await action({preventDefault(){}});
+    await action({preventDefault(){},...state});
   }
   const details=()=>JSON.parse(element('web-output').textContent);
   assert.equal(element('send').disabled,true);
@@ -111,7 +112,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('web-token').value,'');
   await fire('inspect-runtime');
   assert.match(element('runtime-output').textContent,/SQLite（默认）/);
-  assert.match(element('runtime-output').textContent,/本机 Agent 声明：未开启/);
+  assert.match(element('runtime-output').textContent,/本机 Agent 声明：可用/);
   assert.match(element('runtime-output').textContent,/设备配对：可用/);
   assert.doesNotMatch(element('runtime-output').textContent,/web-fixture/);
   element('thread-preview-id').value='CFIXTURE:1000000000.000001';
@@ -490,8 +491,23 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'pending');
   assert.equal(element('plan-confirm').disabled,true);
   element('web-mode').value='direct';
-  element('web-prompt').value='direct Web smoke';
+  element('web-prompt').value='direct Web smoke @';
+  await fire('web-prompt','input',{isComposing:true});
+  assert.equal(buttons.has('引用 Agent：fixture-agent'),false);
+  await fire('web-prompt','input');
+  const staleAgent=buttons.get('引用 Agent：fixture-agent');assert.ok(staleAgent);
+  await fire('web-prompt','keydown',{key:'Escape'});
+  await staleAgent({preventDefault(){}});
+  assert.equal(element('web-prompt').value,'direct Web smoke @');
+  assert.equal(element('agent-selected').textContent,'');
+  await fire('mention-open');
+  const directAgent=buttons.get('引用 Agent：fixture-agent');assert.ok(directAgent);
+  await directAgent({preventDefault(){}});
+  assert.match(element('agent-selected').textContent,/仅引用/);
   await fire('submit-form','submit');
+  assert.equal(db.get(who,details().id)?.agentPreference,'fixture-agent');
+  assert.equal(db.get(who,details().id)?.text,'direct Web smoke');
+  assert.match(element('web-task-context').textContent,/@fixture-agent/);
   assert.equal(details().mode,'direct');
   assert.equal(element('child-submit').disabled,true);
   assert.match(element('detail-task').textContent,/不允许子任务/);
@@ -510,9 +526,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('web-prompt','input');
   const capsule=buttons.get('引用产物：capsule.txt');assert.ok(capsule);
   await capsule({preventDefault(){}});
+  const manualAgent=buttons.get('引用 Agent：fixture-agent');assert.ok(manualAgent);
+  await manualAgent({preventDefault(){}});
   assert.equal(element('project-artifact-selected').textContent,'capsule.txt');
   await fire('submit-form','submit');
   assert.match(element('web-task-context').textContent,/capsule.txt/);
+  assert.match(element('web-task-context').textContent,/@fixture-agent/);
+  assert.equal(element('agent-selected').textContent,'');
   assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
   assert.equal(element('project-artifact-selected').textContent,'');
   await fire('web-policy-read');

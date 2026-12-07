@@ -82,4 +82,4 @@ export const MockFragmentPrefix='rundo:fragment:';
 export const WebChannelSource=Object.freeze({channel:'web',installation:'preview',thread:'web-console'} as const);
 export { MockWorkspaceRiskRequest, assessMockWorkspaceRisk, protectedWorkspaceSegment } from './workspace-risk.ts';
 export {MockWebDirectPrefix,MockWebDirectRequest,MockWebPlanPrefix,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm} from './mock-web-plan.ts';
-export {MockWebProjectPrefix,MockWebProjectId,MockWebProjectTask} from './mock-web-project.ts';
+export {MockWebProjectPrefix,MockWebProjectId,MockWebProjectTask,MockWebReferencedPrefix,MockWebReferencedTask,MockWebAgentName} from './mock-web-project.ts';

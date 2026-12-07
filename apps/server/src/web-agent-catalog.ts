@@ -17,12 +17,11 @@ export const webAgentCatalogHtml=`
 export const webAgentCatalogScript=String.raw`
 function resetCatalog(){by('catalog-output').textContent='';}
 function catalogControls(ready){by('catalog-read').disabled=!ready;}
-by('catalog-read').addEventListener('click',()=>act(async run=>{
-  const result=await request(run,'/v1/mock/agents');
+function decodeWebAgentCatalog(result){
   if(result?.declarationOnly!==true||result.executionEnabled!==false||!Array.isArray(result.agents)||result.agents.length>256)
     throw Error('catalog');
   const name=/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-  const agents=result.agents.map(row=>{
+  return result.agents.map(row=>{
     const capabilities=row?.capabilities;
     if(!row||typeof row.name!=='string'||row.name.length>64||!name.test(row.name)||
       !(row.runtime==='local'?row.driver==='acp':row.runtime==='cloud'&&['http-sse','webhook'].includes(row.driver))||
@@ -32,6 +31,9 @@ by('catalog-read').addEventListener('click',()=>act(async run=>{
     return {name:row.name,driver:row.driver,runtime:row.runtime,tags:capabilities.tags,
       costTier:capabilities.costTier,supportsSteer:capabilities.supportsSteer,declaredOnly:true};
   });
+}
+by('catalog-read').addEventListener('click',()=>act(async run=>{
+  const agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
   by('catalog-output').textContent=JSON.stringify(agents,null,2);
   return agents.length?'已读取声明。没有启动 Agent。':'暂未登记 Agent；可用 CLI 登记清单。';
 }));

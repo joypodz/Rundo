@@ -1,10 +1,10 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
+import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebReferencedTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
 import {Conflict} from '@rundo/db';
 import type {ControlPlane} from './control-plane.ts';
 
-export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,api:ControlPlane){
+export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,api:ControlPlane,readAgents?:()=>Promise<unknown[]>){
   const app=new Hono<E>();
   const failure=(c:Context<E>,error:unknown)=>{
     if(error instanceof SyntaxError||error instanceof z.ZodError)return c.json({error:'模拟计划格式无效'},400);
@@ -15,6 +15,15 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
     try{
       const input=MockWebDirectRequest.parse(await c.req.json());
       const result=api.ledger.receiveWebDirect(who(c),input.requestId,input.prompt,api.approvalPolicy);
+      return c.json(result,result.duplicate?200:201);
+    }catch(error){return failure(c,error);}
+  });
+  if(readAgents)app.post('/v1/mock/web-referenced-task',async c=>{
+    try{
+      const input=MockWebReferencedTask.parse(await c.req.json()),agents=await readAgents();
+      if(!agents.some(row=>row&&typeof row==='object'&&'name' in row&&row.name===input.agent))
+        return c.json({error:'此 Agent 未登记，任务未接单'},409);
+      const result=api.ledger.receiveWebReferenced(who(c),input,api.approvalPolicy);
       return c.json(result,result.duplicate?200:201);
     }catch(error){return failure(c,error);}
   });

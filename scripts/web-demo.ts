@@ -1,12 +1,13 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {agentCommand} from '../apps/cli/src/commands/agent.ts';
 
 const usage='用法：pnpm demo:web [--project-sample]（仅本机 Mock，退出后清理临时数据）';
 async function seedChannel(origin:string,tokenFile:string,secret:string){
@@ -29,7 +30,16 @@ async function seedChannel(origin:string,tokenFile:string,secret:string){
   await reply.arrayBuffer();
   return 'CFIXTURE:'+thread;
 }
-const sampleProject='demo-project',sampleName='capsule.txt';
+const sampleProject='demo-project',sampleName='capsule.txt',sampleAgent='demo-agent';
+async function seedAgent(root:string,data:string){
+  const manifest=join(root,'fixture-agent.json');
+  await writeFile(manifest,JSON.stringify({
+    name:sampleAgent,displayName:'演练声明',version:'0.1.0',driver:'http-sse',runtime:'cloud',
+    entry:'https://example.invalid/never-dispatched',requiredEnv:[],
+    capabilities:{tags:['text'],costTier:'low',supportsSteer:false},
+  }),{mode:0o600});
+  await agentCommand(['add',manifest],root,{RUNDO_DATA_DIR:data});
+}
 async function seedProject(origin:string,tokenFile:string){
   const token=(await readFile(tokenFile,'utf8')).trim();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
@@ -86,12 +96,15 @@ async function main(){
     if(!ready)throw Error('本机 Mock 演练未启动。现有 Rundo 数据未被使用。');
     const tokenFile=join(data,'local.token'),thread=await seedChannel(origin,tokenFile,fixtureSecret);
     if(stopping)return;
-    if(projectSample)await seedProject(origin,tokenFile);
+    if(projectSample){await seedProject(origin,tokenFile);await seedAgent(root,data);}
     if(stopping)return;
     console.log('Web 演练：'+origin+'/web');
     console.log('本次预览令牌文件：'+tokenFile);
     console.log('可查的 Slack 合成线程：'+thread);
-    if(projectSample)console.log('可用 @ 引用的合成产物：'+sampleProject+' / '+sampleName);
+    if(projectSample){
+      console.log('可用 @ 引用的合成产物：'+sampleProject+' / '+sampleName);
+      console.log('可用 @ 引用的合成 Agent 声明：'+sampleAgent);
+    }
     console.log('仅本机 Mock；Ctrl+C 退出并清理本次临时数据。');
     const code=await Promise.race([ended,interrupted.promise]);
     if(!stopping&&code!==0)throw Error('本机 Mock 演练异常结束。');
