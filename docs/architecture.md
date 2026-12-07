@@ -139,3 +139,7 @@ SQLite Mock 子任务创建时可显式附加最多八个产物引用。只有�
 ## Slack 事件适配契约
 
 Slack 解析器按官方[请求验证](https://docs.slack.dev/authentication/verifying-requests-from-slack/)对原始字节验签、拒绝过期请求，再核对应用、工作区、频道和已映射操作者。仅接收明确提及该机器人的消息，忽略机器人、消息编辑和普通聊天。合成事件验证了重投复用原任务、回到原线程。没有对外发布 webhook、安装真实 Slack 应用或发送 Slack 消息。
+
+## 飞书事件适配契约
+
+实现[飞书事件安全校验](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case)的加密事件子集：先对原始请求校验签名与时间，再按[官方 SDK](https://github.com/larksuite/node-sdk/blob/main/utils/aes-cipher.ts)的格式解密，核对 token、应用、租户、会话及操作者。仅接收已授权私聊和明确提及机器人的文本；回复若缺少确定线程根不做降级。测试使用合成密钥验证原线程与重投，不接真实凭据、明文 webhook 或真实发送。
