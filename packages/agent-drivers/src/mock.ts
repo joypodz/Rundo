@@ -3,7 +3,7 @@ import type { Driver, DriverCapabilities, StartRequest } from './index.ts';
 import type { RemoteStatus } from '@rundo/protocol';
 
 export class MockDriver implements Driver {
-  readonly capabilities:DriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true};
+  readonly capabilities:DriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};
   readonly executions=new Map<string,RemoteStatus>();
   readonly keys=new Map<string,string>();
   loseStartReply=false;
@@ -30,6 +30,10 @@ export class MockDriver implements Driver {
   async requestCancel(externalId:string){
     if(!this.executions.has(externalId))throw new Error('Unknown execution');
     // The transport accepted the request; only a later remote status is authoritative.
+  }
+  async steerMock(externalId:string,_requestId:string,_text:string){
+    if(this.executions.get(externalId)?.state!=='running')throw new Error('Execution is no longer running');
+    // Acknowledge only, never interpret text or invoke a tool in this fixture.
   }
   finish(externalId:string,state:'succeeded'|'cancelled'='succeeded'){
     if(!this.executions.has(externalId))throw new Error('Unknown execution');

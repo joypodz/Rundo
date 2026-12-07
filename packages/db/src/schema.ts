@@ -1,13 +1,13 @@
 import type {DatabaseSync} from 'node:sqlite';
 
-const applicationId=0x52554e44,version=2;
+const applicationId=0x52554e44,version=3;
 const knownTables=new Set(['tasks','approvals','outbox','external_sources','deliveries','task_children',
-  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_pair_challenges','mock_pair_bindings','mock_artifacts']);
+  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering']);
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
   const schema=Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if(app===applicationId&&[1,version].includes(schema))return schema;
+  if(app===applicationId&&[1,2,version].includes(schema))return schema;
   if(app!==0||schema!==0)throw new Error('此数据库不是受支持的 Rundo 账本格式');
   const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all();
   if(tables.some(table=>!knownTables.has(String(table.name))))throw new Error('不能在其他应用的数据库中初始化 Rundo');
@@ -109,7 +109,16 @@ export function openLedgerSchema(db:DatabaseSync,now:number,childLeaseMs:number,
         name TEXT NOT NULL,text TEXT NOT NULL,bytes INTEGER NOT NULL CHECK(bytes BETWEEN 1 AND 16384),
         fingerprint TEXT NOT NULL,UNIQUE(task_id,request_id)
       ) WITHOUT ROWID;
-      PRAGMA user_version=2;
+      PRAGMA user_version=3;
+    `);
+    if(current<3)db.exec(`
+      CREATE TABLE IF NOT EXISTS mock_steering(
+        id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id),request_id TEXT NOT NULL,
+        instruction TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN
+        ('pending','sending','acknowledged','cancelled','review')),sent_at INTEGER,
+        UNIQUE(task_id,request_id)
+      );
+      PRAGMA user_version=3;
     `);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}

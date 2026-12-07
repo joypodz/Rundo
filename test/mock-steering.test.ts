@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {Conflict,Ledger} from '../packages/db/src/index.ts';
+import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+
+const who={tenant:'test',actor:'owner'};
+const event={channel:'cli',installation:'test',thread:'test',messageId:'test',text:'mock session'};
+
+test('steering is once-only; an unknown acknowledgement fences follow-on requests across restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-steer-')),path=join(dir,'ledger.sqlite');
+  let db=new Ledger(path);t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver();
+  const issued:string[]=[];
+  driver.steerMock=async(_external,id)=>{issued.push(id);throw Error('lost ack');};
+  let plane=new ControlPlane(db,driver,'mock');
+  const {task}=plane.receive(who,event);
+  const request=randomUUID();
+  assert.throws(()=>plane.submitMockSteer(who,task.id,request,'one'),Conflict);
+  await plane.tick(who,task.id);
+  assert.equal(plane.submitMockSteer({...who,tenant:'other'},task.id,request,'one'),undefined);
+  const first=plane.submitMockSteer(who,task.id,request,'one')!;
+  const second=plane.submitMockSteer(who,task.id,randomUUID(),'two')!;
+  assert.deepEqual(plane.submitMockSteer(who,task.id,request,'one'),{id:first.id,duplicate:true});
+  assert.throws(()=>plane.submitMockSteer(who,task.id,request,'changed'),Conflict);
+  await plane.tick(who,task.id);
+  assert.deepEqual(issued,[first.id]);
+  db.close();db=new Ledger(path);plane=new ControlPlane(db,driver,'mock');
+  await plane.tick(who,task.id);
+  assert.deepEqual(issued,[first.id]);
+  assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),
+    [{id:first.id,state:'review'},{id:second.id,state:'pending'}]);
+  await plane.cancel(who,task.id);
+  assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),
+    [{id:first.id,state:'review'},{id:second.id,state:'cancelled'}]);
+});
+
+test('successful Mock acknowledgement has a durable status without exposing prompt text',async t=>{
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock');
+  const {task}=plane.receive(who,event);
+  await plane.tick(who,task.id);
+  const turn=plane.submitMockSteer(who,task.id,randomUUID(),'private test instruction')!;
+  await plane.tick(who,task.id);
+  assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),[{id:turn.id,state:'acknowledged'}]);
+  assert.equal(db.mockSteering({...who,actor:'stranger'},task.id),undefined);
+});

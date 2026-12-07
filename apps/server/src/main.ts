@@ -32,6 +32,7 @@ const app=makeApp(plane,request=>{
 const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
+const finishAt=new Map<string,number>();
 let nextLeaseSweep=0;
 let closing=false;
 const timer=setInterval(()=>{
@@ -45,7 +46,14 @@ const timer=setInterval(()=>{
       const task=await plane.tick(who,id);
       if(task?.externalId && mock.executions.has(task.externalId)){
         const remote=await mock.getStatus(task.externalId);
-        if(remote.state==='running')mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
+        if(remote.state==='running'){
+          const finish=finishAt.get(task.externalId)??(Date.now()+1000);
+          finishAt.set(task.externalId,finish);
+          if(task.state==='cancel_requested'||Date.now()>=finish){
+            mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
+            finishAt.delete(task.externalId);
+          }
+        }
       }
     }
   })().catch(()=>{console.error('Rundo Mock tick failed');}).finally(()=>{active=undefined;});

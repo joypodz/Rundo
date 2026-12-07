@@ -93,6 +93,26 @@ try{
   const probe=await post('/v1/tasks',{channel:'cli',installation:'smoke',thread:'local',messageId:randomUUID(),text:'fixture'});
   assert.equal(probe.status,201);
   const {task}=await probe.json() as {task:{id:string}};
+  const steering='/v1/tasks/'+task.id+'/steering';
+  let steerId:string|undefined;
+  for(let i=0;i<50;i++){
+    const status=await (await get('/v1/tasks/'+task.id)).json() as {task:{state:string}};
+    if(status.task.state==='running'){
+      const steered=await post(steering,{requestId:randomUUID(),text:'synthetic steering fixture'});
+      assert.equal(steered.status,202);
+      steerId=(await steered.json() as {id:string}).id;
+      break;
+    }
+    await delay(20);
+  }
+  assert.ok(steerId);
+  let delivered=false;
+  for(let i=0;i<50;i++){
+    const result=await (await get(steering)).json() as {requests:Array<{id:string,state:string}>};
+    if(result.requests.some(item=>item.id===steerId&&item.state==='acknowledged')){delivered=true;break;}
+    await delay(20);
+  }
+  assert.equal(delivered,true);
   const artifact=await post('/v1/tasks/'+task.id+'/artifacts',{requestId:randomUUID(),name:'sample.txt',text:'sanitized sample'});
   assert.equal(artifact.status,201);
   const {ref}=await artifact.json() as {ref:string};
@@ -100,7 +120,7 @@ try{
   assert.match(file.headers.get('Content-Disposition')??'',/^attachment;/);
   assert.equal(await file.text(),'sanitized sample');
   assert.equal((await get('/console')).status,200);
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、文本产物和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

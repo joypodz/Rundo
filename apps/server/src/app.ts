@@ -52,6 +52,22 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   if(mockDevices){
+    const steering=z.strictObject({requestId:z.uuid(),text:z.string().trim().min(1).max(1000)});
+    app.post('/v1/tasks/:id/steering',async c=>{
+      try{
+        const req=steering.parse(await c.req.json());
+        const saved=api.submitMockSteer(c.get('principal'),c.req.param('id'),req.requestId,req.text);
+        return saved?c.json(saved,saved.duplicate?200:202):c.json({error:'预览任务或能力不存在'},404);
+      }catch(error){
+        if(error instanceof Conflict)return c.json({error:error.message},409);
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'转向请求格式无效'},400);
+        return c.json({error:'暂时无法保存转向请求'},503);
+      }
+    });
+    app.get('/v1/tasks/:id/steering',c=>{
+      const requests=api.ledger.mockSteering(c.get('principal'),c.req.param('id'));
+      return requests?c.json({requests}):c.json({error:'任务不存在'},404);
+    });
     app.post('/v1/tasks/:id/artifacts',async c=>{
       try{
         const artifact=api.ledger.writeMockArtifact(c.get('principal'),c.req.param('id'),MockArtifact.parse(await c.req.json()));

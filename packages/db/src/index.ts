@@ -77,6 +77,59 @@ export class Ledger implements Outbox {
     return this.db.prepare(`SELECT x.name,x.text FROM mock_artifacts x JOIN tasks t ON t.id=x.task_id
       WHERE x.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor) as {name:string;text:string}|undefined;
   }
+  private mockSteerLeaseExpired(taskId:string){
+    return Boolean(this.db.prepare('SELECT 1 FROM child_leases WHERE task_id=? AND expires_at<=?').get(taskId,this.now()));
+  }
+  enqueueMockSteer(who:Principal,taskId:string,requestId:string,instruction:string,driverId:string){
+    return this.tx(()=>{
+      const task=this.get(who,taskId);
+      if(!task||task.driverId!==driverId||this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(taskId))
+        return undefined;
+      const fingerprint=createHash('sha256').update(instruction).digest('hex');
+      const prior=this.db.prepare('SELECT id,fingerprint FROM mock_steering WHERE task_id=? AND request_id=?').get(taskId,requestId);
+      if(prior){
+        if(prior.fingerprint!==fingerprint)throw new Conflict('转向请求标识已用于其他内容');
+        return {id:String(prior.id),duplicate:true};
+      }
+      if(task.state!=='running'||task.cancelPending||this.mockSteerLeaseExpired(taskId))
+        throw new Conflict('任务没有在运行、正在停止或租约已到期');
+      const count=this.db.prepare('SELECT count(*) AS count FROM mock_steering WHERE task_id=?').get(taskId);
+      if(Number(count?.count)>=8)throw new Conflict('任务转向次数已达上限');
+      const id=randomUUID();
+      this.db.prepare("INSERT INTO mock_steering VALUES(?,?,?,?,?,'pending',NULL)").run(id,taskId,requestId,instruction,fingerprint);
+      return {id,duplicate:false};
+    });
+  }
+  claimMockSteer(who:Principal,taskId:string){
+    return this.tx(()=>{
+      const task=this.get(who,taskId);
+      if(task?.state!=='running'||task.cancelPending||this.mockSteerLeaseExpired(taskId))return undefined;
+      const now=this.now();
+      this.db.prepare(`UPDATE mock_steering SET state='review',instruction='' WHERE task_id=?
+        AND state='sending' AND sent_at<=?`).run(taskId,now-10_000);
+      // An ambiguous command blocks later commands; never replay it or silently overtake it.
+      if(this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state IN ('sending','review')").get(taskId))
+        return undefined;
+      const next=this.db.prepare("SELECT id,instruction FROM mock_steering WHERE task_id=? AND state='pending' ORDER BY rowid LIMIT 1")
+        .get(taskId) as {id:string;instruction:string}|undefined;
+      if(!next)return undefined;
+      this.db.prepare("UPDATE mock_steering SET state='sending',sent_at=? WHERE id=?").run(now,next.id);
+      return next;
+    });
+  }
+  settleMockSteer(who:Principal,taskId:string,id:string,state:'acknowledged'|'review'){
+    this.db.prepare(`UPDATE mock_steering SET state=?,instruction='' WHERE id=? AND task_id=? AND state='sending'
+      AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?)`).run(state,id,taskId,taskId,who.tenant,who.actor);
+  }
+  mockSteering(who:Principal,taskId:string){
+    if(!this.ownsTask(who,taskId))return undefined;
+    return this.db.prepare(`SELECT id,CASE WHEN state='sending' AND sent_at<=? THEN 'review' ELSE state END AS state
+      FROM mock_steering WHERE task_id=? ORDER BY rowid`).all(this.now()-10_000,taskId);
+  }
+  private cancelMockSteering(taskId:string){
+    this.db.prepare(`UPDATE mock_steering SET instruction='',state=CASE WHEN state='sending' THEN 'review' ELSE 'cancelled' END
+      WHERE task_id=? AND state IN ('pending','sending')`).run(taskId);
+  }
   ownsTask(who:Principal,id:string){
     return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));
   }
@@ -197,6 +250,7 @@ export class Ledger implements Outbox {
         WHEN state='running' THEN 'cancel_requested' ELSE state END WHERE id=? AND tenant=? AND actor=?
         AND state IN ('queued','submitting','running','cancel_requested')`).run(taskId,who.tenant,who.actor);
       const task=this.get(who,taskId);
+      if(task)this.cancelMockSteering(taskId);
       if(task?.state==='cancelled'){
         this.db.prepare("UPDATE approvals SET state='withdrawn',decided_at=?,decided_by=? WHERE task_id=? AND state='pending'")
           .run(Date.now(),who.actor,taskId);
@@ -266,6 +320,7 @@ export class Ledger implements Outbox {
       const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
         AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
       if(changed){
+        this.cancelMockSteering(id);
         this.clearRecovery(who,id);
         this.terminal(id,status.state);
         this.cancelSubtree(who,id,false);

@@ -35,6 +35,10 @@ export class ControlPlane {
     if(!this.allowMockChildren)return undefined;
     return this.ledger.spawnChild(Principal.parse(who),parentId,MockChildRequest.parse(input),this.driverId);
   }
+  submitMockSteer(who:Principal,id:string,requestId:string,text:string){
+    if(!this.driver.capabilities.mockSteering||!this.driver.steerMock)return undefined;
+    return this.ledger.enqueueMockSteer(who,id,requestId,text,this.driverId);
+  }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}
   get(who:Principal,id:string){return this.ledger.get(who,id);}
   async tick(who:Principal,id:string){
@@ -69,7 +73,17 @@ export class ControlPlane {
       else if(task.state==='cancel_requested' && this.driver.capabilities.cancellation && this.driver.requestCancel){
         try{await this.driver.requestCancel(task.externalId,id+':cancel');this.ledger.clearRecovery(who,id);}
         catch{this.ledger.deferRecovery(who,id);}
-      }else this.ledger.clearRecovery(who,id);
+      }else{
+        this.ledger.clearRecovery(who,id);
+        if(task.state==='running'&&this.driver.capabilities.mockSteering&&this.driver.steerMock){
+          const next=this.ledger.claimMockSteer(who,id);
+          if(next){
+            try{await this.driver.steerMock(task.externalId,next.id,next.instruction);}
+            catch{this.ledger.settleMockSteer(who,id,next.id,'review');return this.get(who,id);}
+            this.ledger.settleMockSteer(who,id,next.id,'acknowledged');
+          }
+        }
+      }
     }
     return this.get(who,id);
   }
