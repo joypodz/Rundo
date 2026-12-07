@@ -23,3 +23,5 @@ The **Rundo Mock Chat** view in Explorer also accepts a typed message, shows its
 **Submit Local Mock Task with Selection** is separate from the chat composer. It requires a trusted local file, an explicitly selected range, a typed task and confirmation before saving the exact selection and diagnostic locations to the local Mock ledger. It never attaches an entire file or reads a diagnostic message.
 
 **Review Local Mock Start Approval** appears in the task tree. It shows an explicit modal and submits only the matching task approval; it does not approve file changes, shell commands or real Agent execution.
+
+**Record Local Mock Diff Review** first opens the private preview, then asks for an explicit decision about that exact artifact. This is a local SQLite Mock review only; nothing is applied to files and no real Agent is started.

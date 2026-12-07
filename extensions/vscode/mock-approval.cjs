@@ -53,4 +53,31 @@ async function decideMockApproval(gate,decision,token,port=8787,signal){
   if(task?.id!==gate.id||!readOnlyStates.has(task.state)||task.approval?.state!==expected)throw Error('Local Mock approval unconfirmed');
   return {id:task.id,state:task.state,approval:expected};
 }
-module.exports={readMockApproval,decideMockApproval};
+const diffPath=(taskId,artifactId)=>'/v1/tasks/'+taskId+'/artifacts/'+artifactId+'/mock-review';
+function diffValue(result,taskId,artifactId){
+  const review=result?.review;
+  if(result?.applied!==false||result.mockOnly!==true||review?.taskId!==taskId||review.artifactId!==artifactId||
+    !idPattern.test(review.id)||!digestPattern.test(review.actionDigest)||
+    !['pending','approved','rejected','expired'].includes(review.state))throw Error('Local Mock diff review unconfirmed');
+  return {id:review.id,taskId,artifactId,state:review.state,actionDigest:review.actionDigest};
+}
+async function openMockDiffReview(taskId,artifactId,token,port=8787,signal){
+  if(!idPattern.test(taskId)||!idPattern.test(artifactId))throw Error('Invalid Mock diff reference');
+  const caps=await ask('/v1/mock/capabilities',token,port,undefined,signal);
+  if(caps?.mode!=='mock-only'||caps.realProviders!==false||caps.storage!=='sqlite')throw Error('Not a local Mock diff reviewer');
+  signal?.throwIfAborted();
+  return diffValue(await ask(diffPath(taskId,artifactId),token,port,{},signal),taskId,artifactId);
+}
+async function completeMockDiffReview(review,decision,token,port=8787,signal){
+  if(!review||!idPattern.test(review.id)||!idPattern.test(review.taskId)||!idPattern.test(review.artifactId)||
+    !digestPattern.test(review.actionDigest)||!['approved','rejected'].includes(decision))throw Error('Invalid Mock diff review');
+  const caps=await ask('/v1/mock/capabilities',token,port,undefined,signal);
+  if(caps?.mode!=='mock-only'||caps.realProviders!==false||caps.storage!=='sqlite')throw Error('Not a local Mock diff reviewer');
+  signal?.throwIfAborted();
+  const final=diffValue(await ask(diffPath(review.taskId,review.artifactId)+'/decision',token,port,{
+    reviewId:review.id,actionDigest:review.actionDigest,decision,
+  },signal),review.taskId,review.artifactId);
+  if(final.id!==review.id||final.actionDigest!==review.actionDigest||final.state!==decision)throw Error('Local Mock diff review unconfirmed');
+  return {state:final.state,applied:false};
+}
+module.exports={readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview};

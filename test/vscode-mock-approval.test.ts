@@ -34,3 +34,28 @@ test('VS Code approves only the exact pending task and refuses a service that ad
   assert.deepEqual(posts,[{decision:'approve',approvalId,actionDigest}]);
   assert.equal(await readMockApproval(id,token,port),undefined);
 });
+
+test('editor diff review pins the displayed artifact and exposes no apply operation',async t=>{
+  const {openMockDiffReview,completeMockDiffReview}=createRequire(import.meta.url)('../extensions/vscode/mock-approval.cjs');
+  const id=randomUUID(),artifactId=randomUUID(),reviewId=randomUUID(),token='b'.repeat(64),actionDigest='d'.repeat(64);
+  const expectedPath='/v1/tasks/'+id+'/artifacts/'+artifactId+'/mock-review';
+  const got:string[]=[];
+  const server=createServer(async(req,res)=>{
+    assert.equal(req.headers.authorization,'Bearer '+token);
+    got.push(req.url!);
+    if(req.url==='/v1/mock/capabilities')return res.end(JSON.stringify({mode:'mock-only',storage:'sqlite',realProviders:false}));
+    assert.ok(req.url===expectedPath||req.url===expectedPath+'/decision');
+    const parts:Buffer[]=[];for await(const item of req)parts.push(Buffer.from(item));
+    const body=JSON.parse(Buffer.concat(parts).toString());
+    const state=req.url===expectedPath?'pending':'approved';
+    if(state==='approved')assert.deepEqual(body,{reviewId,actionDigest,decision:'approved'});
+    else assert.deepEqual(body,{});
+    res.end(JSON.stringify({review:{id:reviewId,taskId:id,artifactId,actionDigest,state},mockOnly:true,applied:false}));
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
+  const port=(server.address() as {port:number}).port;
+  const review=await openMockDiffReview(id,artifactId,token,port);
+  assert.deepEqual(await completeMockDiffReview(review,'approved',token,port),{state:'approved',applied:false});
+  assert.deepEqual(got.filter(path=>path!== '/v1/mock/capabilities'),[expectedPath,expectedPath+'/decision']);
+});

@@ -143,6 +143,13 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const openDiff=buttons.get('example.diff');assert.ok(openDiff);
   await openDiff({preventDefault(){}});
   assert.ok(element('artifact-output').textContent.includes('@@ -1,1 +1,1 @@'));
+  const reviewDiff=buttons.get('审查差异：example.diff');assert.ok(reviewDiff);
+  await reviewDiff({preventDefault(){}});
+  assert.equal(element('diff-approve').disabled,false);
+  await fire('diff-approve');
+  assert.match(element('web-status').textContent,/模拟差异审查已记录/);
+  assert.equal(element('diff-approve').disabled,true);
+
 
   const grant=buttons.get('授权给下一个子任务：sample.txt');assert.ok(grant);
   await grant({preventDefault(){}});

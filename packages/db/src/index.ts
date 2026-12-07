@@ -4,6 +4,7 @@ import {recoveryWatchdog} from './execution-port.ts';
 import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import {MockRiskReviews} from './mock-risk-reviews.ts';
+import {MockDiffReviews} from './mock-diff-review.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
@@ -27,6 +28,7 @@ export class Ledger implements Outbox {
   private readonly schedules:MockScheduleRows;
   private readonly fragments:MockFragmentRows;
   private readonly riskReviews:MockRiskReviews;
+  private readonly diffReviews:MockDiffReviews;
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
@@ -35,6 +37,7 @@ export class Ledger implements Outbox {
     this.schedules=new MockScheduleRows(this.db,this.now);
     this.fragments=new MockFragmentRows(this.db,this.now);
     this.riskReviews=new MockRiskReviews(this.db,this.now);
+    this.diffReviews=new MockDiffReviews(this.db,this.now);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
       tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
       actor TEXT NOT NULL,thread TEXT NOT NULL,task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -58,6 +61,12 @@ export class Ledger implements Outbox {
     const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
       .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
     return {...task,...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+  }
+  requestMockDiffReview(who:Principal,taskId:string,artifactId:string){
+    return this.diffReviews.request(who,taskId,artifactId);
+  }
+  decideMockDiffReview(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string,decision:'approved'|'rejected'){
+    return this.diffReviews.decide(who,taskId,artifactId,reviewId,digest,decision);
   }
   listMockRiskReviews(who:Principal,taskId:string){return this.riskReviews.list(who,taskId);}
   openMockRiskReview(who:Principal,taskId:string,requestId:string,action:unknown){

@@ -7,6 +7,8 @@ export const webTaskDetailHtml=`
 <button id="child-submit" type="submit" disabled>创建子任务</button></form>
 <button id="artifact-list" disabled>列出当前任务的产物</button>
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
+<button id="diff-approve" disabled>认可此 Mock 差异</button>
+<button id="diff-reject" disabled>驳回此 Mock 差异</button>
 <form id="artifact-form" autocomplete="off">
 <label for="artifact-name">本地 Mock 文本产物名称</label><input id="artifact-name" placeholder="result.txt" maxlength="80" required>
 <label for="artifact-text">文本内容</label><textarea id="artifact-text" maxlength="12000" required rows="3"></textarea>
@@ -19,10 +21,10 @@ export const webTaskDetailHtml=`
 </form></section>`;
 
 export const webTaskDetailScript=String.raw`
-let detailId,childDraft,artifactDraft,diffDraft,artifactRefs=new Set(),selectedRefs=new Set();
+let detailId,childDraft,artifactDraft,diffDraft,diffReview,artifactRefs=new Set(),selectedRefs=new Set();
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childDraft=artifactDraft=diffDraft=undefined;artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childDraft=artifactDraft=diffDraft=diffReview=undefined;artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after'])by(name).value='';
@@ -30,6 +32,7 @@ function clearTaskExtras(){
 function detailControls(current,selected){
   by('child-submit').disabled=!(current&&selected?.state==='running');
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
+  by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
 }
 function renderDetail(id,nodes){
   if(detailId!==id){
@@ -75,10 +78,8 @@ async function showArtifactList(run,id){
     open.addEventListener('click',()=>{
       if(chosenTask()!==id||!artifactRefs.has(ref))return;
       return act(async active=>{
-        const payload=await request(active,'/v1/artifacts/'+resource+'/preview');
-        if(payload?.kind!=='artifact_preview'||payload.name!==item.name||typeof payload.text!=='string'||
-          payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
-        by('artifact-output').textContent=payload.text;
+        diffReview=undefined;
+        const payload=await showArtifactPreview(active,resource,item.name);
         return payload.truncated?'已显示截断预览。':'已显示产物预览。';
       });
     });
@@ -90,10 +91,53 @@ async function showArtifactList(run,id){
       if(selectedRefs.has(ref))selectedRefs.delete(ref);else selectedRefs.add(ref);
       grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
     });
-    cell.append(open);cell.append(grant);list.append(cell);
+    cell.append(open);cell.append(grant);
+    if(item.name.endsWith('.diff')){
+      const review=document.createElement('button');
+      review.type='button';review.textContent='审查差异：'+item.name;
+      review.addEventListener('click',()=>{
+        if(chosenTask()!==id||!artifactRefs.has(ref))return;
+        return act(async run=>{
+          diffReview=undefined;
+          await showArtifactPreview(run,resource,item.name);
+          const pending=await request(run,reviewPath(id,resource),'POST',{});
+          diffReview=decodeReview(pending,id,resource);
+          return '已打开这份模拟差异。审查只记录决定，不修改文件。';
+        });
+      });
+      cell.append(review);
+    }
+    list.append(cell);
   }
   return artifacts.length;
 }
+async function showArtifactPreview(run,resource,name){
+  const payload=await request(run,'/v1/artifacts/'+resource+'/preview');
+  if(payload?.kind!=='artifact_preview'||payload.name!==name||typeof payload.text!=='string'||
+    payload.text.length>8000||typeof payload.truncated!=='boolean')throw Error('preview');
+  by('artifact-output').textContent=payload.text;
+  return payload;
+}
+const reviewPath=(id,artifact)=>path(id)+'/artifacts/'+artifact+'/mock-review';
+function decodeReview(result,taskId,artifact){
+  const row=result.review;
+  if(result.applied!==false||result.mockOnly!==true||row?.taskId!==taskId||row.artifactId!==artifact||
+    !uuid.test(row.id)||!digest.test(row.actionDigest)||!['pending','approved','rejected','expired'].includes(row.state))throw Error('review');
+  return {taskId,artifact,id:row.id,actionDigest:row.actionDigest,state:row.state};
+}
+for(const [name,decision] of [['diff-approve','approved'],['diff-reject','rejected']])
+  by(name).addEventListener('click',()=>{
+    const id=chosenTask(),review=diffReview;
+    if(!review||review.taskId!==id||review.state!=='pending')return;
+    return act(async run=>{
+      const saved=await request(run,reviewPath(id,review.artifact)+'/decision','POST',{
+        decision,reviewId:review.id,actionDigest:review.actionDigest,
+      });
+      diffReview=decodeReview(saved,id,review.artifact);
+      if(diffReview.state!==decision)throw Error('review');
+      return '模拟差异审查已记录。未修改文件。';
+    });
+  });
 by('artifact-list').addEventListener('click',()=>{
   const id=chosenTask();if(!id)return;
   return act(async run=>await showArtifactList(run,id)?'已读取产物列表。':'当前任务没有产物。');

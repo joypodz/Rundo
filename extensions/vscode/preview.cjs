@@ -3,7 +3,7 @@ const http=require('node:http');
 const {randomUUID}=require('node:crypto');
 const {submitMockTask}=require('./mock-submit.cjs');
 const {registerMockChat}=require('./mock-chat.cjs');
-const {readMockApproval,decideMockApproval}=require('./mock-approval.cjs');
+const {readMockApproval,decideMockApproval,openMockDiffReview,completeMockDiffReview}=require('./mock-approval.cjs');
 const {registerContextPreview,selectionPrompt,selectionSnapshot}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
@@ -178,7 +178,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(active())await vscode.window.showWarningMessage('Rundo could not follow the local task.');
     }finally{if(following===controller)following=undefined;}
   };
-  const openDiff=async item=>{
+  const openDiff=async(item,review=false)=>{
     const id=item?.id??selected,job=revision,ticket=++diffRevision;
     const active=()=>job===revision&&ticket===diffRevision;
     if(!id||!contains(rendered,id)){
@@ -201,6 +201,24 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       const panel=diffPanel;
       panel.onDidDispose(()=>{if(diffPanel===panel)diffPanel=undefined;});
       panel.webview.html=diffHtml(result);
+      if(review===true&&vscode.workspace?.isTrusted===true){
+        const controller=new AbortController();
+        panel.onDidDispose(()=>controller.abort());
+        const reviewing=()=>active()&&diffPanel===panel&&!controller.signal.aborted&&vscode.workspace.isTrusted===true;
+        const candidate=await openMockDiffReview(id,artifactId(pick.ref),token,8787,controller.signal);
+        if(!reviewing())return;
+        if(candidate.state!=='pending'){
+          await vscode.window.showInformationMessage('This Mock diff review is '+candidate.state+'. Nothing was applied.');
+          return;
+        }
+        const approve='Approve Mock preview',reject='Reject Mock preview';
+        const choice=await vscode.window.showWarningMessage('Record a decision for this displayed Mock diff?',{
+          modal:true,detail:pick.label+'. This records a review only. No files will change.',
+        },approve,reject);
+        if(!reviewing()||(choice!==approve&&choice!==reject))return;
+        const saved=await completeMockDiffReview(candidate,choice===approve?'approved':'rejected',token,8787,controller.signal);
+        if(reviewing())await vscode.window.showInformationMessage('Mock diff '+saved.state+'. Nothing was applied.');
+      }
     }catch{
       if(active())await vscode.window.showWarningMessage('Rundo could not open this private local diff.');
     }
@@ -329,7 +347,8 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     command('trace',openTrace),
     command('follow',openFollow),
     command('stopFollow',stopFollowing),
-    command('diff',openDiff),
+    command('diff',item=>openDiff(item)),
+    command('reviewDiff',item=>openDiff(item,true)),
     command('forget',async()=>{const ticket=++credentialRevision;stopSubmitting();selected=undefined;clear();await setCredential(ticket);}));
 }
 

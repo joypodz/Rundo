@@ -18,6 +18,7 @@ import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
+import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
@@ -161,6 +162,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return requests?c.json({requests}):c.json({error:'任务不存在'},404);
     });
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
+    app.route('/',mockDiffReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   }
   if(protocolFixture)app.route('/',protocolFixtureRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),protocolFixture,api.ledger,api.ledger,fragmentFixture));
