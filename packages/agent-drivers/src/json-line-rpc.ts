@@ -1,0 +1,88 @@
+import type {Readable,Writable} from 'node:stream';
+
+const maxFrame=64*1024,maxInflight=16;
+type Pending={resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
+const record=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
+
+export class JsonLineRpc {
+  private readonly input:Readable;
+  private readonly output:Writable;
+  private readonly line=Buffer.alloc(maxFrame);
+  private readonly pending=new Map<number,Pending>();
+  private used=0;
+  private order=0;
+  private closed=false;
+
+  constructor(input:Readable,output:Writable){
+    this.input=input;this.output=output;
+    input.on('data',this.onData);
+    input.once('end',this.onEnd);
+    input.once('close',this.onEnd);
+    input.on('error',this.onEnd);
+    output.on('error',this.onEnd);
+    output.once('close',this.onEnd);
+  }
+  private readonly onEnd=()=>this.close();
+  private readonly onData=(chunk:Buffer)=>{
+    try{
+      if(!Buffer.isBuffer(chunk))throw Error('invalid stream');
+      let offset=0;
+      while(offset<chunk.length&&!this.closed){
+        const newline=chunk.indexOf(10,offset);
+        const end=newline<0?chunk.length:newline;
+        if(this.used+end-offset>maxFrame)throw Error('oversized frame');
+        this.used+=chunk.copy(this.line,this.used,offset,end);
+        if(newline<0)return;
+        const line=new TextDecoder('utf-8',{fatal:true}).decode(this.line.subarray(0,this.used));
+        this.used=0;offset=end+1;
+        this.handle(JSON.parse(line) as unknown);
+      }
+    }catch{this.close();}
+  };
+  private handle(value:unknown){
+    if(!record(value)||value.jsonrpc!=='2.0')throw Error('invalid frame');
+    if(Object.hasOwn(value,'method')){
+      // No reverse RPC handler exists: fail closed instead of granting permissions or running tools.
+      if(Object.hasOwn(value,'id')||typeof value.method!=='string'||Object.hasOwn(value,'result')||Object.hasOwn(value,'error'))
+        throw Error('reverse requests not supported');
+      return;
+    }
+    const id=value.id,success=Object.hasOwn(value,'result'),error=Object.hasOwn(value,'error');
+    if(typeof id!=='number'||!Number.isSafeInteger(id)||id<1||id>this.order||success===error)throw Error('invalid reply');
+    if(error&&(!record(value.error)||!Number.isInteger(value.error.code)||typeof value.error.message!=='string'))
+      throw Error('invalid error reply');
+    const pending=this.pending.get(id);
+    if(!pending)return; // A late response after timeout cannot settle a newer request.
+    this.pending.delete(id);clearTimeout(pending.timer);
+    if(success)pending.resolve(value.result);else pending.reject(Error('模拟 RPC 返回错误'));
+  }
+  invoke(method:string,params:Record<string,unknown>,timeoutMs=5000):Promise<unknown>{
+    if(this.closed)return Promise.reject(Error('模拟 RPC 已关闭'));
+    if(this.pending.size>=maxInflight||this.output.writableNeedDrain)return Promise.reject(Error('模拟 RPC 队列已满'));
+    if(!/^[a-z][A-Za-z0-9_./-]{0,95}$/.test(method)||!record(params)||
+      !Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30_000)return Promise.reject(Error('模拟 RPC 请求无效'));
+    let bytes:Buffer;
+    const id=this.order+1;
+    try{bytes=Buffer.from(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n','utf8');}
+    catch{return Promise.reject(Error('模拟 RPC 参数不可编码'));}
+    if(bytes.length>maxFrame+1)return Promise.reject(Error('模拟 RPC 请求过大'));
+    this.order=id;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        this.pending.delete(id);reject(Error('模拟 RPC 等待超时'));
+      },timeoutMs);
+      this.pending.set(id,{resolve,reject,timer});
+      try{this.output.write(bytes,error=>{if(error)this.close();});}catch{this.close();}
+    });
+  }
+  close(){
+    if(this.closed)return;
+    this.closed=true;
+    this.input.off('data',this.onData);
+    for(const value of this.pending.values()){
+      clearTimeout(value.timer);value.reject(Error('模拟 RPC 已关闭'));
+    }
+    this.pending.clear();
+    this.input.destroy();this.output.destroy();
+  }
+}
