@@ -33,6 +33,14 @@ node scripts/staging-readiness.ts --require linux-isolation --require editor-hos
 
 1. 对于放在非系统路径的测试编辑器，可运行 `node scripts/staging-readiness.ts --editor-executable /absolute/path/to/code --require editor-host`。探测只检查指定常规文件的可执行权限和显示环境标志，不运行、不打印路径，也不证明实际宿主已经启动。
 2. 使用批准的编辑器版本，配合全新的临时用户数据、扩展目录和合成工作区。服务端用当次 `pnpm demo:web` 的回环实例，临时令牌只在测试机本地导入。使用 [VS Code 扩展测试说明](https://code.visualstudio.com/api/working-with-extensions/testing-extension) 的 Extension Development Host，或在 [无头 Linux CI](https://code.visualstudio.com/api/working-with-extensions/continuous-integration) 由测试机提供显示；不要关闭编辑器沙盒或工作区信任。
+在已经限制为仅回环通信、具备正常 Electron 安全配置的独立 Linux 测试机，可用这个测试入口：
+
+```sh
+node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/to/code --isolated-runner
+```
+
+入口不下载编辑器、不安装扩展，也不会关闭沙盒。它启动临时本机 Mock，在使用隔离配置的空编辑器窗口尝试验证实际宿主激活、命令注册、扩展读取器经回环加载任务树和跟随状态。先用 `--help` 查看参数。此自动检查**不代替**真实界面中的令牌导入、SecretStorage 或视觉确认；没有合适的独立测试机时，只能运行带合成宿主的单元测试。
+
 3. 在实际宿主验证任务树、实时跟随及断开后续读；执行「忘记令牌」后核对不再读取任务，再退出并清理两个临时环境。记录 Git 树、编辑器版本及通过的动作，不记录令牌或任务正文。没有实际启动证据时，只标为 Mock 编辑器验收。
 
 先做 Agent＋工作区隔离和真实编辑器测试，不要求一开始就有所有渠道账号。密钥只注入测试环境的凭据管理设施，不放进聊天、仓库或验收日志。未经明确授权，不加入真实会话、不发送测试消息、不分配付费资源。

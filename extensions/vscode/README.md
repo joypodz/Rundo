@@ -27,3 +27,5 @@ The **Rundo Mock Chat** view in Explorer also accepts a typed message, shows its
 **Record Local Mock Diff Review** first opens the private preview, then asks for an explicit decision about that exact artifact. This is a local SQLite Mock review only; nothing is applied to files and no real Agent is started.
 
 **Request Local Mock Task Cancellation** is available on a node in the open task tree. After confirmation, it asks the local Mock service to cancel that task; active descendants may also stop. The extension distinguishes a cancellation request from a confirmed stop and does not retry an unconfirmed request automatically.
+
+For an isolated desktop-runner check and the separate manual SecretStorage/UI steps, see [staging validation](../../docs/staging-validation.md). The automatic entry does not install VS Code or treat Mock evidence as live editor acceptance.
