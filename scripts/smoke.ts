@@ -18,7 +18,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){

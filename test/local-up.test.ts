@@ -18,7 +18,7 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   await once(reserved,'listening');
   const port=(reserved.address() as {port:number}).port;
   await new Promise<void>(resolve=>reserved.close(()=>resolve()));
-  const env:NodeJS.ProcessEnv={...process.env,PORT:String(port),RUNDO_DATA_DIR:join(dir,'state')};
+  const env:NodeJS.ProcessEnv={...process.env,PORT:String(port),RUNDO_DATA_DIR:join(dir,'state'),RUNDO_STORAGE_BACKEND:'sqlite'};
   delete env.RUNDO_PREVIEW_TOKEN;
   delete env.RUNDO_MOCK_CHANNEL_SECRET;
   await assert.rejects(exec(process.execPath,[entry,'up','--remote'],{env,timeout:5_000}),/up --local/);
@@ -38,4 +38,25 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   proc.kill('SIGTERM');
   assert.deepEqual(await exited,[0,null]);
   await assert.rejects(fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(1000)}));
+});
+
+
+test('selecting an unsupported storage backend fails before creating local state',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-storage-choice-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const state=join(dir,'should-not-exist');
+  const env:NodeJS.ProcessEnv={...process.env,RUNDO_DATA_DIR:state,RUNDO_STORAGE_BACKEND:'postgres',
+    RUNDO_POSTGRES_URL:'postgresql://never-print-this@example.invalid/sample'};
+  delete env.RUNDO_PREVIEW_TOKEN;
+  await assert.rejects(exec(process.execPath,[entry,'up','--local'],{env,timeout:5000}),error=>{
+    const stderr=String((error as {stderr?:unknown}).stderr);
+    assert.match(stderr,/不会改用 SQLite/);
+    assert.doesNotMatch(stderr,/never-print-this/);
+    return true;
+  });
+  await assert.rejects(stat(state));
+  await assert.rejects(exec(process.execPath,[entry,'up','--local'],{
+    env:{...env,RUNDO_STORAGE_BACKEND:'unexpected'},timeout:5000,
+  }),/必须是 sqlite 或 postgres/);
+  await assert.rejects(stat(state));
 });

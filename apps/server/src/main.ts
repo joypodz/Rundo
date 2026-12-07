@@ -8,7 +8,9 @@ import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 import { makeMockIngress } from './mock-channel.ts';
+import { requireSqlitePreview } from './storage.ts';
 
+requireSqlitePreview();
 process.umask(0o077);
 const secret=await previewToken();
 const port=Number(process.env.PORT||8787);
