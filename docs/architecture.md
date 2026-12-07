@@ -147,3 +147,5 @@ Slack 解析器按官方[请求验证](https://docs.slack.dev/authentication/ver
 启用本地模拟渠道后，可在同一 API 鉴权下向 `POST /v1/mock/channels/slack` 或 `/v1/mock/channels/feishu` 投送合成协议事件。它们使用独立派生密钥和固定模拟应用、用户、会话标识；验签／解密后进入真实账本的去重路径。此路径不识别部署端真实应用，不能用作对外 webhook，也不会发送消息。
 
 两种协议替身可从各自的 receipts 路径按原线程拉取状态，并以 ack 确认固定回执 ID。错误渠道、安装实例、线程和操作者不能确认别处的回执；重复确认幂等。仍只在回环 Mock 内完成，没有 Slack／飞书 API 消息发送。
+
+Slack 和飞书的出站格式器只生成原线程的状态回复，不持有凭据、不执行网络请求。Slack 依据 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 传 thread_ts，不假定重试幂等；飞书依据 [ReplyMessage 请求定义](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/im/v1/model.go) 绑定原消息并生成固定 uuid。飞书去重只在平台规定的一小时内有效，真实发送前仍需单独证明恢复和重试窗口。

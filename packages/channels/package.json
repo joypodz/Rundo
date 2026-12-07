@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./slack-ingress": "./src/slack-ingress.ts",
-    "./feishu-ingress": "./src/feishu-ingress.ts"
+    "./feishu-ingress": "./src/feishu-ingress.ts",
+    "./reply-format": "./src/reply-format.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*",
