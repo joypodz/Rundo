@@ -5,6 +5,8 @@ import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
+import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
+import {systemWorkspacePath,withinWorkspace} from '../apps/cli/src/commands/workspace-path-policy.ts';
 
 const cli=fileURLToPath(new URL('../scripts/rundo.ts',import.meta.url));
 test('workspace CLI records explicit directory identity without printing paths or reading content',async t=>{
@@ -52,4 +54,39 @@ test('workspace CLI records explicit directory identity without printing paths o
   const changed=spawnSync(process.execPath,[cli,'workspace','check','project'],{cwd:project,env:changedEnv,encoding:'utf8',timeout:5000});
   assert.equal(changed.status,1);
   assert.match(changed.stderr,/已变更/);
+});
+
+
+test('workspace revoke is scoped, concurrent-safe and cannot silently be replaced',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-workspace-revoke-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const project=join(dir,'project');
+  await mkdir(project);
+  const file=join(project,'sample');
+  await writeFile(file,'unchanged');
+  const env={RUNDO_DATA_DIR:join(dir,'state')};
+  const run=(...args:string[])=>workspaceCommand(args,project,env);
+  await run('add','project','.');
+  const other=await run('add','other','.');
+  await assert.rejects(run('revoke','unknown'));
+  await assert.rejects(run('revoke','project','extra'));
+  const revoked=await Promise.all([run('revoke','project'),run('revoke','project')]);
+  assert.deepEqual(revoked.map(result=>JSON.stringify(result)).sort(),[
+    JSON.stringify({name:'project',revoked:true,duplicate:false}),
+    JSON.stringify({name:'project',revoked:true,duplicate:true}),
+  ]);
+  await assert.rejects(run('check','project','sample'),/已撤销/);
+  await assert.rejects(run('preflight','project','execute'),/已撤销/);
+  await assert.rejects(run('add','project','.'),/已撤销/);
+  assert.deepEqual(await run('check','other','sample'),{...other,kind:'file'});
+  assert.equal(await readFile(file,'utf8'),'unchanged');
+});
+
+test('canonical system scopes are refused without relying on filename prefixes',{skip:process.platform==='win32'},()=>{
+  for(const path of ['/etc','/private/etc/profile','/proc/self','/sys/fs','/dev','/usr/bin','/System/Library','/private/var/db/test'])
+    assert.equal(systemWorkspacePath(path),true,path);
+  for(const path of ['/tmp/fixture','/etc-prototype/sample','/private/var/folders/sandbox'])
+    assert.equal(systemWorkspacePath(path),false,path);
+  assert.equal(withinWorkspace('/tmp/safe','/tmp/safe/example'),true);
+  assert.equal(withinWorkspace('/tmp/safe','/tmp/safe-lookalike/example'),false);
 });
