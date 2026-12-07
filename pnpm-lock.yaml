@@ -54,6 +54,9 @@ importers:
       '@rundo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@rundo/web':
+        specifier: workspace:*
+        version: link:../web
       hono:
         specifier: ^4.12.0
         version: 4.13.23
@@ -70,6 +73,8 @@ importers:
       '@types/ws':
         specifier: 8.18.2
         version: 8.18.2
+
+  apps/web: {}
 
   packages/agent-drivers:
     dependencies:

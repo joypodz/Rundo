@@ -9,6 +9,7 @@
     "@rundo/channels": "workspace:*",
     "@rundo/db": "workspace:*",
     "@rundo/protocol": "workspace:*",
+    "@rundo/web": "workspace:*",
     "hono": "^4.12.0",
     "pg": "8.23.1",
     "ws": "8.23.1",

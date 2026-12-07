@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import {webTaskTimelineScript} from '../apps/server/src/web-task-timeline.ts';
+import {webTaskTimelineScript} from '../apps/web/src/web-task-timeline.ts';
 
 class Node {
   id='';

@@ -41,7 +41,9 @@ function violation(workspace:Workspace,file:string,name:string,all:Map<string,Wo
   const segments=name.split('/');
   const packageName=segments.splice(0,name.startsWith('@')?2:1).join('/');
   const dep=all.get(packageName);
-  if(dep?.group==='apps' && dep!==workspace)return 'an app is an entry point, not a shared library';
+  // The HTTP server hosts the public browser assets, not any Web app entry point or internals.
+  const hostedWebAssets=workspace.name==='@rundo/server'&&name==='@rundo/web/assets';
+  if(dep?.group==='apps' && dep!==workspace&&!hostedWebAssets)return 'an app is an entry point, not a shared library';
   if(dep && !Object.hasOwn(dep.exports??{},segments.length?'./'+segments.join('/') : '.'))return 'workspace subpath is not public';
   if(dep!==workspace && !Object.hasOwn(workspace.dependencies??{},packageName))return 'declare the runtime dependency in the consuming workspace manifest';
 }
@@ -84,4 +86,9 @@ test('边界检查覆盖动态字面量导入、未导出的子路径和不该�
   assert.match(violation(server,file,result[1],all)!,/relative path/);
   assert.equal(violation(server,file,result[2],all),undefined);
   assert.match(violation(server,file,'@rundo/cli',all)!,/entry point/);
+  assert.equal(violation(server,file,'@rundo/web/assets',all),undefined);
+  assert.match(violation(server,file,'@rundo/web/src/workspace.ts',all)!,/entry point/);
+  const web=all.get('@rundo/web')!;
+  assert.match(violation(web,resolve(web.dir,'src/fake.ts'),'@rundo/server',all)!,/entry point/);
+  assert.match(violation(web,resolve(web.dir,'src/fake.ts'),'@rundo/db',all)!,/declare/);
 });

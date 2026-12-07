@@ -4,7 +4,8 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 
 | 目录 | 负责什么 | 从哪里读起 |
 |---|---|---|
-| `apps/server` | 回环 HTTP/WebSocket 服务、任务生命周期、Web Channel。浏览器从这里接单、审批、取消和续读状态。 | `src/main.ts` 负责 SQLite 模式启动，`src/postgres-preview.ts` 是可选 PostgreSQL 入口，`src/app.ts` 组织接口，`src/web-channel.ts` 组织页面。 |
+| `apps/server` | 回环 HTTP/WebSocket 服务、任务生命周期、同源页面路由及 Web API。浏览器从这里接单、审批、取消和续读状态。 | `src/main.ts` 负责 SQLite 模式启动，`src/postgres-preview.ts` 是可选 PostgreSQL 入口，`src/app.ts` 组织接口，`src/web-channel.ts` 提供页面资源和 Web 任务查询。 |
+| `apps/web` | 无独立运行服务的浏览器视图：三栏工作台、审批卡、任务画布、时间线和设置。 | `src/workspace.ts` 组织同源 HTML、CSS、JavaScript；不包含数据库或服务端鉴权。 |
 | `apps/cli` | 启动本机预览，初始化令牌和工作区，诊断、提交任务、登记 Agent 声明，与 Mock 设备交互。 | `src/main.ts` 是命令入口；`src/commands/` 内按用途拆分。 |
 | `packages/protocol` | 前后端共用的 Zod 校验和 TypeScript 类型，不负责提交任务或运行模型。 | `src/index.ts` 是公共入口；Agent 清单见 `src/agent.ts`，预览能力见 `src/preview-capabilities.ts`。 |
 | `packages/db` | 任务、审批、租约、事件和私有产物等持久化。SQLite 默认，PostgreSQL 可另配；两者不混写。 | `src/index.ts` 是 SQLite 账本；`src/postgres-intake.ts` 和 `src/postgres-execution.ts` 分别处理 PostgreSQL 接单和执行状态。 |

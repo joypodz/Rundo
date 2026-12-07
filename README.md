@@ -5,6 +5,7 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 | 工作区 | 当前职责 |
 |---|---|
 | `apps/server` | Hono API、控制平面、仅监听回环地址的 Mock 预览 |
+| `apps/web` | Web Channel 的页面、样式与浏览器交互，由 Server 同源提供 |
 | `apps/cli` | 本地预览的诊断、接单、查询、取消 |
 | `packages/protocol` | Zod 运行时验证，渠道、Agent 连接、Runner、会话和隧道契约 |
 | `packages/db` | SQLite 接单、执行状态、原线程回执账本 |

@@ -1,0 +1,531 @@
+import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
+import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
+import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
+import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
+import {webApprovalSettingsScript} from './web-approval-settings.ts';
+import {webPulseHtml,webPulseScript} from './web-pulse.ts';
+import {webTaskFollowScript} from './web-task-follow.ts';
+import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
+import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
+import {webTaskHostedHtml,webTaskHostedScript} from './web-task-hosted.ts';
+import {webTaskSteerHtml,webTaskSteerScript} from './web-task-steer.ts';
+import {webTaskPairingScript} from './web-task-pairing.ts';
+import {webThreadPreviewScript} from './web-thread-preview.ts';
+import {webPlanCardHtml,webPlanCardScript} from './web-plan-card.ts';
+import {webAgentCatalogScript} from './web-agent-catalog.ts';
+
+export const webHtml=`<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rundo Web Channel</title><link rel="stylesheet" href="/web.css">
+<main>
+<header><p class="eyebrow">RUNDO / 本机预览</p><h1>Web Channel</h1><p>在一个页面完成任务提交、审批、取消和结果查看。只执行 Mock 任务。</p>${webPulseHtml}</header>
+<section aria-labelledby="credential-heading"><h2 id="credential-heading">本机连接</h2>
+<form id="unlock-form" autocomplete="off"><label for="web-token">预览令牌</label>
+<input id="web-token" type="password" required maxlength="256" autocomplete="off">
+<button>连接</button><button type="button" id="lock">锁定</button></form>
+<button type="button" id="inspect-runtime" disabled>查看本机功能</button>
+<button type="button" id="settings-open" disabled>打开本机设置</button>
+<pre id="runtime-output" aria-label="本机预览功能"></pre></section>
+<nav class="workspace-nav" aria-label="工作台导航">
+<a href="#inbox-heading">收件箱</a><a href="#submit-heading">任务与决策</a><a href="#canvas-heading">工作台</a></nav>
+<div class="workspace-grid">
+<aside class="workspace-pane" aria-label="注意力与记录">
+<section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
+<p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在本栏筛选。</p>
+<button id="inbox-read" disabled>更新收件箱</button>
+<div id="web-inbox" aria-live="polite"></div></section>
+<section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
+<p>重新打开网页后，可以从这里找回提交过的任务。</p>
+<label for="history-filter">筛选 Web 记录</label>
+<select id="history-filter" disabled><option value="all">全部</option><option value="approval">待审批</option>
+<option value="active">未结束</option><option value="finished">已结束</option></select>
+<button id="history" disabled>读取记录</button> <button id="more" disabled>下一页</button>
+<ul id="task-list" aria-label="当前页任务"></ul>
+<form id="project-history-form" autocomplete="off">
+<label for="project-history-id">按项目查看任务</label>
+<input id="project-history-id" maxlength="40" required>
+<button id="project-history-open" disabled>查看项目记录</button>
+<button id="project-history-more" type="button" disabled>下一页项目记录</button>
+</form>
+<ul id="project-history-items"></ul></section>
+${webTaskScheduleHtml}
+</aside>
+<div class="workspace-pane" role="region" aria-label="任务与决策">
+<section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
+<form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
+<textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
+<label for="web-mode">提交方式</label>
+<select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
+<option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
+<label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
+<button id="mention-open" type="button" disabled>选择引用（@）</button>
+<button id="mention-close" type="button" hidden>关闭引用选择</button>
+<div id="agent-picks" aria-label="Agent 声明"></div>
+<p id="agent-selected" aria-live="polite"></p><button id="agent-clear" type="button" hidden>移除 Agent 引用</button>
+<button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
+<div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
+<button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+${webPlanCardHtml}
+<section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
+<form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
+<input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
+<div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
+<button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
+<p id="web-recovery" aria-live="polite"></p>
+<pre id="web-task-context" aria-label="此任务显式引用的内容"></pre>
+<p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
+${webTaskTimelineHtml}
+</div>
+<div class="workspace-pane canvas" role="region" aria-labelledby="canvas-heading">
+<h2 id="canvas-heading">当前任务工作台</h2>
+${webTaskDetailHtml}
+${webTaskSteerHtml}
+${webTaskRoutingHtml}
+${webTaskHostedHtml}
+${webWorkspaceRiskHtml}
+</div>
+</div>
+${webSettingsHtml}
+<p><a href="/console">打开只读会话控制台</a></p></main>
+<script src="/web.js" defer></script></html>`;
+
+export const webCss=`
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
+main{max-width:110rem;margin:auto;padding:2rem 1rem}
+.workspace-grid{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr);align-items:start}
+.workspace-pane{min-width:0;overflow-wrap:anywhere}
+.workspace-nav{display:flex;gap:.7rem 1rem;flex-wrap:wrap;margin:1rem 0}
+.local-settings{width:min(48rem,calc(100% - 2rem));border:1px solid #888;border-radius:.75rem;padding:1.2rem}
+.local-settings::backdrop{background:#0007}
+.settings-title{display:flex;justify-content:space-between;align-items:start;gap:.75rem;margin-bottom:1rem}
+.settings-grid{display:grid;gap:1rem}
+.settings-grid>nav{display:flex;flex-wrap:wrap;gap:.5rem;align-content:start}
+.settings-grid>nav [aria-pressed="true"]{font-weight:700}
+@media(min-width:38rem){.settings-grid{grid-template-columns:10rem minmax(0,1fr)}.settings-grid>nav button{width:100%;text-align:start}}
+.canvas>h2{margin:0 0 .75rem}
+#markdown-body p,#markdown-body blockquote{white-space:pre-wrap}
+#markdown-body blockquote{margin-inline:0;border-inline-start:3px solid #888c;padding-inline-start:.75rem}
+#markdown-body h4,#markdown-body h5,#markdown-body h6{margin:.8rem 0 .4rem}
+@media(min-width:74rem){
+  .workspace-grid{grid-template-columns:minmax(13rem,1fr) minmax(19rem,1.45fr) minmax(25rem,2fr)}
+}
+header{border-bottom:2px solid currentColor;margin-bottom:1.2rem}
+.eyebrow{letter-spacing:.12em;font-size:.8rem}h1{margin:.3em 0}h2{font-size:1.15rem;margin-top:0}
+section{border:1px solid #8887;border-radius:.7rem;padding:1rem;margin-bottom:1rem}
+form{display:grid;gap:.6rem;justify-items:start;margin-bottom:.75rem}
+label{font-weight:600}input,textarea,select{box-sizing:border-box;width:100%;font:inherit;padding:.55rem}
+button{font:inherit;padding:.35rem .7rem}button:not(:disabled){cursor:pointer}
+.task-topology,.task-topology ul{list-style:none;margin:.4rem 0;padding-inline-start:0}
+.task-topology ul{margin-inline-start:.5rem;padding-inline-start:1rem;border-inline-start:1px solid #888c}
+.task-topology li{position:relative;margin:.3rem 0}
+.task-topology ul>li:before{content:'';position:absolute;inset-inline-start:-1rem;top:1.1rem;width:1rem;border-top:1px solid #888c}
+.task-topology button{max-width:100%;text-align:start;overflow-wrap:anywhere}
+.task-topology button[aria-current="true"]{font-weight:700}
+.actions{display:flex;gap:.5rem;flex-wrap:wrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #8887;padding-top:.6rem}
+`;
+
+export function makeWebScript(source:Readonly<{channel:'web';installation:'preview';thread:'web-console'}>){
+return String.raw`
+'use strict';
+const by=id=>document.getElementById(id);
+const input=by('web-token'),prompt=by('web-prompt'),target=by('web-id');
+const status=by('web-status'),output=by('web-output');
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const digest=/^[a-f0-9]{64}$/;
+const projectPattern=/^[a-z0-9][a-z0-9-]{0,39}$/;
+const terminal=new Set(['succeeded','failed','cancelled']);
+const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
+const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
+let token='',operation,selected,draft,historyCursor,projectCursor;
+let projectArtifacts=new Map(),agentMention,mentionEpoch=0;
+function controls(){
+  const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
+  target.disabled=Boolean(operation&&operation!==waiting);
+  by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
+  approvalSettingsControls(ready);settingsControls(ready);
+  by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
+  by('mention-open').disabled=by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
+  by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
+  by('project-history-open').disabled=!ready;
+  by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
+  by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
+  by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
+  by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
+  by('refresh').disabled=by('wait').disabled=!current;
+  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
+}
+function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
+function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
+function closeMentions(){
+  mentionEpoch++;by('agent-picks').textContent=by('project-artifact-picks').textContent='';by('mention-close').hidden=true;
+}
+function clearAgentMention(){
+  agentMention=undefined;by('agent-selected').textContent='';
+}
+function clearProjectArtifacts(){
+  projectArtifacts=new Map();by('project-artifact-picks').textContent='';by('project-artifact-selected').textContent='';
+}
+function resetProject(){
+  by('web-project').value=by('project-history-id').value='';clearProjectHistory();clearProjectArtifacts();clearAgentMention();closeMentions();
+  by('web-task-context').textContent='';
+}
+function lock(){
+  stopPulse();resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
+  input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
+  status.textContent='已锁定。';controls();
+}
+by('lock').addEventListener('click',lock);
+window.addEventListener('pagehide',lock);
+target.addEventListener('input',()=>{
+  if(selected?.id!==target.value.trim()){
+    if(waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
+    selected=undefined;clearTimeline();output.textContent='';by('web-recovery').textContent='';by('web-task-context').textContent='';
+    clearTaskExtras();forgetMockOffer();resetHosted();resetSteering();
+  }
+  controls();
+});
+by('unlock-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const value=input.value.trim();
+  if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
+  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
+  resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
+});
+const path=id=>'/v1/tasks/'+id;
+async function request(run,url,method='GET',body){
+  const response=await fetch(url,{
+    method,cache:'no-store',redirect:'error',credentials:'omit',signal:run.signal,
+    headers:{authorization:'Bearer '+token,...(body===undefined?{}:{'content-type':'application/json'})},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  if(!response.ok){const error=Error('request');error.status=response.status;throw error;}
+  const value=await response.json();
+  if(operation!==run)throw Error('stale');
+  return value;
+}
+function record(value,expected){
+  const task=value?.task;
+  if(!task||!uuid.test(task.id)||!states.has(task.state)||(expected&&task.id!==expected))throw Error('task');
+  return task;
+}
+function validatedTopology(root,rows){
+  if(!Array.isArray(rows)||rows.length<1||rows.length>9)throw Error('tree bounds');
+  const known=new Map();
+  for(const row of rows){
+    if(!row||typeof row.id!=='string'||!uuid.test(row.id)||known.has(row.id)||!states.has(row.state)||
+      ![0,1,2].includes(row.depth)||!(row.approvalState===null||decisions.has(row.approvalState)))throw Error('tree node');
+    if(row.depth===0){
+      if(row.id!==root||row.parentId!==null||known.size)throw Error('tree root');
+    }else if(known.get(row.parentId)?.depth!==row.depth-1)throw Error('tree parent');
+    known.set(row.id,{id:row.id,parentId:row.parentId,depth:row.depth,state:row.state,approval:row.approvalState});
+  }
+  return [...known.values()];
+}
+async function inspect(run,id){
+  if(selected?.id!==id){by('web-recovery').textContent='';by('web-task-context').textContent='';}
+  const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
+  const task=record(a,id);
+  if(target.value.trim()!==id)throw Error('stale task');
+  const pausedUntil=task.recovery?.pausedUntil;
+  const paused=!terminal.has(task.state)&&Number.isSafeInteger(pausedUntil)&&pausedUntil>0;
+  by('web-recovery').textContent=paused?'正在等原执行恢复确认；不会重新派发。':task.state==='submitting'?
+    '还没有收到执行确认；不要重新提交任务。':'';
+
+  if(!Array.isArray(c.events))throw Error('trace');
+  const nodes=validatedTopology(id,b.nodes);
+  const context=[];
+  if(task.agentPreference!==undefined){
+    if(typeof task.agentPreference!=='string'||task.agentPreference.length>64||!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(task.agentPreference))throw Error('Agent metadata');
+    context.push('@'+task.agentPreference+'（仅声明引用，仍由 Mock 执行）');
+  }
+  if(typeof task.projectId==='string'&&projectPattern.test(task.projectId)){
+    const value=await request(run,'/v1/mock/web-project-tasks/'+id+'/context');
+    if(target.value.trim()!==id||!Array.isArray(value?.artifacts)||value.artifacts.length>3||
+      !value.artifacts.every(validProjectArtifact))throw Error('project context');
+    context.push(...value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）'));
+  }
+  by('web-task-context').textContent=context.join('\n');
+  selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),
+    ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
+  renderDetail(id,nodes);
+  const events=c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
+    (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
+    .map(e=>({seq:e.seq,kind:e.kind,state:e.state}));
+  const cursor=events.every((e,i)=>e.seq===i+1)?events.length:0;
+  selected.cursor=cursor;
+  recordTimeline(id,events);
+
+  output.textContent=JSON.stringify({...selected,
+    ...(paused?{recovery:{pausedUntil}}:{}),
+    ...(terminal.has(task.state)&&typeof task.summary==='string'?{summary:task.summary.slice(0,500)}:{}),
+    nodes,
+    events,
+  },null,2);
+  return task.state;
+}
+async function act(work,ms=5000){
+  if(!token||operation)return;
+  const run=new AbortController();operation=run;controls();status.textContent='处理中…';settingsFeedback(status.textContent);
+  const timer=setTimeout(()=>run.abort(),ms);
+  try{
+    const message=await work(run);
+    if(operation===run){status.textContent=message;settingsFeedback(message);}
+  }catch(error){
+    if(operation===run)status.textContent=error.status===401?'令牌未通过验证。':
+      error.status===409?'状态已变化，请刷新后再操作。':
+      '没有取得确认。可刷新任务；若提交未确认，保持原内容再次提交会使用同一个请求 ID。';
+    if(operation===run)settingsFeedback(status.textContent);
+  }finally{
+    clearTimeout(timer);
+    if(operation===run){operation=undefined;controls();}
+  }
+}
+by('inspect-runtime').addEventListener('click',()=>act(async run=>{
+  const info=await request(run,'/v1/mock/capabilities');
+  if(info?.v!==1||info.mode!=='mock-only'||info.realProviders!==false||
+    !['sqlite','postgres'].includes(info.storage))throw Error('runtime');
+  const label={children:'子任务',schedules:'只读定时任务',pairing:'设备配对',
+    deviceOffers:'模拟设备指派',artifacts:'私有产物',agentCatalog:'本机 Agent 声明',
+    hostedReservations:'托管沙盒租约演练',hostedCredentialRehearsal:'合成凭据演练',fastText:'本机短文本'};
+  const flags=Object.entries(label).map(([flag,title])=>title+'：'+(info.local?.[flag]===true?'可用':'未开启'));
+  flags.push('运行中模拟转向：'+(info.driver?.steering===true?'可用':'未开启'));
+  by('runtime-output').textContent=[
+    '存储：'+(info.storage==='sqlite'?'SQLite（默认）':'PostgreSQL（可选）'),
+    '运行模式：仅 Mock，不连接真实服务',...flags,
+  ].join('\n');
+  return '已核对当前预览实例的功能。';
+}));
+function validProjectArtifact(row){
+  return row&&typeof row.ref==='string'&&row.ref.startsWith('artifact://')&&uuid.test(row.ref.slice(11))&&
+    typeof row.name==='string'&&row.name.length<=80&&Number.isSafeInteger(row.bytes)&&row.bytes>=1&&row.bytes<=16384;
+}
+const canPickProject=(id,mode)=>projectPattern.test(id)&&['manual',''].includes(mode);
+function consumeMentionTrigger(){if(prompt.value.endsWith('@'))prompt.value=prompt.value.slice(0,-1);}
+async function renderProjectMentions(run,projectId,epoch){
+  const result=await request(run,'/v1/mock/web-project-artifacts?projectId='+projectId);
+  if(epoch!==mentionEpoch||projectId!==by('web-project').value.trim())return;
+  if(result?.projectId!==projectId||!Array.isArray(result.artifacts)||
+    result.artifacts.length>20||!result.artifacts.every(validProjectArtifact))throw Error('project artifact list');
+  const picker=by('project-artifact-picks');
+  for(const item of result.artifacts){
+    const select=document.createElement('button');select.type='button';select.textContent='引用产物：'+item.name;
+    select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+    select.addEventListener('click',()=>{
+      if(operation||!token||epoch!==mentionEpoch||projectId!==by('web-project').value.trim()||
+        !canPickProject(projectId,by('web-mode').value))return;
+      if(projectArtifacts.has(item.ref))projectArtifacts.delete(item.ref);
+      else if(projectArtifacts.size>=3){status.textContent='一次最多引用 3 份产物。';return;}
+      else{projectArtifacts.set(item.ref,item.name);consumeMentionTrigger();}
+      select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+      by('project-artifact-selected').textContent=[...projectArtifacts.values()].join('、');
+    });
+    picker.append(select);
+  }
+  return result.artifacts.length;
+}
+function openMentions(onlyProject=false){
+  if(!token||operation)return;
+  const projectId=by('web-project').value.trim(),project=canPickProject(projectId,by('web-mode').value);
+  if(onlyProject&&!project)return;
+  closeMentions();
+  const epoch=mentionEpoch;by('mention-close').hidden=false;
+  return act(async run=>{
+    const cap=await request(run,'/v1/mock/capabilities');
+    if(epoch!==mentionEpoch)return '已关闭引用选择。';
+    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
+      return '当前预览不提供可选引用。';
+    if(!onlyProject&&cap.local?.agentCatalog===true){
+      const agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
+      if(epoch!==mentionEpoch)return '已关闭引用选择。';
+      const picker=by('agent-picks');
+      for(const agent of agents){
+        const button=document.createElement('button');
+        button.type='button';button.textContent='引用 Agent：'+agent.name;
+        button.addEventListener('click',()=>{
+          if(!token||operation||epoch!==mentionEpoch)return;
+          agentMention=agent.name;consumeMentionTrigger();
+          by('agent-selected').textContent='@'+agent.name+'（仅引用，仍由 Mock 执行）';
+          by('agent-picks').textContent='';controls();
+        });
+        picker.append(button);
+      }
+    }
+    if(project)await renderProjectMentions(run,projectId,epoch);
+    return epoch===mentionEpoch?'请选择引用。不会读取产物原文或运行已登记 Agent。':'已关闭引用选择。';
+  });
+}
+for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{clearProjectArtifacts();closeMentions();controls();});
+by('web-project').addEventListener('input',()=>{clearProjectArtifacts();closeMentions();controls();});
+by('project-artifacts').addEventListener('click',()=>openMentions(true));
+by('mention-open').addEventListener('click',()=>openMentions());
+by('mention-close').addEventListener('click',closeMentions);
+by('agent-clear').addEventListener('click',()=>{if(!operation){clearAgentMention();controls();}});
+prompt.addEventListener('input',event=>{if(!event.isComposing&&prompt.value.endsWith('@'))return openMentions();});
+prompt.addEventListener('keydown',event=>{if(event.key==='Escape')closeMentions();});
+by('submit-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim(),
+    artifactRefs=[...projectArtifacts.keys()].sort(),agent=agentMention;
+  if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
+  if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
+    status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
+  }
+  return act(async run=>{
+    // Never silently reroute a submission whose acknowledgement may have been lost.
+    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||draft.agent!==agent||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
+    if(!draft||draft.text!==text)draft={text,mode,projectId,artifactRefs,agent,messageId:crypto.randomUUID()};
+    if(mode==='direct'||projectId||agent){
+      const cap=await request(run,'/v1/mock/capabilities');
+      if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
+        draft=undefined;return '当前预览未开启此提交方式；没有提交。';
+      }
+    }
+    const payload=agent?await request(run,'/v1/mock/web-referenced-task','POST',{
+      requestId:draft.messageId,prompt:text,mode,projectId:projectId||undefined,artifactRefs,agent}):
+      mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
+      projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId,artifactRefs:draft.artifactRefs}):
+      await request(run,'/v1/tasks','POST',{...${JSON.stringify(source)},text,messageId:draft.messageId});
+    const {id}=record(payload);
+    draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';target.value=id;
+    await inspect(run,id);
+    return '已接单。状态和审批要求见下方。';
+  });
+});
+function view(event){
+  event?.preventDefault();
+  const id=target.value.trim();
+  if(!uuid.test(id))return;
+  return act(async run=>{await inspect(run,id);return '已读取状态。';});
+}
+by('inbox-read').addEventListener('click',()=>act(async run=>{
+  const {groups,pendingPlans=[],hasMorePlans=false,schedules=null}=await request(run,'/v1/web/inbox');
+  const expected=['human_required','running','info'],labels=['待人工审批','后台进行中','已结束'];
+  if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
+    !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
+      Number.isSafeInteger(row.revision)&&row.revision>=1&&row.revision<=1000))throw Error('inbox');
+  if(schedules!==null&&(!Number.isSafeInteger(schedules.scheduled)||schedules.scheduled<0||schedules.scheduled>16||
+    !Number.isSafeInteger(schedules.observePending)||schedules.observePending<0||schedules.observePending>128))throw Error('schedules');
+  const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
+    Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&(row.child===undefined||(i===0&&row.child===true))&&
+      (i===0?row.state==='queued'&&row.approval==='pending':i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
+  if(!valid)throw Error('inbox');
+  const box=by('web-inbox');box.textContent='';
+  groups.forEach((group,i)=>{
+    if(i===2&&schedules){
+      const title=document.createElement('h3');title.textContent='定时巡检';box.append(title);
+      const open=document.createElement('button');open.type='button';
+      open.textContent='巡检 '+schedules.scheduled+' 项 · 待复核观察 '+schedules.observePending+' 条';
+      open.addEventListener('click',()=>act(async run=>{const message=await listSchedules(run,true);by('schedule-list').focus?.();return message;}));
+      box.append(open);
+    }
+    const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
+    const list=document.createElement('ul');
+    if(i===0)for(const plan of pendingPlans){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent='查看待确认计划 '+plan.id+'（版本 '+plan.revision+'）';
+      open.addEventListener('click',()=>{if(operation)return;return openInboxPlan(plan.id);});
+      item.append(open);list.append(item);
+    }
+    if(i===0&&hasMorePlans){const more=document.createElement('li');more.textContent='还有待确认计划；可按计划 ID 查找。';list.append(more);}
+    for(const row of group.tasks){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=(row.child?'子任务 ':'')+row.id+' · '+row.state;
+      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
+      item.append(open);list.append(item);
+    }
+    if((!group.tasks.length&&(i!==0||!pendingPlans.length))||group.hasMore){
+      const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用本栏筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
+    }
+    box.append(list);
+  });
+  return '已更新注意力收件箱。';
+}));
+function history(next){
+  return act(async run=>{
+    const after=next?historyCursor:undefined,filter=by('history-filter').value;
+    if(!['all','approval','active','finished'].includes(filter))throw Error('filter');
+    const {tasks,nextAfter}=await request(run,'/v1/web/tasks?filter='+filter+(after?'&after='+after:''));
+    if(by('history-filter').value!==filter)throw Error('stale filter');
+    if(!Array.isArray(tasks)||tasks.length>30||!(nextAfter===null||uuid.test(nextAfter)))throw Error('history');
+    const list=by('task-list');list.textContent='';
+    for(const row of tasks){
+      if(!row||!uuid.test(row.id)||!states.has(row.state))throw Error('history row');
+      const cell=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
+      cell.append(open);list.append(cell);
+    }
+    historyCursor=nextAfter;
+    return tasks.length?'已读取 Web 任务记录。':'没有 Web 任务记录。';
+  });
+}
+function projectHistory(next){
+  const projectId=by('project-history-id').value.trim();
+  if(!projectPattern.test(projectId)){status.textContent='请输入合法的项目 ID。';return;}
+  return act(async run=>{
+    const cap=await request(run,'/v1/mock/capabilities');
+    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
+      return '当前预览不提供项目记录。';
+    const after=next?projectCursor:undefined;
+    const value=await request(run,'/v1/mock/web-project-tasks?projectId='+projectId+(after?'&after='+after:''));
+    if(projectId!==by('project-history-id').value.trim()||value?.projectId!==projectId||!Array.isArray(value.tasks)||
+      value.tasks.length>30||!(value.nextAfter===null||uuid.test(value.nextAfter))||
+      !value.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)))throw Error('project history');
+    const list=by('project-history-items');list.textContent='';
+    for(const row of value.tasks){
+      const item=document.createElement('li'),open=document.createElement('button');
+      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
+      item.append(open);list.append(item);
+    }
+    projectCursor=value.nextAfter;
+    return value.tasks.length?'已读取项目记录，不会自动把历史加入任务。':'此项目没有任务。';
+  });
+}
+by('project-history-id').addEventListener('input',()=>{clearProjectHistory();controls();});
+by('project-history-form').addEventListener('submit',event=>{event.preventDefault();return projectHistory(false);});
+by('project-history-more').addEventListener('click',()=>projectHistory(true));
+by('history-filter').addEventListener('change',()=>{clearHistory();controls();});
+by('history').addEventListener('click',()=>history(false));
+by('more').addEventListener('click',()=>history(true));
+by('find-form').addEventListener('submit',view);
+by('refresh').addEventListener('click',view);
+function change(kind){
+  const id=target.value.trim();
+  if(!selected||selected.id!==id)return;
+  return act(async run=>{
+    const current=record(await request(run,path(id)),id);
+    if(kind==='cancel'){
+      if(!terminal.has(current.state)&&current.state!=='cancel_requested')await request(run,path(id)+'/cancel','POST');
+    }else{
+      const a=current.approval;
+      if(a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)){
+        await request(run,path(id)+'/approval','POST',{approvalId:a.id,actionDigest:a.actionDigest,decision:kind});
+      }
+    }
+    await inspect(run,id);
+    return '已重新读取任务。取消请求不等于任务已经停止。';
+  });
+}
+for(const kind of ['approve','reject','cancel'])by(kind).addEventListener('click',()=>change(kind));
+by('wait').addEventListener('click',()=>{
+  const id=target.value.trim();
+  if(!selected||selected.id!==id)return;
+  return act(async run=>{
+    waiting=run;
+    controls();
+    try{
+      const state=await inspect(run,id);
+      if(terminal.has(state))return '任务已结束。';
+      if(selected.approval==='pending')return '任务在等待审批。';
+      status.textContent='正在接收实时状态…';
+      await followTask(run,id,selected.cursor);
+      const finalState=await inspect(run,id);
+      return terminal.has(finalState)?'任务已结束。':'等待窗口已结束，可再次刷新。';
+    }finally{if(waiting===run)waiting=undefined;}
+  },23_000);
+});
+`+webSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+}

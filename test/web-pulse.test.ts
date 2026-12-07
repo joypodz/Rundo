@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
-import {webPulseScript} from '../apps/server/src/web-pulse.ts';
+import {webPulseScript} from '../apps/web/src/web-pulse.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
-import {webThreadPreviewScript} from '../apps/server/src/web-thread-preview.ts';
+import {webThreadPreviewScript} from '../apps/web/src/web-thread-preview.ts';
 
 test('Web thread preview displays scoped metadata and drops stale or private values',async()=>{
   type Handler=(event:{preventDefault():void})=>unknown;
