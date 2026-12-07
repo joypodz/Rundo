@@ -28,33 +28,47 @@ function decodeTree(tree,id){
   return nodes.get(id);
 }
 
-function fetchTree(id,token,port=8787){
+function decodeTrace(trace){
+  if(!Array.isArray(trace?.events)||trace.events.length>50)throw Error('Invalid task trace');
+  let cursor=0;
+  return trace.events.map(row=>{
+    if(!Number.isSafeInteger(row?.seq)||row.seq!==cursor+1||
+      !(row.kind==='approval'?row.state!==null&&approvals.has(row.state):
+        (row.kind==='state'||row.kind==='snapshot')&&states.has(row.state)))throw Error('Invalid task trace');
+    cursor=row.seq;
+    return {seq:row.seq,kind:row.kind,state:row.state};
+  });
+}
+
+function fetchMetadata(id,token,port,route,decode){
   if(!rootId.test(id)||!tokenFormat.test(token)||!Number.isInteger(port)||port<1||port>65535)
     return Promise.reject(Error('Invalid local preview settings'));
   return new Promise((resolve,reject)=>{
     // The host owns the connection, which never follows redirects or evaluates workspace config.
-    const req=http.get({hostname:'127.0.0.1',port,path:'/v1/tasks/'+id+'/tree',
+    const req=http.get({hostname:'127.0.0.1',port,path:'/v1/tasks/'+id+'/'+route,
       signal:AbortSignal.timeout(4000),headers:{authorization:'Bearer '+token}},res=>{
-      if(res.statusCode!==200){res.destroy();return reject(Error('Local preview refused the task tree'));}
+      if(res.statusCode!==200){res.destroy();return reject(Error('Local preview refused task metadata'));}
       let size=0;const chunks=[];
       res.on('data',buffer=>{
         size+=buffer.length;
-        if(size>16_384){res.destroy();reject(Error('Local task tree is too large'));return;}
+        if(size>16_384){res.destroy();reject(Error('Local task metadata is too large'));return;}
         chunks.push(buffer);
       });
       res.on('error',reject);
       res.on('end',()=>{
-        try{resolve(decodeTree(JSON.parse(Buffer.concat(chunks).toString('utf8')),id));}
+        try{resolve(decode(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))),id));}
         catch(error){reject(error);}
       });
     });
     req.on('error',reject);
   });
 }
+const fetchTree=(id,token,port=8787)=>fetchMetadata(id,token,port,'tree',decodeTree);
+const fetchTrace=(id,token,port=8787)=>fetchMetadata(id,token,port,'trace',decodeTrace);
 
-function activatePreview(vscode,context,load=fetchTree){
+function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace){
   const changes=new vscode.EventEmitter();
-  let selected,rendered,revision=0;
+  let selected,rendered,traceOutput,revision=0,traceRevision=0;
   const view=vscode.window.createTreeView('rundo.sessions',{treeDataProvider:{
     onDidChangeTreeData:changes.event,
     getChildren:node=>node?node.children:rendered?[rendered]:[],
@@ -62,11 +76,12 @@ function activatePreview(vscode,context,load=fetchTree){
       const item=new vscode.TreeItem(node.id,node.children.length?
         vscode.TreeItemCollapsibleState.Expanded:vscode.TreeItemCollapsibleState.None);
       item.id=node.id;
+      item.contextValue='rundoPreviewTask';
       item.description=node.approval?node.state+' / '+node.approval:node.state;
       return item;
     },
   }});
-  const clear=()=>{revision++;rendered=undefined;changes.fire();};
+  const clear=()=>{revision++;rendered=undefined;traceOutput?.clear();changes.fire();};
   const refresh=async()=>{
     const id=selected;if(!id)return;
     clear();const job=revision;
@@ -78,6 +93,30 @@ function activatePreview(vscode,context,load=fetchTree){
       if(job===revision){rendered=next;changes.fire();}
     }catch{
       if(job===revision)await vscode.window.showWarningMessage('Rundo could not load this task from the local preview.');
+    }
+  };
+  const openTrace=async item=>{
+    const id=item?.id??selected,job=revision,ticket=++traceRevision;
+    const active=()=>job===revision&&ticket===traceRevision;
+    const contains=(node,target)=>node&&(node.id===target||node.children.some(child=>contains(child,target)));
+    if(!id||!contains(rendered,id)){
+      await vscode.window.showInformationMessage('Rundo: open the local task tree first.');return;
+    }
+    try{
+      const token=await context.secrets.get(secretKey);
+      if(!active()||!token)return;
+      const items=await readTrace(id,token);
+      if(!active())return;
+      if(!traceOutput){
+        traceOutput=vscode.window.createOutputChannel('Rundo Task Trace');
+        context.subscriptions.push(traceOutput);
+      }
+      traceOutput.clear();
+      traceOutput.appendLine('Local Mock task: '+id);
+      for(const frame of items)traceOutput.appendLine(frame.seq+'  '+frame.kind+'  '+frame.state);
+      traceOutput.show(true);
+    }catch{
+      if(active())await vscode.window.showWarningMessage('Rundo could not load the local task trace.');
     }
   };
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
@@ -96,7 +135,8 @@ function activatePreview(vscode,context,load=fetchTree){
       selected=id;await refresh();
     }),
     command('refresh',refresh),
+    command('trace',openTrace),
     command('forget',async()=>{selected=undefined;clear();await context.secrets.delete(secretKey);}));
 }
 
-module.exports={activatePreview,decodeTree,fetchTree};
+module.exports={activatePreview,decodeTree,decodeTrace,fetchTree,fetchTrace};

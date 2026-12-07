@@ -7,3 +7,5 @@ Start `pnpm rundo up --local` on the same computer using its default port 8787. 
 This preview reads only bounded task-tree state from HTTP loopback. It does not read editor selections, workspace files, task text or logs. It does not start jobs, execute tools, approve actions, or connect to remote hosts. VS Code UI-host behavior still requires manual acceptance; the test suite checks the controller and loopback data contract without installing VS Code.
 
 See the official [extension manifest](https://code.visualstudio.com/api/references/extension-manifest) and [tree view guide](https://code.visualstudio.com/api/extension-guides/tree-view).
+
+Use **Rundo: Show Local Task Trace** for the open task, or right-click a node in **Rundo Sessions** to inspect that node. The output panel shows up to 50 state/approval events, never prompts or execution logs. Switching tasks or forgetting the token clears visible output. No task mutations are exposed.
