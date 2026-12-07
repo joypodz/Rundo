@@ -265,6 +265,18 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().state,'cancelled');
   element('web-id').value=first.id;
   await fire('find-form','submit');
+  const sibling=plane.spawnMockChild(who,first.id,{requestId:randomUUID(),prompt:'another synthetic child'});
+  assert.ok(sibling);
+  await fire('refresh');
+  assert.equal(element('child-check').disabled,false);
+  await fire('child-check');
+  const rows=JSON.parse(element('child-status').textContent) as {id:string;state:string}[];
+  assert.deepEqual(Object.fromEntries(rows.map(row=>[row.id,row.state])),{[child.id]:'cancelled',[sibling.id]:'queued'});
+  assert.match(element('web-status').textContent,/有子任务还未结束/);
+  await plane.cancel(who,sibling.id);
+  await fire('child-wait');
+  assert.match(element('web-status').textContent,/已全部结束/);
+  assert.equal(db.get(who,first.id)?.state,'running');
   const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
   const held={started:entered.resolve,release:release.promise,signal:undefined as AbortSignal|undefined};
   blockStream=held;

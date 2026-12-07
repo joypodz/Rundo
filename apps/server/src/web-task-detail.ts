@@ -1,6 +1,8 @@
 export const webTaskDetailHtml=`
 <section aria-labelledby="tree-heading"><h2 id="tree-heading">子任务与产物</h2>
 <p id="detail-task">先打开一个任务。点击任务节点可切换。</p><ul id="web-tree"></ul>
+<div class="actions"><button id="child-check" disabled>核对子任务</button><button id="child-wait" disabled>等待子任务（最多 10 秒）</button></div>
+<pre id="child-status"></pre>
 <form id="child-form" autocomplete="off"><label for="child-prompt">子任务内容</label>
 <textarea id="child-prompt" rows="2" maxlength="12000" required></textarea>
 <p>只可为正在运行的任务创建子任务。子任务需要单独审批；默认不继承产物。</p>
@@ -26,15 +28,16 @@ export const webTaskDetailHtml=`
 </form></section>`;
 
 export const webTaskDetailScript=String.raw`
-let detailId,childDraft,artifactDraft,diffDraft,diffReview,artifactRefs=new Set(),selectedRefs=new Set();
+let detailId,childDraft,artifactDraft,diffDraft,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childDraft=artifactDraft=diffDraft=diffReview=undefined;artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
-  for(const name of ['web-tree','web-artifacts','artifact-output'])by(name).textContent='';
+  for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
 }
 function detailControls(current,selected){
+  by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
   by('child-submit').disabled=!(current&&selected?.state==='running');
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
@@ -45,6 +48,7 @@ function renderDetail(id,nodes){
     clearTaskExtras();resetHosted();resetRisk();resetRouting();resetSteering();detailId=id;
     by('detail-task').textContent='当前任务：'+id;
   }
+  childrenInTree=[...new Set(nodes.filter(row=>row.depth>0).map(row=>row.id))].slice(0,8);
   const tree=by('web-tree');tree.textContent='';
   for(const row of nodes){
     const container=document.createElement('li'),button=document.createElement('button');
@@ -57,6 +61,23 @@ function chosenTask(){
   const id=target.value.trim();
   return selected?.id===id&&detailId===id?id:undefined;
 }
+function observeChildren(seconds){
+  const id=chosenTask(),ids=childrenInTree.slice();
+  if(!id||!ids.length)return;
+  return act(async run=>{
+    if(seconds){waiting=run;controls();}
+    try{
+      const result=await request(run,path(id)+'/await','POST',{ids,seconds});
+      if(chosenTask()!==id||!Array.isArray(result?.tasks)||result.tasks.length!==ids.length||
+        !result.tasks.every((row,i)=>row?.id===ids[i]&&states.has(row.state))||
+        result.complete!==result.tasks.every(row=>terminal.has(row.state)))throw Error('child states');
+      by('child-status').textContent=JSON.stringify(result.tasks.map(({id,state})=>({id,state})),null,2);
+      return result.complete?'这批子任务已全部结束。':'有子任务还未结束；没有取消任何任务。';
+    }finally{if(waiting===run)waiting=undefined;}
+  },seconds?12_000:5000);
+}
+by('child-check').addEventListener('click',()=>observeChildren(0));
+by('child-wait').addEventListener('click',()=>observeChildren(10));
 by('child-form').addEventListener('submit',event=>{
   event.preventDefault();
   const id=chosenTask(),text=by('child-prompt').value.trim();
