@@ -1,5 +1,6 @@
 import {webCsvPreviewHtml,webCsvPreviewScript} from './web-csv-preview.ts';
 import {webMarkdownPreviewHtml,webMarkdownPreviewScript} from './web-markdown-preview.ts';
+import {webWorkbookHtml,webWorkbookScript} from './web-workbook.ts';
 
 export const webTaskTreeHtml=`
 <section aria-labelledby="tree-heading"><h2 id="tree-heading">任务树与子任务</h2>
@@ -19,6 +20,7 @@ export const webTaskDetailHtml=`
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
 ${webMarkdownPreviewHtml}
 ${webCsvPreviewHtml}
+${webWorkbookHtml}
 <section id="report-notes" hidden aria-labelledby="report-notes-heading">
 <h3 id="report-notes-heading">本机报告批注（SQLite Mock）</h3>
 <p>在下方选中最多 512 个字符。批注仅保存到这个本机报告，不发送给 Agent。</p>
@@ -55,17 +57,18 @@ ${webCsvPreviewHtml}
 <button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
 
-export const webTaskDetailScript=webMarkdownPreviewScript+webCsvPreviewScript+String.raw`
+export const webTaskDetailScript=webMarkdownPreviewScript+webCsvPreviewScript+webWorkbookScript+String.raw`
 let diffSelectionStale=false,reportFocus,reportDraft;
 let detailId,childDraft,artifactDraft,fileDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();clearCsvPreview();artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();clearCsvPreview();clearWorkbook();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','artifact-file','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
 }
 function detailControls(current,selected){
+  workbookControls(current);
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
   by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct'&&!selected.childDepthBlocked);
   by('artifact-list').disabled=by('artifact-save').disabled=by('diff-blocks-read').disabled=by('diff-blocks-reset').disabled=by('diff-save').disabled=!current;

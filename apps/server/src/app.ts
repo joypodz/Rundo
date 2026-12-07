@@ -24,6 +24,7 @@ import {mockWebPlanRoutes} from './mock-web-plan-routes.ts';
 import {mockReportAnnotationRoutes} from './mock-report-annotations.ts';
 import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
+import {previewWorkbook,workbookMaxBytes} from './mock-workbook.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>){
@@ -48,6 +49,15 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'sqlite',billing:'not-connected',
     nodes:mockDevices?.pulse(c.get('principal'))??null}));
   app.route('/',mockFastTextRoutes());
+  if(api.driverId==='preview-mock')app.post('/v1/mock/workbook-preview',async c=>{
+    if(c.req.header('Content-Type')!=='application/octet-stream'||c.req.header('Content-Encoding'))
+      return c.json({error:'只接收显式选择的本机 XLSX 文件'},415);
+    try{
+      const bytes=Buffer.from(await c.req.arrayBuffer());
+      if(bytes.length>workbookMaxBytes)return c.json({error:'工作簿超过 32 KiB'},413);
+      return c.json(previewWorkbook(bytes));
+    }catch{return c.json({error:'工作簿不符合受限预览格式'},400);}
+  });
   if(api.driverId==='preview-mock')app.route('/',mockWebPlanRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api,readAgents));
   if(readAgents)app.route('/',mockAgentCatalog(readAgents));
   app.route('/',mockWorkspaceRisk());

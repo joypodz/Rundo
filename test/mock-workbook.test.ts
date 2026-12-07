@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {crc32,deflateRawSync} from 'node:zlib';
+import vm from 'node:vm';
+import {previewWorkbook} from '../apps/server/src/mock-workbook.ts';
+import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {Ledger} from '../packages/db/src/index.ts';
+import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {webWorkbookScript} from '../apps/web/src/web-workbook.ts';
+
+const office='http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+const parts:Record<string,string>={
+  '[Content_Types].xml':'<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+  'xl/workbook.xml':'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook><sheets><sheet name="Hidden" state="hidden" r:id="hidden"/><sheet name="R&amp;D &gt; 0" r:id="page"/></sheets></workbook>',
+  'xl/_rels/workbook.xml.rels':'<Relationships><Relationship Id="hidden" Target="worksheets/hidden.xml" Type="'+office+'worksheet"/><Relationship Id="page" Target="/xl/worksheets/sheet1.xml" Type="'+office+'worksheet"/><Relationship Id="labels" Target="sharedStrings.xml" Type="'+office+'sharedStrings"/></Relationships>',
+  'xl/sharedStrings.xml':'<sst><si><r><t>共享</t></r><r><t>文本</t></r></si></sst>',
+  'xl/worksheets/sheet1.xml':'<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="inlineStr"><is><t>&lt;svg&gt; &amp; &#x4E2D;</t></is></c><c r="D1"><f>PRIVATE_FORMULA</f><v>PRIVATE_CACHE</v></c><c r="E1"><v>42</v></c><c r="Q1"><v>omit</v></c></row><row r="55"><c r="A55"><v>omit</v></c></row></sheetData></worksheet>',
+};
+function zip(rows=Object.entries(parts),badSize?:string){
+  const locals:Buffer[]=[],catalog:Buffer[]=[];
+  let offset=0;
+  for(const [i,[label,value]] of rows.entries()){
+    const name=Buffer.from(label),plain=Buffer.from(value),method=i%2?8:0,data=method?deflateRawSync(plain):plain;
+    const size=label===badSize?1:plain.length;
+    const l=Buffer.alloc(30),c=Buffer.alloc(46);
+    l.writeUInt32LE(0x04034b50);l.writeUInt16LE(20,4);l.writeUInt16LE(method,8);
+    l.writeUInt32LE(crc32(plain),14);l.writeUInt32LE(data.length,18);l.writeUInt32LE(size,22);l.writeUInt16LE(name.length,26);
+    c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt16LE(method,10);
+    c.writeUInt32LE(crc32(plain),16);c.writeUInt32LE(data.length,20);c.writeUInt32LE(size,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(offset,42);
+    locals.push(l,name,data);catalog.push(c,name);offset+=l.length+name.length+data.length;
+  }
+  const end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(rows.length,8);end.writeUInt16LE(rows.length,10);
+  end.writeUInt32LE(catalog.reduce((n,b)=>n+b.length,0),12);end.writeUInt32LE(offset,16);
+  return Buffer.concat([...locals,...catalog,end]);
+}
+const shape={mockOnly:true,workbookSaved:false,formulasEvaluated:false,sheet:'R&D > 0',truncated:true,rows:[
+  {row:1,cells:[{column:'A',value:'共享文本',formula:false},{column:'C',value:'<svg> & 中',formula:false},
+    {column:'D',value:null,formula:true},{column:'E',value:'42',formula:false}]},
+]};
+test('bounded XLSX preview follows only the first visible internal sheet, with inert cell values',()=>{
+  assert.deepEqual(previewWorkbook(zip()),shape);
+  assert.doesNotMatch(JSON.stringify(previewWorkbook(zip())),/PRIVATE_FORMULA|PRIVATE_CACHE|Hidden|omit/);
+  const replace=(name:string,value:string)=>Object.entries({...parts,[name]:value});
+  for(const malformed of [
+    Buffer.concat([Buffer.from('prefix'),zip()]),
+    zip([...Object.entries(parts),['../bad.xml','<bad/>']]),
+    zip([...Object.entries(parts),['xl/vbaProject.bin','fixture']]),
+    zip([...Object.entries(parts),['xl/workbook.xml','<workbook/>']]),
+    zip(Object.entries(parts),'xl/workbook.xml'),
+    zip(replace('xl/workbook.xml','<!DOCTYPE workbook SYSTEM "file:///fixture"><workbook/>')),
+    zip(replace('xl/worksheets/sheet1.xml','<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>99</v></c></row></sheetData></worksheet>')),
+    zip(replace('xl/_rels/workbook.xml.rels',parts['xl/_rels/workbook.xml.rels']!.replace('Target="/xl/worksheets/sheet1.xml"','TargetMode="External" Target="https://example.invalid/fixture"'))),
+  ])assert.throws(()=>previewWorkbook(malformed));
+});
+test('workbook loopback requires authentication and never creates a task, artifact or driver action',async t=>{
+  const ledger=new Ledger(':memory:'),driver=new MockDriver(),who={tenant:'fixture',actor:'owner'};
+  t.after(()=>ledger.close());
+  const app=makeApp(new ControlPlane(ledger,driver,'preview-mock'),req=>req.headers.get('authorization')==='Bearer fixture'?who:undefined);
+  const upload=(bytes:Buffer,headers:HeadersInit)=>app.request('/v1/mock/workbook-preview',{
+    method:'POST',body:new Uint8Array(bytes),headers,
+  });
+  const headers={authorization:'Bearer fixture','content-type':'application/octet-stream'};
+  assert.equal((await upload(zip(),{})).status,401);
+  assert.equal((await upload(zip(),{...headers,'content-encoding':'gzip'})).status,415);
+  assert.equal((await upload(Buffer.alloc(32769),headers)).status,413);
+  const response=await upload(zip(),headers);
+  assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),shape);
+  assert.deepEqual(ledger.webInbox(who),[]);assert.equal(driver.starts,0);
+});
+test('workbook view creates only literal DOM text and refuses fabricated formula output',()=>{
+  type Node={tag:string;textContent:string;children:Node[];append(node:Node):void;setAttribute(key:string,value:string):void;addEventListener(key:string,f:unknown):void};
+  const elements=new Map<string,Node>();
+  const node=(tag:string):Node=>({tag,textContent:'',children:[],append(el){this.children.push(el);},
+    setAttribute(){},addEventListener(){}});
+  const by=(name:string)=>{if(!elements.has(name))elements.set(name,node(name));return elements.get(name)!;};
+  const render=vm.runInNewContext(webWorkbookScript+'\nrenderWorkbook',{by,document:{createElement:node}}) as (value:unknown)=>void;
+  render(shape);
+  const tree=by('workbook-cells');
+  assert.deepEqual(tree.children[0]!.children[0]!.children[0]!.children.slice(1,6).map(td=>td.textContent),
+    ['共享文本','','<svg> & 中','（公式未计算）','42']);
+  assert.throws(()=>render({...shape,rows:[{row:1,cells:[{column:'D',value:'fabricated',formula:true}]}]}));
+});

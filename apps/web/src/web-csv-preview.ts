@@ -1,7 +1,7 @@
 export const webCsvPreviewHtml=`
 <section id="csv-preview" hidden aria-labelledby="csv-preview-heading">
 <h3 id="csv-preview-heading">CSV 表格预览</h3>
-<p id="csv-summary">只显示文本，不执行公式，也不打开 Excel 工作簿。</p>
+<p id="csv-summary">CSV 只显示文本，不执行公式。XLSX 使用单独的本机预览。</p>
 <div class="csv-scroll" id="csv-body"></div>
 </section>`;
 
