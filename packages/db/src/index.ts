@@ -41,6 +41,10 @@ export class Ledger implements Outbox {
     this.riskReviews=new MockRiskReviews(this.db,this.now);
     this.diffReviews=new MockDiffReviews(this.db,this.now);
     this.webPlans=new MockWebPlans(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_approval_settings (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('inherit','strict')),
+      revision INTEGER NOT NULL, PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_projects(task_id TEXT PRIMARY KEY REFERENCES tasks(id),project_id TEXT NOT NULL) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS mock_web_projects_id ON mock_web_projects(project_id,task_id);
       CREATE TABLE IF NOT EXISTS mock_web_project_context (
@@ -97,6 +101,22 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  webApprovalSetting(who:Principal){
+    const row=this.db.prepare('SELECT mode,revision FROM mock_web_approval_settings WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return {mode:row?.mode==='strict'?'strict' as const:'inherit' as const,revision:Number(row?.revision??0)};
+  }
+  setWebApprovalSetting(who:Principal,mode:'inherit'|'strict',expected:number){
+    return this.tx(()=>{
+      const current=this.webApprovalSetting(who);
+      if(current.revision!==expected)throw new Conflict('审批设置已变更，请先重新读取');
+      if(current.mode===mode)return current;
+      this.db.prepare(`INSERT INTO mock_web_approval_settings VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET mode=excluded.mode,revision=excluded.revision`)
+        .run(who.tenant,who.actor,mode,current.revision+1);
+      return this.webApprovalSetting(who);
+    });
   }
   createWebPlan(who:Principal,input:MockWebPlanCreate){return this.tx(()=>this.webPlans.create(who,input));}
   pendingWebPlans(who:Principal){return this.webPlans.pending(who);}
@@ -315,10 +335,14 @@ export class Ledger implements Outbox {
     const id=randomUUID();
     this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
       VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,channel,installation,thread,messageId,text,digest,driverId);
-    if(approvalTtlMs!==undefined){
+    // Explicit strict mode is additive: it never weakens the server's approval policy.
+    const webStrict=driverId==='preview-mock'&&!external&&channel===WebChannelSource.channel&&installation===WebChannelSource.installation&&
+      thread===WebChannelSource.thread&&this.webApprovalSetting(who).mode==='strict';
+    const effectiveTtl=approvalTtlMs??(webStrict?900_000:undefined);
+    if(effectiveTtl!==undefined){
       const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
       this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
-        .run(randomUUID(),id,actionDigest,Date.now()+approvalTtlMs);
+        .run(randomUUID(),id,actionDigest,Date.now()+effectiveTtl);
     }
     if(direct)this.db.prepare('INSERT INTO mock_direct_tasks VALUES(?)').run(id);
     if(projectId)this.db.prepare('INSERT INTO mock_web_projects VALUES(?,?)').run(id,projectId);

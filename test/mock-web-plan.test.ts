@@ -181,3 +181,37 @@ test('project admission binds its scope to the request and groups private metada
   assert.deepEqual(await context.json(),{artifacts:[{name:'capsule.txt',ref:privateArtifact.ref,bytes:20}]});
   assert.equal((await app.request(url+'/'+admitted.id+'/context',{headers:{authorization:'other'}})).status,404);
 });
+
+test('Web strict settings apply only to new Mock admissions and cannot relax server policy',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-strict-')),file=join(dir,'ledger.sqlite');
+  let ledger=new Ledger(file);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(),owner={tenant:'fixture',actor:'owner'};
+  const make=(required=false)=>makeApp(new ControlPlane(ledger,driver,'preview-mock',required?()=>60_000:undefined,true),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  });
+  let app=make();
+  const route='/v1/mock/web-approval-setting';
+  const request=(path:string,body?:unknown,actor='owner')=>app.request(path,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const submit=async(actor='owner')=>{
+    const result=await request('/v1/mock/web-direct',{requestId:randomUUID(),prompt:'synthetic'},actor);
+    assert.equal(result.status,201);
+    return (await result.json() as {task:{id:string;approval?:{state:string}}}).task;
+  };
+  assert.equal((await request(route,undefined,'')).status,401);
+  const before=await submit();assert.equal(before.approval,undefined);
+  assert.equal((await request(route,{mode:'strict',revision:0})).status,200);
+  assert.equal((await request(route,{mode:'inherit',revision:0})).status,409);
+  assert.equal(ledger.get(owner,before.id)?.approval,undefined);
+  ledger.close();ledger=new Ledger(file);app=make();
+  const strict=await submit();assert.equal(strict.approval?.state,'pending');
+  assert.equal((await submit('other')).approval,undefined);
+  assert.equal((await request(route,{mode:'inherit',revision:1})).status,200);
+  assert.equal((await submit()).approval,undefined);
+  assert.equal(ledger.get(owner,strict.id)?.approval?.state,'pending');
+  app=make(true);
+  assert.equal((await submit()).approval?.state,'pending');
+});

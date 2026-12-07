@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
+import {webApprovalSettingsHtml,webApprovalSettingsScript} from './web-approval-settings.ts';
 import {webPulseHtml,webPulseScript} from './web-pulse.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
@@ -25,7 +26,7 @@ export const webHtml=`<!doctype html>
 <input id="web-token" type="password" required maxlength="256" autocomplete="off">
 <button>连接</button><button type="button" id="lock">锁定</button></form>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
-<pre id="runtime-output" aria-label="本机预览功能"></pre></section>
+<pre id="runtime-output" aria-label="本机预览功能"></pre>${webApprovalSettingsHtml}</section>
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
 <p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在下方筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
@@ -106,6 +107,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
+  approvalSettingsControls(ready);
   by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
   by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
   by('project-history-open').disabled=!ready;
@@ -126,7 +128,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  stopPulse();  clearTimeline();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();  clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -146,7 +148,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  clearTimeline();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
+  clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -429,7 +431,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

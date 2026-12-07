@@ -460,7 +460,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('web-task-context').textContent,/capsule.txt/);
   assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
   assert.equal(element('project-artifact-selected').textContent,'');
+  await fire('web-policy-read');
+  assert.equal(element('web-policy-mode').value,'inherit');
+  element('web-policy-mode').value='strict';
+  await fire('web-policy-mode','change');
+  assert.equal(element('web-policy-save').disabled,false);
+  await fire('web-policy-save');
+  assert.match(element('web-policy-current').textContent,/每个新任务都要审批/);
   await fire('lock');
+  assert.equal(element('web-policy-current').textContent,'');
   assert.equal(element('web-project').value,'');
   assert.equal(element('project-history-id').value,'');
   assert.equal(element('web-mode').value,'manual');

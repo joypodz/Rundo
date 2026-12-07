@@ -48,6 +48,15 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
+  const settingPath='/v1/mock/web-approval-setting';
+  const setting=z.strictObject({mode:z.enum(['inherit','strict']),revision:z.number().int().nonnegative().safe()});
+  app.get(settingPath,c=>c.json({setting:api.ledger.webApprovalSetting(who(c)),mockOnly:true}));
+  app.post(settingPath,async c=>{
+    try{
+      const input=setting.parse(await c.req.json());
+      return c.json({setting:api.ledger.setWebApprovalSetting(who(c),input.mode,input.revision),mockOnly:true});
+    }catch(error){return failure(c,error);}
+  });
   const path='/v1/mock/web-plans';
   app.post(path,async c=>{
     if(!api.allowMockChildren)return c.json({error:'当前预览未启用模拟子任务'},404);
