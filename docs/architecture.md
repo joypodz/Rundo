@@ -32,3 +32,7 @@
 ## Mock 设备租约与重放
 
 本地预览的 `POST /v1/mock/devices` 在原有回环鉴权下处理版本 1 的 `register`、`heartbeat`、`status` 、`resume` 和 `snapshot`。设备以租户、操作者和节点 ID 隔离；连接租约三分钟，过期后新登记获得新租约，旧租约不能续期或写入。状态只允许 idle/busy，按连续序号提交，最近 64 条状态可以用游标重放；重投不重复写入，超出缓冲须先读取最新快照，再从快照游标接续。每个操作者最多 16 个有效模拟设备。这个 HTTP 入口只用于故障验收，不配对真实设备、不信任厂商 Agent、不传命令或文件，也不启动任务。
+
+## 模拟渠道接单
+
+设置独立的 `RUNDO_MOCK_CHANNEL_SECRET`（64 位随机十六进制）后，回环预览提供 `POST /v1/mock/channel`。除本地预览身份外，还校验 `x-rundo-timestamp` 毫秒时间和 `x-rundo-signature`。用十六进制密钥解码为字节，对 UTF-8 前缀 `rundo/mock-channel/v1\\n<timestamp>\\n` 拼接原始请求字节计算 HMAC-SHA256，再将签名编码为 `v1=<hex>`。只接受 `{sender:"mock-sender", thread, id, text}`；租户、操作者和安装标识从服务端分配。它复用已有外部消息去重和回执账本，不会主动发送外部消息，也不兼容真实 Slack 签名。

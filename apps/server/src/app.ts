@@ -4,8 +4,9 @@ import { z } from 'zod';
 import { Conflict, MockDeviceError, type MockDevices } from '@rundo/db';
 import { MockDeviceRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
+import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.use('/v1/*',async(c,next)=>{
@@ -23,6 +24,17 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='offline'?404:409);
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
       return c.json({error:'暂时无法记录模拟设备状态'},503);
+    }
+  });
+  if(mockIngress)app.post('/v1/mock/channel',async c=>{
+    try{
+      const result=mockIngress(c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),
+        c.req.header('x-rundo-timestamp')??'',c.req.header('x-rundo-signature')??'');
+      return c.json(result,result.duplicate?200:201);
+    }catch(error){
+      if(error instanceof MockIngressError)return c.json({error:error.message},error.status);
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      return c.json({error:'暂时无法接收模拟渠道消息'},503);
     }
   });
   app.post('/v1/tasks',async c=>{

@@ -7,6 +7,7 @@ import { Ledger, MockDevices } from '@rundo/db';
 import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
+import { makeMockIngress } from './mock-channel.ts';
 
 process.umask(0o077);
 const secret=await previewToken();
@@ -20,10 +21,13 @@ const devices=new MockDevices(dbPath);
 const mock=new MockDriver();
 const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
 const expected=Buffer.from('Bearer '+secret);
+const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
+if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
+const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
 const app=makeApp(plane,request=>{
   const got=Buffer.from(request.headers.get('authorization')||'');
   return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
-},devices);
+},devices,mockIngress);
 const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
