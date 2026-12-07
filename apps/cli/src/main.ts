@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
 import { doctorOffline } from './commands/doctor.ts';
+import { workspaceCommand } from './commands/workspace.ts';
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
   'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
+  'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
 const taskCommands=new Set(['submit','status','trace','cancel','children','tree','spawn','approve','reject']);
@@ -27,6 +29,15 @@ async function main([command, value, ...extra]: string[]) {
     return;
   }
 
+  if(command==='workspace'){
+    try{console.log(JSON.stringify(await workspaceCommand(value===undefined?[]:[value,...extra])));}
+    catch(error){
+      const message=error instanceof Error&&'code' in error?'无法读取或登记本地工作区':
+        error instanceof Error?error.message:'本地工作区操作失败';
+      console.error(message);process.exitCode=1;
+    }
+    return;
+  }
   if(command==='init'){
     if(value!==undefined)throw new Error('用法：init');
     const result=await initLocalPreview();
