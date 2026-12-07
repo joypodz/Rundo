@@ -15,7 +15,7 @@ import {makeApp} from '../apps/server/src/app.ts';
 test('Web Channel browser controller drives real Mock API approval, success, rejection and cancellation',async t=>{
   let now=Date.now();
   const dir=await mkdtemp(join(tmpdir(),'rundo-web-controller-')),file=join(dir,'fixture.sqlite');
-  const db=new Ledger(file,()=>now),devices=new MockDevices(':memory:'),hostedDb=new DatabaseSync(file);
+  const db=new Ledger(file,()=>now),devices=new MockDevices(file,()=>now),hostedDb=new DatabaseSync(file);
   const hosted=new MockHostedLeases(hostedDb,()=>now,true);
   t.after(async()=>{hostedDb.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
@@ -29,14 +29,15 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal((await app.request('/v1/tasks',{method:'POST'})).status,401);
   const script=await (await app.request('/web.js')).text();
   type Handler=(event:{preventDefault():void})=>void|Promise<void>;
-  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;actions:Map<string,Handler>}>();
+  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;actions:Map<string,Handler>}>();
   const element=(name:string)=>{
     let el=elements.get(name);
-    if(!el){el={value:'',textContent:'',disabled:false,actions:new Map()};elements.set(name,el);}
+    if(!el){el={value:'',textContent:'',disabled:false,checked:false,actions:new Map()};elements.set(name,el);}
     return {...el,addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
       get value(){return el!.value;},set value(v){el!.value=v;},
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
+      get checked(){return el!.checked;},set checked(v){el!.checked=v;},
     };
   };
   const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
@@ -110,6 +111,22 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().approval,'approved');
   const running=await plane.tick(who,first.id);
   assert.equal(running?.state,'running');
+  const mockNode={v:1 as const,nodeId:'web-fixture-node'};
+  const {leaseId}=devices.request(who,{...mockNode,op:'register',requestId:randomUUID()});
+  devices.request(who,{...mockNode,leaseId:leaseId!,op:'status',seq:1,state:'idle'});
+  await fire('refresh');
+  element('route-location').value='local';
+  await fire('route-form','submit');
+  assert.equal(JSON.parse(element('route-output').textContent).nodeId,mockNode.nodeId);
+  assert.equal(element('route-offer').disabled,false);
+  await fire('route-offer');
+  const mockOffer=JSON.parse(element('route-output').textContent);
+  assert.equal(mockOffer.acceptedByDevice,false);
+  devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_ack',offerId:mockOffer.offerId});
+  devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_report',offerId:mockOffer.offerId,seq:1,checkpoint:'started'});
+  await fire('route-checkpoints');
+  assert.deepEqual(JSON.parse(element('route-output').textContent),{mockOnly:true,events:[{seq:1,checkpoint:'started'}]});
+
   await fire('refresh');
   element('artifact-name').value='sample.txt';
   element('artifact-text').value='<b>Mock artifact</b>';
@@ -181,6 +198,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('route-form','submit');
   assert.deepEqual(JSON.parse(element('route-output').textContent),{execution:'hosted',agentId:'preview-mock',dispatched:false});
   element('route-location').value='local';
+  element('route-recovery').checked=true;
   await fire('route-form','submit');
   assert.match(element('web-status').textContent,/没有满足条件/);
   assert.equal(element('route-output').textContent,'');

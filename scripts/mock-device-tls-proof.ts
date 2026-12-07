@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 
 const exec=promisify(execFile);
@@ -165,6 +166,33 @@ try{
   const grantCli=await run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:certFile,RUNDO_MOCK_DEVICE_GRANT:cliGrant,
     RUNDO_PREVIEW_TOKEN:undefined},'device','mock',cliNode,'idle');
   assert.deepEqual(JSON.parse(grantCli.stdout),{nodeId:cliNode,acknowledged:1,mockOnly:true});
+  const workerNode='bounded-worker-fixture';
+  await pair(workerNode);
+  const workerGrant=await issueGrant(workerNode);
+  const worker=run({...base,RUNDO_MOCK_DEVICE_TLS_CA_FILE:certFile,RUNDO_MOCK_DEVICE_GRANT:workerGrant,
+    RUNDO_PREVIEW_TOKEN:undefined},'device','worker',workerNode,'4');
+  void worker.catch(()=>{});
+  const admin=(path:string,payload?:object)=>fetch('http://127.0.0.1:'+httpPort+path,{
+    method:payload?'POST':'GET',signal:AbortSignal.timeout(2000),redirect:'error',
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:payload?JSON.stringify(payload):undefined,
+  });
+  let idle=false;
+  for(let i=0;i<40&&!idle;i++){
+    const route=await admin('/v1/mock/route',{execution:'local',nodeId:workerNode});
+    idle=route.ok;await route.body?.cancel();if(!idle)await delay(35);
+  }
+  assert.equal(idle,true);
+  const task=await admin('/v1/tasks',{channel:'web',installation:'preview',thread:'device-proof',
+    messageId:randomUUID(),text:'private synthetic worker input'});
+  assert.equal(task.status,201);
+  const {task:{id:taskId}}=await task.json() as {task:{id:string}};
+  const handoff=await admin('/v1/mock/device-offers',{v:1,nodeId:workerNode,requestId:randomUUID(),taskId});
+  assert.equal(handoff.status,201);
+  const {id:offerId}=await handoff.json() as {id:string};
+  assert.deepEqual(JSON.parse((await worker).stdout),{nodeId:workerNode,offerId,state:'finished',mockOnly:true});
+  assert.deepEqual(await (await admin('/v1/mock/device-offers/'+offerId+'/events')).json(),
+    {mockOnly:true,events:[{seq:1,checkpoint:'started'},{seq:2,checkpoint:'finished'}]});
   await run(base,'pair','mock','revoke',grantNode.nodeId);
   assert.equal(await refused(url,cert,'Bearer '+rotated),401);
   console.log('Mock WSS 本机进程验收通过：证书不降级、原租约续传、专用令牌限定节点且可轮换或撤销。');

@@ -4,6 +4,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {mockDeviceTlsPort,readMockTlsPem} from '@rundo/protocol/local-preview';
 import {MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
+import {watchMockDevice} from './mock-device-worker.ts';
 
 type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};
 type DeviceState='idle'|'busy';
@@ -117,9 +118,12 @@ async function localLink(port:number,token:string,deadline:AbortSignal,ca?:Buffe
 
 export async function mockDeviceCommand(args:string[],port:number,token:()=>Promise<string>){
   const [mode,nodeId,...states]=args;
-  if(mode!=='mock'||!nodeId||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(nodeId)||
-    !states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy'))
-    throw new MockDeviceProtocolError('用法：device mock <node-id> <idle|busy> [idle|busy ...]（最多 64 个状态）');
+  const worker=mode==='worker';
+  const seconds=Number(states[0]??10);
+  if(!nodeId||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(nodeId)||
+    (worker?states.length>1||!Number.isInteger(seconds)||seconds<1||seconds>30:
+      mode!=='mock'||!states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy')))
+    throw new MockDeviceProtocolError('用法：device mock <node-id> <idle|busy> [...] | device worker <node-id> [1 至 30 秒]');
   const rawPort=process.env.RUNDO_MOCK_DEVICE_TLS_PORT,file=process.env.RUNDO_MOCK_DEVICE_TLS_CA_FILE;
   let ca:Buffer|undefined,devicePort=port;
   if(rawPort!==undefined||file!==undefined){
@@ -132,6 +136,10 @@ export async function mockDeviceCommand(args:string[],port:number,token:()=>Prom
     throw new MockDeviceProtocolError('Mock 设备专用凭证必须使用有效的本机 WSS 配置。');
   const secret=grant??await token();
   // Stop before the three-minute lease horizon; never re-register after expiry.
-  const deadline=AbortSignal.timeout(170_000);
+  const deadline=AbortSignal.timeout(worker?(seconds+4)*1000:170_000);
+  if(worker)return watchMockDevice(nodeId,seconds,{
+    open:()=>localLink(devicePort,secret,deadline,ca),pause:ms=>delay(ms,undefined,{signal:deadline}),now:()=>performance.now(),
+  });
+  if(!states.every((state):state is DeviceState=>state==='idle'||state==='busy'))throw protocolError();
   return flushMockDevice(nodeId,states,()=>localLink(devicePort,secret,deadline,ca),ms=>delay(ms,undefined,{signal:deadline}));
 }

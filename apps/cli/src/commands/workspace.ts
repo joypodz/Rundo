@@ -4,9 +4,10 @@ import {link,lstat,mkdir,mkdtemp,open,realpath,rm,writeFile} from 'node:fs/promi
 import {homedir} from 'node:os';
 import {isAbsolute,join,parse,relative,resolve,sep} from 'node:path';
 import {previewDataDir} from '@rundo/protocol/local-preview';
+import {readBoundedWorkspaceText} from './linux-workspace-text.ts';
 import {sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot} from './workspace-path-policy.ts';
 
-const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace preflight <name> <inspect|read|write|execute> [relative-path]';
+const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]';
 const aliasPattern=/^[a-z0-9][a-z0-9-]{0,39}$/;
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Profile={id:string;root:string;fingerprint:string};
@@ -107,6 +108,18 @@ export async function workspaceCommand(args:string[],cwd=process.cwd(),env=proce
   if(op==='add'&&target)return registerPreparedWorkspace(await prepareWorkspace(name,target,cwd,env));
   if(op==='check')return workspaceMetadata(await readProfile(home,name),home,name,target);
   if(op==='revoke'&&target===undefined)return revokeWorkspace(home,name);
+  if(op==='read-text'&&target!==undefined){
+    const profile=await readProfile(home,name);
+    const validate=async()=>{
+      const current=await readProfile(home,name);
+      if(current.root!==profile.root||current.id!==profile.id||current.fingerprint!==profile.fingerprint)
+        throw Error('工作区授权已变化');
+      const scope=await workspaceMetadata(current,home,name,target);
+      if(scope.kind!=='file')throw Error('目标不是普通文本文件');
+    };
+    const result=await readBoundedWorkspaceText(profile.root,target,validate);
+    return {name,id:profile.id,...result};
+  }
   throw new Error(usage);
 }
 

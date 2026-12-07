@@ -27,9 +27,11 @@ pnpm smoke
 
 如需本机加密演练，在 SQLite 服务端额外设定 `RUNDO_MOCK_DEVICE_TLS_PORT`（例如 `8791`，不能与 HTTP 端口相同）、`RUNDO_MOCK_DEVICE_TLS_CERT_FILE` 和 `RUNDO_MOCK_DEVICE_TLS_KEY_FILE`。客户端运行 `device mock` 时设定同一 TLS 端口和 `RUNDO_MOCK_DEVICE_TLS_CA_FILE`，不需要服务端私钥。证书必须覆盖 IP `127.0.0.1`；私钥应为当前用户可读的 `0600` 文件。加密模式关闭普通预览端口的 WebSocket 升级；常规本机 HTTP API 保持不变，不提供公网接入。
 
+`pnpm rundo device worker <node-id> [seconds]` 可在本机等待一个 Mock 指派（最多 30 秒）。收到后只记录固定检查点，不执行命令、不读取任务正文，也不会把检查点当作实际执行结果。设备等待期间，可从 `/web` 打开一个已批准的 Mock 任务，选择本机模拟执行端，明确点击发布指派并查询检查点。
+
 可再启用 `RUNDO_MOCK_DEVICE_REQUIRE_GRANT=1`（必须同时启用本机 WSS 和强制配对）。用 `pnpm rundo pair mock grant <node-id>` 为已配对节点签发两分钟的模拟凭证；支持轮换和撤销。客户端可通过 `RUNDO_MOCK_DEVICE_GRANT` 提供该凭证，仍须配置 TLS 端口和受信 CA。专用凭证不能访问管理员 API，也不能替代真实设备密钥。
 
-初次使用可运行 `pnpm rundo init --workspace <name> <directory>`，同时初始化本地令牌、登记你明确选择的目录，并离线探测常见 Agent 命令。不会启动 Agent、读取工作区正文或改写既有授权；同一目录与别名可安全重跑。
+初次使用可运行 `pnpm rundo init --workspace <name> <directory>`，同时初始化本地令牌、登记你明确选择的目录，并离线探测常见 Agent 命令。不会启动 Agent、读取工作区正文或改写既有授权；同一目录与别名可安全重跑。Linux 可另外明确运行 `pnpm rundo workspace read-text <name> <relative-file>`，从仍获授权的工作区读一个不超过 16 KiB 的 UTF-8 普通文件。只输出到本机终端；不自动发送给模型或网页，也不写文件。非 Linux 保留元数据预检。
 
 预览启动后，`pnpm rundo doctor --capabilities` 显示当前存储和已启用的 Mock 能力，例如是否启用了设备 WebSocket、定时任务或模拟渠道。它需要本地预览令牌，不读取 Agent 配置或发起真实执行。
 

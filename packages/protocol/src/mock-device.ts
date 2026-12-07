@@ -22,6 +22,11 @@ export type MockDeviceOfferRequest=z.infer<typeof MockDeviceOfferRequest>;
 const v={v:z.literal(1)};
 export const MockDeviceReply={
   register:z.strictObject({...v,leaseId:z.uuid(),expiresAt:z.number().int().positive()}),
+  offers:z.strictObject({...v,offers:z.array(z.strictObject({
+    id:z.uuid(),taskId:z.uuid(),expiresAt:z.number().int().positive(),
+  })).max(4)}),
+  snapshot:z.strictObject({...v,nextAfter:seq,state:z.enum(['idle','busy']).nullable()}),
+  offerAck:z.strictObject({...v,offerId:z.uuid(),duplicate:z.boolean()}),
   offerReport:z.strictObject({...v,offerId:z.uuid(),ack:seq.min(1).max(16),duplicate:z.boolean(),mockOnly:z.literal(true)}),
   offerState:z.strictObject({...v,offerId:z.uuid(),state:z.enum(['offered','accepted','withdrawn']),mockOnly:z.literal(true)}),
   status:z.strictObject({...v,ack:seq.min(1),duplicate:z.boolean()}),
