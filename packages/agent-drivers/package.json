@@ -10,7 +10,8 @@
     "./http-mock": "./src/http-mock.ts",
     "./json-line-rpc": "./src/json-line-rpc.ts",
     "./acp-probe": "./src/acp-probe.ts",
-    "./codex-probe": "./src/codex-probe.ts"
+    "./codex-probe": "./src/codex-probe.ts",
+    "./codex-readonly-contract": "./src/codex-readonly-contract.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*"

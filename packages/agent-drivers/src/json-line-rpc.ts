@@ -8,14 +8,16 @@ export class JsonLineRpc {
   private readonly input:Readable;
   private readonly output:Writable;
   private readonly wire:'jsonrpc'|'codex-app-server';
+  private readonly receiveNotification:((method:string,params:unknown)=>void)|undefined;
   private readonly line=Buffer.alloc(maxFrame);
   private readonly pending=new Map<number,Pending>();
   private used=0;
   private order=0;
   private closed=false;
 
-  constructor(input:Readable,output:Writable,wire:'jsonrpc'|'codex-app-server'='jsonrpc'){
-    this.input=input;this.output=output;this.wire=wire;
+  constructor(input:Readable,output:Writable,wire:'jsonrpc'|'codex-app-server'='jsonrpc',
+    receiveNotification?:(method:string,params:unknown)=>void){
+    this.input=input;this.output=output;this.wire=wire;this.receiveNotification=receiveNotification;
     input.on('data',this.onData);
     input.once('end',this.onEnd);
     input.once('close',this.onEnd);
@@ -46,6 +48,7 @@ export class JsonLineRpc {
       // No reverse RPC handler exists: fail closed instead of granting permissions or running tools.
       if(Object.hasOwn(value,'id')||typeof value.method!=='string'||Object.hasOwn(value,'result')||Object.hasOwn(value,'error'))
         throw Error('reverse requests not supported');
+      this.receiveNotification?.(value.method,value.params);
       return;
     }
     const id=value.id,success=Object.hasOwn(value,'result'),error=Object.hasOwn(value,'error');
