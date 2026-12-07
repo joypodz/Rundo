@@ -72,7 +72,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
-  if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool)));
+  if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.
   const wait=makeSessionWait(db);

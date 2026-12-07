@@ -1,8 +1,8 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict} from '@rundo/db';
+import {Conflict,type Task} from '@rundo/db';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
-import {ProtocolFixtureSources,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
+import {ApprovalDecision,ProtocolFixtureSources,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 
 type Maybe<T>=T|Promise<T>;
@@ -10,13 +10,19 @@ type Receipts={
   mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
   ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope):Maybe<{id:string;duplicate:boolean}|undefined>;
 };
+type Approvals={
+  mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
+  get(who:Principal,taskId:string):Maybe<Task|undefined>;
+  decideApproval(who:Principal,id:string,input:ApprovalDecision):Maybe<Task|undefined>;
+};
+const selection=z.strictObject({thread:z.string().max(128),taskId:z.uuid(),...ApprovalDecision.shape});
 const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>Object.hasOwn(ProtocolFixtureSources,name);
 const thread=(name:string,value:unknown):value is string=>typeof value==='string'&&
   (name==='telegram'?Boolean(parseTelegramThread(value)):/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/.test(value));
 const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
 
 export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>Principal,
-  fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts){
+  fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts,approvals:Approvals){
   const app=new Hono<E>();
   app.post('/v1/mock/channels/:provider',async c=>{
     const name=c.req.param('provider');
@@ -51,6 +57,32 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
     }catch(error){
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟回执格式无效'},400);
       return c.json({error:'暂时无法确认模拟回执'},503);
+    }
+  });
+  app.get('/v1/mock/channels/:provider/approvals',async c=>{
+    const name=c.req.param('provider'),id=c.req.query('thread');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+    try{return c.json({approvals:await approvals.mockPendingApprovals(principal(c),id,ProtocolFixtureSources[name])});}
+    catch{return c.json({error:'暂时无法读取模拟审批'},503);}
+  });
+  app.post('/v1/mock/channels/:provider/approvals/decide',async c=>{
+    const name=c.req.param('provider');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    try{
+      const {thread:id,taskId,...decision}=selection.parse(await c.req.json());
+      if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+      const owner=principal(c),source=ProtocolFixtureSources[name],task=await approvals.get(owner,taskId);
+      if(!task?.approval||task.thread!==id||task.channel!==source.channel||task.installation!==source.installation)
+        return c.json({error:'模拟审批不在原渠道线程'},404);
+      // Scope is immutable after intake; the storage method still checks the
+      // supplied ID, digest, expiry and previous decision in its transaction.
+      const saved=await approvals.decideApproval(owner,taskId,decision);
+      return saved?.approval?c.json({taskId,state:saved.approval.state}):c.json({error:'模拟审批不存在'},404);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟审批格式无效'},400);
+      return c.json({error:'暂时无法记录模拟审批'},503);
     }
   });
   return app;

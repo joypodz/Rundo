@@ -121,7 +121,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
   }
   if(protocolFixture)app.route('/',protocolFixtureRoutes<{Variables:{principal:Principal}}>(
-    c=>c.get('principal'),protocolFixture,api.ledger));
+    c=>c.get('principal'),protocolFixture,api.ledger,api.ledger));
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
     try{
       const result=mockIngress(c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),

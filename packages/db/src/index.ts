@@ -379,6 +379,13 @@ export class Ledger implements Outbox {
     this.db.prepare(`INSERT OR IGNORE INTO deliveries(id,task_id,state,due_at)
       SELECT ?,task_id,'ready',? FROM external_sources WHERE task_id=?`).run(outboxId,Date.now(),id);
   }
+  mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope){
+    return this.db.prepare(`SELECT t.id AS taskId,g.id AS approvalId,g.action_digest AS actionDigest,g.expires_at AS expiresAt
+      FROM approvals g JOIN tasks t ON t.id=g.task_id JOIN external_sources x ON x.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
+      AND g.state='pending' AND g.expires_at>? ORDER BY g.expires_at,g.id LIMIT 25`)
+      .all(who.tenant,who.actor,source.channel,source.installation,thread,Date.now());
+  }
   mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope=MockChannelSource){
     return this.db.prepare(`SELECT d.id,t.id AS taskId,o.state FROM deliveries d
       JOIN tasks t ON t.id=d.task_id JOIN outbox o ON o.id=d.id

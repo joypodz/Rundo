@@ -1,4 +1,4 @@
-import type {ApprovalDecision,Principal,RemoteStatus} from '@rundo/protocol';
+import type {ApprovalDecision,PreviewReceiptScope,Principal,RemoteStatus} from '@rundo/protocol';
 import {Conflict,type Approval,type Task} from './index.ts';
 import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
 import {postgresChildrenMigration} from './postgres-children.ts';
@@ -124,6 +124,15 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       [who.tenant,who.actor,id])).rows[0]?.state;
   }
   async ownsTask(who:Principal,id:string){return Boolean(await this.taskState(who,id));}
+  async mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope){
+    const {rows}=await this.database.query<{taskId:string;approvalId:string;actionDigest:string;expiresAt:string|number}>(`
+      SELECT t.id AS "taskId",g.id AS "approvalId",g.action_digest AS "actionDigest",g.expires_at AS "expiresAt"
+      FROM rundo_approvals g JOIN rundo_tasks t ON t.id=g.task_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.channel=$3 AND t.installation=$4 AND t.thread=$5 AND t.external_source
+        AND g.state='pending' AND g.expires_at>$6 ORDER BY g.expires_at,g.id LIMIT 25
+    `,[who.tenant,who.actor,source.channel,source.installation,thread,this.now()]);
+    return rows.map(row=>({...row,expiresAt:Number(row.expiresAt)}));
+  }
   async trace(who:Principal,id:string,after:number){
     const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
       SELECT e.seq,e.kind,e.state FROM rundo_task_trace e JOIN rundo_tasks t ON t.id=e.task_id
