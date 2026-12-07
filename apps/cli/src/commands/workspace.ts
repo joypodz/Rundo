@@ -68,19 +68,35 @@ async function readProfile(home:string,name:string){
   }finally{await file.close();}
 }
 
+export async function prepareWorkspace(name:string,target:string,cwd=process.cwd(),env=process.env){
+  if(!aliasPattern.test(name)||!target)throw Error(usage);
+  const home=previewDataDir(env),selected=resolve(cwd,target),root=await realpath(selected);
+  if(!(await lstat(selected)).isDirectory())throw new Error('请直接选择工作目录，不要选择符号链接');
+  if(root===parse(root).root||inRoot(root,await realpath(homedir()))||root.split(sep).some(sealed)||
+    inRoot(home,root))throw new Error('不能将系统目录、私有配置或 Rundo 数据目录作为工作区');
+  return {name,home,root,fingerprint:await identity(root)};
+}
+export async function registerPreparedWorkspace(plan:Awaited<ReturnType<typeof prepareWorkspace>>,reuse=false){
+  const {name,home,root,fingerprint}=plan;
+  if(await realpath(root)!==root||await identity(root)!==fingerprint)throw Error('工作区目录已变更，请重新登记');
+  const id=randomUUID();
+  try{
+    await writeProfile(home,name,{id,root,fingerprint});
+    return {name,id};
+  }catch(error){
+    if(!reuse||!(error instanceof Error)||!('code' in error)||error.code!=='EEXIST')throw error;
+    // Init may reopen an exact grant, never retarget the same alias or file identity.
+    const prior=await readProfile(home,name);
+    if(prior.root!==root||prior.fingerprint!==fingerprint)throw Error('该工作区别名已绑定其他目录或目录身份');
+    return {name,id:prior.id};
+  }
+}
+
 export async function workspaceCommand(args:string[],cwd=process.cwd(),env=process.env){
   const [op,name,target,...rest]=args;
   if(!name||!aliasPattern.test(name)||rest.length)throw new Error(usage);
   const home=previewDataDir(env);
-  if(op==='add'&&target){
-    const selected=resolve(cwd,target),root=await realpath(selected);
-    if(!(await lstat(selected)).isDirectory())throw new Error('请直接选择工作目录，不要选择符号链接');
-    if(root===parse(root).root||inRoot(root,await realpath(homedir()))||root.split(sep).some(sealed)||
-      inRoot(home,root))throw new Error('不能将系统目录、私有配置或 Rundo 数据目录作为工作区');
-    const id=randomUUID();
-    await writeProfile(home,name,{id,root,fingerprint:await identity(root)});
-    return {name,id};
-  }
+  if(op==='add'&&target)return registerPreparedWorkspace(await prepareWorkspace(name,target,cwd,env));
   if(op==='check'){
     const profile=await readProfile(home,name);
     if(await realpath(profile.root)!==profile.root||await identity(profile.root)!==profile.fingerprint)

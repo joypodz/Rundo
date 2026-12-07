@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -44,4 +44,27 @@ test('unsafe token permissions and symlinks fail closed and are not overwritten'
   await assert.rejects(initLocalPreview(env),/当前用户/);
   assert.equal(await previewToken({...env,RUNDO_PREVIEW_TOKEN:'a'.repeat(32)}),'a'.repeat(32));
   await assert.rejects(previewToken({...env,RUNDO_PREVIEW_TOKEN:'bad'}),/至少 32/);
+});
+
+
+test('guided local init pins only the explicit workspace, reopens its exact grant, and never launches detected agents',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-guide-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const project=join(dir,'project'),other=join(dir,'other'),bin=join(dir,'bin'),local=join(dir,'state');
+  await Promise.all([mkdir(project),mkdir(other),mkdir(bin)]);
+  const called=join(dir,'unexpected-launch');
+  await writeFile(join(bin,'codex'),'#!/bin/sh\nprintf launched > '+called+'\n',{mode:0o700});
+  const env:NodeJS.ProcessEnv={...process.env,RUNDO_DATA_DIR:local,PATH:bin};
+  delete env.RUNDO_PREVIEW_TOKEN;
+  const init=(path:string)=>exec(process.execPath,[cli,'init','--workspace','project',path],{env,timeout:5000});
+  await assert.rejects(init(homedir()),/不能将系统目录/);
+  await assert.rejects(stat(local));
+  const one=await init(project),two=await init(project);
+  const a=JSON.parse(one.stdout),b=JSON.parse(two.stdout);
+  assert.equal(a.created,true);assert.equal(b.created,false);
+  assert.deepEqual(a.workspace,b.workspace);
+  assert.deepEqual(a.detected.find((item:{name:string})=>item.name==='codex'),{name:'codex',found:true});
+  assert.doesNotMatch(one.stdout,new RegExp(dir));
+  assert.ok(!one.stdout.includes(await previewToken(env)));
+  await assert.rejects(init(other),/已绑定其他目录/);
+  await assert.rejects(stat(called));
 });

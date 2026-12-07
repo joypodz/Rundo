@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import {ArtifactReferences} from '@rundo/protocol';
 import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
 import { doctorCapabilities,doctorOffline } from './commands/doctor.ts';
-import { workspaceCommand } from './commands/workspace.ts';
+import { prepareWorkspace,registerPreparedWorkspace,workspaceCommand } from './commands/workspace.ts';
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
-  'pnpm rundo up --local | init | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo up --local | init [--workspace <name> <directory>] | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
   'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
@@ -43,9 +43,22 @@ async function main([command, value, ...extra]: string[]) {
     return;
   }
   if(command==='init'){
-    if(value!==undefined)throw new Error('用法：init');
-    const result=await initLocalPreview();
-    console.log(JSON.stringify({localPreview:true,created:result.created}));
+    if(value===undefined){
+      const result=await initLocalPreview();
+      console.log(JSON.stringify({localPreview:true,created:result.created}));
+      return;
+    }
+    if(value!=='--workspace'||extra.length!==2)throw Error('用法：init [--workspace <name> <directory>]');
+    try{
+      const plan=await prepareWorkspace(extra[0],extra[1]);
+      const result=await initLocalPreview();
+      const workspace=await registerPreparedWorkspace(plan,true);
+      const {detected}=await doctorOffline();
+      console.log(JSON.stringify({localPreview:true,created:result.created,workspace,detected}));
+    }catch(error){
+      if(error instanceof Error&&'code' in error)throw Error('无法初始化所选本地工作区。');
+      throw error;
+    }
     return;
   }
   if(command==='doctor'&&value!==undefined&&
