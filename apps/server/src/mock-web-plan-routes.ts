@@ -57,6 +57,15 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
+  const watchdogPath='/v1/mock/web-watchdog-setting';
+  const watchdogChoice=z.strictObject({enabled:z.boolean(),revision:z.number().int().nonnegative().safe()});
+  app.get(watchdogPath,c=>c.json({setting:api.ledger.webMockWatchdogSetting(who(c)),mockOnly:true}));
+  app.post(watchdogPath,async c=>{
+    try{
+      const {enabled,revision}=watchdogChoice.parse(await c.req.json());
+      return c.json({setting:api.ledger.setWebMockWatchdogSetting(who(c),enabled,revision),mockOnly:true});
+    }catch(error){return failure(c,error);}
+  });
   const actionPath='/v1/mock/web-action-setting';
   const actionChoice=z.strictObject({limit:z.number().int().min(1).max(30),revision:z.number().int().nonnegative().safe()});
   app.get(actionPath,c=>c.json({setting:api.ledger.webMockActionSetting(who(c)),mockOnly:true}));

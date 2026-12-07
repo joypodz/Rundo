@@ -435,3 +435,63 @@ test('a confirmed Mock plan cannot admit more workers than its new tree can crea
   assert.equal(db.children(owner,root)?.length,1);
   assert.deepEqual(db.get(owner,root)?.mockActionBudget,{limit:1,used:1});
 });
+
+test('opted-in Web Mock watchdog records stop intent after three consecutive failures only for a known execution',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-watchdog-')),file=join(dir,'ledger.sqlite');
+  let now=Date.now(),db=new Ledger(file,()=>now);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const owner={tenant:'fixture',actor:'owner'},outside={tenant:'fixture',actor:'another'};
+  class FailingMockDriver extends MockDriver{
+    fail=false;
+    stops=0;
+    override async getStatus(id:string){if(this.fail)throw Error('synthetic observation failure');return super.getStatus(id);}
+    override async requestCancel(id:string){this.stops++;await super.requestCancel(id);}
+  }
+  const driver=new FailingMockDriver();
+  let plane!:ControlPlane;
+  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  });
+  let app=make();
+  const route='/v1/mock/web-watchdog-setting',request=(body?:unknown,actor='owner')=>app.request(route,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const root=()=>plane.receive(owner,{...WebChannelSource,text:'synthetic root',messageId:randomUUID()}).task.id;
+  const old=root();
+  assert.equal((await request(undefined,'')).status,401);
+  assert.deepEqual(await (await request()).json(),{setting:{enabled:false,revision:0},mockOnly:true});
+  assert.equal((await request({enabled:true,revision:0})).status,200);
+  assert.equal((await request({enabled:false,revision:0})).status,409);
+  assert.deepEqual(db.webMockWatchdogSetting(outside),{enabled:false,revision:0});
+  const protectedTask=root(),ambiguous=root();
+  assert.equal((await request({enabled:false,revision:1})).status,200);
+  await plane.tick(owner,old);
+  await plane.tick(owner,protectedTask);
+  const external=db.get(owner,protectedTask)?.externalId;assert.ok(external);
+  assert.equal(db.begin(owner,ambiguous),true);
+  for(let i=0;i<3;i++){db.deferRecovery(owner,old);db.deferRecovery(owner,ambiguous);}
+  assert.equal(db.get(owner,old)?.state,'running');
+  assert.equal(db.get(owner,ambiguous)?.state,'submitting');
+  assert.equal(db.get(owner,ambiguous)?.mockWatchdogStopRequested,undefined);
+  const tick=async()=>{now+=16_000;return plane.tick(owner,protectedTask);};
+  driver.fail=true;
+  assert.equal((await tick())?.state,'running');
+  driver.fail=false;
+  assert.equal((await tick())?.state,'running'); // success clears the first failure
+  driver.fail=true;
+  assert.equal((await tick())?.state,'running');
+  assert.equal((await tick())?.state,'running');
+  db.close();db=new Ledger(file,()=>now);app=make();
+  const stopped=await tick();
+  assert.equal(stopped?.state,'cancel_requested');
+  assert.equal(stopped?.mockWatchdogStopRequested,true);
+  assert.equal(driver.stops,0);
+  assert.equal(db.receipts(owner).some(row=>String(row.id).startsWith(protectedTask)),false);
+  driver.fail=false;
+  assert.equal((await tick())?.state,'cancel_requested');
+  assert.equal(driver.stops,1);
+  driver.finish(external,'cancelled');
+  assert.equal((await tick())?.state,'cancelled');
+  assert.equal(db.get(owner,protectedTask)?.mockWatchdogStopRequested,true);
+});

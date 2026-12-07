@@ -18,7 +18,7 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; mockActionBudget?:{limit:number;used:number}; recovery?:{pausedUntil:number};
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; mockActionBudget?:{limit:number;used:number}; mockWatchdogStopRequested?:true; recovery?:{pausedUntil:number};
 }
 const defaultMockActionLimit=30;
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
@@ -46,6 +46,16 @@ export class Ledger implements Outbox {
       id TEXT NOT NULL UNIQUE,artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),request_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
       PRIMARY KEY(artifact_id,request_id)
+    ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_watchdog_settings (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+      revision INTEGER NOT NULL,PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS mock_web_watchdog_roots (
+      root_id TEXT PRIMARY KEY REFERENCES tasks(id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS mock_web_watchdog_stops (
+      task_id TEXT PRIMARY KEY REFERENCES tasks(id)
     ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_action_settings (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,action_limit INTEGER NOT NULL CHECK(action_limit BETWEEN 1 AND 30),
@@ -121,7 +131,7 @@ export class Ledger implements Outbox {
       LEFT JOIN task_children c ON c.task_id=t.id
       JOIN mock_web_action_budgets b ON b.root_id=COALESCE(c.root_id,t.id)
       WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
-    return {...task,...(budget&&{mockActionBudget:{limit:Number(budget.limit_value),used:Number(budget.used)}}),...(tree&&{childDepthLimit:1 as const,...(tree.position===1&&{childDepthBlocked:true as const})}),...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
+    return {...task,...(this.db.prepare('SELECT 1 FROM mock_web_watchdog_stops WHERE task_id=?').get(id)&&{mockWatchdogStopRequested:true as const}),...(budget&&{mockActionBudget:{limit:Number(budget.limit_value),used:Number(budget.used)}}),...(tree&&{childDepthLimit:1 as const,...(tree.position===1&&{childDepthBlocked:true as const})}),...(agentPreference&&{agentPreference}),...(projectId&&{projectId}),...(this.isDirectTask(who,id)&&{mode:'direct' as const}),...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   approvedMockDiff(who:Principal,taskId:string,artifactId:string,reviewId:string,digest:string){
     if(!this.diffReviews.approved(who,taskId,artifactId,reviewId,digest))return undefined;
@@ -139,6 +149,22 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  webMockWatchdogSetting(who:Principal){
+    const row=this.db.prepare('SELECT enabled,revision FROM mock_web_watchdog_settings WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return {enabled:row?.enabled===1,revision:Number(row?.revision??0)};
+  }
+  setWebMockWatchdogSetting(who:Principal,enabled:boolean,expected:number){
+    return this.tx(()=>{
+      const current=this.webMockWatchdogSetting(who);
+      if(current.revision!==expected)throw new Conflict('连续错误保护设置已变更，请重新读取');
+      if(enabled===current.enabled)return current;
+      this.db.prepare(`INSERT INTO mock_web_watchdog_settings VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision`)
+        .run(who.tenant,who.actor,Number(enabled),current.revision+1);
+      return this.webMockWatchdogSetting(who);
+    });
   }
   webMockActionSetting(who:Principal){
     const row=this.db.prepare('SELECT action_limit AS limit_value,revision FROM mock_web_action_settings WHERE tenant=? AND actor=?')
@@ -499,7 +525,10 @@ export class Ledger implements Outbox {
       thread===WebChannelSource.thread;
     const webStrict=webMock&&this.webApprovalSetting(who).mode==='strict';
     // This snapshot keeps a settings change from silently altering an existing tree.
-    if(webMock)this.db.prepare('INSERT INTO mock_web_action_budgets VALUES(?,?,0)').run(id,this.webMockActionSetting(who).limit);
+    if(webMock){
+      this.db.prepare('INSERT INTO mock_web_action_budgets VALUES(?,?,0)').run(id,this.webMockActionSetting(who).limit);
+      if(this.webMockWatchdogSetting(who).enabled)this.db.prepare('INSERT INTO mock_web_watchdog_roots VALUES(?)').run(id);
+    }
     if(webMock&&!direct&&this.webDepthSetting(who).depth===1)
       this.db.prepare('INSERT INTO mock_web_depth_limits VALUES(?,1)').run(id);
     const effectiveTtl=approvalTtlMs??(webStrict?900_000:undefined);
@@ -875,12 +904,23 @@ export class Ledger implements Outbox {
   }
   deferRecovery(who:Principal,id:string){
     const now=this.now();
-    // Delays change polling frequency, never the execution state or its original idempotency key.
-    this.db.prepare(`INSERT INTO recovery_delays(task_id,failures,next_at)
-      SELECT id,1,? FROM tasks WHERE id=? AND tenant=? AND actor=? AND state IN ('submitting','running','cancel_requested')
-      ON CONFLICT(task_id) DO UPDATE SET failures=MIN(recovery_delays.failures+1,6),
-        next_at=?+CASE WHEN recovery_delays.failures+1>=${recoveryWatchdog.failures}
-        THEN ${recoveryWatchdog.cooldownMs} ELSE 1000*(1<<recovery_delays.failures) END`).run(now+1000,id,who.tenant,who.actor,now);
+    this.tx(()=>{
+      // The old delay policy remains unchanged; this records each failed observation exactly as before.
+      this.db.prepare(`INSERT INTO recovery_delays(task_id,failures,next_at)
+        SELECT id,1,? FROM tasks WHERE id=? AND tenant=? AND actor=? AND state IN ('submitting','running','cancel_requested')
+        ON CONFLICT(task_id) DO UPDATE SET failures=MIN(recovery_delays.failures+1,6),
+          next_at=?+CASE WHEN recovery_delays.failures+1>=${recoveryWatchdog.failures}
+          THEN ${recoveryWatchdog.cooldownMs} ELSE 1000*(1<<recovery_delays.failures) END`).run(now+1000,id,who.tenant,who.actor,now);
+      // Only an opted-in Mock tree with a known execution can request a stop.
+      // Unknown submit acknowledgements must still be reconciled. A stop intent is never a terminal observation.
+      const recorded=this.db.prepare(`INSERT OR IGNORE INTO mock_web_watchdog_stops(task_id)
+        SELECT t.id FROM tasks t JOIN recovery_delays d ON d.task_id=t.id
+        LEFT JOIN task_children c ON c.task_id=t.id
+        JOIN mock_web_watchdog_roots w ON w.root_id=COALESCE(c.root_id,t.id)
+        WHERE t.id=? AND t.tenant=? AND t.actor=? AND t.driver_id='preview-mock'
+          AND t.state='running' AND t.external_id IS NOT NULL AND d.failures>=3`).run(id,who.tenant,who.actor);
+      if(recorded.changes===1)this.cancelSubtree(who,id,true);
+    });
   }
   clearRecovery(who:Principal,id:string){
     this.db.prepare(`DELETE FROM recovery_delays WHERE task_id IN(

@@ -757,6 +757,14 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('settings-open');
   await fire('settings-show-safety');
   assert.equal(element('settings-approval').hidden,false);
+  assert.equal(element('settings-watchdog').hidden,false);
+  await fire('watchdog-read');
+  assert.equal(element('watchdog-value').checked,false);
+  element('watchdog-value').checked=true;
+  await fire('watchdog-value','change');
+  await fire('watchdog-save');
+  assert.match(element('watchdog-current').textContent,/当前已开启/);
+  assert.match(element('settings-feedback').textContent,/只影响新任务树/);
   assert.equal(element('settings-action-budget').hidden,false);
   await fire('action-limit-read');
   assert.equal(element('action-limit-value').value,'30');
