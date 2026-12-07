@@ -1,0 +1,9 @@
+# Rundo Local Preview for VS Code
+
+Developer preview. Open this folder in desktop VS Code and press F5 to start its Extension Development Host. It is not published or installed automatically.
+
+Start `pnpm rundo up --local` on the same computer using its default port 8787. In the Extension Development Host, run **Rundo: Set Local Preview Token** and enter the hexadecimal value from your local `.rundo-local/local.token`; enter it only in the masked VS Code prompt, not in project or workspace settings. The extension uses VS Code SecretStorage. Run **Rundo: Open Task Tree** with a task UUID, then use **Rundo Sessions** in Explorer. **Refresh Task Tree** refreshes it, and **Forget Local Preview Token** clears the connection authorization.
+
+This preview reads only bounded task-tree state from HTTP loopback. It does not read editor selections, workspace files, task text or logs. It does not start jobs, execute tools, approve actions, or connect to remote hosts. VS Code UI-host behavior still requires manual acceptance; the test suite checks the controller and loopback data contract without installing VS Code.
+
+See the official [extension manifest](https://code.visualstudio.com/api/references/extension-manifest) and [tree view guide](https://code.visualstudio.com/api/extension-guides/tree-view).

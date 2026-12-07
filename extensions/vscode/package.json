@@ -1,0 +1,24 @@
+{
+  "name": "rundo-local-preview",
+  "displayName": "Rundo Local Preview",
+  "description": "Read-only Rundo Mock session trees on this computer.",
+  "version": "0.1.0",
+  "publisher": "rundo-dev",
+  "private": true,
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "main": "./extension.cjs",
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "views": { "explorer": [{ "id": "rundo.sessions", "name": "Rundo Sessions" }] },
+    "commands": [
+      { "command": "rundo.preview.configure", "title": "Set Local Preview Token", "category": "Rundo" },
+      { "command": "rundo.preview.open", "title": "Open Task Tree", "category": "Rundo" },
+      { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
+      { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
+    ]
+  }
+}
