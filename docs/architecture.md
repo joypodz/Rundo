@@ -110,3 +110,5 @@ PostgreSQL 适配已单独实现回执领取与确认的 SQL 契约：事务领�
 PostgreSQL 执行仓库的 SQL 验证以 `node scripts/postgres-execution-proof.ts <测试依赖安装目录>` 运行。它单独验证审批闸门、执行领取、取消确认和终态回执原子写入；当前未将 HTTP 接单、子任务、真实 Agent 或服务启动切换到该仓库，仍不能配置为实际运行后端。
 
 PostgreSQL 接单仓库把 inbox、任务、待批动作和接单回执放在同一条原子写入中。相同消息重投读取原任务；不同操作者、内容或渠道模式不能复用同一消息标识。运行 `node scripts/postgres-intake-proof.ts <测试依赖安装目录>` 可验证故障回滚。此仓库不接管现有 SQLite 预览，不等于已完成多进程生产接入。
+
+PostgreSQL 执行仓库还支持绑定审批 ID 与动作摘要的决策：相同结果允许重投，不能改判，过期或拒绝时在同一数据库语句中取消任务并记录终态回执。该能力由隔离 PostgreSQL 引擎验证，仍不改变现有 HTTP 入口的 SQLite 默认路径。

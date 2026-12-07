@@ -1,5 +1,5 @@
-import type {Principal,RemoteStatus} from '@rundo/protocol';
-import type {Approval,Task} from './index.ts';
+import type {ApprovalDecision,Principal,RemoteStatus} from '@rundo/protocol';
+import {Conflict,type Approval,type Task} from './index.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
 
@@ -41,7 +41,6 @@ const terminalDelivery=`
     DELETE FROM rundo_recovery_delays d USING changed c
       WHERE d.task_id=c.id AND c.state IN ('succeeded','failed','cancelled')
   )
-  SELECT state FROM changed
 `;
 type Row=Omit<Task,'approval'> & {
   approvalId:string|null;actionDigest:string|null;expiresAt:string|number|null;approvalState:Approval['state']|null;
@@ -81,9 +80,31 @@ export class PostgresExecutionRepository implements ExecutionRepository {
         WHERE g.task_id=t.id AND g.state='pending' AND g.expires_at<=$4 RETURNING g.task_id
       ), changed AS (
         UPDATE rundo_tasks t SET state='cancelled' FROM expired a WHERE t.id=a.task_id RETURNING t.*
-      ) ${terminalDelivery}
+      ) ${terminalDelivery} SELECT state FROM changed
     `,[who.tenant,who.actor,id,this.now()]);
     return rows.length===1;
+  }
+  async decideApproval(who:Principal,id:string,input:ApprovalDecision){
+    const selection=input.decision==='approve'?'approved':'rejected';
+    const {rows}=await this.database.query<{state:string}>(`
+      WITH owned AS (SELECT id,state FROM rundo_tasks WHERE ${scoped} FOR UPDATE),
+      decided AS (
+        UPDATE rundo_approvals a SET state=CASE WHEN a.expires_at<=$4 THEN 'expired' ELSE $7 END
+        FROM owned t WHERE a.task_id=t.id AND t.state='queued' AND a.state='pending'
+          AND a.id=$5 AND a.action_digest=$6 RETURNING a.task_id,a.state
+      ), changed AS (
+        UPDATE rundo_tasks t SET state='cancelled' FROM decided a
+        WHERE t.id=a.task_id AND a.state IN ('rejected','expired') RETURNING t.*
+      ) ${terminalDelivery} SELECT state FROM decided
+    `,[who.tenant,who.actor,id,this.now(),input.approvalId,input.actionDigest,selection]);
+    // The database action above has committed before a conflict is reported to the caller.
+    if(rows[0]?.state==='expired')throw new Conflict('审批已过期，任务未执行');
+    const task=await this.get(who,id);
+    if(!task)return undefined;
+    const gate=task.approval;
+    if(!gate||gate.id!==input.approvalId||gate.actionDigest!==input.actionDigest)throw new Conflict('审批不匹配此任务与动作');
+    if(gate.state!==selection)throw new Conflict('审批已关闭，不能更改');
+    return task;
   }
   async attach(who:Principal,id:string,externalId:string){
     await this.database.query(`
@@ -100,7 +121,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       ), withdrawn AS (
         UPDATE rundo_approvals g SET state='withdrawn' FROM changed c
         WHERE g.task_id=c.id AND g.state='pending' AND c.state='cancelled'
-      ) ${terminalDelivery}
+      ) ${terminalDelivery} SELECT state FROM changed
     `,[who.tenant,who.actor,id,this.now()]);
     return this.get(who,id);
   }
@@ -110,7 +131,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       WITH changed AS (
         UPDATE rundo_tasks SET state=$5,summary=$6 WHERE ${scoped}
           AND external_id=$7 AND state IN ('running','cancel_requested') RETURNING *
-      ) ${terminalDelivery}
+      ) ${terminalDelivery} SELECT state FROM changed
     `,[who.tenant,who.actor,id,this.now(),status.state,'summary' in status?status.summary:null,externalId]);
   }
   async deferRecovery(who:Principal,id:string){

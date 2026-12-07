@@ -17,11 +17,11 @@ try{
   await db.exec(postgresExecutionMigration);
   await db.exec(postgresExecutionMigration);
   const adapter=new PostgresExecutionRepository(db,()=>now);
-  for(const id of ['run','expiring','withdrawn']){
+  for(const id of ['run','expiring','withdrawn','late','rejected']){
     await db.query(`INSERT INTO rundo_tasks(id,tenant,actor,channel,installation,thread,text,driver_id,external_source)
       VALUES($1,$2,$3,'slack','fixture','original','private task','mock',true)`,[id,owner.tenant,owner.actor]);
   }
-  for(const [id,deadline] of [['run',t0+2000],['expiring',t0],['withdrawn',t0+2000]] as const){
+  for(const [id,deadline] of [['run',t0+2000],['expiring',t0],['withdrawn',t0+2000],['late',t0],['rejected',t0+2000]] as const){
     await db.query("INSERT INTO rundo_approvals VALUES ($1,$2,$3,$4,'pending')",[id+'-gate',id,'digest',deadline]);
   }
   assert.equal(await adapter.get({...owner,tenant:'other'},'run'),undefined);
@@ -30,7 +30,17 @@ try{
   assert.equal(await adapter.expireApproval(owner,'expiring'),true);
   assert.equal((await adapter.get(owner,'expiring'))?.approval?.state,'expired');
   assert.equal((await adapter.flagCancel(owner,'withdrawn'))?.approval?.state,'withdrawn');
-  await db.query("UPDATE rundo_approvals SET state='approved' WHERE task_id='run'",[]);
+  const allow={approvalId:'run-gate',actionDigest:'digest',decision:'approve'} as const;
+  assert.equal(await adapter.decideApproval({...owner,actor:'stranger'},'run',allow),undefined);
+  await assert.rejects(adapter.decideApproval(owner,'run',{...allow,actionDigest:'wrong'}),/审批不匹配/);
+  await assert.rejects(adapter.decideApproval(owner,'late',{...allow,approvalId:'late-gate'}),/审批已过期/);
+  assert.equal((await adapter.get(owner,'late'))?.state,'cancelled');
+  const declined=await adapter.decideApproval(owner,'rejected',{...allow,approvalId:'rejected-gate',decision:'reject'});
+  assert.equal(declined?.approval?.state,'rejected');
+  assert.equal(declined?.state,'cancelled');
+  assert.equal((await adapter.decideApproval(owner,'run',allow))?.approval?.state,'approved');
+  assert.equal((await adapter.decideApproval(owner,'run',allow))?.approval?.state,'approved');
+  await assert.rejects(adapter.decideApproval(owner,'run',{...allow,decision:'reject'}),/审批已关闭/);
   const attempts=await Promise.all([adapter.begin(owner,'run'),adapter.begin(owner,'run')]);
   assert.equal(attempts.filter(Boolean).length,1);
   await adapter.deferRecovery(owner,'run');now=t0+2000;await adapter.deferRecovery(owner,'run');
