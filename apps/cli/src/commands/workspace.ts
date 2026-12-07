@@ -5,14 +5,14 @@ import {homedir} from 'node:os';
 import {isAbsolute,join,parse,relative,resolve,sep} from 'node:path';
 import {previewDataDir} from '@rundo/protocol/local-preview';
 
-const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path]';
+const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path] | workspace preflight <name> <inspect|read|write|execute> [relative-path]';
 const aliasPattern=/^[a-z0-9][a-z0-9-]{0,39}$/;
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const sealedSegments=new Set(['.git','.ssh','.aws','.gnupg','.config','.kube','.codex','.agents']);
+const sealedSegments=new Set(['.git','.ssh','.aws','.gnupg','.config','.kube','.codex','.agents','.netrc','.npmrc','.pypirc']);
 type Profile={id:string;root:string;fingerprint:string};
 const sealed=(name:string)=>{
   const lower=name.toLowerCase();
-  return sealedSegments.has(lower)||lower==='.env'||lower.startsWith('.env.')||lower.startsWith('.rundo');
+  return sealedSegments.has(lower)||lower==='.env'||lower.startsWith('.env.')||lower.startsWith('.rundo')||/^[.](?:bashrc|bash_profile|zprofile|zshrc|zshenv|profile|gitconfig)$/.test(lower);
 };
 function inRoot(root:string,path:string){
   const rel=relative(root,path);
@@ -94,27 +94,49 @@ export async function registerPreparedWorkspace(plan:Awaited<ReturnType<typeof p
 
 export async function workspaceCommand(args:string[],cwd=process.cwd(),env=process.env){
   const [op,name,target,...rest]=args;
+  if(op==='preflight')return workspacePreflight(args.slice(1),env);
   if(!name||!aliasPattern.test(name)||rest.length)throw new Error(usage);
   const home=previewDataDir(env);
   if(op==='add'&&target)return registerPreparedWorkspace(await prepareWorkspace(name,target,cwd,env));
-  if(op==='check'){
-    const profile=await readProfile(home,name);
+  if(op==='check')return workspaceMetadata(await readProfile(home,name),home,name,target);
+  throw new Error(usage);
+}
+
+/** Diagnostic only: no permit to open a file, write, or launch a process. */
+export async function workspacePreflight(args:string[],env=process.env){
+  const [name,action,target,...rest]=args;
+  if(!name||!aliasPattern.test(name)||rest.length||!['inspect','read','write','execute'].includes(action)||
+    (action==='execute'&&target!==undefined)||(action==='read'&&target===undefined))throw new Error(usage);
+  const home=previewDataDir(env);
+  const profile=await readProfile(home,name);
+  if(action==='execute')return {name,id:profile.id,decision:'blocked',reason:'execution-disabled'};
+  const metadata=await workspaceMetadata(profile,home,name,target);
+  if(action==='write')return {...metadata,decision:'blocked',reason:'writes-disabled'};
+  if(action==='read'&&metadata.kind!=='file')throw Error('工作区读取预检仅支持普通文件');
+  return {...metadata,decision:'metadata-only'};
+}
+
+async function workspaceMetadata(profile:Profile,home:string,name:string,target?:string){
+  const checkRoot=async()=>{
     if(await realpath(profile.root)!==profile.root||await identity(profile.root)!==profile.fingerprint)
       throw new Error('工作区目录已变更，请重新登记');
-    if(target===undefined)return {name,id:profile.id,kind:'directory'};
-    const parts=target.split('/');
-    if(target.length>1000||parts.some(part=>!part||part==='.'||part==='..'||sealed(part)||/[\\:\x00-\x1f]/.test(part)))
-      throw new Error('相对路径不在允许范围内');
-    let path=profile.root;
-    for(const part of parts){
-      path=join(path,part);
-      if((await lstat(path)).isSymbolicLink())throw new Error('工作区检查不跟随符号链接');
-    }
-    const canonical=await realpath(path),stateRoot=await realpath(home);
-    if(!inRoot(profile.root,canonical)||inRoot(stateRoot,canonical))throw new Error('相对路径不在工作区允许范围内');
-    const info=await lstat(path);
-    if(!info.isFile()&&!info.isDirectory())throw new Error('工作区检查仅支持普通文件或目录');
-    return {name,id:profile.id,kind:info.isFile()?'file':'directory'};
+  };
+  await checkRoot();
+  if(target===undefined)return {name,id:profile.id,kind:'directory'};
+  const parts=target.split('/');
+  if(target.length>1000||parts.some(part=>!part||part==='.'||part==='..'||sealed(part)||/[\\:\x00-\x1f]/.test(part)))
+    throw new Error('相对路径不在允许范围内');
+  let path=profile.root;
+  for(const part of parts){
+    path=join(path,part);
+    if((await lstat(path)).isSymbolicLink())throw new Error('工作区检查不跟随符号链接');
   }
-  throw new Error(usage);
+  const canonical=await realpath(path),stateRoot=await realpath(home);
+  if(canonical!==path||!inRoot(profile.root,canonical)||inRoot(stateRoot,canonical))
+    throw new Error('相对路径不在工作区允许范围内');
+  const info=await lstat(canonical),root=await lstat(profile.root);
+  await checkRoot();
+  if(info.dev!==root.dev||(!info.isDirectory()&&(!info.isFile()||info.nlink!==1)))
+    throw new Error('工作区检查仅支持同一文件系统中的普通目录或单链接文件');
+  return {name,id:profile.id,kind:info.isFile()?'file':'directory'};
 }

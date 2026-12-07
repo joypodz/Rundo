@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdir,mkdtemp,rename,rm,symlink,writeFile} from 'node:fs/promises';
+import {link,mkdir,mkdtemp,readFile,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -17,6 +17,8 @@ test('workspace CLI records explicit directory identity without printing paths o
   await writeFile(join(project,'.env.local'), 'private config fixture');
   await writeFile(join(dir,'outside'), 'outside file');
   await symlink(join(dir,'outside'),join(project,'linked'));
+  await link(join(dir,'outside'),join(project,'hardlinked'));
+  await writeFile(join(project,'.zshrc'),'private configuration');
   const env={...process.env,RUNDO_DATA_DIR:store};
   const run=(...args:string[])=>spawnSync(process.execPath,[cli,'workspace',...args],{cwd:project,env,encoding:'utf8',timeout:5000});
   assert.equal(run('add','home',homedir()).status,1);
@@ -28,6 +30,16 @@ test('workspace CLI records explicit directory identity without printing paths o
   assert.equal(run('add','project','.').status,1);
   assert.deepEqual(JSON.parse(run('check','project').stdout),{...saved,kind:'directory'});
   assert.deepEqual(JSON.parse(run('check','project','src/sample').stdout),{...saved,kind:'file'});
+  const read=run('preflight','project','read','src/sample');
+  assert.equal(read.status,0,read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout),{...saved,kind:'file',decision:'metadata-only'});
+  assert.doesNotMatch(read.stdout,/private fixture text/);
+  assert.deepEqual(JSON.parse(run('preflight','project','write','src/sample').stdout),
+    {...saved,kind:'file',decision:'blocked',reason:'writes-disabled'});
+  assert.deepEqual(JSON.parse(run('preflight','project','execute').stdout),{...saved,decision:'blocked',reason:'execution-disabled'});
+  assert.equal(run('preflight','project','execute','untrusted-command').status,1);
+  assert.equal(await readFile(join(project,'src','sample'),'utf8'),'private fixture text');
+  for(const bad of ['hardlinked','.zshrc','.env.local','linked','../outside'])assert.equal(run('preflight','project','read',bad).status,1);
   for(const bad of ['../outside','/etc/passwd','linked','.ssh','.env.local','state','src/../src/sample']){
     const refused=run('check','project',bad);
     assert.equal(refused.status,1,bad);
