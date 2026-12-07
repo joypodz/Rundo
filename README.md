@@ -35,7 +35,7 @@ pnpm rundo up --local
 
 当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。测试里的模拟远端独立于账本实例；预览项目进程重启会丢失其内置 Mock 状态，不等于真实续跑。SQLite 不等于多租户生产存储。设备配对、真实 Agent、外部渠道、云沙盒、PostgreSQL 和 VS Code 扩展均未接通，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
 
-[架构决策与下一阶段验收](docs/architecture.md)
+[架构决策](docs/architecture.md) · [已验证范围与真实联调条件](docs/acceptance.md)
 
 ### Mock 审批
 

@@ -9,6 +9,7 @@ import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 import { makeMockIngress } from './mock-channel.ts';
 import { requireSqlitePreview } from './storage.ts';
+import { isLocalPreviewRequest } from './loopback.ts';
 
 requireSqlitePreview();
 process.umask(0o077);
@@ -31,7 +32,9 @@ const app=makeApp(plane,request=>{
   const got=Buffer.from(request.headers.get('authorization')||'');
   return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
 },devices,mockIngress,pairing);
-const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
+const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
+  app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
+  hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
 let active:Promise<void>|undefined;
 let cursor='';
 const finishAt=new Map<string,number>();

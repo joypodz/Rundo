@@ -120,6 +120,9 @@ try{
   assert.match(file.headers.get('Content-Disposition')??'',/^attachment;/);
   assert.equal(await file.text(),'sanitized sample');
   assert.equal((await get('/console')).status,200);
+  const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
+  assert.equal(rejected.status,403);
+
   console.log('Rundo 回环验收通过：模拟配对、重启续传、签名接单、原线程回执、只读任务树、模拟转向、文本产物和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
