@@ -4,10 +4,11 @@ import {access,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
+import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe} from './staging-contract.ts';
 import {doctorOffline} from '../apps/cli/src/commands/doctor.ts';
 
 const run=promisify(execFile);
-async function linuxIsolation(){
+async function linuxIsolation():Promise<IsolationProbe>{
   if(process.platform!=='linux')return 'not-linux';
   const executable='/usr/bin/bwrap';
   try{await access(executable,constants.X_OK);}catch{return 'not-installed';}
@@ -30,13 +31,25 @@ async function desktopPresent(){
   for(const path of choices)try{await access(path,constants.X_OK);return true;}catch{/* not at this path */}
   return false;
 }
-const [agentProbe,isolatedNoOp,desktop]=await Promise.all([
-  // Isolate the command discovery from Rundo credentials and custom Node configuration.
-  doctorOffline({PATH:process.env.PATH,RUNDO_PREVIEW_TOKEN:''}),linuxIsolation(),desktopPresent(),
-]);
-console.log(JSON.stringify({
-  platform:process.platform,linuxIsolation:isolatedNoOp,
-  editor:{desktopDetected:desktop,displayDetected:Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY)},
-  agentCommands:agentProbe.detected,
-  liveProviderCalls:false,liveEditorValidation:false,
-}));
+async function main(){
+  const selection=parseStagingArgs(process.argv.slice(2));
+  if(selection.help){console.log(usage);return;}
+  const [agentProbe,isolatedNoOp,desktop]=await Promise.all([
+    // Isolate the command discovery from Rundo credentials and custom Node configuration.
+    doctorOffline({PATH:process.env.PATH,RUNDO_PREVIEW_TOKEN:''}),linuxIsolation(),desktopPresent(),
+  ]);
+  const evidence={linuxIsolation:isolatedNoOp,
+    editor:{desktopDetected:desktop,displayDetected:Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY)},
+    agentCommands:agentProbe.detected,
+  };
+  const result=evaluateStaging(evidence,selection.required);
+  console.log(JSON.stringify({
+    platform:process.platform,...evidence,...result,
+    liveProviderCalls:false,liveEditorValidation:false,
+  }));
+  if(!result.requiredPrerequisitesMet)process.exitCode=2;
+}
+try{await main();}catch(error){
+  console.error(error instanceof Error?error.message:'Staging probe failed');
+  process.exitCode=1;
+}

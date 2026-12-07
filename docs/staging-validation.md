@@ -11,6 +11,14 @@ node scripts/staging-readiness.ts
 
 第二条命令只探测已装的命令和编辑器入口，并在支持的 Linux 上用 Bubblewrap 运行固定的空操作。不会安装软件、读取 Agent 登录状态、运行模型、启动编辑器或访问渠道。即使返回 `no-op-passed`，也只证明基础隔离可启动，不代表真实 Agent 可安全执行；`blocked` 时不要关闭安全限制来使测试通过。
 
+如果在验收流水线中要把某些前置条件列为必需，可以显式重复传入 `--require`：
+
+```sh
+node scripts/staging-readiness.ts --require linux-isolation --require editor-host
+```
+
+缺少任一已要求的条件时退出码为 2，同时输出 `missingRequired`，便于按结果停止。还可检查 `agent-command`，但它只说明找到了候选命令，**不代表已登录、已授权或可执行真实任务**。无 `--require` 时只报告探测结果。
+
 | 下一阶段 | 最小条件 | 通过标准 |
 |---|---|---|
 | Agent 与本地隔离 | 可启动独立网络及文件系统隔离的 Linux；一个已授权测试 Agent；一次性工作区 | 合成任务不访问工作区外；断线后找回原执行，撤回有实际确认 |
