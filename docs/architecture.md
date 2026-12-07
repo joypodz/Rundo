@@ -134,7 +134,7 @@ PostgreSQL 预览支持与 SQLite 相同的私有文本产物 API。数据库会
 
 ## Mock 会话工具桥
 
-`/v1/mock/tasks/:root/mcp` 是本地预览的受限 JSON-RPC 工具桥，按 [MCP 生命周期](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) 先初始化再列出工具。令牌认证之外，短时会话还绑定租户、操作者和任务根节点。当前仅提供元数据读取、轨迹重放和限时等待，不授予文件、命令、转向或真实 Agent 权限。仅验证 JSON 工具调用子集，不声明对任意 MCP 客户端或远端部署兼容。
+`/v1/mock/tasks/:root/mcp` 是本地预览的受限 JSON-RPC 工具桥，按 [MCP 生命周期](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) 先初始化再列出工具。令牌认证之外，短时会话还绑定租户、操作者和任务根节点。当前仅提供元数据读取、轨迹重放和限时等待，不授予文件、命令、转向或真实 Agent 权限。SQLite 和可选 PostgreSQL 均支持该只读子集，等待在第一次查询前即预留并发槽位。不声明对任意 MCP 客户端或远端部署兼容。
 
 只有操作者在本地 SQLite Mock 预览明确设置 `RUNDO_MOCK_MCP_WRITE=1`，工具桥才额外提供创建子任务、转向和取消。创建仍要完成子任务独立审批；转向和取消仅限该会话根节点之下的孩子，不能替操作者关闭根节点。该开关不授权真实 Agent，也不暴露给外部网络。
 

@@ -1,10 +1,10 @@
 import {randomBytes} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict,type Ledger} from '@rundo/db';
+import {Conflict} from '@rundo/db';
 import type {ControlPlane} from './control-plane.ts';
 import {ArtifactReferences,type Principal} from '@rundo/protocol';
-import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {makeSessionWait,WaitLimit,WaitRequest,type SessionTreeStore} from './session-wait.ts';
 
 const version='2025-06-18',leaseMs=300_000;
 const rpc=z.strictObject({
@@ -42,8 +42,13 @@ const mutationTools=[
 type Actions=Pick<ControlPlane,'spawnMockChild'|'submitMockSteer'|'cancel'>;
 type Session={tenant:string;actor:string;root:string;expires:number;ready:boolean};
 type RpcId=string|number|null;
+type ReadStore=SessionTreeStore & {
+  ownsTask(who:Principal,id:string):boolean|Promise<boolean>;
+  trace(who:Principal,id:string,after:number):Array<{seq:number;kind:string;state:string}>|
+    Promise<Array<{seq:number;kind:string;state:string}>>;
+};
 
-export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now){
+export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Context<E>)=>Principal,actions?:Actions,now=Date.now){
   const app=new Hono<E>();
   const sessions=new Map<string,Session>();
   const wait=makeSessionWait(ledger);
@@ -68,7 +73,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
       c.json({jsonrpc:'2.0',id,error:{code,message}},status);
     const ok=(id:RpcId,result:unknown)=>c.json({jsonrpc:'2.0',id,result});
     const content=(id:RpcId,data:unknown)=>ok(id,{content:[{type:'text',text:JSON.stringify(data)}]});
-    if(!ledger.ownsTask(who,root))return fail(null,-32004,'Scoped task unavailable',404);
+    if(!await ledger.ownsTask(who,root))return fail(null,-32004,'Scoped task unavailable',404);
     let frame:unknown;
     try{frame=await c.req.json();}catch{return fail(null,-32700,'Invalid JSON',400);}
     const checked=rpc.safeParse(frame);
@@ -101,14 +106,14 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
     const args=target.data.arguments??{};
     if(target.data.name==='session_read'){
       if(Object.keys(args).length)return fail(id,-32602,'Invalid tool arguments');
-      return content(id,{nodes:ledger.taskTree(who,root)});
+      return content(id,{nodes:await ledger.taskTree(who,root)});
     }
     if(target.data.name==='session_trace'){
       const range=span.safeParse(args);
       if(!range.success)return fail(id,-32602,'Invalid trace arguments');
       const {id:taskId,after}=range.data;
-      if(!ledger.taskTree(who,root).some(node=>node.id===taskId))return fail(id,-32004,'Task is not in this tree');
-      const rows=ledger.trace(who,taskId,after),events=rows.slice(0,50);
+      if(!(await ledger.taskTree(who,root)).some(node=>node.id===taskId))return fail(id,-32004,'Task is not in this tree');
+      const rows=await ledger.trace(who,taskId,after),events=rows.slice(0,50);
       return content(id,{events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
     }
     if(target.data.name==='session_await'){
@@ -122,14 +127,14 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
       }
     }
     if(actions){
-      const inside=(taskId:string,allowRoot=false)=>ledger.taskTree(who,root)
+      const inside=async(taskId:string,allowRoot=false)=>(await ledger.taskTree(who,root))
         .some(node=>node.id===taskId&&(allowRoot||node.depth!==0));
       try{
         if(target.data.name==='session_spawn'){
           const parsed=spawn.safeParse(args);
           if(!parsed.success)return fail(id,-32602,'Invalid child arguments');
           const {parentId,requestId,prompt,artifactRefs}=parsed.data;
-          if(!inside(parentId,true))return fail(id,-32004,'Parent is not in this tree');
+          if(!await inside(parentId,true))return fail(id,-32004,'Parent is not in this tree');
           const spawned=actions.spawnMockChild(who,parentId,{requestId,prompt,artifactRefs});
           return spawned?content(id,{childId:spawned.id,duplicate:spawned.duplicate}):
             fail(id,-32004,'Mock child unavailable');
@@ -138,14 +143,14 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
           const parsed=steer.safeParse(args);
           if(!parsed.success)return fail(id,-32602,'Invalid steering arguments');
           const item=parsed.data;
-          if(!inside(item.id))return fail(id,-32004,'Child is not in this tree');
+          if(!await inside(item.id))return fail(id,-32004,'Child is not in this tree');
           const accepted=actions.submitMockSteer(who,item.id,item.requestId,item.text);
           return accepted?content(id,accepted):fail(id,-32004,'Mock steering unavailable');
         }
         if(target.data.name==='session_close'){
           const parsed=close.safeParse(args);
           if(!parsed.success)return fail(id,-32602,'Invalid cancellation arguments');
-          if(!inside(parsed.data.id))return fail(id,-32004,'Child is not in this tree');
+          if(!await inside(parsed.data.id))return fail(id,-32004,'Child is not in this tree');
           const task=await actions.cancel(who,parsed.data.id);
           return task?content(id,{id:task.id,state:task.state}):fail(id,-32004,'Mock child unavailable');
         }

@@ -57,4 +57,4 @@ pnpm rundo up --local
 
 SQLite 仍是默认，不需要数据库服务。若已在本机准备独立的 PostgreSQL 17 测试库，可显式设置 `RUNDO_STORAGE_BACKEND=postgres`、`RUNDO_POSTGRES_URL`（带认证、含端口的 `postgresql://…@127.0.0.1:端口/库名`）、以及允许新建专用 schema 的 `RUNDO_POSTGRES_SCHEMA=rundo_preview`，再运行 `pnpm rundo up --local`。不要使用生产库或把密码放进仓库。
 
-此模式已验收接单、去重、状态、审批、取消与轨迹，同一个 schema 只允许运行一个 Mock 服务。PostgreSQL 支持任务树、独立子任务审批、租约和级联取消，以及私有文本产物和显式授权继承；设备、MCP 工具桥和转向仍仅在 SQLite 预览。两种后端的数据不迁移、不混写。PostgreSQL 配置或连接失败时直接停止，不会回退到 SQLite。
+此模式已验收接单、去重、状态、审批、取消与轨迹，同一个 schema 只允许运行一个 Mock 服务。PostgreSQL 支持任务树、独立子任务审批、租约和级联取消，以及私有文本产物和显式授权继承；两种后端都支持只读 MCP 工具桥；设备、Mock MCP 写入和转向仍仅在 SQLite 预览。两种后端的数据不迁移、不混写。PostgreSQL 配置或连接失败时直接停止，不会回退到 SQLite。

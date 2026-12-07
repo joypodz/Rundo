@@ -46,3 +46,22 @@ test('wait slot limit is per principal and immediately reusable after abort',asy
   const last=new AbortController();last.abort();
   assert.equal((await run(owner,root,input,last.signal))?.complete,false);
 });
+
+test('asynchronous snapshots reserve their scoped wait slot before issuing database reads',async()=>{
+  let queried=0,release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const child='81d4422d-dfcf-46d7-954e-85eae6192bd1';
+  const run=makeSessionWait({taskTree:async()=>{
+    queried++;await gate;return [{id:child,depth:1,state:'running'}];
+  }});
+  const input={ids:[child],seconds:0},signal=new AbortController().signal;
+  const one=run(owner,'root',input,signal),two=run(owner,'root',input,signal);
+  try{
+    await assert.rejects(run(owner,'root',input,signal),WaitLimit);
+    assert.equal(queried,2);
+  }finally{release();}
+  assert.deepEqual(await one,{tasks:[{id:child,state:'running'}],complete:false});
+  await two;
+  assert.ok(await run(owner,'root',input,signal));
+  assert.equal(queried,3);
+});

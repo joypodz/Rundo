@@ -238,7 +238,8 @@ export class Ledger implements Outbox {
     ) SELECT s.id,s.parentId,s.depth,t.state,a.state AS approvalState FROM subtree s
       JOIN tasks t ON t.id=s.id LEFT JOIN approvals a ON a.task_id=t.id
       WHERE t.tenant=? AND t.actor=? ORDER BY s.depth,s.id LIMIT 9`)
-      .all(id,who.tenant,who.actor,who.tenant,who.actor);
+      .all(id,who.tenant,who.actor,who.tenant,who.actor) as unknown as
+        Array<{id:string;parentId:string|null;depth:number;state:string;approvalState:string|null}>;
   }
   renewChildLease(who:Principal,id:string){
     return this.tx(()=>{

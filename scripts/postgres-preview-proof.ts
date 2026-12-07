@@ -25,7 +25,7 @@ const port=await availablePort(),origin='http://127.0.0.1:'+port;
 const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
   RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres',
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
 const start=()=>spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
 let child=start(),exited=once(child,'exit');
 async function stop(){
@@ -118,6 +118,31 @@ try{
     {id:childId,parentId:task.id,depth:1,state:'cancelled',approvalState:'withdrawn'},
   ]});
   assert.equal((await call('/v1/tasks/'+task.id+'/tree',undefined,false)).status,401);
+  const awaited=await call('/v1/tasks/'+task.id+'/await',{ids:[childId],seconds:0});
+  assert.deepEqual(await awaited.json(),{tasks:[{id:childId,state:'cancelled'}],complete:true});
+  assert.equal((await call('/v1/tasks/'+task.id+'/await',{ids:[task.id],seconds:0})).status,404);
+  const mcp=(id:string,body:object,session?:string)=>fetch(origin+'/v1/mock/tasks/'+id+'/mcp',{
+    method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',
+      ...(session?{'MCP-Session-Id':session}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(3000),
+  });
+  const hello=await mcp(task.id,{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',
+    capabilities:{},clientInfo:{name:'proof',version:'1'}}});
+  assert.equal(hello.status,200);
+  const session=hello.headers.get('MCP-Session-Id');assert.ok(session);
+  assert.equal((await mcp(task.id,{jsonrpc:'2.0',method:'notifications/initialized'},session)).status,202);
+  const listTools={jsonrpc:'2.0',id:2,method:'tools/list'};
+  const listReply=await (await mcp(task.id,listTools,session)).json() as {result:{tools:Array<{name:string}>}};
+  assert.deepEqual(listReply.result.tools.map(x=>x.name),['session_read','session_trace','session_await']);
+  assert.equal((await mcp(childId,listTools,session)).status,404);
+  const tool=async(name:string,args:object)=>(await mcp(task.id,
+    {jsonrpc:'2.0',id:3,method:'tools/call',params:{name,arguments:args}},session)).json() as Promise<{
+      result?:{content:Array<{text:string}>};error?:{code:number};
+    }>;
+  const metadata=await tool('session_read',{});
+  assert.match(metadata.result!.content[0].text,new RegExp(childId));
+  assert.doesNotMatch(metadata.result!.content[0].text,/synthetic child/);
+  assert.equal((await tool('session_trace',{id:randomUUID()})).error?.code,-32004);
+  assert.equal((await tool('session_spawn',{parentId:task.id,requestId:randomUUID(),prompt:'must not run'})).error?.code,-32602);
   const view=await call('/console');
   assert.equal(view.status,200);
   assert.match(view.headers.get('Content-Security-Policy')??'',/frame-ancestors 'none'/);
@@ -140,7 +165,7 @@ try{
   assert.deepEqual(await (await call('/v1/tasks/'+task.id+'/children')).json(),
     {children:[{id:childId,depth:1,state:'cancelled',approvalState:'withdrawn'}]});
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、私有产物并发和拒绝静默回退。');
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、私有产物并发和拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

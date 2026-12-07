@@ -14,6 +14,8 @@ import type {Queryable} from '@rundo/db/postgres-outbox';
 import {ApprovalDecision,Inbound,MockChildRequest} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
+import {sessionMcpRoutes} from './session-mcp.ts';
+import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {previewConsole} from './console.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
@@ -63,6 +65,15 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
+  app.route('/',sessionMcpRoutes(db,()=>owner)); // PostgreSQL exposes reads only, never Mock write tools.
+  const wait=makeSessionWait(db);
+  app.post('/v1/tasks/:id/await',async c=>{
+    const request=WaitRequest.parse(await c.req.json());
+    try{
+      const result=await wait(owner,c.req.param('id'),request,c.req.raw.signal);
+      return result?c.json(result):c.json({error:'任务不在允许的树中'},404);
+    }catch(error){if(error instanceof WaitLimit)return c.json({error:'并发等待过多'},429);throw error;}
+  });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
     local:{children:true,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,artifacts:true,channelFixture:false},realProviders:false}));
