@@ -20,7 +20,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1',RUNDO_MOCK_HOSTED:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -158,6 +158,19 @@ try{
     await delay(20);
   }
   assert.ok(originalId,'Mock execution running before restart');
+  const hostedRequest={taskId:restart.id,seconds:60};
+  const planned=await post('/v1/mock/hosted/plans',hostedRequest);
+  assert.equal(planned.status,200);
+  const {plan:{actionDigest}}=await planned.json() as {plan:{actionDigest:string}};
+  const reserve='/v1/mock/hosted/leases';
+  assert.equal((await post(reserve,{...hostedRequest,actionDigest,approved:false})).status,400);
+  assert.equal((await post(reserve,{...hostedRequest,actionDigest:'0'.repeat(64),approved:true})).status,409);
+  const reserved=await post(reserve,{...hostedRequest,actionDigest,approved:true});
+  assert.equal(reserved.status,201);
+  const {lease:hosted,providerStarted}=await reserved.json() as {lease:{id:string;taskId:string;state:string};providerStarted:boolean};
+  assert.equal(providerStarted,false);
+  assert.equal(hosted.taskId,restart.id);
+
   await stop();
   await start();
   const restartProof=await get('/v1/tasks/'+restart.id+'/events');
@@ -379,7 +392,7 @@ try{
   const scheduleList=await scheduleCli(process.execPath,[localEntry,'schedule','mock','list'],{cwd:root,env,timeout:5000});
   assert.doesNotMatch(scheduleList.stdout,/synthetic.*schedul/);
   assert.equal((JSON.parse(scheduleList.stdout) as {schedules:unknown[]}).schedules.length,2);
-  console.log('Rundo 回环验收通过：只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：托管模拟预约、只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

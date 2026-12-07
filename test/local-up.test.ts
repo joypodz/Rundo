@@ -24,6 +24,7 @@ test('up --local initializes credentials, starts foreground loopback and shuts d
   delete env.RUNDO_MOCK_DEVICE_WS;
   delete env.RUNDO_MOCK_REQUIRE_PAIRING;
   delete env.RUNDO_MOCK_SCHEDULES;
+  delete env.RUNDO_MOCK_HOSTED;
   await assert.rejects(exec(process.execPath,[entry,'up','--remote'],{env,timeout:5_000}),/up --local/);
   await assert.rejects(stat(env.RUNDO_DATA_DIR!));
   const proc=spawn(process.execPath,[entry,'up','--local'],{env,stdio:['ignore','pipe','pipe']});

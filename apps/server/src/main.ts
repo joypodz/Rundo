@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type {ExternalScope,Inbound,Principal} from '@rundo/protocol';
 import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices, MockPairing } from '@rundo/db';
@@ -12,6 +13,7 @@ import {makeProtocolFixture} from './protocol-fixture.ts';
 import { makeMockIngress } from './mock-channel.ts';
 import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
+import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import { attachMockDeviceSocket } from './mock-device-socket.ts';
 
 const storage=readStorageConfig();
@@ -27,6 +29,9 @@ if(storage.kind==='postgres'){
   await mkdir(path,{recursive:true,mode:0o700});
   const dbPath=join(path,'ledger.sqlite');
   const db=new Ledger(dbPath);
+  const hostedDatabase=process.env.RUNDO_MOCK_HOSTED==='1'?new DatabaseSync(dbPath):undefined;
+  hostedDatabase?.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
+  const hosted=hostedDatabase?new MockHostedLeases(hostedDatabase):undefined;
   const requirePairing=process.env.RUNDO_MOCK_REQUIRE_PAIRING;
   if(requirePairing!==undefined&&requirePairing!=='0'&&requirePairing!=='1')
     throw new Error('RUNDO_MOCK_REQUIRE_PAIRING 必须为 0 或 1');
@@ -50,7 +55,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted);
   const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
@@ -63,7 +68,7 @@ if(storage.kind==='postgres'){
     if(active||closing)return;
     active=(async()=>{
       const now=Date.now();
-      if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
+      if(now>=nextLeaseSweep){db.expireChildLeases();hosted?.reap();nextLeaseSweep=now+1000;}
       if(schedulesEnabled&&now>=nextScheduleSweep){
         nextScheduleSweep=now+1000;
         db.tickMockSchedules(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
@@ -77,7 +82,7 @@ if(storage.kind==='postgres'){
   const stop=()=>{
     if(closing)return;
     closing=true;clearInterval(timer);stopDeviceSocket?.();
-    server.close(async()=>{await active;pairing.close();devices.close();mock.close();db.close();});
+    server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();});
   };
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);

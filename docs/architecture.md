@@ -209,3 +209,5 @@ VS Code 的本地 Diff 检视只列所选任务的已授权 `.diff` 产物，读
 本地工作区支持显式的 `pnpm rundo workspace preflight <name> <inspect|read|write|execute> [relative-path]`。只核对已登记根目录与相对路径元数据，拒绝符号链接、硬链接文件、跨文件系统及敏感配置；读取预检不打开文件正文，写入和执行总是被阻止。它不是操作系统沙箱，不以路径预检代替后续隔离执行。
 
 托管模拟账本额外验证了配额、同一批准任务的预约幂等、重启核对、按期限回收和归属取消。已释放或过期的预约不得复开。这些记录不等于已创建、销毁或计费的实际沙盒；不连接 E2B 或处理真实凭据。
+
+SQLite 设 `RUNDO_MOCK_HOSTED=1` 后，可用 `POST /v1/mock/hosted/plans` 预览本人任务的固定只读沙盒计划，再向 `POST /v1/mock/hosted/leases` 提交同一摘要和明确的 `approved:true`。预约可查、可释放、会到期，跨服务重启复用原记录。API 始终报告未启动提供商；它既不批准底层任务，也不创建或购买云资源。
