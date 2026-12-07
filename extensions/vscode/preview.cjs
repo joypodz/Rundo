@@ -2,6 +2,7 @@
 const http=require('node:http');
 const {randomUUID}=require('node:crypto');
 const {submitMockTask}=require('./mock-submit.cjs');
+const {registerMockChat}=require('./mock-chat.cjs');
 const {registerContextPreview}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
@@ -85,7 +86,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
   registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
   let selected,rendered,traceOutput,diffPanel,revision=0,traceRevision=0,diffRevision=0,credentialRevision=0;
-  let credentialWrite=Promise.resolve(),following,submission,submitDraft;
+  let credentialWrite=Promise.resolve(),following,submission,submitDraft,chat;
   const setCredential=(ticket,value)=>{
     const job=credentialWrite.catch(()=>{}).then(()=>{
       if(ticket!==credentialRevision)return;
@@ -108,7 +109,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
   }});
   const closeDiff=()=>{diffPanel?.dispose();diffPanel=undefined;};
   const stopFollowing=()=>{following?.abort();following=undefined;};
-  const stopSubmitting=()=>{submission?.abort();submission=undefined;submitDraft=undefined;};
+  const stopSubmitting=()=>{submission?.abort();submission=undefined;submitDraft=undefined;chat?.clear();};
   context.subscriptions.push({dispose:()=>{stopFollowing();stopSubmitting();closeDiff();}});
   const clear=()=>{revision++;stopFollowing();rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
   const outputFor=id=>{
@@ -203,8 +204,10 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(active())await vscode.window.showWarningMessage('Rundo could not open this private local diff.');
     }
   };
-  const submitLocal=async()=>{
-    if(vscode.workspace?.isTrusted!==true||submission)return;
+  const submitLocal=async(explicit,report)=>{
+    if(vscode.workspace?.isTrusted!==true||submission){
+      report?.({message:'Local Mock submission is unavailable right now.'});return;
+    }
     const ticket=credentialRevision,view=revision;
     const controller=new AbortController();
     submission=controller;
@@ -213,11 +216,13 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       const token=await context.secrets.get(secretKey);
       if(!current())return;
       if(!token){
-        await vscode.window.showInformationMessage('Rundo: set the local preview token first.');return;
+        const message='Rundo: set the local preview token first.';
+        if(report)report({message});else await vscode.window.showInformationMessage(message);
+        return;
       }
       // Submission contains only explicitly typed text. Editor selection, files
       // and diagnostics are never read or attached by this command.
-      const value=await vscode.window.showInputBox({
+      const value=explicit??await vscode.window.showInputBox({
         title:'Submit a local Mock task',prompt:'Only the text typed here is submitted. No live Agent is used.',
         validateInput:value=>value.trim()&&value.length<=12000?undefined:'Enter between 1 and 12000 characters.',
       });
@@ -228,12 +233,18 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(!current())return;
       if(!accepted||!rootId.test(accepted.id)||!states.has(accepted.state))throw Error('Unconfirmed admission');
       submitDraft=undefined;
+      const message='Rundo Mock task accepted: '+accepted.id+' ('+accepted.state+').';
+      if(report)report({message,clear:true});
       if(revision===view){selected=accepted.id;await refresh();}
-      else await vscode.window.showInformationMessage('Rundo Mock task accepted: '+accepted.id);
+      else if(!report)await vscode.window.showInformationMessage(message);
     }catch{
-      if(current())await vscode.window.showWarningMessage('Rundo could not confirm the local Mock task. Retry with the same text to reuse its request ID.');
+      if(current()){
+        const message='Rundo could not confirm the local Mock task. Retry with the same text to reuse its request ID.';
+        if(report)report({message});else await vscode.window.showWarningMessage(message);
+      }
     }finally{if(submission===controller)submission=undefined;}
   };
+  chat=registerMockChat(vscode,context,submitLocal);
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
   context.subscriptions.push(view,changes,
     command('configure',async()=>{
@@ -267,7 +278,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       selected=id;await refresh();
     }),
     command('refresh',refresh),
-    command('submitMock',submitLocal),
+    command('submitMock',()=>submitLocal()),
     command('trace',openTrace),
     command('follow',openFollow),
     command('stopFollow',stopFollowing),

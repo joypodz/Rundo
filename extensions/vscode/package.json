@@ -13,7 +13,7 @@
     "untrustedWorkspaces": { "supported": false }
   },
   "contributes": {
-    "views": { "explorer": [{ "id": "rundo.sessions", "name": "Rundo Sessions" }] },
+    "views": { "explorer": [{ "id": "rundo.sessions", "name": "Rundo Sessions" }, { "id": "rundo.mockChat", "name": "Rundo Mock Chat", "type": "webview" }] },
     "menus": {
       "view/item/context": [{
         "command": "rundo.preview.trace",
