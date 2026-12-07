@@ -50,7 +50,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   let confirmRevoke=false,truncateArtifact=false;
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='web-inbox'?inbox:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -379,7 +379,30 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
 
 
 
+  element('plan-prompt').value='synthetic Web plan';
+  await fire('plan-create','submit');
+  const planId=element('plan-id').value;
+  assert.match(element('web-status').textContent,/尚未提交任何任务/);
+  const planPath='/v1/mock/web-plans/'+planId;
+  const planHeaders={authorization:'Bearer '+token,'content-type':'application/json'};
+  const a=(await (await app.request(planPath,{headers:planHeaders})).json() as {
+    plan:{revision:number;digest:string;steps:{id:string;label:string;node:string;enabled:boolean}[]};
+  }).plan;
+  const otherTab=await app.request(planPath+'/edit',{method:'POST',headers:planHeaders,body:JSON.stringify({
+    revision:a.revision,digest:a.digest,choices:a.steps.map(({label,...row},i)=>({...row,enabled:i===1})),
+  })});
+  assert.equal(otherTab.status,200);
+  confirmRevoke=true;
+  await fire('plan-confirm');
+  assert.match(element('web-status').textContent,/状态已变化/);
+  assert.equal(JSON.parse(element('plan-output').textContent).版本,1);
+  await fire('plan-lookup','submit');
+  assert.equal(JSON.parse(element('plan-output').textContent).版本,2);
+  await fire('plan-confirm');
+  assert.equal(JSON.parse(element('plan-output').textContent).任务.length,1);
+  assert.equal(element('plan-confirm').disabled,true);
   await fire('lock');
+  assert.equal(element('plan-output').textContent,'');
   assert.equal(element('send').disabled,true);
   assert.equal(element('inspect-runtime').disabled,true);
   assert.equal(element('web-output').textContent,'');

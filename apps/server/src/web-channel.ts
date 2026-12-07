@@ -10,6 +10,7 @@ import {webTaskHostedHtml,webTaskHostedScript} from './web-task-hosted.ts';
 import {webTaskSteerHtml,webTaskSteerScript} from './web-task-steer.ts';
 import {webTaskPairingHtml,webTaskPairingScript} from './web-task-pairing.ts';
 import {webThreadPreviewHtml,webThreadPreviewScript} from './web-thread-preview.ts';
+import {webPlanCardHtml,webPlanCardScript} from './web-plan-card.ts';
 import {webAgentCatalogHtml,webAgentCatalogScript} from './web-agent-catalog.ts';
 
 export const webHtml=`<!doctype html>
@@ -31,6 +32,7 @@ export const webHtml=`<!doctype html>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
 <textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+${webPlanCardHtml}
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
 <p>重新打开网页后，可以从这里找回提交过的任务。</p>
 <label for="history-filter">筛选 Web 记录</label>
@@ -90,11 +92,11 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);
+  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';
+  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -114,7 +116,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -296,7 +298,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webTaskDetailScript;
+`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

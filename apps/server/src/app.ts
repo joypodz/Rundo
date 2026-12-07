@@ -20,6 +20,7 @@ import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockAgentCatalog} from './web-agent-catalog.ts';
+import {mockWebPlanRoutes} from './mock-web-plan-routes.ts';
 import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
@@ -41,6 +42,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   app.route('/',mockFastTextRoutes());
+  if(api.driverId==='preview-mock')app.route('/',mockWebPlanRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api));
   if(readAgents)app.route('/',mockAgentCatalog(readAgents));
   app.route('/',mockWorkspaceRisk());
   app.route('/',mockRiskReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));

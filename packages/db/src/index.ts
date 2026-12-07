@@ -5,9 +5,10 @@ import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
 import {MockRiskReviews} from './mock-risk-reviews.ts';
 import {MockDiffReviews} from './mock-diff-review.ts';
+import {MockWebPlans} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,type PreviewReceiptScope} from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -29,6 +30,7 @@ export class Ledger implements Outbox {
   private readonly fragments:MockFragmentRows;
   private readonly riskReviews:MockRiskReviews;
   private readonly diffReviews:MockDiffReviews;
+  private readonly webPlans:MockWebPlans;
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
@@ -38,6 +40,7 @@ export class Ledger implements Outbox {
     this.fragments=new MockFragmentRows(this.db,this.now);
     this.riskReviews=new MockRiskReviews(this.db,this.now);
     this.diffReviews=new MockDiffReviews(this.db,this.now);
+    this.webPlans=new MockWebPlans(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
       tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
       actor TEXT NOT NULL,thread TEXT NOT NULL,task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -78,6 +81,19 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  createWebPlan(who:Principal,input:MockWebPlanCreate){return this.tx(()=>this.webPlans.create(who,input));}
+  readWebPlan(who:Principal,id:string){return this.webPlans.read(who,id);}
+  editWebPlan(who:Principal,id:string,input:MockWebPlanEdit){return this.tx(()=>this.webPlans.edit(who,id,input));}
+  confirmWebPlan(who:Principal,id:string,input:MockWebPlanConfirm,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
+    // Confirmation and every admitted Mock work item share one commit.
+    return this.tx(()=>this.webPlans.confirm(who,id,input,(step,prompt)=>{
+      const event={...WebChannelSource,messageId:MockWebPlanPrefix+id+':'+step.id,
+        text:'Mock plan step '+step.id+' ('+step.node+'): '+prompt};
+      const ttl=approvalPolicy?.(who,event);
+      if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
+      return this.receiveInTransaction(who,event,'preview-mock',ttl,false).task.id;
+    }));
   }
   webInbox(who:Principal){
     const {channel,installation,thread}=WebChannelSource;

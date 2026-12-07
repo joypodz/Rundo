@@ -1,0 +1,46 @@
+import {Hono,type Context,type Env} from 'hono';
+import {z} from 'zod';
+import {MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
+import {Conflict} from '@rundo/db';
+import type {ControlPlane} from './control-plane.ts';
+
+export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,api:ControlPlane){
+  const app=new Hono<E>();
+  const failure=(c:Context<E>,error:unknown)=>{
+    if(error instanceof SyntaxError||error instanceof z.ZodError)return c.json({error:'模拟计划格式无效'},400);
+    if(error instanceof Conflict)return c.json({error:'模拟计划有冲突'},409);
+    return c.json({error:'模拟计划暂不可用'},503);
+  };
+  const path='/v1/mock/web-plans';
+  app.post(path,async c=>{
+    try{
+      const result=api.ledger.createWebPlan(who(c),MockWebPlanCreate.parse(await c.req.json()));
+      return result?c.json(result,result.duplicate?200:201):c.json({error:'模拟计划请求冲突或已达到容量'},409);
+    }catch(error){return failure(c,error);}
+  });
+  app.get(path+'/:id',c=>{
+    const id=z.uuid().safeParse(c.req.param('id'));
+    const result=id.success?api.ledger.readWebPlan(who(c),id.data):undefined;
+    return result?c.json({plan:result}):c.json({error:'模拟计划不存在'},404);
+  });
+  app.post(path+'/:id/edit',async c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id'));
+      const result=api.ledger.editWebPlan(who(c),id,MockWebPlanEdit.parse(await c.req.json()));
+      if(result.kind==='missing')return c.json({error:'模拟计划不存在'},404);
+      if(result.kind==='conflict')return c.json({error:'计划已变更，请重新查看后再决定'},409);
+      if(result.kind==='invalid')return c.json({error:'请为所有步骤明确选择，且至少保留一步'},400);
+      return c.json({plan:result.plan});
+    }catch(error){return failure(c,error);}
+  });
+  app.post(path+'/:id/confirm',async c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id'));
+      const result=api.ledger.confirmWebPlan(who(c),id,MockWebPlanConfirm.parse(await c.req.json()),api.approvalPolicy);
+      if(result.kind==='missing')return c.json({error:'模拟计划不存在'},404);
+      if(result.kind==='conflict')return c.json({error:'计划已变更，请重新查看后再决定'},409);
+      return c.json({plan:result.plan,duplicate:result.duplicate});
+    }catch(error){return failure(c,error);}
+  });
+  return app;
+}
