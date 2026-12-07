@@ -3,6 +3,7 @@ import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
+import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -28,6 +29,7 @@ export const webHtml=`<!doctype html>
 <button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
+${webTaskScheduleHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
@@ -62,11 +64,11 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();
+  detailControls(current,selected);followControls();scheduleControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();
+  clearHistory();clearTaskExtras();resetSchedules();
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -79,7 +81,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -210,7 +212,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskDetailScript;
+`+webTaskFollowScript+webTaskScheduleScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

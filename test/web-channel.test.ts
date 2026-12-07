@@ -8,11 +8,12 @@ import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 test('Web Channel browser controller drives real Mock API approval, success, rejection and cancellation',async t=>{
-  const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
+  let now=Date.now();
+  const db=new Ledger(':memory:',()=>now),devices=new MockDevices(':memory:');
   t.after(()=>{devices.close();db.close();});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
-  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock',()=>60_000,true);
-  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices);
+  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,undefined,false,undefined,false,true);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -35,12 +36,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,
     fetch:async(url:string,config:RequestInit)=>{
-      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/'));assert.ok(!url.includes(token));
+      assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
       if(url.includes('/events?')){
         streams++;cursors.push(new Headers(config.headers).get('last-event-id')!);
@@ -139,6 +140,26 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().state,'cancelled');
   await fire('history');
   assert.ok(list.some(row=>row.startsWith(first.id+' · ')));
+  assert.equal(element('schedule-save').disabled,true);
+  await fire('schedule-list');
+  assert.equal(element('schedule-save').disabled,false);
+  element('schedule-prompt').value='synthetic schedule';
+  element('schedule-seconds').value='5';
+  element('schedule-runs').value='2';
+  await fire('schedule-form','submit');
+  assert.match(element('web-status').textContent,/已保存只读/);
+  now+=5000;
+  assert.equal(db.tickMockSchedules(),1);
+  await fire('schedule-list');
+  const latest=buttons.get('查看上次任务');assert.ok(latest);
+  await latest({preventDefault(){}});
+  assert.equal(details().state,'queued');
+  const stopSchedule=buttons.get('停止定时任务');assert.ok(stopSchedule);
+  await stopSchedule({preventDefault(){}});
+  assert.match(element('web-status').textContent,/以后不再触发/);
+  now+=5000;
+  assert.equal(db.tickMockSchedules(),0);
+
   await fire('lock');
   assert.equal(element('send').disabled,true);
   assert.equal(element('web-output').textContent,'');

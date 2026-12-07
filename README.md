@@ -41,7 +41,7 @@ pnpm rundo up --local
 
 在相同项目目录的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。启动命令自动初始化令牌，只在前台监听 `127.0.0.1`，按 Ctrl+C 停止，不要通过代理公开。也可分别运行 `pnpm rundo init` 和 `pnpm dev`。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
 
-启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
+启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。启用后也可以在 `/web` 页面创建、查看和停止定时任务。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
 
 ## 范围
 
