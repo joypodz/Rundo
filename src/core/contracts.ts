@@ -12,3 +12,16 @@ export interface Channel {
   normalize(input: unknown): Incoming;
   deliver(route: Route, message: { id: string; text: string }): Promise<void>;
 }
+
+export interface WorkerStore {
+  recover(): number;
+  claim(leaseMs: number): Task | undefined;
+  heartbeat(id: string, token: string, leaseMs: number): boolean;
+  get(id: string): Task | undefined;
+  session(id: string, token: string, session: string): void;
+  readFollowups(id: string, token: string): FollowupInput[];
+  finish(id: string, token: string, state: 'succeeded'|'failed'|'cancelled', result: Result|null,
+    error: string|null, readFollowups?: Iterable<string>): void;
+}
+
+export const routeKey = (r: Route) => JSON.stringify([r.channel,r.account,r.conversation,r.thread,r.sender]);

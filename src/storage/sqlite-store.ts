@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { FollowupInput, Incoming, Result, Task } from './contracts.ts';
+import { routeKey, type FollowupInput, type Incoming, type Result, type Task, type WorkerStore } from '../core/contracts.ts';
 
 export class EventConflictError extends Error {}
 export class QueueFullError extends Error {}
@@ -9,7 +9,7 @@ export class ApprovalStateError extends Error {}
 export class FollowupStateError extends Error {}
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 
-export class Store {
+export class Store implements WorkerStore {
   db: DatabaseSync;
   constructor(file: string) {
     this.db = new DatabaseSync(file);
@@ -80,7 +80,7 @@ export class Store {
   get(id: string) { return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as unknown as Task | undefined; }
   submit(input: Incoming, executor: string, maxPending?: number, retryOf: string | null = null, approvalRequired = false, externalReply = false) {
     const r = input.route;
-    const route = JSON.stringify([r.channel,r.account,r.conversation,r.thread,r.sender]);
+    const route = routeKey(r);
     const key = JSON.stringify(externalReply?[r.channel,r.account,input.messageId]:[r.channel,r.account,r.conversation,input.messageId]);
     if(externalReply && (retryOf!==null || approvalRequired))throw new Error('外部接单不接受隐式重试或审批。');
     return this.tx(() => {

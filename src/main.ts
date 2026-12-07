@@ -2,14 +2,15 @@ import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Store } from './store.ts';
-import { localChannel, localRoute, routeKey, inbox } from './local.ts';
-import { demoExecutor, runOne } from './worker.ts';
-import { codexExecutor } from './codex.ts';
-import { mockExecutor, mockName, scenarios } from './mock.ts';
-import { codexAppExecutor } from './codex-app.ts';
-import { qoderExecutor } from './qoder-acp.ts';
-import type { Executor } from './contracts.ts';
+import { Store } from './storage/sqlite-store.ts';
+import { localChannel, localRoute, inbox } from './channels/local.ts';
+import { runOne } from './core/worker.ts';
+import { codexExecutor } from './agents/codex-cli.ts';
+import { demoExecutor, mockExecutor } from './agents/mock.ts';
+import { mockName, scenarios } from './config/demo-scenarios.ts';
+import { codexAppExecutor } from './agents/codex-app.ts';
+import { qoderExecutor } from './agents/qoder-acp.ts';
+import { routeKey, type Executor } from './core/contracts.ts';
 
 async function main() {
   const [command,...args] = process.argv.slice(2);

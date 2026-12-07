@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Incoming, Route } from './contracts.ts';
-import type { Store } from './store.ts';
+import type { Incoming, Route } from '../core/contracts.ts';
+import type { Store } from '../storage/sqlite-store.ts';
 
 type Scope = { channel:'github'|'feishu'; account:string };
 type Destination = Readonly<Scope & Pick<Route,'conversation'|'thread'>>;

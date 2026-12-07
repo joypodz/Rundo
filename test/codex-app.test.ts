@@ -5,10 +5,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { codexAppExecutor } from '../src/codex-app.ts';
-import { localChannel } from '../src/local.ts';
-import { Store } from '../src/store.ts';
-import { runOne } from '../src/worker.ts';
+import { codexAppExecutor } from '../src/agents/codex-app.ts';
+import { localChannel } from '../src/channels/local.ts';
+import { Store } from '../src/storage/sqlite-store.ts';
+import { runOne } from '../src/core/worker.ts';
 
 test('App Server：中断当前 turn，交互审批默认不授权',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'rundo-app-'));
@@ -20,7 +20,7 @@ test('App Server：中断当前 turn，交互审批默认不授权',async t=>{
  await writeFile(join(repo,'README.md'),'test\n');
  execFileSync('git',['add','README.md'],{cwd:repo});
  execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','baseline'],{cwd:repo});
- await writeFile(exe,'#!'+process.execPath+'\n'+await readFile(new URL('../fixtures/app-server.fixture.cjs',import.meta.url),'utf8'),{mode:0o700});
+ await writeFile(exe,'#!'+process.execPath+'\n'+await readFile(new URL('./fixtures/app-server.fixture.cjs',import.meta.url),'utf8'),{mode:0o700});
  const submit=(text:string)=>store.submit(localChannel.normalize({messageId:text,text}),'app').task;
  const registry=new Map([['app',codexAppExecutor(repo,state,exe)]]);
  const first=submit('WAIT_FOR_INTERRUPT');

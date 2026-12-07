@@ -2,13 +2,14 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Store } from '../src/store.ts';
-import { codexExecutor } from '../src/codex.ts';
-import { codexAppExecutor } from '../src/codex-app.ts';
-import { qoderExecutor } from '../src/qoder-acp.ts';
-import { runOne, demoExecutor } from '../src/worker.ts';
-import { localChannel } from '../src/local.ts';
-import type { Executor } from '../src/contracts.ts';
+import { Store } from '../src/storage/sqlite-store.ts';
+import { codexExecutor } from '../src/agents/codex-cli.ts';
+import { codexAppExecutor } from '../src/agents/codex-app.ts';
+import { qoderExecutor } from '../src/agents/qoder-acp.ts';
+import { runOne } from '../src/core/worker.ts';
+import { demoExecutor } from '../src/agents/mock.ts';
+import { localChannel } from '../src/channels/local.ts';
+import type { Executor } from '../src/core/contracts.ts';
 
 const option=process.argv[2];
 const app=process.argv[3]==='--app-server';
@@ -45,7 +46,7 @@ try {
   let exe=qoder?'qoder':'codex';
   if(fixture) {
     exe=join(dir,'fixture-codex.cjs');
-    if(app || qoder) await writeFile(exe,'#!'+process.execPath+'\n'+await readFile(new URL(qoder?'../fixtures/qoder-acp.fixture.cjs':'../fixtures/app-server.fixture.cjs',import.meta.url),'utf8'),{mode:0o700});
+    if(app || qoder) await writeFile(exe,'#!'+process.execPath+'\n'+await readFile(new URL(qoder?'../test/fixtures/qoder-acp.fixture.cjs':'../test/fixtures/app-server.fixture.cjs',import.meta.url),'utf8'),{mode:0o700});
     else await writeFile(exe,`#!${process.execPath}
 const fs=require('node:fs');process.stdin.resume();
 process.stdin.on('end',()=>{console.log(JSON.stringify({type:'thread.started',thread_id:'fixture-session'}));

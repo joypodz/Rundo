@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ApprovalStateError, EventConflictError, FollowupStateError, QueueFullError, RetryStateError, Store } from './store.ts';
-import { WebChannel, toWebTask, uuid } from './web-channel.ts';
+import { ApprovalStateError, EventConflictError, FollowupStateError, QueueFullError, RetryStateError, Store } from './storage/sqlite-store.ts';
+import { WebChannel, toWebTask, uuid } from './channels/web-channel.ts';
 
 const pages: Record<string,[string,string]> = {
   '/':['text/html; charset=utf-8','../web/index.html'],

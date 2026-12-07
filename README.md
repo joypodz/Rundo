@@ -30,10 +30,14 @@ npm run rundo -- worker
 
 Codex 为每个任务克隆源仓库已提交的 HEAD，未提交的本地改动不复制；执行副本移除远程源，使用 workspace-write 并禁用工具命令的网络权限。默认不提交、不推送。成功时在 status 返回的 artifact 路径保存 Git 补丁。Agent 自述的测试不会被标作独立验证。执行器进程仍需访问提供商，且 workspace-write 不是多租户安全边界。Codex 集成消耗配置账号的额度或产生 API 费用。不要在命令行任务文字里放密钥。
 
+## 目录结构与开发检查
+
+见 [目录结构与开发约定](docs/architecture.md)。提交前运行 `npm run check`，一次执行自动测试和三套协议替身验收。
+
 ## 边界和下一步
 
-- `contracts.ts` 定义 Channel 和 Executor 接口；`main.ts` 启动时注册执行器，不动态加载第三方插件。
-- `store.ts` 事务化接单和终态通知；`worker.ts` 负责租约、取消与超时。租约到期进入 needs_review，保留工作目录和已知会话 ID，不自动重放。取消不回滚已发生的文件更改。
+- `src/core/contracts.ts` 定义 Channel 和 Executor 接口；`main.ts` 启动时注册执行器，不动态加载第三方插件。
+- `src/storage/sqlite-store.ts` 事务化接单和终态通知；`src/core/worker.ts` 负责租约、取消与超时。租约到期进入 needs_review，保留工作目录和已知会话 ID，不自动重放。取消不回滚已发生的文件更改。
 - 当前是单用户本地原型，提供仅监听回环地址的 Web 验收台和 Qoder ACP 适配器；未接真实 IM、真实工具交互审批、恢复已有 Codex 会话、独立测试复跑或 GitHub 发布。终态通知没有第三方投递回执。
 - 下一步使用专用测试仓验证真实 Codex 和 Qoder，并选择一个 IM。接入真实 IM 前需完成事件验签、身份和仓库授权、投递重试与去重、执行环境隔离。
 

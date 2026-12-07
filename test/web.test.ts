@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { Store } from '../src/store.ts';
+import { Store } from '../src/storage/sqlite-store.ts';
 import { webServer } from '../src/web.ts';
-import { runOne } from '../src/worker.ts';
-import type { Executor } from '../src/contracts.ts';
+import { runOne } from '../src/core/worker.ts';
+import type { Executor } from '../src/core/contracts.ts';
 import type { AddressInfo } from 'node:net';
 
 test('HTTP 浏览器入口：并行接单、去重、会话隔离、取消和交付',async t=>{
@@ -108,7 +108,7 @@ test('网页失败和超时都回原会话的真实通知队列，各仅一条',
   async function session(){const x=await fetch(origin);await x.text();return x.headers.get('set-cookie')!.split(';')[0];}
   const cookie=await session(), outsider=await session();
   const get=(path:string,identity=cookie)=>fetch(origin+path,{headers:{cookie:identity}}).then(r=>r.json());
-  const {mockExecutor}=await import('../src/mock.ts');
+  const {mockExecutor}=await import('../src/agents/mock.ts');
   const registry=new Map([['demo-failure',mockExecutor('failure',20)],['demo-timeout',mockExecutor('timeout',20)]]);
   const ids:string[]=[];
   for(const scenario of ['failure','timeout']){
@@ -149,7 +149,7 @@ test('网页显式重试只生成一个子任务，保留原失败，待核对�
   assert.notEqual(child.id,first.id);assert.equal(db.get(first.id)?.state,'failed');
   const repeat=await post(path,{eventId:randomUUID()});assert.equal(repeat.status,200);
   assert.equal((await repeat.json()).task.id,child.id);
-  const {demoExecutor}=await import('../src/worker.ts');
+  const {demoExecutor}=await import('../src/agents/mock.ts');
   await runOne(db,new Map([['demo',demoExecutor]]),5000);
   assert.equal(db.get(child.id)?.state,'succeeded');
   const uncertain=await make('状态未知');

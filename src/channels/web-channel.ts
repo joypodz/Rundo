@@ -1,7 +1,6 @@
-import type { Incoming, Route, Task } from './contracts.ts';
-import { APPROVAL_TTL_MS, type Store } from './store.ts';
-import { routeKey } from './local.ts';
-import { isScenario, mockName, scenarioFor } from './mock.ts';
+import { routeKey, type Incoming, type Route, type Task } from '../core/contracts.ts';
+import { APPROVAL_TTL_MS, type Store } from '../storage/sqlite-store.ts';
+import { isScenario, mockName, scenarioFor } from '../config/demo-scenarios.ts';
 
 export const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const route=(session:string):Route=>({channel:'web-preview',account:'demo',conversation:session,thread:'main',sender:'owner'});

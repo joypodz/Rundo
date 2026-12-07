@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { Executor } from './contracts.ts';
-import { taskCheckout, taskPrompt } from './codex.ts';
+import type { Executor } from '../core/contracts.ts';
+import { taskCheckout, taskPrompt } from './task-workspace.ts';
 
 type JsonRpc = { jsonrpc:'2.0'; id?: string|number; method?:string; params?:any;
   result?:any; error?:{code:number;message:string} };

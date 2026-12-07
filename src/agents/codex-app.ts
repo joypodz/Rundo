@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { Executor } from './contracts.ts';
-import { codexEnv, taskCheckout, taskPrompt } from './codex.ts';
+import type { Executor } from '../core/contracts.ts';
+import { codexEnv } from './codex-env.ts';
+import { taskCheckout, taskPrompt } from './task-workspace.ts';
 
 type Rpc = { id?: number|string; method?: string; params?: any; result?: any; error?: { code?:number; message?: string } };
 

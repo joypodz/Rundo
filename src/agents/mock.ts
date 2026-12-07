@@ -1,11 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Executor } from './contracts.ts';
+import type { Executor } from '../core/contracts.ts';
 
-export const scenarios = ['success','slow','failure','timeout','approval'] as const;
-export type Scenario = typeof scenarios[number];
-export const mockName = (scenario:Scenario) => scenario==='success'?'demo':'demo-'+scenario;
-export const isScenario=(value:unknown):value is Scenario=>typeof value==='string' && (scenarios as readonly string[]).includes(value);
-export const scenarioFor=(name:string):Scenario|undefined=>scenarios.find(s=>mockName(s)===name);
+import type { Scenario } from '../config/demo-scenarios.ts';
+
 export function mockSummary(prompt:string,count:number) {
   return '演示任务：'+prompt+(count?'（模拟执行已读取 '+count+' 条任务跟进）':'');
 }
@@ -22,3 +19,12 @@ export function mockExecutor(scenario:Scenario, nominalMs=1200):Executor {
     }
   };
 }
+
+export const demoExecutor: Executor = {
+  capabilities:{cancellation:true,interactiveApproval:false,resume:false,followups:true},
+  async run(task,{signal,readFollowups}) {
+    const ms=Number(process.env.RUNDO_DEMO_MS || 1200);
+    await sleep(Number.isFinite(ms) ? Math.max(100,Math.min(15000,ms)) : 1200,undefined,{signal});
+    return {summary:mockSummary(task.prompt,readFollowups?.().length??0),verification:'仅模拟执行，无代码变更或测试。'};
+  }
+};

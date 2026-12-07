@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Store } from '../src/store.ts';
-import { runOne } from '../src/worker.ts';
-import { localChannel,localRoute,routeKey } from '../src/local.ts';
-import { codexExecutor } from '../src/codex.ts';
-import type { Executor } from '../src/contracts.ts';
+import { Store } from '../src/storage/sqlite-store.ts';
+import { runOne } from '../src/core/worker.ts';
+import { localChannel,localRoute } from '../src/channels/local.ts';
+import { codexExecutor } from '../src/agents/codex-cli.ts';
+import { routeKey, type Executor } from '../src/core/contracts.ts';
 
 const event = (id:string) => localChannel.normalize({messageId:id,text:'添加一个说明文件'});
 async function fixture(t:TestContext) {

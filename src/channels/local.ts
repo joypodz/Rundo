@@ -1,8 +1,7 @@
-import type { Channel, Incoming, Route } from './contracts.ts';
-import type { Store } from './store.ts';
+import { routeKey, type Channel, type Incoming, type Route } from '../core/contracts.ts';
+import type { Store } from '../storage/sqlite-store.ts';
 
 export const localRoute: Route = { channel:'local',account:'local',conversation:'cli',thread:'main',sender:'owner' };
-export const routeKey = (r: Route) => JSON.stringify([r.channel,r.account,r.conversation,r.thread,r.sender]);
 export const localChannel: Channel = {
   normalize(value): Incoming {
     const v = value as { messageId?: unknown; text?: unknown };

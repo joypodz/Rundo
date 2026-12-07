@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../src/store.ts';
-import { ExternalChannel, type Reply } from '../src/external-channel.ts';
+import { Store } from '../src/storage/sqlite-store.ts';
+import { ExternalChannel, type Reply } from '../src/channels/external-channel.ts';
 
 const scope={channel:'github' as const,account:'installation-1'};
 const route={...scope,conversation:'repository-5',thread:'issue-17',sender:'member-44'};

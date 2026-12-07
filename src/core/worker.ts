@@ -1,9 +1,6 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-import type { Executor } from './contracts.ts';
-import type { Store } from './store.ts';
-import { mockSummary } from './mock.ts';
+import type { Executor, WorkerStore } from './contracts.ts';
 
-export async function runOne(store: Store, executors: Map<string,Executor>, timeoutMs = 900000) {
+export async function runOne(store: WorkerStore, executors: Map<string,Executor>, timeoutMs = 900000) {
   const lease = 15000;
   store.recover();
   const task = store.claim(lease);
@@ -37,11 +34,3 @@ export async function runOne(store: Store, executors: Map<string,Executor>, time
   }
   return true;
 }
-export const demoExecutor: Executor = {
-  capabilities:{cancellation:true,interactiveApproval:false,resume:false,followups:true},
-  async run(task,{signal,readFollowups}) {
-    const ms=Number(process.env.RUNDO_DEMO_MS || 1200);
-    await sleep(Number.isFinite(ms) ? Math.max(100,Math.min(15000,ms)) : 1200,undefined,{signal});
-    return {summary:mockSummary(task.prompt,readFollowups?.().length??0),verification:'仅模拟执行，无代码变更或测试。'};
-  }
-};
