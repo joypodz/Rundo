@@ -18,3 +18,7 @@
 ## 声明式 Agent 接入
 
 `pnpm rundo agent create <name>` 在当前目录独占创建 `rundo-agent.json`；`pnpm rundo agent validate [file]` 离线校验清单。清单声明驱动、运行端、能力标签、是否支持实时转向、成本级别和所需环境变量名。清单不是运行许可：校验不运行命令、不读取凭据、不连接远端、不安装依赖，也不把能力声明当成已协商能力。预览仍只执行 Mock。真实 ACP、HTTP/SSE、Webhook、插件隔离及安装流程需要单独验收。
+
+## 持久化任务轨迹
+
+`GET /v1/tasks/:id/trace?after=0` 与 `pnpm rundo trace <task-id> [after]` 按任务内序号读取至多 50 条状态或审批事件。使用响应的 `nextAfter` 接续读取；`hasMore` 表示还有后续页。事件与状态在同一 SQLite 事务提交，重启不丢；旧任务只补当前状态快照，不补造历史。轨迹只向所属租户和操作者返回，不持久化正文、推理、日志、摘要或审批凭据。它尚不是跨端会话树或真实 Agent 日志。

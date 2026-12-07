@@ -47,6 +47,35 @@ export class Ledger implements Outbox {
       );
       CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
     `);
+    this.tx(()=>{
+      // Triggers keep trace entries in the same commit as each state change, even across workers.
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS task_trace(
+          task_id TEXT NOT NULL REFERENCES tasks(id), seq INTEGER NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('snapshot','state','approval')),
+          state TEXT NOT NULL, PRIMARY KEY(task_id,seq)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS trace_task_created AFTER INSERT ON tasks BEGIN
+          INSERT INTO task_trace VALUES(NEW.id,1,'state',NEW.state);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trace_task_state AFTER UPDATE OF state ON tasks
+          WHEN OLD.state<>NEW.state BEGIN
+          INSERT INTO task_trace SELECT NEW.id,COALESCE(MAX(seq),0)+1,'state',NEW.state
+            FROM task_trace WHERE task_id=NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS trace_approval_created AFTER INSERT ON approvals BEGIN
+          INSERT INTO task_trace SELECT NEW.task_id,COALESCE(MAX(seq),0)+1,'approval',NEW.state
+            FROM task_trace WHERE task_id=NEW.task_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS trace_approval_state AFTER UPDATE OF state ON approvals
+          WHEN OLD.state<>NEW.state BEGIN
+          INSERT INTO task_trace SELECT NEW.task_id,COALESCE(MAX(seq),0)+1,'approval',NEW.state
+            FROM task_trace WHERE task_id=NEW.task_id;
+        END;
+        INSERT INTO task_trace SELECT id,1,'snapshot',state FROM tasks
+          WHERE NOT EXISTS(SELECT 1 FROM task_trace WHERE task_id=tasks.id);
+      `);
+    });
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -62,6 +91,18 @@ export class Ledger implements Outbox {
     const approval=this.db.prepare("SELECT id,'start' AS action, action_digest AS actionDigest,expires_at AS expiresAt,state FROM approvals WHERE task_id=?")
       .get(id) as unknown as Approval|undefined;
     return approval?{...task,approval}:task;
+  }
+  trace(who:Principal,id:string,after:number){
+    // Scope the lookup and page together; a missing or other owner's task is indistinguishable.
+    return this.db.prepare(`SELECT e.seq,e.kind,e.state FROM task_trace e
+      JOIN tasks t ON t.id=e.task_id
+      WHERE e.task_id=? AND t.tenant=? AND t.actor=? AND e.seq>?
+      ORDER BY e.seq LIMIT 51`).all(id,who.tenant,who.actor,after) as unknown as Array<{
+        seq:number; kind:'snapshot'|'state'|'approval'; state:string;
+      }>;
+  }
+  ownsTask(who:Principal,id:string){
+    return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));
   }
   receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number,external=false){
     const {channel,installation,thread,messageId,text}=event;

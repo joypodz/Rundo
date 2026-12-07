@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { agentCommand } from './commands/agent.ts';
 
-const usage = 'pnpm rundo doctor | submit <text> | status <task-id> | cancel <task-id> | agent create <name> | agent validate [file]';
+const usage = 'pnpm rundo doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id> | agent create <name> | agent validate [file]';
 
 async function main([command, value, ...extra]: string[]) {
   if (command === 'agent') {
@@ -28,13 +28,17 @@ async function main([command, value, ...extra]: string[]) {
     const response = await fetch(origin + '/health', { signal: AbortSignal.timeout(5000) });
     if (!response.ok) process.exitCode = 1;
     console.log(await response.text());
-  } else if (command === 'submit' || command === 'status' || command === 'cancel') {
+  } else if (command === 'submit' || command === 'status' || command === 'trace' || command === 'cancel') {
     const token = process.env.RUNDO_PREVIEW_TOKEN;
     if (!token || !value) throw new Error('缺少本地预览令牌或参数');
     const submit = command === 'submit';
-    const path = submit ? '/v1/tasks' : '/v1/tasks/' + encodeURIComponent(value) + (command === 'cancel' ? '/cancel' : '');
+    const trace = command === 'trace';
+    if (trace && extra.length > 1) throw new Error('用法：trace <task-id> [after]');
+    const suffix = command === 'cancel' ? '/cancel' :
+      trace ? '/trace?after=' + encodeURIComponent(extra[0] ?? '0') : '';
+    const path = submit ? '/v1/tasks' : '/v1/tasks/' + encodeURIComponent(value) + suffix;
     const response = await fetch(origin + path, {
-      method: command === 'status' ? 'GET' : 'POST',
+      method: command === 'status' || trace ? 'GET' : 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       body: submit ? JSON.stringify({
         channel: 'cli', installation: 'preview', thread: 'terminal', messageId: randomUUID(), text: [value, ...extra].join(' '),

@@ -27,6 +27,16 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }
   });
   app.get('/v1/receipts',c=>c.json({messages:api.ledger.receipts(c.get('principal'))}));
+  app.get('/v1/tasks/:id/trace',c=>{
+    const raw=c.req.query('after')??'0',after=Number(raw);
+    if(!/^(0|[1-9][0-9]{0,15})$/.test(raw)||!Number.isSafeInteger(after))
+      return c.json({error:'无效游标'},400);
+    const who=c.get('principal'),id=c.req.param('id');
+    if(!api.ledger.ownsTask(who,id))return c.json({error:'任务不存在'},404);
+    const rows=api.ledger.trace(who,id,after);
+    const events=rows.slice(0,50);
+    return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
+  });
   app.get('/v1/tasks/:id',c=>{
     const task=api.get(c.get('principal'),c.req.param('id'));
     return task?c.json({task}):c.json({error:'任务不存在'},404);
