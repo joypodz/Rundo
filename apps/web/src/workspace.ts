@@ -39,7 +39,7 @@ export const webHtml=`<!doctype html>
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
 <p>待审批、待确认草案、模拟接管与恢复待核对都放在前面。完整主任务记录可在本栏筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
-<div id="web-inbox" aria-live="polite"></div></section>
+<p id="inbox-feedback" role="status"></p><div id="web-inbox" aria-live="polite"></div></section>
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
 <p>重新打开网页后，可以从这里找回提交过的任务。</p>
 <label for="history-filter">筛选 Web 记录</label>
@@ -228,7 +228,7 @@ function resetProject(){
 }
 function lock(){
   showCanvas('artifacts');
-  stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();clearInbox();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -249,7 +249,7 @@ by('unlock-form').addEventListener('submit',event=>{
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   if(token&&token!==value){prompt.value='';target.value='';}
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
+  resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();clearInbox();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return Promise.all([loadComposerDefault(value),loadInboxOnce(value)]);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -485,8 +485,38 @@ function view(event){
   if(!uuid.test(id))return;
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
-by('inbox-read').addEventListener('click',()=>act(async run=>{
-  const {groups,pendingPlans=[],hasMorePlans=false,schedules=null,mockHandoffs=[]}=await request(run,'/v1/web/inbox');
+const inboxPath='/v1/web/inbox';
+let inboxLoader;
+function stopInboxLoad(){inboxLoader?.abort();inboxLoader=undefined;}
+function clearInbox(){
+  stopInboxLoad();by('web-inbox').textContent=by('inbox-feedback').textContent='';
+}
+async function loadInboxOnce(credential){
+  stopInboxLoad();
+  const loader=new AbortController();inboxLoader=loader;
+  const current=()=>inboxLoader===loader&&token===credential;
+  const timer=setTimeout(()=>loader.abort(),5000);
+  by('inbox-feedback').textContent='正在读取注意力收件箱…';
+  try{
+    const response=await fetch(inboxPath,{method:'GET',headers:{authorization:'Bearer '+credential},
+      redirect:'error',cache:'no-store',credentials:'omit',signal:loader.signal});
+    if(!response.ok){
+      if(current())by('inbox-feedback').textContent=response.status===401?'预览令牌未通过验证。':'暂时无法读取，可手动更新。';
+      return;
+    }
+    const inbox=await response.json();
+    if(current()&&!loader.signal.aborted)renderInbox(inbox);
+  }catch{
+    if(current())by('inbox-feedback').textContent='暂时无法读取，可手动更新。';
+  }finally{
+    clearTimeout(timer);
+    if(current()){
+      if(loader.signal.aborted)by('inbox-feedback').textContent='暂时无法读取，可手动更新。';
+      inboxLoader=undefined;
+    }
+  }
+}
+function renderInbox({groups,pendingPlans=[],hasMorePlans=false,schedules=null,mockHandoffs=[]}){
   const expected=['human_required','running','info'],labels=['需要核对','后台进行中','已结束'];
   if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
     !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
@@ -537,6 +567,12 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
     }
     box.append(list);
   });
+  by('inbox-feedback').textContent='';
+}
+by('inbox-read').addEventListener('click',()=>act(async run=>{
+  stopInboxLoad();
+  by('inbox-feedback').textContent='';
+  renderInbox(await request(run,inboxPath));
   return '已更新注意力收件箱。';
 }));
 function history(next){

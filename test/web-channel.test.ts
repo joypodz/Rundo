@@ -65,6 +65,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   const hostedRequests:string[]=[],offerRequests:string[]=[];let loseOfferAck=false;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
+  let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
@@ -88,7 +89,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const noteItems:string[]=[];
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
-  const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
+  const inbox={set textContent(_value:string){inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list','route-node-options']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
@@ -107,6 +108,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
       }
+      if(blockInbox&&url==='/v1/web/inbox'&&config.method==='GET'){const blocked=blockInbox;blocked.started();await blocked.release;}
       if(blockDefault&&url==='/v1/mock/web-composer-default'&&config.method==='GET'){
         const blocked=blockDefault;blocked.started();await blocked.release;
       }
@@ -169,6 +171,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('inspect-runtime').disabled,true);
   element('web-token').value=token;
   await fire('unlock-form','submit');
+  assert.equal(inboxSections[0],'需要核对');
+  assert.equal(element('inbox-feedback').textContent,'');
   assert.equal(element('web-token').value,'');
   await fire('inspect-runtime');
   assert.match(element('runtime-output').textContent,/SQLite（默认）/);
@@ -908,6 +912,16 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('web-prompt').value,'Keep this draft');
   assert.equal(db.webTasks(who,'','all').length,tasksBeforeReload);
   await fire('lock');
+  const inboxEntered=Promise.withResolvers<void>(),inboxRelease=Promise.withResolvers<void>();
+  blockInbox={started:inboxEntered.resolve,release:inboxRelease.promise};
+  element('web-token').value=token;
+  const lateInbox=fire('unlock-form','submit');
+  await inboxEntered.promise;
+  await fire('lock');
+  inboxRelease.resolve();await lateInbox;
+  blockInbox=undefined;
+  assert.deepEqual(inboxSections,[]);
+  assert.equal(element('inbox-feedback').textContent,'');
 });
 
 test('Web feed scopes history to owner and Web source, projects metadata, and bounds pages',async t=>{
