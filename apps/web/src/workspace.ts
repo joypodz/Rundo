@@ -1,3 +1,4 @@
+import {webComposerFastTextHtml,webComposerFastTextScript} from './web-composer-fast-text.ts';
 import {webStepSettingsScript} from './web-step-settings.ts';
 import {webDepthSettingsScript} from './web-depth-settings.ts';
 import {webComposerPreferenceScript} from './web-composer-preferences.ts';
@@ -69,7 +70,8 @@ ${webTaskScheduleHtml}
 <p id="agent-selected" aria-live="polite"></p><button id="agent-clear" type="button" hidden>移除 Agent 引用</button>
 <button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
 <div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
-<button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+<button id="send" disabled type="submit">提交 Mock 任务</button></form>
+${webComposerFastTextHtml}</section>
 ${webPlanCardHtml}
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
@@ -151,7 +153,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);depthControls(ready);stepPoolControls(ready);
+  approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);composerFastTextControls(ready);depthControls(ready);stepPoolControls(ready);
   by('send').disabled=by('web-mode').disabled=!ready;
   const mode=by('web-mode').value||'manual';
   by('web-project').disabled=!ready;
@@ -185,7 +187,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  stopPulse();resetSettings();clearComposerDefault();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -206,7 +208,7 @@ by('unlock-form').addEventListener('submit',event=>{
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   if(token&&token!==value){prompt.value='';target.value='';}
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  resetSettings();clearComposerDefault();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
+  resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -378,7 +380,7 @@ by('project-artifacts').addEventListener('click',()=>openMentions(true));
 by('mention-open').addEventListener('click',()=>openMentions());
 by('mention-close').addEventListener('click',closeMentions);
 by('agent-clear').addEventListener('click',()=>{if(!operation){clearAgentMention();controls();}});
-prompt.addEventListener('input',event=>{if(!event.isComposing&&prompt.value.endsWith('@'))return openMentions();});
+prompt.addEventListener('input',event=>{clearComposerFastTextResult();if(!event.isComposing&&prompt.value.endsWith('@'))return openMentions();});
 prompt.addEventListener('keydown',event=>{if(event.key==='Escape')closeMentions();});
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
@@ -402,7 +404,7 @@ by('submit-form').addEventListener('submit',event=>{
       if(!await planAvailable(run)){draft=undefined;return '此预览不支持模拟分派计划；没有提交。';}
       const result=await request(run,planBase,'POST',{prompt:text,requestId:draft.messageId});
       showPlan(result);planConfirmDraft=undefined;draft=undefined;
-      clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';
+      clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';clearComposerFastTextResult();
       composeModeTouched=false;applyComposerDefault();
       by('plan-id').focus?.();
       return currentPlan.state==='draft'?'草案已保存，尚未提交任何任务。':'已读取之前确认过的计划。';
@@ -419,7 +421,7 @@ by('submit-form').addEventListener('submit',event=>{
       projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId,artifactRefs:draft.artifactRefs}):
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(source)},text,messageId:draft.messageId});
     const {id}=record(payload);
-    draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';target.value=id;
+    draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';clearComposerFastTextResult();target.value=id;
     composeModeTouched=false;applyComposerDefault();
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';
@@ -561,5 +563,5 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webSettingsScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 }

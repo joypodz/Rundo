@@ -103,17 +103,7 @@ by('fast-form').addEventListener('submit',event=>{
   if(!text||text.length>2000||!['count','trim-lines'].includes(operation))return;
   return act(async run=>{
     by('route-output').textContent='';
-    const answer=await request(run,'/v1/mock/fast-text','POST',{v:1,operation,text});
-    if(answer?.modelCalled!==false||answer.sandboxAllocated!==false||answer.lane!=='mock-text-only')throw Error('fast');
-    const result=answer.result;
-    if(operation==='count'){
-      const counters=['codePoints','lines','bytes'];
-      if(!result||!counters.every(key=>Number.isSafeInteger(result[key])&&result[key]>=0&&result[key]<=8000))throw Error('text');
-      by('route-output').textContent=JSON.stringify({codePoints:result.codePoints,lines:result.lines,bytes:result.bytes},null,2);
-    }else{
-      if(typeof result?.text!=='string'||result.text.length>2000)throw Error('text');
-      by('route-output').textContent=result.text;
-    }
+    by('route-output').textContent=await computeMockText(run,operation,text);
     by('fast-input').value='';
     return '文本操作完成，没有分配沙盒或调用模型。';
   });

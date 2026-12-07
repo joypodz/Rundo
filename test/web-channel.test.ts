@@ -142,6 +142,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   }
   const details=()=>JSON.parse(element('web-output').textContent);
   assert.equal(element('send').disabled,true);
+  assert.equal(element('composer-fast-run').disabled,true);
   assert.equal(element('inspect-runtime').disabled,true);
   element('web-token').value=token;
   await fire('unlock-form','submit');
@@ -553,6 +554,23 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('route-form','submit');
   assert.match(element('web-status').textContent,/没有满足条件/);
   assert.equal(element('route-output').textContent,'');
+  const textBefore='  中文  \r\n <片段> ';
+  const beforeFastTasks=db.webTasks(who,'','all').length,beforeFastStarts=driver.starts;
+  element('web-prompt').value=textBefore;
+  element('composer-fast-operation').value='trim-lines';
+  unsafeSettings=true;
+  await fire('composer-fast-run');
+  assert.match(element('web-status').textContent,/没有开启本机短文本/);
+  assert.equal(element('composer-fast-output').textContent,'');
+  unsafeSettings=false;
+  await fire('composer-fast-run');
+  assert.equal(element('composer-fast-output').textContent,'  中文\n <片段>');
+  assert.equal(element('web-prompt').value,textBefore);
+  assert.match(element('web-status').textContent,/没有提交任务/);
+  assert.equal(db.webTasks(who,'','all').length,beforeFastTasks);
+  assert.equal(driver.starts,beforeFastStarts);
+  element('web-prompt').value='';await fire('web-prompt','input');
+  assert.equal(element('composer-fast-output').textContent,'');
   element('fast-input').value='中文';
   await fire('fast-form','submit');
   assert.deepEqual(JSON.parse(element('route-output').textContent),{codePoints:2,lines:1,bytes:6});
@@ -588,6 +606,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('web-status').textContent,/没有取得确认/);
   assert.equal(db.pendingWebPlans(who).length,beforePlans+1);
   assert.equal(db.webTasks(who,'','all').length,beforePlanTasks);
+  await fire('composer-fast-run');
+  assert.match(element('web-status').textContent,/不会改走短文本/);
   element('web-mode').value='direct';
   await fire('web-mode','change');
   await fire('submit-form','submit');
