@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {MockChannelSource} from '@rundo/protocol';
+import {MockChannelSource,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -356,18 +356,18 @@ export class Ledger implements Outbox {
     this.db.prepare(`INSERT OR IGNORE INTO deliveries(id,task_id,state,due_at)
       SELECT ?,task_id,'ready',? FROM external_sources WHERE task_id=?`).run(outboxId,Date.now(),id);
   }
-  mockReceipts(who:Principal,thread:string){
+  mockReceipts(who:Principal,thread:string,source:PreviewReceiptScope=MockChannelSource){
     return this.db.prepare(`SELECT d.id,t.id AS taskId,o.state FROM deliveries d
       JOIN tasks t ON t.id=d.task_id JOIN outbox o ON o.id=d.id
       WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
       AND d.state='ready' AND d.attempts=0 ORDER BY d.due_at,d.id LIMIT 50`)
-      .all(who.tenant,who.actor,MockChannelSource.channel,MockChannelSource.installation,thread);
+      .all(who.tenant,who.actor,source.channel,source.installation,thread);
   }
-  ackMockReceipt(who:Principal,thread:string,id:string){
+  ackMockReceipt(who:Principal,thread:string,id:string,source:PreviewReceiptScope=MockChannelSource){
     return this.tx(()=>{
       const row=this.db.prepare(`SELECT d.state,d.attempts,d.receipt FROM deliveries d
         JOIN tasks t ON t.id=d.task_id WHERE d.id=? AND t.tenant=? AND t.actor=?
-        AND t.channel=? AND t.installation=? AND t.thread=?`).get(id,who.tenant,who.actor,MockChannelSource.channel,MockChannelSource.installation,thread);
+        AND t.channel=? AND t.installation=? AND t.thread=?`).get(id,who.tenant,who.actor,source.channel,source.installation,thread);
       if(!row||row.attempts!==0)return undefined;
       const receipt='mock-local:'+id;
       if(row.state==='sent'&&row.receipt===receipt)return {id,duplicate:true};

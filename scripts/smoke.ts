@@ -129,6 +129,27 @@ try{
   const tree=await get('/v1/tasks/'+id+'/tree');
   assert.equal(tree.status,200);
   assert.doesNotMatch(await tree.text(),/synthetic loopback task/);
+  for(const [provider,originalThread,taskId] of [
+    ['slack','CFIXTURE:'+fixtureTime+'.000001',slackId],
+    ['feishu','oc_fixture:om_root',feishuId],
+  ] as const){
+    const path='/v1/mock/channels/'+provider+'/receipts';
+    let stored:Array<{id:string;taskId:string;state:string}>=[];
+    for(let i=0;i<100;i++){
+      const response=await get(path+'?thread='+encodeURIComponent(originalThread));
+      assert.equal(response.status,200);
+      stored=(await response.json() as {messages:typeof stored}).messages;
+      if(stored.length)break;
+      await delay(20);
+    }
+    const id=taskId+':terminal';
+    assert.deepEqual(stored,[{id,taskId,state:'succeeded'}]);
+    const body={thread:originalThread,id};
+    const other=provider==='slack'?'feishu':'slack';
+    assert.equal((await post('/v1/mock/channels/'+other+'/receipts/ack',body)).status,404);
+    assert.deepEqual(await (await post(path+'/ack',body)).json(),{id,duplicate:false});
+    assert.deepEqual(await (await post(path+'/ack',body)).json(),{id,duplicate:true});
+  }
   const probe=await post('/v1/tasks',{channel:'cli',installation:'smoke',thread:'local',messageId:randomUUID(),text:'fixture'});
   assert.equal(probe.status,201);
   const {task}=await probe.json() as {task:{id:string}};
@@ -216,7 +237,7 @@ try{
   const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
-  console.log('Rundo 回环验收通过：模拟配对、重启续传、Slack／飞书合成接单、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：模拟配对、重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

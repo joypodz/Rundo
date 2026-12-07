@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
-import { MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
+import { MockDeviceRequest, MockPairRequest, ProtocolFixtureSources, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
@@ -109,6 +109,29 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法接收模拟渠道事件'},503);
     }
   });
+  if(protocolFixture){
+    const threadId=z.string().regex(/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/);
+    const acknowledgement=z.strictObject({thread:threadId,id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
+    app.get('/v1/mock/channels/:provider/receipts',c=>{
+      const provider=c.req.param('provider');
+      if(provider!=='slack'&&provider!=='feishu')return c.json({error:'模拟渠道不存在'},404);
+      const parsed=threadId.safeParse(c.req.query('thread'));
+      if(!parsed.success)return c.json({error:'模拟渠道线程格式无效'},400);
+      return c.json({messages:api.ledger.mockReceipts(c.get('principal'),parsed.data,ProtocolFixtureSources[provider])});
+    });
+    app.post('/v1/mock/channels/:provider/receipts/ack',async c=>{
+      const provider=c.req.param('provider');
+      if(provider!=='slack'&&provider!=='feishu')return c.json({error:'模拟渠道不存在'},404);
+      try{
+        const {thread,id}=acknowledgement.parse(await c.req.json());
+        const ack=api.ledger.ackMockReceipt(c.get('principal'),thread,id,ProtocolFixtureSources[provider]);
+        return ack?c.json(ack):c.json({error:'模拟回执不存在或不可确认'},404);
+      }catch(error){
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟回执格式无效'},400);
+        return c.json({error:'暂时无法确认模拟回执'},503);
+      }
+    });
+  }
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
     try{
       const result=mockIngress(c.get('principal'),new Uint8Array(await c.req.arrayBuffer()),

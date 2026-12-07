@@ -52,6 +52,11 @@ export const SessionOperation=z.discriminatedUnion('op',[
 ]);
 
 export const MockChannelSource=Object.freeze({channel:'slack',installation:'rundo-mock'} as const);
+export const ProtocolFixtureSources=Object.freeze({
+  slack:Object.freeze({channel:'slack',installation:'slack-fixture'} as const),
+  feishu:Object.freeze({channel:'feishu',installation:'feishu-fixture'} as const),
+});
+export type PreviewReceiptScope=typeof MockChannelSource|typeof ProtocolFixtureSources[keyof typeof ProtocolFixtureSources];
 export const ExternalScope=z.strictObject({
   tenant:Id,channel:z.enum(['github','feishu','slack','telegram']),installation:Id
 });

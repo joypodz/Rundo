@@ -145,3 +145,5 @@ Slack 解析器按官方[请求验证](https://docs.slack.dev/authentication/ver
 实现[飞书事件安全校验](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case)的加密事件子集：先对原始请求校验签名与时间，再按[官方 SDK](https://github.com/larksuite/node-sdk/blob/main/utils/aes-cipher.ts)的格式解密，核对 token、应用、租户、会话及操作者。仅接收已授权私聊和明确提及机器人的文本；回复若缺少确定线程根不做降级。测试使用合成密钥验证原线程与重投，不接真实凭据、明文 webhook 或真实发送。
 
 启用本地模拟渠道后，可在同一 API 鉴权下向 `POST /v1/mock/channels/slack` 或 `/v1/mock/channels/feishu` 投送合成协议事件。它们使用独立派生密钥和固定模拟应用、用户、会话标识；验签／解密后进入真实账本的去重路径。此路径不识别部署端真实应用，不能用作对外 webhook，也不会发送消息。
+
+两种协议替身可从各自的 receipts 路径按原线程拉取状态，并以 ack 确认固定回执 ID。错误渠道、安装实例、线程和操作者不能确认别处的回执；重复确认幂等。仍只在回环 Mock 内完成，没有 Slack／飞书 API 消息发送。
