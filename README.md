@@ -38,3 +38,5 @@ pnpm dev
 ### Mock 审批
 
 设置 `RUNDO_PREVIEW_APPROVAL=1` 启动时，新任务须先由所属操作者批准。任务响应含 `approval.id`、`approval.actionDigest` 和 `approval.expiresAt`。向 `POST /v1/tasks/:id/approval` 提交对应的 `approvalId`、`actionDigest` 与 `decision`（`approve` 或 `reject`）。未审批、拒绝、过期的任务不能启动。此处只授权启动一个指定的 Mock 任务，不授权真实工具调用。
+
+本地 CLI 也支持 `pnpm rundo approve <task-id>` 和 `pnpm rundo reject <task-id>`。Mock 父任务运行期间，可用 `pnpm rundo spawn <parent-id> <request-id> <prompt>` 创建待批子任务，再用 `pnpm rundo children <parent-id>` 查看，或按子任务 ID 单独审批。同一父任务重试时请复用原请求标识。

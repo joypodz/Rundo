@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { agentCommand } from './commands/agent.ts';
 
-const usage = 'pnpm rundo doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id> | agent create <name> | agent validate [file]';
+const usage = [
+  'pnpm rundo doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo children <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
+  'pnpm rundo agent create <name> | agent validate [file]',
+].join('\n');
+const taskCommands=new Set(['submit','status','trace','cancel','children','spawn','approve','reject']);
 
 async function main([command, value, ...extra]: string[]) {
   if (command === 'agent') {
@@ -25,31 +30,60 @@ async function main([command, value, ...extra]: string[]) {
   const origin = 'http://127.0.0.1:' + port;
 
   if (command === 'doctor') {
-    const response = await fetch(origin + '/health', { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(origin + '/health', {signal:AbortSignal.timeout(5000),redirect:'error'});
     if (!response.ok) process.exitCode = 1;
     console.log(await response.text());
-  } else if (command === 'submit' || command === 'status' || command === 'trace' || command === 'cancel') {
-    const token = process.env.RUNDO_PREVIEW_TOKEN;
-    if (!token || !value) throw new Error('缺少本地预览令牌或参数');
-    const submit = command === 'submit';
-    const trace = command === 'trace';
-    if (trace && extra.length > 1) throw new Error('用法：trace <task-id> [after]');
-    const suffix = command === 'cancel' ? '/cancel' :
-      trace ? '/trace?after=' + encodeURIComponent(extra[0] ?? '0') : '';
-    const path = submit ? '/v1/tasks' : '/v1/tasks/' + encodeURIComponent(value) + suffix;
-    const response = await fetch(origin + path, {
-      method: command === 'status' || trace ? 'GET' : 'POST',
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: submit ? JSON.stringify({
-        channel: 'cli', installation: 'preview', thread: 'terminal', messageId: randomUUID(), text: [value, ...extra].join(' '),
-      }) : undefined,
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) process.exitCode = 1;
-    console.log(await response.text());
-  } else {
-    console.log(usage);
+    return;
   }
+  if (command===undefined||!taskCommands.has(command)) {
+    console.log(usage);
+    if(command!==undefined&&command!=='help'&&command!=='--help')process.exitCode=1;
+    return;
+  }
+  const token=process.env.RUNDO_PREVIEW_TOKEN;
+  if(!token||!value)throw new Error('缺少本地预览令牌或参数');
+  const request=(path:string,method:'GET'|'POST',body?:unknown)=>fetch(origin+path,{
+    method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(5000),redirect:'error',
+  });
+  const show=async (response:Response)=>{
+    if(!response.ok)process.exitCode=1;
+    console.log(await response.text());
+  };
+  if(command==='submit'){
+    return show(await request('/v1/tasks','POST',{
+      channel:'cli',installation:'preview',thread:'terminal',messageId:randomUUID(),text:[value,...extra].join(' '),
+    }));
+  }
+  if(!/^[a-zA-Z0-9-]{1,128}$/.test(value))throw new Error('任务标识格式无效');
+  const task='/v1/tasks/'+value;
+  if(command==='trace'){
+    if(extra.length>1)throw new Error('用法：trace <task-id> [after]');
+    return show(await request(task+'/trace?after='+encodeURIComponent(extra[0]??'0'),'GET'));
+  }
+  if(command==='spawn'){
+    const [requestId,...prompt]=extra;
+    if(!requestId||!prompt.length)throw new Error('用法：spawn <parent-id> <request-id> <prompt>');
+    return show(await request(task+'/children','POST',{requestId,prompt:prompt.join(' ')}));
+  }
+  if(extra.length)throw new Error('该命令只接受一个任务标识');
+  if(command==='children')return show(await request(task+'/children','GET'));
+  if(command==='status')return show(await request(task,'GET'));
+  if(command==='cancel')return show(await request(task+'/cancel','POST'));
+
+  const detail=await request(task,'GET');
+  if(!detail.ok)return show(detail);
+  const {task:state}=await detail.json() as {task?:{id?:string;approval?:{id?:string;actionDigest?:string}}};
+  const gate=state?.approval;
+  if(state?.id!==value||typeof gate?.id!=='string'||!gate.id||typeof gate.actionDigest!=='string'||
+    !/^[0-9a-f]{64}$/.test(gate.actionDigest))throw new Error('未找到该任务的审批凭据');
+  // The server still checks the bound digest, even if a decision races this lookup.
+  return show(await request(task+'/approval','POST',{approvalId:gate.id,actionDigest:gate.actionDigest,decision:command}));
 }
 
-await main(process.argv.slice(2));
+try{
+  await main(process.argv.slice(2));
+}catch(error){
+  console.error(error instanceof Error?error.message:'命令执行失败');
+  process.exitCode=1;
+}
