@@ -1,6 +1,7 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {createHmac,randomBytes,randomUUID} from 'node:crypto';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -8,6 +9,26 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 const usage='用法：pnpm demo:web（仅本机 Mock，退出后清理临时数据）';
+async function seedChannel(origin:string,tokenFile:string,secret:string){
+  const token=(await readFile(tokenFile,'utf8')).trim();
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
+  const headers={authorization:'Bearer '+token};
+  const read=await fetch(origin+'/v1/mock/capabilities',{headers,redirect:'error',signal:AbortSignal.timeout(1200)});
+  const cap=read.ok?await read.json() as {v?:number;mode?:string;realProviders?:boolean;storage?:string;local?:{channelFixture?:boolean}}:undefined;
+  if(cap?.v!==1||cap.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.local?.channelFixture!==true)
+    throw Error('本机演练未验证为独立 Mock。');
+  const at=String(Math.floor(Date.now()/1000)),thread=at+'.000001';
+  const body=JSON.stringify({type:'event_callback',team_id:'TFIXTURE',api_app_id:'AFIXTURE',event_id:randomUUID().replaceAll('-',''),
+    event:{type:'app_mention',user:'UFIXTURE',channel:'CFIXTURE',ts:at+'.000002',thread_ts:thread,
+      text:'<@UBOTFIXTURE> 本机演练：这是固定的合成审批样例。'}});
+  const key=createHmac('sha256',Buffer.from(secret,'hex')).update('rundo/fixture/slack/v1').digest('hex');
+  const signature='v0='+createHmac('sha256',key).update('v0:'+at+':').update(body).digest('hex');
+  const reply=await fetch(origin+'/v1/mock/channels/slack',{method:'POST',redirect:'error',signal:AbortSignal.timeout(1200),
+    body,headers:{...headers,'content-type':'application/json','x-slack-request-timestamp':at,'x-slack-signature':signature}});
+  if(reply.status!==201)throw Error('本机演练无法建立合成审批样例。');
+  await reply.arrayBuffer();
+  return 'CFIXTURE:'+thread;
+}
 async function main(){
   if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);return;}
   if(process.argv.length!==2)throw Error(usage);
@@ -22,12 +43,13 @@ async function main(){
     const port=(reservation.address() as {port:number}).port;
     await new Promise<void>((resolve,reject)=>reservation.close(error=>error?reject(error):resolve()));
     if(stopping)return;
+    const fixtureSecret=randomBytes(32).toString('hex');
     const origin='http://127.0.0.1:'+port,entry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
     // Do not inherit database URLs, API keys, Node hooks, preview tokens or user workspaces.
     child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,stdio:'ignore',env:{
       PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,PORT:String(port),RUNDO_DATA_DIR:data,RUNDO_STORAGE_BACKEND:'sqlite',
       RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',
-      RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_HOSTED_CREDENTIALS:'1',
+      RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_HOSTED_CREDENTIALS:'1',
     }});
     ended=new Promise(resolve=>{child!.once('exit',code=>resolve(code));child!.once('error',()=>resolve(1));});
     let ready=false;
@@ -42,8 +64,11 @@ async function main(){
     }
     if(stopping)return;
     if(!ready)throw Error('本机 Mock 演练未启动。现有 Rundo 数据未被使用。');
+    const tokenFile=join(data,'local.token'),thread=await seedChannel(origin,tokenFile,fixtureSecret);
+    if(stopping)return;
     console.log('Web 演练：'+origin+'/web');
-    console.log('本次预览令牌文件：'+join(data,'local.token'));
+    console.log('本次预览令牌文件：'+tokenFile);
+    console.log('可查的 Slack 合成线程：'+thread);
     console.log('仅本机 Mock；Ctrl+C 退出并清理本次临时数据。');
     const code=await Promise.race([ended,interrupted.promise]);
     if(!stopping&&code!==0)throw Error('本机 Mock 演练异常结束。');

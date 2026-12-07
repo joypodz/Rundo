@@ -88,6 +88,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('runtime-output').textContent,/本机 Agent 声明：未开启/);
   assert.match(element('runtime-output').textContent,/设备配对：可用/);
   assert.doesNotMatch(element('runtime-output').textContent,/web-fixture/);
+  element('thread-preview-id').value='CFIXTURE:1000000000.000001';
+  await fire('thread-preview-id','input');
+  assert.equal(element('thread-preview-submit').disabled,false);
+  await fire('thread-preview-form','submit');
+  assert.match(element('web-status').textContent,/未开启模拟渠道/);
+  assert.equal(element('thread-preview-output').textContent,'');
   element('pair-node').value='proof-pair-node';
   await fire('pair-node','input');
   await fire('pair-status');

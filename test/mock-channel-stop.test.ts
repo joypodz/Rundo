@@ -4,6 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
@@ -54,4 +55,35 @@ test('signed simulated stop is pinned to its original task thread, idempotent ov
   assert.equal((await plane.tick(owner,first))?.state,'cancelled');
   assert.deepEqual(await (await post(original,stopEvent,'/stop '+first)).json(),
     {action:'stop',taskId:first,state:'cancelled',duplicate:true});
+  const fixture=makeProtocolFixture((scope,who,event)=>plane.receiveExternal(scope,who,event,()=>true),key);
+  const view=makeApp(plane,req=>req.headers.get('authorization')==='Bearer fixture'?owner:undefined,
+    undefined,undefined,undefined,false,fixture);
+  const path='/v1/mock/channels/slack/preview?thread=';
+  const auth={headers:{authorization:'Bearer fixture'}};
+  assert.equal((await view.request(path+'CFIXTURE:'+original)).status,401);
+  assert.equal((await view.request(path+'wrong-input',auth)).status,400);
+  const firstView=await view.request(path+'CFIXTURE:'+original,auth);
+  assert.equal(firstView.status,200);
+  assert.deepEqual(await firstView.json(),{
+    v:1,mockOnly:true,provider:'slack',thread:'CFIXTURE:'+original,pending:[],
+    ready:[{taskId:first,state:'cancelled'}],review:[],
+  });
+  const again=await (await view.request(path+'CFIXTURE:'+original,auth)).json() as {ready:unknown[]};
+  assert.equal(again.ready.length,1); // Reading did not acknowledge, claim or send the receipt.
+  const sibling=await (await view.request(path+'CFIXTURE:'+other,auth)).json() as {ready:unknown[]};
+  assert.deepEqual(sibling.ready,[]);
+  const scope={tenant:owner.tenant,...ProtocolFixtureSources.slack};
+  const pendingPlane=new ControlPlane(db,driver,'preview-mock',()=>60_000);
+  const pending=pendingPlane.receiveExternal(scope,owner,{channel:'slack',installation:scope.installation,
+    thread:'CFIXTURE:'+original,messageId:id(),text:'private fixture body'},()=>true)!.task;
+  const delivery=db.claimDelivery(scope,Date.now(),1000,3);
+  assert.ok(delivery);
+  assert.equal(db.settleDelivery(delivery.id,delivery.token,{state:'review'}),true);
+  const raw=await (await view.request(path+'CFIXTURE:'+original,auth)).text();
+  assert.doesNotMatch(raw,/private fixture body|approvalId|actionDigest|receiptId/);
+  assert.deepEqual(JSON.parse(raw),{
+    v:1,mockOnly:true,provider:'slack',thread:'CFIXTURE:'+original,
+    pending:[{taskId:pending.id,expiresAt:pending.approval!.expiresAt}],ready:[],
+    review:[{taskId:first,taskState:'cancelled',attempts:1}],
+  });
 });

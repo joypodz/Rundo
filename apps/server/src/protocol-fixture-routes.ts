@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {Conflict,type Task} from '@rundo/db';
 import {formatMockApprovalCard} from '@rundo/channels/approval-card';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
-import {ChannelCardAction,ProtocolFixtureSources,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
+import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
 import {parseEventCursor} from './task-events.ts';
@@ -66,6 +66,23 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
       return c.json({error:'暂时无法接收模拟渠道事件'},503);
     }
   };
+  app.get('/v1/mock/channels/:provider/preview',async c=>{
+    const name=c.req.param('provider'),id=c.req.query('thread');
+    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!thread(name,id))return c.json({error:'模拟渠道线程格式无效'},400);
+    const source=ProtocolFixtureSources[name],who=principal(c);
+    const taskId=z.object({taskId:z.uuid()});
+    const pending=taskId.extend({expiresAt:z.number().int().positive()}).array().max(25);
+    const ready=taskId.extend({state:TerminalRunState}).array().max(50);
+    const review=taskId.extend({taskState:TerminalRunState,attempts:z.number().int().min(1).max(100)}).array().max(50);
+    try{
+      const [approvalsWaiting,localReceipts,reviewRequired]=await Promise.all([
+        approvals.mockPendingApprovals(who,id,source),receipts.mockReceipts(who,id,source),receipts.reviewMockReceipts(who,id,source),
+      ]);
+      return c.json({v:1,mockOnly:true,provider:name,thread:id,pending:pending.parse(approvalsWaiting),
+        ready:ready.parse(localReceipts),review:review.parse(reviewRequired)});
+    }catch{return c.json({error:'暂时无法读取原线程预览'},503);}
+  });
   app.post('/v1/mock/channels/:provider',intake(fixture));
   if(fragmentFixture)app.post('/v1/mock/channels/:provider/fragments',intake(fragmentFixture));
   app.get('/v1/mock/channels/:provider/receipts',async c=>{

@@ -16,19 +16,20 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   const fixtureToken='old-fixture-must-not-be-inherited-0123456789';
   const child=spawn(process.execPath,[entry],{
     env:{PATH:'/usr/bin:/bin',HOME:directory,RUNDO_DATA_DIR:existing,RUNDO_PREVIEW_TOKEN:fixtureToken,
-      RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture'},stdio:['ignore','pipe','pipe'],
+      RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture',RUNDO_MOCK_CHANNEL_SECRET:'ignored secret'},stdio:['ignore','pipe','pipe'],
   });
   const exited=once(child,'exit');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}});
   let combined='';
-  const ready=Promise.withResolvers<{url:string;tokenFile:string}>();
+  const ready=Promise.withResolvers<{url:string;tokenFile:string;thread:string}>();
   child.stdout.on('data',buffer=>{
     combined+=String(buffer);
     const url=/Web 演练：(http:\/\/127\.0\.0\.1:\d+\/web)\n/.exec(combined)?.[1];
     const tokenFile=/本次预览令牌文件：([^\n]+)\n/.exec(combined)?.[1];
-    if(url&&tokenFile)ready.resolve({url,tokenFile});
+    const thread=/可查的 Slack 合成线程：(CFIXTURE:[0-9]+\.000001)\n/.exec(combined)?.[1];
+    if(url&&tokenFile&&thread)ready.resolve({url,tokenFile,thread});
   });
-  const {url,tokenFile}=await Promise.race([ready.promise,exited.then(()=>{throw Error('Demo exited early');})]);
+  const {url,tokenFile,thread}=await Promise.race([ready.promise,exited.then(()=>{throw Error('Demo exited early');})]);
   assert.doesNotMatch(combined,new RegExp(fixtureToken));
   const token=(await readFile(tokenFile,'utf8')).trim();
   assert.match(token,/^[0-9a-f]{64}$/);
@@ -36,6 +37,15 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   const page=await fetch(url,{signal:AbortSignal.timeout(1500)});
   assert.equal(page.status,200);
   assert.match(await page.text(),/Rundo Web Channel/);
+  const sample=await fetch(new URL('/v1/mock/channels/slack/preview?thread='+encodeURIComponent(thread),url),{
+    signal:AbortSignal.timeout(1500),headers:{authorization:'Bearer '+token},
+  });
+  assert.equal(sample.status,200);
+  const preview=await sample.json() as {thread:string;pending:unknown[];ready:unknown[];review:unknown[]};
+  assert.equal(preview.thread,thread);
+  assert.equal(preview.pending.length,1);
+  assert.deepEqual(preview.ready,[]);
+  assert.deepEqual(preview.review,[]);
   const api=await fetch(new URL('/v1/tasks',url),{method:'POST',signal:AbortSignal.timeout(1500),
     headers:{authorization:'Bearer '+token,'content-type':'application/json'},
     body:JSON.stringify({channel:'web',installation:'preview',thread:'web-console',messageId:'demo-fixture',text:'synthetic only'}),
