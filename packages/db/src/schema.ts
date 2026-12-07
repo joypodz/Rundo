@@ -1,13 +1,13 @@
 import type {DatabaseSync} from 'node:sqlite';
 
-const applicationId=0x52554e44,version=3;
+const applicationId=0x52554e44,version=4;
 const knownTables=new Set(['tasks','approvals','outbox','external_sources','deliveries','task_children',
-  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering']);
+  'task_trace','child_leases','recovery_delays','mock_devices','mock_device_events','mock_pair_challenges','mock_pair_bindings','mock_artifacts','mock_steering','mock_child_inputs']);
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
   const schema=Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if(app===applicationId&&[1,2,version].includes(schema))return schema;
+  if(app===applicationId&&[1,2,3,version].includes(schema))return schema;
   if(app!==0||schema!==0)throw new Error('此数据库不是受支持的 Rundo 账本格式');
   const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all();
   if(tables.some(table=>!knownTables.has(String(table.name))))throw new Error('不能在其他应用的数据库中初始化 Rundo');
@@ -109,7 +109,7 @@ export function openLedgerSchema(db:DatabaseSync,now:number,childLeaseMs:number,
         name TEXT NOT NULL,text TEXT NOT NULL,bytes INTEGER NOT NULL CHECK(bytes BETWEEN 1 AND 16384),
         fingerprint TEXT NOT NULL,UNIQUE(task_id,request_id)
       ) WITHOUT ROWID;
-      PRAGMA user_version=3;
+      PRAGMA user_version=4;
     `);
     if(current<3)db.exec(`
       CREATE TABLE IF NOT EXISTS mock_steering(
@@ -118,7 +118,15 @@ export function openLedgerSchema(db:DatabaseSync,now:number,childLeaseMs:number,
         ('pending','sending','acknowledged','cancelled','review')),sent_at INTEGER,
         UNIQUE(task_id,request_id)
       );
-      PRAGMA user_version=3;
+      PRAGMA user_version=4;
+    `);
+    if(current<4)db.exec(`
+      CREATE TABLE IF NOT EXISTS mock_child_inputs(
+        child_id TEXT NOT NULL REFERENCES task_children(task_id),
+        artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),
+        PRIMARY KEY(child_id,artifact_id)
+      ) WITHOUT ROWID;
+      PRAGMA user_version=4;
     `);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}

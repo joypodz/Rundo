@@ -162,3 +162,26 @@ test('a child lease expires after restart, prevents a late start and cascades to
   await plane.tick(who,running);
   assert.equal(plane.get(who,running)?.state,'cancelled');
 });
+
+test('child artifact input grants are scoped to the parent and part of the replay fingerprint',async t=>{
+  const {randomUUID}=await import('node:crypto');
+  const db=new Ledger(':memory:');t.after(()=>db.close());
+  const plane=new ControlPlane(db,new MockDriver(),'mock',undefined,true);
+  const root=plane.receive(who,input).task.id;
+  const unrelated=plane.receive(who,{...input,messageId:'other-root'}).task.id;
+  const save=(id:string)=>db.writeMockArtifact(who,id,{requestId:randomUUID(),name:'sample.txt',text:'private content'})!.ref;
+  const first=save(root),second=save(root),outside=save(unrelated);
+  await plane.tick(who,root);
+  const request={...childInput('one'),artifactRefs:[first,second]};
+  assert.throws(()=>plane.spawnMockChild(who,root,{...request,artifactRefs:[outside]}),Conflict);
+  const {id}=plane.spawnMockChild(who,root,request)!;
+  assert.deepEqual(plane.spawnMockChild(who,root,{...request,artifactRefs:[second,first]}),{id,duplicate:true});
+  assert.throws(()=>plane.spawnMockChild(who,root,{...request,artifactRefs:[]}),Conflict);
+  const stored=db.childInputs(who,id)!;
+  assert.equal(stored.length,2);
+  assert.ok(stored.every(item=>item.text===undefined));
+  assert.equal(db.childInputs({...who,actor:'other'},id),undefined);
+  approve(plane,id);await plane.tick(who,id);
+  const descendant=plane.spawnMockChild(who,id,{...childInput('grandchild'),artifactRefs:[first]})!.id;
+  assert.equal(db.childInputs(who,descendant)?.[0].ref,first);
+});

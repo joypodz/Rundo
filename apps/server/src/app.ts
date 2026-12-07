@@ -144,6 +144,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return c.json({error:'暂时无法创建子任务'},503);
     }
   });
+  app.get('/v1/tasks/:id/inputs',c=>{
+    const inputs=api.ledger.childInputs(c.get('principal'),c.req.param('id'));
+    return inputs?c.json({inputs}):c.json({error:'任务不存在'},404);
+  });
   app.get('/v1/tasks/:id/children',c=>{
     const children=api.ledger.children(c.get('principal'),c.req.param('id'));
     return children?c.json({children}):c.json({error:'任务不存在'},404);

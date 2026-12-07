@@ -3,7 +3,7 @@ import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
 import {Conflict,type Ledger} from '@rundo/db';
 import type {ControlPlane} from './control-plane.ts';
-import type {Principal} from '@rundo/protocol';
+import {ArtifactReferences,type Principal} from '@rundo/protocol';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 
 const version='2025-06-18',leaseMs=300_000;
@@ -16,7 +16,7 @@ const init=z.object({protocolVersion:z.string().max(30),clientInfo:z.object({
   name:z.string().min(1).max(100),version:z.string().min(1).max(40),
 }),capabilities:z.record(z.string(),z.unknown())});
 const call=z.object({name:z.string().min(1).max(80),arguments:z.record(z.string(),z.unknown()).optional()});
-const spawn=z.strictObject({parentId:z.uuid(),requestId:z.uuid(),prompt:z.string().trim().min(1).max(12_000)});
+const spawn=z.strictObject({parentId:z.uuid(),requestId:z.uuid(),prompt:z.string().trim().min(1).max(12_000),artifactRefs:ArtifactReferences.optional()});
 const steer=z.strictObject({id:z.uuid(),requestId:z.uuid(),text:z.string().trim().min(1).max(1000)});
 const close=z.strictObject({id:z.uuid()});
 const span=z.strictObject({id:z.uuid(),after:z.number().int().min(0).safe().default(0)});
@@ -31,7 +31,7 @@ const tools=[
 ];
 const mutationTools=[
   {name:'session_spawn',description:'Request a Mock child; its launch requires separate approval',
-    inputSchema:{type:'object',properties:{parentId:{type:'string'},requestId:{type:'string'},prompt:{type:'string'}},
+    inputSchema:{type:'object',properties:{parentId:{type:'string'},requestId:{type:'string'},prompt:{type:'string'},artifactRefs:{type:'array',maxItems:8,items:{type:'string'}}},
       required:['parentId','requestId','prompt'],additionalProperties:false}},
   {name:'session_send',description:'Queue text steering for an approved running Mock child',
     inputSchema:{type:'object',properties:{id:{type:'string'},requestId:{type:'string'},text:{type:'string'}},
@@ -128,9 +128,9 @@ export function sessionMcpRoutes<E extends Env>(ledger:Ledger,principal:(c:Conte
         if(target.data.name==='session_spawn'){
           const parsed=spawn.safeParse(args);
           if(!parsed.success)return fail(id,-32602,'Invalid child arguments');
-          const {parentId,requestId,prompt}=parsed.data;
+          const {parentId,requestId,prompt,artifactRefs}=parsed.data;
           if(!inside(parentId,true))return fail(id,-32004,'Parent is not in this tree');
-          const spawned=actions.spawnMockChild(who,parentId,{requestId,prompt});
+          const spawned=actions.spawnMockChild(who,parentId,{requestId,prompt,artifactRefs});
           return spawned?content(id,{childId:spawned.id,duplicate:spawned.duplicate}):
             fail(id,-32004,'Mock child unavailable');
         }

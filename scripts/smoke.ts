@@ -147,6 +147,11 @@ try{
   assert.doesNotMatch(stream,/id: 1\n|id: 2\n|sanitized sample/);
   const childRoot=(await (await post('/v1/tasks',{channel:'cli',installation:'smoke',thread:'local',
     messageId:randomUUID(),text:'synthetic child fixture'})).json() as {task:{id:string}}).task.id;
+  const transfer=await post('/v1/tasks/'+childRoot+'/artifacts',{
+    requestId:randomUUID(),name:'input.txt',text:'controlled input',
+  });
+  assert.equal(transfer.status,201);
+  const {ref:transferRef}=await transfer.json() as {ref:string};
   const rootPath='/v1/tasks/'+childRoot;
   const toolPath='/v1/mock/tasks/'+childRoot+'/mcp';
   const open=await post(toolPath,{jsonrpc:'2.0',id:1,method:'initialize',params:{
@@ -166,9 +171,12 @@ try{
     const response=await post(toolPath,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}},info);
     return response.json() as Promise<{error?:{code:number};result?:{content:Array<{text:string}>}}>;
   };
-  const childResult=await callTool('session_spawn',{parentId:childRoot,requestId:randomUUID(),prompt:'Mock child'});
+  const childResult=await callTool('session_spawn',{parentId:childRoot,requestId:randomUUID(),prompt:'Mock child',artifactRefs:[transferRef]});
   const {childId}=JSON.parse(childResult.result!.content[0].text) as {childId:string};
   const check=await (await get('/v1/tasks/'+childId)).json() as {task:{approval:{state:string}}};
+  const inputRefs=await (await get('/v1/tasks/'+childId+'/inputs')).json() as {inputs:Array<{ref:string;text?:string}>};
+  assert.equal(inputRefs.inputs[0].ref,transferRef);
+  assert.equal(inputRefs.inputs[0].text,undefined);
   assert.equal(check.task.approval.state,'pending');
   assert.equal((await callTool('session_close',{id:childRoot})).error?.code,-32004);
   const stopped=await callTool('session_close',{id:childId});

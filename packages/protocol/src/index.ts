@@ -38,7 +38,9 @@ export const TunnelPacket=z.discriminatedUnion('type',[
   z.strictObject({...envelope,type:z.literal('progress'),text:Text}),
   z.strictObject({...envelope,type:z.literal('status'),status:RemoteStatus})
 ]);
-export const MockChildRequest=z.strictObject({requestId:Id,prompt:Text});
+export const ArtifactReferences=z.array(z.string().regex(/^artifact:\/\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))
+  .max(8).refine(refs=>new Set(refs).size===refs.length);
+export const MockChildRequest=z.strictObject({requestId:Id,prompt:Text,artifactRefs:ArtifactReferences.optional()});
 export type MockChildRequest=z.infer<typeof MockChildRequest>;
 
 export const SessionOperation=z.discriminatedUnion('op',[

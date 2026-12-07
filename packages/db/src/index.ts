@@ -170,11 +170,14 @@ export class Ledger implements Outbox {
       const parent=this.get(who,parentId);
       if(!parent||parent.driverId!==driverId||
         this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(parentId))return undefined;
+      const refs=(input.artifactRefs??[]).map(ref=>ref.slice('artifact://'.length)).sort();
       const existing=this.db.prepare('SELECT task_id FROM task_children WHERE parent_id=? AND request_id=?')
         .get(parentId,input.requestId);
       if(existing){
         const task=this.get(who,String(existing.task_id))!;
-        if(task.text!==input.prompt)throw new Conflict('子任务请求标识已用于不同请求');
+        const saved=this.db.prepare('SELECT artifact_id FROM mock_child_inputs WHERE child_id=? ORDER BY artifact_id')
+          .all(task.id).map(row=>String(row.artifact_id));
+        if(task.text!==input.prompt||JSON.stringify(saved)!==JSON.stringify(refs))throw new Conflict('子任务请求标识已用于不同请求');
         return {id:task.id,duplicate:true};
       }
       const link=this.db.prepare('SELECT root_id,depth FROM task_children WHERE task_id=?').get(parentId);
@@ -187,6 +190,13 @@ export class Ledger implements Outbox {
       // A lifetime tree budget, not a live-count limit, prevents unbounded churn.
       const budget=this.db.prepare('SELECT count(*) AS total FROM task_children WHERE root_id=?').get(rootId);
       if(Number(budget?.total)>=8)throw new Conflict('超过会话树子任务总数');
+      for(const artifact of refs){
+        const visible=this.db.prepare(`SELECT 1 FROM mock_artifacts x JOIN tasks t ON t.id=x.task_id
+          WHERE x.id=? AND t.tenant=? AND t.actor=? AND (t.id=? OR EXISTS(
+            SELECT 1 FROM mock_child_inputs s WHERE s.artifact_id=x.id AND s.child_id=?))`)
+          .get(artifact,who.tenant,who.actor,parentId,parentId);
+        if(!visible)throw new Conflict('产物不在父任务授权范围内');
+      }
       const id=randomUUID(),text=input.prompt;
       const digest=createHash('sha256').update(JSON.stringify([who.actor,text])).digest('hex');
       this.db.prepare(`INSERT INTO tasks(id,tenant,actor,channel,installation,thread,message_id,text,digest,driver_id,state)
@@ -196,12 +206,19 @@ export class Ledger implements Outbox {
       this.db.prepare('INSERT INTO child_leases VALUES(?,?,?)').run(id,
         Math.min(now+childLeaseMs,Number(parentLease?.expires_at??Infinity)),
         Math.min(now+childLifetimeMs,Number(parentLease?.deadline??Infinity)));
+      for(const ref of refs)this.db.prepare('INSERT INTO mock_child_inputs VALUES(?,?)').run(id,ref);
       // Approval is task-specific. A parent's grant never authorizes execution of a child.
-      const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text])).digest('hex');
+      const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text,refs])).digest('hex');
       this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
         .run(randomUUID(),id,actionDigest,Date.now()+900_000);
       return {id,duplicate:false};
     });
+  }
+  childInputs(who:Principal,id:string){
+    if(!this.ownsTask(who,id))return undefined;
+    return this.db.prepare(`SELECT 'artifact://'||a.id AS ref,a.name,a.bytes FROM mock_child_inputs x
+      JOIN mock_artifacts a ON a.id=x.artifact_id JOIN tasks t ON t.id=x.child_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? ORDER BY a.id`).all(who.tenant,who.actor,id);
   }
   children(who:Principal,id:string){
     if(!this.ownsTask(who,id))return undefined;
