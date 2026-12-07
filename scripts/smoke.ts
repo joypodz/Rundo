@@ -55,6 +55,9 @@ try{
   const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean}};
   assert.equal(capabilities.realProviders,false);
   assert.equal(capabilities.local.pairing,true);
+  const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
+  assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
+  assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
   const pairing=await post('/v1/mock/pair',{v:1,nodeId:'smoke-device',op:'issue'});
   assert.equal(pairing.status,200);
   const {challengeId,code}=await pairing.json() as {challengeId:string;code:string};

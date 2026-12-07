@@ -102,3 +102,5 @@ Mock 子任务带持久化五分钟租约，所属操作者可通过 `POST /v1/t
 `acp-probe` 只对调用方已提供的连接执行 [ACP 初始化协商](https://agentclientprotocol.com/protocol/v1/initialization)：预览仅接受 v1，汇报对方声明的能力和是否提供认证选项，不自动授权文件或终端，不创建会话，不登录。v2 或格式不符时关闭连接。验证对象仍是仓库自己的合成子进程。
 
 `codex-probe` 实现 [Codex App Server 初始化](https://developers.openai.com/codex/app-server#initialization)的最小握手：使用无版本字段的 JSONL、先请求初始化再发 `initialized` 通知。不登录、不启动会话或模型任务，也不回显服务器配置路径。消息形状已与云端已有 CLI 生成的协议类型核对，握手只接合成子进程。
+
+`POST /v1/mock/route` 给已认证的本地操作者预览模拟路由。请求只允许指定代理、运行端和必须满足的能力；不可用、未授权或缺少能力时不会静默降级。模拟目录目前只纳入预览实际使用的内置驱动，此调用不创建任务也不派发。

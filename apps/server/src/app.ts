@@ -6,6 +6,7 @@ import { MockArtifact, MockDeviceRequest, MockPairRequest, type Principal } from
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
 import {previewHtml,previewCss,previewScript} from './console.ts';
 
@@ -32,18 +33,35 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  const negotiated=()=>{
+    const driver=api.driver;
+    return {
+      recovery:driver.capabilities.recoveryLookup&&typeof driver.lookup==='function',
+      cancellation:driver.capabilities.cancellation&&typeof driver.requestCancel==='function',
+      steering:Boolean(mockDevices&&driver.capabilities.mockSteering&&typeof driver.steerMock==='function'),
+    };
+  };
   app.get('/v1/mock/capabilities',c=>c.json({
     v:1,mode:'mock-only',
-    driver:{
-      id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,
-      recovery:api.driver.capabilities.recoveryLookup&&typeof api.driver.lookup==='function',
-      cancellation:api.driver.capabilities.cancellation&&typeof api.driver.requestCancel==='function',
-      steering:Boolean(mockDevices&&api.driver.capabilities.mockSteering&&typeof api.driver.steerMock==='function'),
-    },
+    driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),pairing:Boolean(mockPairing),
       artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
     realProviders:false,
   }));
+  if(mockDevices)app.post('/v1/mock/route',async c=>{
+    try{
+      const request=MockRouteRequest.parse(await c.req.json());
+      const flags=negotiated();
+      const features=(['recovery','cancellation','steering'] as const).filter(feature=>flags[feature]);
+      const catalog:MockOffer[]=[{id:api.driverId,execution:api.driver.capabilities.execution,features,
+        authorized:api.driverId==='preview-mock',available:true}];
+      const plan=chooseMockRoute(catalog,request);
+      return plan?c.json({v:1,plan,dispatched:false}):c.json({error:'没有满足约束的可用模拟执行端'},404);
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'路由请求格式无效'},400);
+      return c.json({error:'暂时无法预览路由'},503);
+    }
+  });
   if(mockDevices)app.post('/v1/mock/devices',async c=>{
     try{
       return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
