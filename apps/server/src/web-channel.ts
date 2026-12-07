@@ -8,6 +8,7 @@ import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts'
 import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
 import {webTaskHostedHtml,webTaskHostedScript} from './web-task-hosted.ts';
 import {webTaskSteerHtml,webTaskSteerScript} from './web-task-steer.ts';
+import {webTaskPairingHtml,webTaskPairingScript} from './web-task-pairing.ts';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -34,6 +35,7 @@ export const webHtml=`<!doctype html>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
 ${webTaskSteerHtml}
+${webTaskPairingHtml}
 ${webTaskScheduleHtml}
 ${webTaskRoutingHtml}
 ${webTaskHostedHtml}
@@ -72,11 +74,11 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);
+  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -89,7 +91,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -220,7 +222,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskDetailScript;
+`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

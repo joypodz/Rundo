@@ -12,6 +12,7 @@
     "check": "pnpm typecheck && pnpm test",
     "dev": "node apps/server/src/main.ts",
     "smoke": "node scripts/smoke.ts",
+    "demo:web": "node scripts/web-demo.ts",
     "rundo": "node scripts/rundo.ts"
   },
   "devDependencies": {

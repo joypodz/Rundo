@@ -8,7 +8,7 @@ import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
 import {MockCredentialRehearsal} from '../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
 import vm from 'node:vm';
 import test from 'node:test';
-import {Ledger,MockDevices} from '../packages/db/src/index.ts';
+import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
@@ -17,11 +17,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   let now=Date.now();
   const dir=await mkdtemp(join(tmpdir(),'rundo-web-controller-')),file=join(dir,'fixture.sqlite');
   const db=new Ledger(file,()=>now),devices=new MockDevices(file,()=>now),hostedDb=new DatabaseSync(file);
+  const pairing=new MockPairing(file,'x'.repeat(64),()=>now);
   const hosted=new MockHostedLeases(hostedDb,()=>now,true),credential=new MockCredentialRehearsal(hostedDb,Buffer.alloc(32,17),()=>now,true);
-  t.after(async()=>{credential.close();hostedDb.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
+  t.after(async()=>{credential.close();hostedDb.close();pairing.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
   const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
-  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,undefined,false,undefined,false,true,undefined,hosted,undefined,false,credential);
+  const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,pairing,false,undefined,false,true,undefined,hosted,undefined,false,credential);
   const page=await app.request('/web');
   assert.equal(page.status,200);
   assert.match(await page.text(),/\/web\.js/);
@@ -45,9 +46,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
+  let confirmRevoke=false;
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','risk-review-items']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
+    document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -80,6 +82,27 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   element('web-token').value=token;
   await fire('unlock-form','submit');
   assert.equal(element('web-token').value,'');
+  element('pair-node').value='proof-pair-node';
+  await fire('pair-node','input');
+  await fire('pair-status');
+  assert.match(element('web-status').textContent,/尚未模拟配对/);
+  await fire('pair-issue');
+  const code=/[0-9]{6}$/.exec(element('pair-issued').textContent)?.[0];
+  assert.ok(code);
+  element('pair-code').value=code;
+  await fire('pair-form','submit');
+  assert.match(element('web-status').textContent,/配对已完成/);
+  assert.equal(element('pair-code').value,'');
+  assert.equal(element('pair-issued').textContent,'');
+  const grantNode={v:1 as const,nodeId:'proof-pair-node'};
+  const pairLease=devices.request(who,{...grantNode,op:'register',requestId:randomUUID()}).leaseId!;
+  await fire('pair-revoke');
+  assert.deepEqual(devices.request(who,{...grantNode,leaseId:pairLease,op:'snapshot'}),{v:1,nextAfter:0,state:null});
+  confirmRevoke=true;
+  await fire('pair-revoke');
+  assert.match(element('web-status').textContent,/撤销配对/);
+  assert.throws(()=>devices.request(who,{...grantNode,leaseId:pairLease,op:'snapshot'}),/offline/);
+
   const submit=async(text:string)=>{
     element('web-prompt').value=text;
     await fire('submit-form','submit');

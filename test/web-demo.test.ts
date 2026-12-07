@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+
+test('Web demo isolates existing configuration, starts a Mock-only API and removes its own temporary data',
+  {timeout:12_000,skip:process.platform==='win32'},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'rundo-demo-existing-')),existing=join(directory,'existing');
+  await mkdir(existing);await writeFile(join(existing,'local.token'),'old private fixture');
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const entry=fileURLToPath(new URL('../scripts/web-demo.ts',import.meta.url));
+  const fixtureToken='old-fixture-must-not-be-inherited-0123456789';
+  const child=spawn(process.execPath,[entry],{
+    env:{PATH:'/usr/bin:/bin',HOME:directory,RUNDO_DATA_DIR:existing,RUNDO_PREVIEW_TOKEN:fixtureToken,
+      RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture'},stdio:['ignore','pipe','pipe'],
+  });
+  const exited=once(child,'exit');
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}});
+  let combined='';
+  const ready=Promise.withResolvers<{url:string;tokenFile:string}>();
+  child.stdout.on('data',buffer=>{
+    combined+=String(buffer);
+    const url=/Web 演练：(http:\/\/127\.0\.0\.1:\d+\/web)\n/.exec(combined)?.[1];
+    const tokenFile=/本次预览令牌文件：([^\n]+)\n/.exec(combined)?.[1];
+    if(url&&tokenFile)ready.resolve({url,tokenFile});
+  });
+  const {url,tokenFile}=await Promise.race([ready.promise,exited.then(()=>{throw Error('Demo exited early');})]);
+  assert.doesNotMatch(combined,new RegExp(fixtureToken));
+  const token=(await readFile(tokenFile,'utf8')).trim();
+  assert.match(token,/^[0-9a-f]{64}$/);
+  assert.notEqual(token,fixtureToken);
+  const page=await fetch(url,{signal:AbortSignal.timeout(1500)});
+  assert.equal(page.status,200);
+  assert.match(await page.text(),/Rundo Web Channel/);
+  const api=await fetch(new URL('/v1/tasks',url),{method:'POST',signal:AbortSignal.timeout(1500),
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify({channel:'web',installation:'preview',thread:'web-console',messageId:'demo-fixture',text:'synthetic only'}),
+  });
+  assert.equal(api.status,201);
+  assert.equal((await api.json() as {task:{approval:{state:string}}}).task.approval.state,'pending');
+  child.kill('SIGTERM');assert.deepEqual(await exited,[0,null]);
+  await assert.rejects(stat(dirname(tokenFile)));
+  assert.equal(await readFile(join(existing,'local.token'),'utf8'),'old private fixture');
+});

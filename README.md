@@ -11,6 +11,10 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 | `packages/channels` | 持久外发接口、权限复核与原线程回执分发 |
 | `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
 
+## 快速体验 Web Channel
+
+安装项目依赖后运行 `pnpm demo:web`。它只启动本机 Mock 预览，显示网页地址和当次临时令牌文件的位置，默认开启模拟启动审批。退出时清理临时数据，不读取或修改你现有的 Rundo 账本，也不需要 PostgreSQL 或真实账号。
+
 ## 开发检查
 
 需要 Node.js 24 和项目声明的 pnpm 版本。
@@ -51,7 +55,7 @@ pnpm rundo up --local
 
 当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。SQLite 与可选 PostgreSQL 预览均使用独立 Mock 执行表，进程重启可恢复原模拟执行 ID；旧版本进程内模拟执行无法补回。这里的恢复不能证明真实 Agent 能续跑。SQLite 不等于多租户生产存储。设备配对、渠道与 Agent 均只验收了替身；真实设备、外部渠道、云沙盒、真实 Agent 和 VS Code 宿主仍未联调，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
 
-[架构决策](docs/architecture.md) · [已验证范围与真实联调条件](docs/acceptance.md)
+[架构决策](docs/architecture.md) · [功能与未完成边界](docs/feature-status.md) · [已验证范围与真实联调条件](docs/acceptance.md)
 
 ### Mock 审批
 
