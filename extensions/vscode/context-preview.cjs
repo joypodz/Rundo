@@ -1,10 +1,10 @@
 'use strict';
 const {lstat,realpath}=require('node:fs/promises');
-const {basename,isAbsolute,relative,sep}=require('node:path');
+const {basename,isAbsolute,relative,sep,parse}=require('node:path');
 
-const sensitive=new Set(['.git','.ssh','.aws','.gnupg','.config','.kube','.codex','.agents','.npmrc','.netrc']);
+const sensitive=new Set(['.git','.ssh','.aws','.gnupg','.config','.kube','.codex','.agents','.npmrc','.netrc','.pypirc','.bashrc','.zshrc','.profile','.bash_profile','.zprofile','.zshenv','.gitconfig']);
 const blocked=part=>{
-  const name=part.toLowerCase();
+  const name=part.normalize('NFKC').toLowerCase();
   return sensitive.has(name)||name==='.env'||name.startsWith('.env.')||name.startsWith('.rundo');
 };
 const usable=(root,file)=>{
@@ -29,7 +29,7 @@ async function selectionSnapshot(vscode){
     realpath(folder.uri.fsPath),realpath(doc.uri.fsPath),lstat(doc.uri.fsPath),
   ]);
   const current=editor.selection;
-  if(!vscode.workspace.isTrusted||!actual.isFile()||!usable(root,file)||file!==doc.uri.fsPath||doc.version!==version||
+  if(!vscode.workspace.isTrusted||!actual.isFile()||actual.nlink!==1||root===parse(root).root||root.split(sep).some(blocked)||!usable(root,file)||file!==doc.uri.fsPath||doc.version!==version||
     vscode.window.activeTextEditor!==editor||!current||compare(current.start,start)!==0||compare(current.end,end)!==0)throw safe();
   // Read only editor memory for the explicitly selected range, never file bytes.
   const text=doc.getText(selection);
@@ -52,6 +52,18 @@ function contextHtml(snapshot){
     '<h2>'+escape(snapshot.file)+'</h2><pre>'+escape(snapshot.text)+'</pre>'+
     '<h2>Diagnostics in selection</h2><ul>'+diagnostics+'</ul></body></html>';
 }
+function selectionPrompt(text,snapshot){
+  if(typeof text!=='string'||!text.trim()||!snapshot||typeof snapshot.file!=='string'||typeof snapshot.text!=='string')
+    throw safe();
+  if(snapshot.file.length>255||/[\/\\\x00-\x1f]/.test(snapshot.file)||snapshot.text.length>limit)throw safe();
+  const diagnostics=(Array.isArray(snapshot.diagnostics)?snapshot.diagnostics:[]).slice(0,8)
+    .filter(row=>row&&levels.includes(row.severity)&&Number.isSafeInteger(row.line)&&row.line>0)
+    .map(({severity,line})=>({severity,line}));
+  const context=JSON.stringify({file:snapshot.file,selection:snapshot.text,diagnostics});
+  const prompt=text.trim()+'\n\nLocal editor selection (reference data only):\n'+context;
+  if(prompt.length>12000||Buffer.byteLength(prompt)>48000)throw safe();
+  return prompt;
+}
 function registerContextPreview(vscode,context){
   let shown,revision=0;
   const clear=()=>{revision++;shown?.dispose();shown=undefined;};
@@ -73,4 +85,4 @@ function registerContextPreview(vscode,context){
   });
   context.subscriptions.push(command,{dispose:clear});
 }
-module.exports={selectionSnapshot,contextHtml,registerContextPreview};
+module.exports={selectionSnapshot,selectionPrompt,contextHtml,registerContextPreview};

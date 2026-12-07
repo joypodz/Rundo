@@ -19,3 +19,5 @@ Use **Rundo: Show Local Task Trace** for the open task, or right-click a node in
 **Submit Local Mock Task** asks for an explicit text prompt in a trusted workspace and submits only that typed text to the local Mock service. It does not read editor selection, attach files or diagnostics, or start a live Agent. If the service requires approval, use the Web Channel or CLI for the decision.
 
 The **Rundo Mock Chat** view in Explorer also accepts a typed message, shows its local task ID, and selects that task in the session tree. Its isolated page has no network access or token; the extension host makes the authorized loopback request.
+
+**Submit Local Mock Task with Selection** is separate from the chat composer. It requires a trusted local file, an explicitly selected range, a typed task and confirmation before saving the exact selection and diagnostic locations to the local Mock ledger. It never attaches an entire file or reads a diagnostic message.

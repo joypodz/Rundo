@@ -3,7 +3,7 @@ const http=require('node:http');
 const {randomUUID}=require('node:crypto');
 const {submitMockTask}=require('./mock-submit.cjs');
 const {registerMockChat}=require('./mock-chat.cjs');
-const {registerContextPreview}=require('./context-preview.cjs');
+const {registerContextPreview,selectionPrompt,selectionSnapshot}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
 const {followTask}=require('./task-follow.cjs');
@@ -244,6 +244,27 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       }
     }finally{if(submission===controller)submission=undefined;}
   };
+  const submitWithSelection=async()=>{
+    if(vscode.workspace?.isTrusted!==true||submission)return;
+    const ticket=credentialRevision;
+    try{
+      const first=await selectionSnapshot(vscode);
+      if(ticket!==credentialRevision)return;
+      const task=await vscode.window.showInputBox({
+        title:'Submit a local Mock task with selection',prompt:'Type the task to accompany the selected text.',
+      });
+      if(typeof task!=='string'||!task.trim()||ticket!==credentialRevision)return;
+      const confirm=await vscode.window.showWarningMessage('Include the selected text in this local Mock task?',{
+        modal:true,detail:'The text and diagnostic locations will be saved to your local Mock ledger. No live Agent or external service is called.',
+      },'Submit with selection');
+      if(confirm!=='Submit with selection'||ticket!==credentialRevision)return;
+      const current=await selectionSnapshot(vscode);
+      if(JSON.stringify(current)!==JSON.stringify(first)||ticket!==credentialRevision)return;
+      await submitLocal(selectionPrompt(task,current));
+    }catch{
+      if(ticket===credentialRevision)await vscode.window.showWarningMessage('Rundo could not use this local selection.');
+    }
+  };
   chat=registerMockChat(vscode,context,submitLocal);
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
   context.subscriptions.push(view,changes,
@@ -279,6 +300,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     }),
     command('refresh',refresh),
     command('submitMock',()=>submitLocal()),
+    command('submitSelection',submitWithSelection),
     command('trace',openTrace),
     command('follow',openFollow),
     command('stopFollow',stopFollowing),

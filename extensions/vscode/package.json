@@ -36,6 +36,7 @@
       { "command": "rundo.preview.follow", "title": "Follow Local Task State", "category": "Rundo" },
       { "command": "rundo.preview.stopFollow", "title": "Stop Following Local Task", "category": "Rundo" },
       { "command": "rundo.preview.submitMock", "title": "Submit Local Mock Task", "category": "Rundo" },
+      { "command": "rundo.preview.submitSelection", "title": "Submit Local Mock Task with Selection", "category": "Rundo" },
       { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
       { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
     ]
