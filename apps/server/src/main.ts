@@ -26,8 +26,11 @@ if(storage.kind==='postgres'){
   await mkdir(path,{recursive:true,mode:0o700});
   const dbPath=join(path,'ledger.sqlite');
   const db=new Ledger(dbPath);
-  const devices=new MockDevices(dbPath);
+  const requirePairing=process.env.RUNDO_MOCK_REQUIRE_PAIRING;
+  if(requirePairing!==undefined&&requirePairing!=='0'&&requirePairing!=='1')
+    throw new Error('RUNDO_MOCK_REQUIRE_PAIRING 必须为 0 或 1');
   const pairing=new MockPairing(dbPath,secret);
+  const devices=new MockDevices(dbPath,Date.now,requirePairing==='1');
   const mock=new DurableMockDriver(join(path,'mock-executor.sqlite'));
   const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
   const expected=Buffer.from('Bearer '+secret);

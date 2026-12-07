@@ -19,6 +19,6 @@ export const MockDeviceReply={
   resume:z.strictObject({...v,nextAfter:seq,
     events:z.array(z.strictObject({seq:seq.min(1),state:z.enum(['idle','busy'])})).max(64)}),
   error:z.strictObject({...v,error:z.enum([
-    'offline','leased','capacity','cursor_expired','sequence_conflict','invalid_message','bind_required','unavailable',
+    'unpaired','offline','leased','capacity','cursor_expired','sequence_conflict','invalid_message','bind_required','unavailable',
   ])}),
 };

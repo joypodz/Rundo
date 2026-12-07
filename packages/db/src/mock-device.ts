@@ -5,7 +5,7 @@ import type { MockDeviceRequest, Principal } from '@rundo/protocol';
 const leaseMs=180_000,maxDevices=16,maxEvents=64;
 type Row={leaseId:string;requestId:string;expiresAt:number;lastSeq:number};
 type Entry={seq:number;state:'idle'|'busy'};
-type ErrorCode='offline'|'leased'|'capacity'|'cursor_expired'|'sequence_conflict';
+type ErrorCode='unpaired'|'offline'|'leased'|'capacity'|'cursor_expired'|'sequence_conflict';
 export class MockDeviceError extends Error {
   readonly code:ErrorCode;
   constructor(code:ErrorCode){super(code);this.code=code;}
@@ -13,8 +13,9 @@ export class MockDeviceError extends Error {
 export class MockDevices {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
-  constructor(path:string,now=Date.now){
-    this.now=now;
+  readonly pairingRequired:boolean;
+  constructor(path:string,now=Date.now,pairingRequired=false){
+    this.now=now;this.pairingRequired=pairingRequired;
     this.db=new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
@@ -45,6 +46,11 @@ export class MockDevices {
   }
   private apply(who:Principal,input:MockDeviceRequest){
     const key=[who.tenant,who.actor,input.nodeId] as const,now=this.now();
+    // A synthetic binding is an extra local gate, never a bearer credential.
+    // Check it in the writer transaction for both HTTP and WebSocket ingress.
+    if(this.pairingRequired&&!this.db.prepare(
+      'SELECT 1 FROM mock_pair_bindings WHERE tenant=? AND actor=? AND node_id=?').get(...key))
+      throw new MockDeviceError('unpaired');
     const row=this.db.prepare(`SELECT lease_id AS leaseId,request_id AS requestId,expires_at AS expiresAt,last_seq AS lastSeq
       FROM mock_devices WHERE tenant=? AND actor=? AND node_id=?`).get(...key) as Row|undefined;
     if(input.op==='register'){

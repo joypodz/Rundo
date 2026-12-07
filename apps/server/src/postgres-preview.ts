@@ -64,7 +64,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:false,devices:false,deviceWebSocket:false,pairing:false,artifacts:true,channelFixture:false},realProviders:false}));
+    local:{children:false,devices:false,deviceWebSocket:false,pairing:false,pairedDevicesRequired:false,artifacts:true,channelFixture:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);

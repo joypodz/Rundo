@@ -20,7 +20,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1'};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1'};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -69,10 +69,11 @@ try{
   await start();
   const res=await get('/v1/mock/capabilities');
   assert.equal(res.status,200);
-  const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean;deviceWebSocket:boolean}};
+  const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean;deviceWebSocket:boolean;pairedDevicesRequired:boolean}};
   assert.equal(capabilities.realProviders,false);
   assert.equal(capabilities.local.pairing,true);
   assert.equal(capabilities.local.deviceWebSocket,true);
+  assert.equal(capabilities.local.pairedDevicesRequired,true);
   const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
   assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
@@ -107,11 +108,18 @@ try{
   const feishuId=(await feishuResult.json() as {id:string}).id;
   const feishuTask=await (await get('/v1/tasks/'+feishuId)).json() as {task:{thread:string}};
   assert.equal(feishuTask.task.thread,'oc_fixture:om_root');
-  const pairing=await post('/v1/mock/pair',{v:1,nodeId:'smoke-device',op:'issue'});
+  const base={v:1,nodeId:'smoke-device'};
+  const register={...base,op:'register',requestId:randomUUID()};
+  assert.equal((await post(device,register)).status,403);
+  assert.deepEqual(await probeDeviceSocket(register),{v:1,error:'unpaired'});
+  const pairing=await post('/v1/mock/pair',{...base,op:'issue'});
   assert.equal(pairing.status,200);
   const {challengeId,code}=await pairing.json() as {challengeId:string;code:string};
-  const base={v:1,nodeId:'smoke-device'};
-  const opened=await post(device,{...base,op:'register',requestId:randomUUID()});
+  const redeem={...base,op:'redeem',challengeId,code};
+  assert.equal((await post('/v1/mock/pair',redeem)).status,200);
+  const pendingPair={v:1,nodeId:'pending-pair'};
+  const pendingCode=await (await post('/v1/mock/pair',{...pendingPair,op:'issue'})).json() as {challengeId:string;code:string};
+  const opened=await post(device,register);
   assert.equal(opened.status,200);
   const {leaseId}=await opened.json() as {leaseId:string};
   const frame={...base,leaseId,op:'status',seq:1,state:'busy'};
@@ -133,17 +141,15 @@ try{
   const recovered=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};
   assert.equal(recovered.task.state,'succeeded');
   assert.equal(recovered.task.externalId,originalId);
-  const redeem={...base,op:'redeem',challengeId,code};
-  assert.equal((await post('/v1/mock/pair',redeem)).status,200);
   assert.equal((await post('/v1/mock/pair',redeem)).status,409);
+  const redeemPending={...pendingPair,challengeId:pendingCode.challengeId,code:pendingCode.code,op:'redeem'};
+  assert.equal((await post('/v1/mock/pair',redeemPending)).status,200);
+  assert.equal((await post('/v1/mock/pair',redeemPending)).status,409);
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:true});
   const resume={...base,leaseId,op:'resume',after:0};
   const snapshot={v:1,nextAfter:1,events:[{seq:1,state:'busy'}]};
   assert.deepEqual(await (await post(device,resume)).json(),snapshot);
   assert.deepEqual(await probeDeviceSocket(resume),snapshot);
-  const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock','smoke-cli','idle','busy','idle'],
-    {cwd:root,env,timeout:5000});
-  assert.deepEqual(JSON.parse(deviceCli.stdout),{nodeId:'smoke-cli',acknowledged:3,mockOnly:true});
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
   const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};
@@ -154,6 +160,9 @@ try{
   assert.deepEqual(JSON.parse((await redeemCli).stdout),{kind:'paired',nodeId:'smoke-cli',mockOnly:true});
   const statusCli=await run(process.execPath,[localEntry,...pair,'status','smoke-cli'],{cwd:root,env,timeout:5000});
   assert.deepEqual(JSON.parse(statusCli.stdout),{kind:'status',paired:true,mockOnly:true});
+  const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock','smoke-cli','idle','busy','idle'],
+    {cwd:root,env,timeout:5000});
+  assert.deepEqual(JSON.parse(deviceCli.stdout),{nodeId:'smoke-cli',acknowledged:3,mockOnly:true});
 
   const message={sender:'mock-sender',id:randomUUID(),thread:'smoke',text:'synthetic loopback task'};
   const timestamp=String(Date.now());

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {Ledger,MockPairing} from '../packages/db/src/index.ts';
+import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
@@ -56,4 +56,25 @@ test('preview pairing route rejects unscoped payloads and caps outstanding recor
     assert.equal(response.headers.get('Cache-Control'),'no-store');
   }
   assert.equal((await post({...base,op:'issue'})).status,429);
+});
+
+test('optional device binding gate cannot be satisfied by another owner or a leased sibling',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-pair-gate-')),path=join(dir,'paired.sqlite');
+  const pair=new MockPairing(path,secret),device=new MockDevices(path,()=>1000,true);
+  t.after(async()=>{device.close();pair.close();await rm(dir,{recursive:true,force:true});});
+  const register={...base,op:'register' as const,requestId:randomUUID()};
+  const other={...who,actor:'other'};
+  assert.throws(()=>device.request(who,register),/unpaired/);
+  const issued=pair.request(other,{...base,op:'issue'});
+  assert.equal(issued.kind,'issued');
+  if(issued.kind!=='issued')throw Error('not issued');
+  const redeem={...base,op:'redeem' as const,challengeId:issued.challengeId,code:issued.code};
+  assert.equal(pair.request(who,redeem).kind,'refused');
+  assert.equal(pair.request(other,redeem).kind,'paired');
+  assert.throws(()=>device.request(who,register),/unpaired/);
+  const {leaseId}=device.request(other,register);
+  assert.ok(leaseId);
+  assert.throws(()=>device.request({...other,tenant:'foreign'},{...base,leaseId,op:'resume',after:0}),/unpaired/);
+  assert.throws(()=>device.request(other,{...base,nodeId:'sibling',leaseId,op:'resume',after:0}),/unpaired/);
+  assert.deepEqual(device.request(other,{...base,leaseId,op:'resume',after:0}),{v:1,nextAfter:0,events:[]});
 });

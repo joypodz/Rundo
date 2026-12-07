@@ -37,6 +37,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     v:1,mode:'mock-only',
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),pairing:Boolean(mockPairing),
+      pairedDevicesRequired:mockDevices?.pairingRequired??false,
       artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
     realProviders:false,
   }));
@@ -59,7 +60,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     try{
       return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
     }catch(error){
-      if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='offline'?404:409);
+      if(error instanceof MockDeviceError)return c.json({error:error.code},error.code==='unpaired'?403:error.code==='offline'?404:409);
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'设备消息格式无效'},400);
       return c.json({error:'暂时无法记录模拟设备状态'},503);
     }

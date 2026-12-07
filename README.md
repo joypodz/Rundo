@@ -25,7 +25,7 @@ pnpm smoke
 
 如需演练模拟设备，可运行 `RUNDO_MOCK_DEVICE_WS=1 pnpm rundo up --local`，在另一终端运行 `pnpm rundo device mock demo idle busy idle`。只向本机 SQLite Mock 预览提交有限状态，不启动或注册真实 Agent。请为每次演练使用不同节点名，或等待原模拟租约到期。
 
-本地 SQLite 预览另有 `pnpm rundo pair mock issue <node-id>`、`pair mock redeem <node-id> <challenge-id> --code-stdin` 和 `pair mock status <node-id>`。签发命令显示两分钟有效的一次性模拟码；兑换只从标准输入读码，不接受命令行明文。它不会发放设备凭据或改变设备 API 权限，PostgreSQL 预览不提供模拟配对。
+本地 SQLite 预览另有 `pnpm rundo pair mock issue <node-id>`、`pair mock redeem <node-id> <challenge-id> --code-stdin` 和 `pair mock status <node-id>`。签发命令显示两分钟有效的一次性模拟码；兑换只从标准输入读码，不接受命令行明文。它不会发放设备凭据。可设 `RUNDO_MOCK_REQUIRE_PAIRING=1`，让本地 HTTP 和 WebSocket 设备入口在检查预览令牌后还要求同一节点先完成模拟配对。默认不要求，PostgreSQL 预览不提供设备入口或配对。
 
 本机 Mock 演示只需一条命令：
 

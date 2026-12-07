@@ -31,6 +31,7 @@ export async function flushMockDevice(nodeId:string,states:readonly DeviceState[
         const error=MockDeviceReply.error.safeParse(result);
         if(error.success){
           if(error.data.error==='unavailable')throw new Retryable();
+          if(error.data.error==='unpaired')throw new MockDeviceProtocolError('本地模拟设备需要先完成 pair mock 配对。');
           throw protocolError();
         }
         return result;
