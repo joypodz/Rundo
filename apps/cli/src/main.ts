@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
-  'pnpm rundo doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo init | doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo agent create <name> | agent validate [file]',
 ].join('\n');
@@ -25,6 +26,12 @@ async function main([command, value, ...extra]: string[]) {
     return;
   }
 
+  if(command==='init'){
+    if(value!==undefined)throw new Error('用法：init');
+    const result=await initLocalPreview();
+    console.log(JSON.stringify({localPreview:true,created:result.created}));
+    return;
+  }
   const port = Number(process.env.PORT || 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口');
   const origin = 'http://127.0.0.1:' + port;
@@ -40,8 +47,8 @@ async function main([command, value, ...extra]: string[]) {
     if(command!==undefined&&command!=='help'&&command!=='--help')process.exitCode=1;
     return;
   }
-  const token=process.env.RUNDO_PREVIEW_TOKEN;
-  if(!token||!value)throw new Error('缺少本地预览令牌或参数');
+  if(!value)throw new Error('缺少任务参数');
+  const token=await previewToken();
   const request=(path:string,method:'GET'|'POST',body?:unknown)=>fetch(origin+path,{
     method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},
     body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(5000),redirect:'error',

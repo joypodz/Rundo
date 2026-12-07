@@ -1,18 +1,18 @@
 import { serve } from '@hono/node-server';
 import { timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { resolve,join } from 'node:path';
+import { join } from 'node:path';
+import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices } from '@rundo/db';
 import { MockDriver } from '@rundo/agent-drivers/mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 
 process.umask(0o077);
-const secret=process.env.RUNDO_PREVIEW_TOKEN;
-if(!secret || secret.length<32)throw new Error('本地预览需要至少 32 字符的 RUNDO_PREVIEW_TOKEN');
+const secret=await previewToken();
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
-const path=resolve(process.env.RUNDO_DATA_DIR||'.rundo-local');
+const path=previewDataDir();
 await mkdir(path,{recursive:true,mode:0o700});
 const dbPath=join(path,'ledger.sqlite');
 const db=new Ledger(dbPath);
