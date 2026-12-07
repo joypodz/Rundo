@@ -35,6 +35,12 @@ export class Ledger implements Outbox {
     this.schedules=new MockScheduleRows(this.db,this.now);
     this.fragments=new MockFragmentRows(this.db,this.now);
     this.riskReviews=new MockRiskReviews(this.db,this.now);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
+      tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
+      actor TEXT NOT NULL,thread TEXT NOT NULL,task_id TEXT NOT NULL REFERENCES tasks(id),
+      PRIMARY KEY(tenant,channel,installation,message_id)
+    ) WITHOUT ROWID;`);
+    this.db.exec('CREATE INDEX IF NOT EXISTS mock_channel_controls_task ON mock_channel_controls(task_id)');
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -169,6 +175,7 @@ export class Ledger implements Outbox {
   }
   private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean){
     const {channel,installation,thread,messageId,text}=event;
+    if(external&&this.priorMockControl(who,event))throw new Conflict('渠道消息已用于控制操作');
     if(external&&!messageId.startsWith(MockFragmentPrefix)&&this.fragments.contains(who,event))
       throw new Conflict('此消息已作为模拟片段暂存');
     if(external&&channel==='telegram'){
@@ -211,7 +218,10 @@ export class Ledger implements Outbox {
       this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,false).task.id));
   }
   bufferMockFragment(who:Principal,event:Inbound){
-    return this.tx(()=>this.fragments.buffer(who,event));
+    return this.tx(()=>{
+      if(this.priorMockControl(who,event))throw new Conflict('渠道消息已用于控制操作');
+      return this.fragments.buffer(who,event);
+    });
   }
   flushMockFragments(approvalTtlMs?:number){
     return this.tx(()=>this.fragments.flush((who,event)=>
@@ -381,6 +391,33 @@ export class Ledger implements Outbox {
   attach(who:Principal,id:string,externalId:string){
     this.db.prepare(`UPDATE tasks SET external_id=?,state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE id=? AND tenant=? AND actor=? AND state='submitting'`).run(externalId,id,who.tenant,who.actor);
+  }
+  private priorMockControl(who:Principal,event:Inbound){
+    return this.db.prepare(`SELECT actor,thread,task_id AS taskId FROM mock_channel_controls
+      WHERE tenant=? AND channel=? AND installation=? AND message_id=?`)
+      .get(who.tenant,event.channel,event.installation,event.messageId);
+  }
+  stopFromMockThread(who:Principal,event:Inbound,id:string){
+    return this.tx(()=>{
+      const prior=this.priorMockControl(who,event);
+      if(prior&&(prior.actor!==who.actor||prior.thread!==event.thread||prior.taskId!==id))
+        throw new Conflict('渠道控制消息已绑定其他任务或线程');
+      const task=this.get(who,id);
+      if(!task||task.driverId!=='preview-mock'||task.channel!==event.channel||task.installation!==event.installation||
+        task.thread!==event.thread||!this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(id))
+        return undefined;
+      if(prior)return {taskId:id,state:task.state,duplicate:true};
+      if(this.fragments.contains(who,event)||this.db.prepare('SELECT 1 FROM tasks WHERE tenant=? AND channel=? AND installation=? AND message_id=?')
+        .get(who.tenant,event.channel,event.installation,event.messageId))throw new Conflict('渠道消息已用于接单');
+      const count=this.db.prepare('SELECT count(*) AS n FROM mock_channel_controls WHERE task_id=?').get(id);
+      if(Number(count?.n)>=32)throw new Conflict('模拟渠道控制记录达到上限');
+      // The immutable original-thread receipt and the cascade are committed together.
+      // The worker separately reconciles an executing task's cancellation.
+      this.db.prepare('INSERT INTO mock_channel_controls VALUES(?,?,?,?,?,?,?)')
+        .run(who.tenant,event.channel,event.installation,event.messageId,who.actor,event.thread,id);
+      this.cancelSubtree(who,id,true);
+      return {taskId:id,state:this.taskState(who,id)!,duplicate:false};
+    });
   }
   flagCancel(who:Principal,id:string){
     return this.tx(()=>{

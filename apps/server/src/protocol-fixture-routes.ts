@@ -35,6 +35,11 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
       if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
       if(result.kind==='ignored')return c.body(null,204);
       if(result.kind==='challenge')return c.json({challenge:result.challenge});
+      if(result.kind==='control-unavailable')return c.json({error:'当前模拟渠道不支持停止指令'},409);
+      if(result.kind==='control-missing')return c.json({error:'原渠道线程内没有此任务'},404);
+      if(result.kind==='controlled')return c.json({
+        action:'stop',taskId:result.taskId,state:result.state,duplicate:result.duplicate,
+      });
       if(result.kind==='buffered')return c.json({groupId:result.groupId,dueAt:result.dueAt,
         taskId:result.taskId,duplicate:result.duplicate},202);
       return c.json({id:result.id,duplicate:result.duplicate},result.duplicate?200:201);

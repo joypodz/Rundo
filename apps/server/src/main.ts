@@ -54,10 +54,11 @@ if(storage.kind==='postgres'){
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
   const admit=(scope:ExternalScope,who:Principal,event:Inbound)=>plane.receiveExternal(scope,who,event,()=>true);
-  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret);
+  const stopThread=(who:Principal,event:Inbound,id:string)=>db.stopFromMockThread(who,event,id);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret,stopThread);
   const fragmentFixture=mockChannelSecret===undefined||process.env.RUNDO_MOCK_IM_FRAGMENTS!=='1'?undefined:
     makeProtocolFixture((scope,who,event)=>(event.channel==='telegram'||event.text.startsWith('/'))?
-      admit(scope,who,event):{fragment:db.bufferMockFragment(who,event)},mockChannelSecret);
+      admit(scope,who,event):{fragment:db.bufferMockFragment(who,event)},mockChannelSecret,stopThread);
   const authenticate=(authorization:string|undefined)=>{
     const got=Buffer.from(authorization||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
