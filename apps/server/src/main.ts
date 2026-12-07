@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac,timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,6 +14,7 @@ import { makeMockIngress } from './mock-channel.ts';
 import { readStorageConfig } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
 import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
+import {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import { attachMockDeviceSocket } from './mock-device-socket.ts';
 import {listenMockDeviceTls,mockDeviceTlsServer} from './mock-device-tls.ts';
 
@@ -27,6 +28,11 @@ if(grantOptIn!==undefined&&grantOptIn!=='0'&&grantOptIn!=='1')throw Error('RUNDO
 const deviceGrants=grantOptIn==='1';
 if(deviceGrants&&(!secureDevice||process.env.RUNDO_MOCK_REQUIRE_PAIRING!=='1'))
   throw Error('模拟设备专用凭证要求本机 WSS 及强制配对；不会使用明文 WebSocket。');
+const credentialOptIn=process.env.RUNDO_MOCK_HOSTED_CREDENTIALS;
+if(credentialOptIn!==undefined&&credentialOptIn!=='0'&&credentialOptIn!=='1')
+  throw Error('RUNDO_MOCK_HOSTED_CREDENTIALS 必须为 0 或 1');
+if(credentialOptIn==='1'&&(storage.kind!=='sqlite'||process.env.RUNDO_MOCK_HOSTED!=='1'))
+  throw Error('模拟凭据演练要求 SQLite 模拟托管模式。');
 const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
@@ -39,6 +45,11 @@ if(storage.kind==='postgres'){
   const hostedDatabase=process.env.RUNDO_MOCK_HOSTED==='1'?new DatabaseSync(dbPath):undefined;
   hostedDatabase?.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
   const hosted=hostedDatabase?new MockHostedLeases(hostedDatabase,Date.now,true):undefined;
+  const hostedProof=hostedDatabase&&credentialOptIn==='1'?(()=>{
+    const key=createHmac('sha256',secret).update('rundo/mock-hosted-rehearsal-root/v1').digest();
+    try{return new MockCredentialRehearsal(hostedDatabase,key,Date.now,true);}
+    finally{key.fill(0);}
+  })():undefined;
   const requirePairing=process.env.RUNDO_MOCK_REQUIRE_PAIRING;
   if(requirePairing!==undefined&&requirePairing!=='0'&&requirePairing!=='1')
     throw new Error('RUNDO_MOCK_REQUIRE_PAIRING 必须为 0 或 1');
@@ -66,7 +77,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof);
   let stopDeviceSocket:(()=>void)|undefined;
   if(secureDevice){
     const authenticateDevice=deviceGrants?(header:string|undefined)=>header?.startsWith('Bearer ')?
@@ -74,7 +85,7 @@ if(storage.kind==='postgres'){
     stopDeviceSocket=attachMockDeviceSocket(secureDevice.server,devices,secureDevice.port,authenticateDevice);
     try{await listenMockDeviceTls(secureDevice);}
     catch(error){
-      stopDeviceSocket();pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();
+      stopDeviceSocket();pairing.close();devices.close();mock.close();hostedProof?.close();hostedDatabase?.close();db.close();
       throw error;
     }
   }
@@ -90,7 +101,7 @@ if(storage.kind==='postgres'){
     if(active||closing)return;
     active=(async()=>{
       const now=Date.now();
-      if(now>=nextLeaseSweep){db.expireChildLeases();hosted?.reap();nextLeaseSweep=now+1000;}
+      if(now>=nextLeaseSweep){db.expireChildLeases();hosted?.reap();hostedProof?.reap();nextLeaseSweep=now+1000;}
       if(schedulesEnabled&&now>=nextScheduleSweep){
         nextScheduleSweep=now+1000;
         db.tickMockSchedules(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
@@ -106,7 +117,7 @@ if(storage.kind==='postgres'){
     closing=true;clearInterval(timer);stopDeviceSocket?.();
     secureDevice?.server.close();
     secureDevice?.server.closeAllConnections();
-    server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedDatabase?.close();db.close();});
+    server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedProof?.close();hostedDatabase?.close();db.close();});
   };
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);

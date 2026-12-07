@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {MockCredentialRehearsal} from '../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
+import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
+
+test('generated Mock credential rehearsal is encrypted, lease scoped and consumed at most once across connections',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-mock-credential-')),path=join(dir,'fixture.sqlite');
+  const db=new DatabaseSync(path),second=new DatabaseSync(path);
+  const key=Buffer.alloc(32,42);
+  let now=1000;
+  const owner={tenant:'fixture',actor:'owner'},base={principal:owner,agentId:'mock-agent',workspaceId:'fixture',templateId:'fixed'};
+  const leases=new MockHostedLeases(db,()=>now);
+  const policy={...base,revision:'a'.repeat(64),imageDigest:'b'.repeat(64),allowInteractive:false,
+    limits:{seconds:90,maxCredits:90},creditsPerSecond:1};
+  const setup=(taskId:string)=>{
+    const input={...base,taskId,taskDigest:'c'.repeat(64),mode:'readonly',cause:'manual',limits:{seconds:60,maxCredits:60}};
+    const plan=proposeHostedPlan(input,policy);
+    const lease=leases.acquire(owner,input,policy,{actionDigest:plan.actionDigest,decision:'approve',validUntil:now+2000});
+    return {plan,lease};
+  };
+  const first=new MockCredentialRehearsal(db,key,()=>now),reopened=new MockCredentialRehearsal(second,key,()=>now);
+  t.after(async()=>{first.close();reopened.close();key.fill(0);db.close();second.close();await rm(dir,{recursive:true,force:true});});
+  const {plan,lease}=setup('fixture1');
+  const issued=first.prepare(owner,lease.id,plan);
+  assert.equal(issued.state,'sealed');
+  assert.equal(issued.providerStarted,false);
+  assert.doesNotMatch(JSON.stringify(issued),/cipher|fixture-/);
+  const stored=db.prepare('SELECT envelope FROM mock_credential_rehearsals WHERE lease_id=?').get(lease.id);
+  assert.equal(typeof stored?.envelope,'string');assert.doesNotMatch(stored!.envelope as string,/rundo-fixture-/);
+  assert.throws(()=>first.prepare({...owner,actor:'other'},lease.id,plan),/不在有效/);
+  assert.deepEqual(reopened.prepare(owner,lease.id,plan),issued);
+  const done=await Promise.allSettled([first.consume(owner,lease.id,plan),reopened.consume(owner,lease.id,plan)]);
+  assert.equal(done.filter(x=>x.status==='fulfilled').length,1);
+  const winner=done.find(x=>x.status==='fulfilled');
+  assert.ok(winner&&winner.status==='fulfilled');
+  assert.equal(winner.value.state,'verified');
+  assert.doesNotMatch(JSON.stringify(winner.value),/cipher|fixture-/);
+  assert.equal(db.prepare('SELECT envelope FROM mock_credential_rehearsals WHERE lease_id=?').get(lease.id)?.envelope,null);
+  assert.equal(reopened.prepare(owner,lease.id,plan).state,'verified');
+  const expiry=setup('fixture2');
+  first.prepare(owner,expiry.lease.id,expiry.plan);
+  now+=30_001;
+  await assert.rejects(first.consume(owner,expiry.lease.id,expiry.plan));
+  assert.equal(first.prepare(owner,expiry.lease.id,expiry.plan).state,'expired');
+  assert.equal(db.prepare('SELECT envelope FROM mock_credential_rehearsals WHERE lease_id=?').get(expiry.lease.id)?.envelope,null);
+});

@@ -20,7 +20,7 @@ await new Promise<void>(resolve=>reservation.close(()=>resolve()));
 const origin='http://127.0.0.1:'+port;
 const token=randomBytes(32).toString('hex'),channelSecret=randomBytes(32).toString('hex'),agentSecret=randomBytes(32).toString('hex');
 const env={...process.env,PORT:String(port),RUNDO_DATA_DIR:data,
-  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1',RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_AGENT_SECRET:agentSecret};
+  RUNDO_PREVIEW_TOKEN:token,RUNDO_MOCK_CHANNEL_SECRET:channelSecret,RUNDO_PREVIEW_APPROVAL:'0',RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_MOCK_MCP_WRITE:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_IM_FRAGMENTS:'1',RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_HOSTED_CREDENTIALS:'1',RUNDO_MOCK_AGENT_SECRET:agentSecret};
 let proc:ReturnType<typeof spawn>|undefined;
 
 async function start(){
@@ -187,6 +187,15 @@ try{
   assert.equal(synthetic.providerStarted,false);
   assert.equal(synthetic.resource.state,'ready');
   assert.match(synthetic.resource.resourceId,/^fixture_[a-f0-9-]{36}$/);
+  const rehearsal=reserve+'/'+hosted.id+'/credential-rehearsal';
+  assert.equal((await post(rehearsal,{...provisionInput,apiKey:'synthetic rejected extra field'})).status,400);
+  const sealed=await (await post(rehearsal,provisionInput)).json() as {state:string;mockOnly:boolean};
+  assert.equal(sealed.state,'sealed');
+  const verified=await (await post(rehearsal+'/consume',provisionInput)).json() as {state:string;providerStarted:boolean};
+  assert.equal(verified.state,'verified');
+  assert.equal(verified.providerStarted,false);
+  assert.equal((await post(rehearsal+'/consume',provisionInput)).status,409);
+
 
   await stop();
   await start();

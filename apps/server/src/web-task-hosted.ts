@@ -5,13 +5,15 @@ export const webTaskHostedHtml=`
 <button id="hosted-reserve" disabled>确认模拟预约</button>
 <button id="hosted-provision" disabled>确认启动模拟资源</button>
 <button id="hosted-release" disabled>释放模拟预约</button>
+<button id="hosted-seal" disabled>生成加密合成凭据</button>
+<button id="hosted-consume" disabled>验证并一次性消费合成凭据</button>
 <pre id="hosted-output" aria-label="模拟资源状态"></pre></section>`;
 
 export const webTaskHostedScript=String.raw`
 const hostedPath='/v1/mock/hosted';
-let hostedPlan,hostedLease;
+let hostedPlan,hostedLease,credentialAvailable=false,credentialState;
 function resetHosted(){
-  hostedPlan=hostedLease=undefined;by('hosted-output').textContent='';
+  hostedPlan=hostedLease=credentialState=undefined;credentialAvailable=false;by('hosted-output').textContent='';
 }
 function hostedControls(current){
   const matches=current&&hostedPlan?.taskId===selected?.id;
@@ -21,6 +23,10 @@ function hostedControls(current){
   by('hosted-provision').disabled=!(matches&&live&&hostedLease?.state==='active'&&
     (selected.approval===null||selected.approval==='approved'));
   by('hosted-release').disabled=!(matches&&hostedLease?.state==='active');
+  const proofReady=matches&&live&&hostedLease?.state==='active'&&credentialAvailable&&
+    (selected.approval===null||selected.approval==='approved');
+  by('hosted-seal').disabled=!(proofReady&&!credentialState);
+  by('hosted-consume').disabled=!(proofReady&&credentialState==='sealed');
 }
 by('hosted-plan').addEventListener('click',()=>{
   const taskId=chosenTask();if(!taskId)return;
@@ -29,6 +35,7 @@ by('hosted-plan').addEventListener('click',()=>{
     if(cap?.mode!=='mock-only'||cap.local?.hostedReservations!==true){
       resetHosted();return '当前预览未启用模拟托管。';
     }
+    credentialAvailable=cap.local.hostedCredentialRehearsal===true;
     const value=await request(run,hostedPath+'/plans','POST',{taskId,seconds:30});
     const plan=value.plan;
     if(value.mockOnly!==true||value.providerStarted!==false||plan?.taskId!==taskId||plan.mode!=='readonly'||
@@ -75,4 +82,19 @@ by('hosted-release').addEventListener('click',()=>{
     return '模拟预约已不再有效。';
   });
 });
+
+for(const [name,consume] of [['hosted-seal',false],['hosted-consume',true]])
+  by(name).addEventListener('click',()=>{
+    if(!credentialAvailable||!hostedPlan||hostedPlan.taskId!==chosenTask()||hostedLease?.state!=='active'||
+      !(selected.approval===null||selected.approval==='approved')||(consume?credentialState!=='sealed':credentialState))return;
+    return act(async run=>{
+      const endpoint=hostedPath+'/leases/'+hostedLease.id+'/credential-rehearsal'+(consume?'/consume':'');
+      const result=await request(run,endpoint,'POST',{...hostedPlan,approved:true});
+      if(result?.mockOnly!==true||result.providerStarted!==false||!Number.isSafeInteger(result.expiresAt)||
+        !['sealed','consuming','verified','review','expired'].includes(result.state))throw Error('credential');
+      credentialState=result.state;
+      by('hosted-output').textContent=JSON.stringify({credentialState:result.state,providerStarted:false},null,2);
+      return '合成凭据演练状态已更新；没有输入、显示或使用真实密钥。';
+    });
+  });
 `;

@@ -8,7 +8,7 @@ export const PreviewCapabilities=z.strictObject({
   }),
   local:z.strictObject({
     children:z.boolean(),devices:z.boolean(),deviceWebSocket:z.boolean(),deviceOffers:z.boolean(),pairing:z.boolean(),
-    pairedDevicesRequired:z.boolean(),schedules:z.boolean(),artifacts:z.boolean(),channelFixture:z.boolean(),imFragments:z.boolean(),fastText:z.boolean(),hostedReservations:z.boolean(),agentCallbacks:z.boolean(),
+    pairedDevicesRequired:z.boolean(),schedules:z.boolean(),artifacts:z.boolean(),channelFixture:z.boolean(),imFragments:z.boolean(),fastText:z.boolean(),hostedReservations:z.boolean(),hostedCredentialRehearsal:z.boolean().optional(),agentCallbacks:z.boolean(),
   }),
   realProviders:z.literal(false),
 });

@@ -13,6 +13,7 @@ import {sessionMcpRoutes} from './session-mcp.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {mockHostedRoutes} from './cloud-runner/mock-routes.ts';
+import type {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import type {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
@@ -22,7 +23,7 @@ import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
@@ -43,7 +44,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   app.route('/',mockRiskReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   if(mockAgentCallbacks)app.route('/',mockAgentStatusRoutes<{Variables:{principal:Principal}}>(
     c=>c.get('principal'),api.ledger,mockAgentSecret!));
-  if(hosted)app.route('/',mockHostedRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,hosted));
+  if(hosted)app.route('/',mockHostedRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,hosted,hostedProof));
   const negotiated=()=>{
     const driver=api.driver;
     return {
@@ -57,7 +58,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks},
+      artifacts:Boolean(mockDevices),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
     realProviders:false,
   }));
   if(schedulePreview){

@@ -5,6 +5,7 @@ import type {Task} from '@rundo/db';
 import {MockScheduleInstallation,type Principal} from '@rundo/protocol';
 import {proposeHostedPlan} from './policy.ts';
 import type {MockHostedLeases} from './mock-leases.ts';
+import type {MockCredentialRehearsal} from './mock-credential-rehearsal.ts';
 
 const planRequest=z.strictObject({taskId:z.uuid(),seconds:z.number().int().min(10).max(60)});
 const confirmation=z.strictObject({...planRequest.shape,approved:z.literal(true),
@@ -12,7 +13,7 @@ const confirmation=z.strictObject({...planRequest.shape,approved:z.literal(true)
 const marker=(name:string)=>createHash('sha256').update('rundo/mock-hosted/v1:'+name).digest('hex');
 
 export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
-  tasks:{get(actor:Principal,id:string):Task|undefined},leases:MockHostedLeases){
+  tasks:{get(actor:Principal,id:string):Task|undefined},leases:MockHostedLeases,credential?:MockCredentialRehearsal){
   const app=new Hono<E>();
   const provision=leases.fixedProvision();
   const plan=(actor:Principal,input:z.infer<typeof planRequest>)=>{
@@ -72,6 +73,25 @@ export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
     const resource=provision.observe(who(c),id.data);
     return resource?c.json({resource,mockOnly:true,providerStarted:false}):c.json({error:'模拟资源不存在'},404);
   });
+  if(credential){
+    const rehearse=(consume:boolean)=>async(c:Context<E>)=>{
+      try{
+        const id=z.uuid().parse(c.req.param('id'));
+        const input=confirmation.parse(await c.req.json()),actor=who(c);
+        const prepared=plan(actor,input);
+        if(!prepared||prepared.view.actionDigest!==input.actionDigest)
+          return c.json({error:'模拟凭据演练未绑定原预约'},409);
+        // A separate explicit fixture operation never injects credentials into the running task.
+        const result=consume?await credential.consume(actor,id,prepared.view):credential.prepare(actor,id,prepared.view);
+        return c.json(result);
+      }catch(error){
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟凭据仅接受预约确认，不接收真实密钥'},400);
+        return c.json({error:'模拟凭据不在授权范围、已过期或已消费'},409);
+      }
+    };
+    app.post('/v1/mock/hosted/leases/:id/credential-rehearsal',rehearse(false));
+    app.post('/v1/mock/hosted/leases/:id/credential-rehearsal/consume',rehearse(true));
+  }
   const state=(release:boolean)=>(c:Context<E>)=>{
     const id=z.uuid().safeParse(c.req.param('id'));
     if(!id.success)return c.json({error:'模拟预约不存在'},404);
