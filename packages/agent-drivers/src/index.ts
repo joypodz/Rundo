@@ -1,0 +1,18 @@
+import type { RemoteStatus } from '@rundo/protocol';
+
+export interface DriverCapabilities {
+  protocolVersion: 1;
+  execution: 'local'|'hosted';
+  recoveryLookup: boolean;
+  cancellation: boolean;
+}
+export interface StartRequest { runId:string; idempotencyKey:string; prompt:string }
+export interface Driver {
+  readonly capabilities: DriverCapabilities;
+  start(request:StartRequest):Promise<{externalId:string}>;
+  /** This method never starts work. Unknown is not permission to resubmit. */
+  lookup?(idempotencyKey:string):Promise<{externalId:string}|undefined>;
+  getStatus(externalId:string):Promise<RemoteStatus>;
+  /** The same cancellation key may be delivered again after disconnect. */
+  requestCancel?(externalId:string,idempotencyKey:string):Promise<void>;
+}

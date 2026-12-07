@@ -1,0 +1,39 @@
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
+import { Conflict } from '@rundo/db';
+import type { Principal } from '@rundo/protocol';
+import type { ControlPlane } from './control-plane.ts';
+
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined){
+  const app=new Hono<{Variables:{principal:Principal}}>();
+  app.get('/health',c=>c.json({ok:true,mode:'mock'}));
+  app.use('/v1/*',async(c,next)=>{
+    const who=authenticate(c.req.raw);
+    if(!who)return c.json({error:'未授权'},401);
+    c.set('principal',who);
+    c.header('Cache-Control','no-store');
+    return next();
+  });
+  app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  app.post('/v1/tasks',async c=>{
+    try{
+      const result=api.receive(c.get('principal'),await c.req.json());
+      return c.json(result,result.duplicate?200:201);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      if(error instanceof z.ZodError || error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
+      return c.json({error:'暂时无法接单'},503);
+    }
+  });
+  app.get('/v1/receipts',c=>c.json({messages:api.ledger.receipts(c.get('principal'))}));
+  app.get('/v1/tasks/:id',c=>{
+    const task=api.get(c.get('principal'),c.req.param('id'));
+    return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  app.post('/v1/tasks/:id/cancel',async c=>{
+    const task=await api.cancel(c.get('principal'),c.req.param('id'));
+    return task?c.json({task}):c.json({error:'任务不存在'},404);
+  });
+  return app;
+}

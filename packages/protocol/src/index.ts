@@ -1,0 +1,42 @@
+import { z } from 'zod';
+
+const Id=z.string().trim().min(1).max(128);
+const Text=z.string().trim().min(1).max(12_000);
+export const Principal=z.strictObject({tenant:Id,actor:Id});
+export type Principal=z.infer<typeof Principal>;
+export const Inbound=z.strictObject({
+  channel:z.enum(['web','cli','github','feishu','slack','telegram','vscode']),
+  installation:Id,thread:Id,messageId:Id,text:Text
+});
+export type Inbound=z.infer<typeof Inbound>;
+export const AgentConnection=z.strictObject({
+  id:Id,adapter:Id,credentialRef:Id.optional(),execution:z.enum(['local','hosted'])
+});
+export const Runner=z.strictObject({
+  id:Id,kind:z.enum(['local','cloud-sandbox']),workspaces:z.array(Id).max(100)
+});
+export const RunState=z.enum(['queued','submitting','running','cancel_requested','succeeded','failed','cancelled']);
+export type RunState=z.infer<typeof RunState>;
+export const RemoteStatus=z.discriminatedUnion('state',[
+  z.strictObject({state:z.literal('running')}),
+  z.strictObject({state:z.literal('succeeded'),summary:Text}),
+  z.strictObject({state:z.literal('failed'),summary:Text}),
+  z.strictObject({state:z.literal('cancelled')})
+]);
+export type RemoteStatus=z.infer<typeof RemoteStatus>;
+
+const envelope={v:z.literal(1),seq:z.number().int().nonnegative(),runId:Id};
+export const TunnelPacket=z.discriminatedUnion('type',[
+  z.strictObject({...envelope,type:z.literal('dispatch'),agentId:Id,workspaceId:Id,prompt:Text}),
+  z.strictObject({...envelope,type:z.literal('ack'),receivedSeq:z.number().int().nonnegative()}),
+  z.strictObject({...envelope,type:z.literal('cancel')}),
+  z.strictObject({...envelope,type:z.literal('progress'),text:Text}),
+  z.strictObject({...envelope,type:z.literal('status'),status:RemoteStatus})
+]);
+export const SessionOperation=z.discriminatedUnion('op',[
+  z.strictObject({op:z.literal('spawn'),parentRunId:Id,workspaceId:Id,agentId:Id,prompt:Text}),
+  z.strictObject({op:z.literal('send'),runId:Id,text:Text}),
+  z.strictObject({op:z.literal('read'),runId:Id}),
+  z.strictObject({op:z.literal('await'),runIds:z.array(Id).min(1).max(10),seconds:z.number().int().min(1).max(60)}),
+  z.strictObject({op:z.literal('close'),runId:Id})
+]);

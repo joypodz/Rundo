@@ -1,0 +1,7 @@
+node_modules/
+.turbo/
+dist/
+.rundo*/
+.env*
+*.sqlite
+*.sqlite-*

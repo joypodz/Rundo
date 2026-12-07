@@ -1,0 +1,35 @@
+# Rundo V1.5
+
+Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。当前是从空主线重新实现的第一条 **Mock 验收链路**，不是生产部署。
+
+| 工作区 | 当前职责 |
+|---|---|
+| `apps/server` | Hono API、控制平面、仅监听回环地址的 Mock 预览 |
+| `apps/cli` | 本地预览的诊断、接单、查询、取消 |
+| `packages/protocol` | Zod 运行时验证，渠道、Agent 连接、Runner、会话和隧道契约 |
+| `packages/db` | SQLite 接单、执行状态、原线程回执账本 |
+| `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
+
+## 开发检查
+
+需要 Node.js 24 和项目声明的 pnpm 版本。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check
+```
+
+本机 Mock 演示请使用独立的随机预览令牌：
+
+```sh
+export RUNDO_PREVIEW_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+pnpm dev
+```
+
+在共享相同环境变量的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。只监听 `127.0.0.1`，不要通过代理公开。默认数据目录 `.rundo-v15`，不会读写旧原型数据库。
+
+## 范围
+
+当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。测试里的模拟远端独立于账本实例；预览项目进程重启会丢失其内置 Mock 状态，不等于真实续跑。SQLite 不等于多租户生产存储。设备配对、真实 Agent、外部渠道、云沙盒、PostgreSQL 和 VS Code 扩展均未接通，也没有启用自动对外动作。
+
+[架构决策与下一阶段验收](docs/architecture.md)
