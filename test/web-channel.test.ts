@@ -60,6 +60,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   };
   const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
+  let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
   const diffChecks:{checked:boolean}[]=[];
@@ -100,6 +101,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         }
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
+      }
+      if(blockDefault&&url==='/v1/mock/web-composer-default'&&config.method==='GET'){
+        const blocked=blockDefault;blocked.started();await blocked.release;
       }
       const response=await app.request(url,config);
       if(unsafeSettings&&url==='/v1/mock/capabilities'&&response.ok)return Response.json({...(await response.json()),realProviders:true});
@@ -688,6 +692,18 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('agent-selected').textContent,'');
   assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
   assert.equal(element('project-artifact-selected').textContent,'');
+  element('web-project').value='';
+  element('web-prompt').value='Draft must stay untouched';
+  await fire('settings-open');
+  await fire('settings-show-orchestration');
+  await fire('composer-default-read');
+  element('composer-default-mode').value='plan';
+  await fire('composer-default-mode','change');
+  await fire('composer-default-save');
+  assert.match(element('settings-feedback').textContent,/当前草稿未改动/);
+  assert.equal(element('web-mode').value,'manual');
+  assert.equal(element('web-prompt').value,'Draft must stay untouched');
+  await fire('settings-close');
   await fire('settings-open');
   await fire('settings-show-safety');
   assert.equal(element('settings-approval').hidden,false);
@@ -712,6 +728,26 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('web-output').textContent,'');
   assert.equal(element('runtime-output').textContent,'');
   assert.equal(element('web-id').value,'');
+  const tasksBeforeReload=db.webTasks(who,'','all').length;
+  element('web-token').value=token;
+  await fire('unlock-form','submit');
+  assert.equal(element('web-mode').value,'plan');
+  await fire('lock');
+  const enteredDefault=Promise.withResolvers<void>(),releaseDefault=Promise.withResolvers<void>();
+  blockDefault={started:enteredDefault.resolve,release:releaseDefault.promise};
+  element('web-token').value=token;
+  const lateDefault=fire('unlock-form','submit');
+  await enteredDefault.promise;
+  element('web-mode').value='direct';
+  await fire('web-mode','change');
+  element('web-prompt').value='Keep this draft';
+  releaseDefault.resolve();
+  await lateDefault;
+  blockDefault=undefined;
+  assert.equal(element('web-mode').value,'direct');
+  assert.equal(element('web-prompt').value,'Keep this draft');
+  assert.equal(db.webTasks(who,'','all').length,tasksBeforeReload);
+  await fire('lock');
 });
 
 test('Web feed scopes history to owner and Web source, projects metadata, and bounds pages',async t=>{

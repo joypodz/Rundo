@@ -215,3 +215,40 @@ test('Web strict settings apply only to new Mock admissions and cannot relax ser
   app=make(true);
   assert.equal((await submit()).approval?.state,'pending');
 });
+
+test('Web composer defaults are principal-scoped, revision-fenced and never alter existing tasks',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-web-composer-default-')),file=join(dir,'ledger.sqlite');
+  let ledger=new Ledger(file);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(),owner={tenant:'fixture',actor:'owner'};
+  const make=(allow=true)=>makeApp(new ControlPlane(ledger,driver,'preview-mock',undefined,allow),r=>{
+    const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
+  });
+  let app=make();
+  const path='/v1/mock/web-composer-default';
+  const request=(body?:unknown,actor='owner')=>app.request(path,{
+    method:body===undefined?'GET':'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const initial={setting:{mode:'manual',revision:0},planAvailable:true,effectiveMode:'manual',mockOnly:true};
+  assert.equal((await request(undefined,'')).status,401);
+  assert.deepEqual(await (await request()).json(),initial);
+  const directResponse=await app.request('/v1/mock/web-direct',{method:'POST',
+    headers:{authorization:'owner','content-type':'application/json'},
+    body:JSON.stringify({requestId:randomUUID(),prompt:'synthetic direct task'}),
+  });
+  const {task}=await directResponse.json() as {task:{id:string}};
+  assert.ok(task.id);
+  assert.equal((await request({mode:'plan',revision:0})).status,200);
+  assert.equal((await request({mode:'direct',revision:0})).status,409);
+  assert.deepEqual(await (await request(undefined,'another')).json(),initial);
+  assert.equal(ledger.get(owner,task.id)?.mode,'direct');
+  assert.equal(ledger.pendingWebPlans(owner).length,0);
+  assert.equal(driver.starts,0);
+  ledger.close();ledger=new Ledger(file);app=make(false);
+  const settings=await (await request()).json();
+  assert.deepEqual(settings,{setting:{mode:'plan',revision:1},planAvailable:false,effectiveMode:'manual',mockOnly:true});
+  assert.equal((await request({mode:'plan',revision:1})).status,409);
+  assert.equal((await request({mode:'direct',revision:1})).status,200);
+  assert.equal(ledger.webComposerDefault(owner).mode,'direct');
+});

@@ -1,3 +1,4 @@
+import {webComposerPreferenceScript} from './web-composer-preferences.ts';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
@@ -148,7 +149,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  approvalSettingsControls(ready);settingsControls(ready);
+  approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);
   by('send').disabled=by('web-mode').disabled=!ready;
   const mode=by('web-mode').value||'manual';
   by('web-project').disabled=!ready;
@@ -182,7 +183,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  stopPulse();resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();resetSettings();clearComposerDefault();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -201,8 +202,9 @@ by('unlock-form').addEventListener('submit',event=>{
   event.preventDefault();
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
+  if(token&&token!==value){prompt.value='';target.value='';}
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
+  resetSettings();clearComposerDefault();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return loadComposerDefault(value);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -367,7 +369,7 @@ function openMentions(onlyProject=false){
     return epoch===mentionEpoch?'请选择引用。不会读取产物原文或运行已登记 Agent。':'已关闭引用选择。';
   });
 }
-for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{clearProjectArtifacts();closeMentions();controls();});
+for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{if(field==='web-mode')composeModeTouched=true;clearProjectArtifacts();closeMentions();controls();});
 by('web-project').addEventListener('input',()=>{clearProjectArtifacts();closeMentions();controls();});
 by('project-artifacts').addEventListener('click',()=>openMentions(true));
 by('mention-open').addEventListener('click',()=>openMentions());
@@ -398,6 +400,7 @@ by('submit-form').addEventListener('submit',event=>{
       const result=await request(run,planBase,'POST',{prompt:text,requestId:draft.messageId});
       showPlan(result);planConfirmDraft=undefined;draft=undefined;
       clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';
+      composeModeTouched=false;applyComposerDefault();
       by('plan-id').focus?.();
       return currentPlan.state==='draft'?'草案已保存，尚未提交任何任务。':'已读取之前确认过的计划。';
     }
@@ -414,6 +417,7 @@ by('submit-form').addEventListener('submit',event=>{
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(source)},text,messageId:draft.messageId});
     const {id}=record(payload);
     draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';target.value=id;
+    composeModeTouched=false;applyComposerDefault();
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';
   });
@@ -552,5 +556,5 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webSettingsScript+webComposerPreferenceScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 }

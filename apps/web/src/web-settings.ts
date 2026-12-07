@@ -1,3 +1,4 @@
+import {webComposerPreferenceHtml} from './web-composer-preferences.ts';
 import {webApprovalSettingsHtml} from './web-approval-settings.ts';
 import {webAgentCatalogHtml} from './web-agent-catalog.ts';
 import {webTaskPairingHtml} from './web-task-pairing.ts';
@@ -23,7 +24,8 @@ export const webSettingsHtml=`
 </section>
 <section id="settings-orchestration" hidden aria-labelledby="settings-orchestration-heading">
 <h3 id="settings-orchestration-heading">主会话与分派</h3>
-<p id="settings-modes"></p><p>提交方式在每个任务的输入框单独选择，不改已有任务。</p>
+<p id="settings-modes"></p><p>每个任务仍可单独选择提交方式。</p>
+${webComposerPreferenceHtml}
 </section>
 <section id="settings-nodes" hidden aria-labelledby="settings-nodes-heading">
 <h3 id="settings-nodes-heading">端云设备与模拟渠道</h3>
@@ -58,7 +60,7 @@ function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
   settingsTab('');
-  for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval'])by(id).hidden=true;
+  for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval','settings-composer-default'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
 function settingsFeedback(message){if(settingsActive)by('settings-feedback').textContent=message;}
@@ -78,6 +80,7 @@ by('settings-open').addEventListener('click',()=>{
       pairing=cap.local.pairing===true,channel=cap.local.channelFixture===true;
     by('settings-catalog').hidden=!catalog;by('settings-no-catalog').hidden=catalog;
     by('settings-pairing').hidden=!pairing;by('settings-channels').hidden=!channel;by('settings-no-nodes').hidden=pairing||channel;
+    by('settings-composer-default').hidden=!webLite;
     by('settings-approval').hidden=!webLite;by('settings-no-approval').hidden=webLite;
     by('settings-modes').textContent=webLite?
       (cap.local.children===true?'可在输入框切换普通 Mock、直连 Mock 和智能分派草案。直连不会创建子任务。':

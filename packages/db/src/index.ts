@@ -46,6 +46,10 @@ export class Ledger implements Outbox {
       fingerprint TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,note TEXT NOT NULL,
       PRIMARY KEY(artifact_id,request_id)
     ) WITHOUT ROWID`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_composer_defaults (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('manual','direct','plan')),
+      revision INTEGER NOT NULL,PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_approval_settings (
       tenant TEXT NOT NULL,actor TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('inherit','strict')),
       revision INTEGER NOT NULL, PRIMARY KEY(tenant,actor)
@@ -107,6 +111,23 @@ export class Ledger implements Outbox {
   }
   decideMockRiskReview(who:Principal,taskId:string,id:string,digest:string,decision:'acknowledged'|'rejected'){
     return this.riskReviews.decide(who,taskId,id,digest,decision);
+  }
+  webComposerDefault(who:Principal){
+    const row=this.db.prepare('SELECT mode,revision FROM mock_web_composer_defaults WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    const mode=row?.mode==='direct'?'direct' as const:row?.mode==='plan'?'plan' as const:'manual' as const;
+    return {mode,revision:Number(row?.revision??0)};
+  }
+  setWebComposerDefault(who:Principal,mode:'manual'|'direct'|'plan',expected:number){
+    return this.tx(()=>{
+      const current=this.webComposerDefault(who);
+      if(current.revision!==expected)throw new Conflict('默认方式已变更，请先重新读取');
+      if(current.mode===mode)return current;
+      this.db.prepare(`INSERT INTO mock_web_composer_defaults VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET mode=excluded.mode,revision=excluded.revision`)
+        .run(who.tenant,who.actor,mode,current.revision+1);
+      return this.webComposerDefault(who);
+    });
   }
   webApprovalSetting(who:Principal){
     const row=this.db.prepare('SELECT mode,revision FROM mock_web_approval_settings WHERE tenant=? AND actor=?')

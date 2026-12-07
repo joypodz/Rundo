@@ -57,6 +57,20 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json({tasks,nextAfter:rows.length>30?tasks.at(-1)?.id??null:null,projectId});
     }catch(error){return failure(c,error);}
   });
+  const composerPath='/v1/mock/web-composer-default';
+  const composer=z.strictObject({mode:z.enum(['manual','direct','plan']),revision:z.number().int().nonnegative().safe()});
+  const composerView=(setting:ReturnType<typeof api.ledger.webComposerDefault>)=>({
+    setting,mockOnly:true,planAvailable:api.allowMockChildren,
+    effectiveMode:setting.mode==='plan'&&!api.allowMockChildren?'manual':setting.mode,
+  });
+  app.get(composerPath,c=>c.json(composerView(api.ledger.webComposerDefault(who(c)))));
+  app.post(composerPath,async c=>{
+    try{
+      const input=composer.parse(await c.req.json());
+      if(input.mode==='plan'&&!api.allowMockChildren)return c.json({error:'此预览未开启模拟分派计划'},409);
+      return c.json(composerView(api.ledger.setWebComposerDefault(who(c),input.mode,input.revision)));
+    }catch(error){return failure(c,error);}
+  });
   const settingPath='/v1/mock/web-approval-setting';
   const setting=z.strictObject({mode:z.enum(['inherit','strict']),revision:z.number().int().nonnegative().safe()});
   app.get(settingPath,c=>c.json({setting:api.ledger.webApprovalSetting(who(c)),mockOnly:true}));
