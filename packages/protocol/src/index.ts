@@ -34,6 +34,9 @@ export const MockTransportEvent=z.strictObject({
   state:z.enum(['running','succeeded','failed','cancelled']),
 });
 export type MockTransportEvent=z.infer<typeof MockTransportEvent>;
+export const MockCompletionIntent=z.strictObject({
+  externalId:MockTransportAck.shape.externalId,seq:MockTransportEvent.shape.seq,operation:z.literal('request-completion'),
+});
 
 const envelope={v:z.literal(1),seq:z.number().int().nonnegative(),runId:Id};
 export const TunnelPacket=z.discriminatedUnion('type',[

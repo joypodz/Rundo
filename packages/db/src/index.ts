@@ -816,7 +816,7 @@ export class Ledger implements Outbox {
     }
     return changed===1;
   }
-  acceptMockAgentStatus(who:Principal,id:string,event:MockTransportEvent){
+  acceptMockAgentStatus(who:Principal,id:string,event:MockTransportEvent,preCompletion=false){
     return this.tx(()=>{
       const task=this.get(who,id);
       if(!task||task.driverId!=='preview-mock'||task.externalId!==event.externalId||
@@ -829,6 +829,15 @@ export class Ledger implements Outbox {
       }
       if(event.seq!==Number(previous?.seq??0)+1||!['running','cancel_requested'].includes(task.state))
         throw new Conflict('模拟回调序号或当前执行状态不匹配');
+      if(preCompletion){
+        if(task.state!=='running'||task.cancelPending||event.state!=='succeeded'||this.mockSteerLeaseExpired(id))
+          throw new Conflict('当前模拟执行不能申请完成');
+        // An intent has not completed yet. Fence it before either sequence or outcome is committed.
+        // Legacy commands have unknown provenance, so hold for those too; status observations bypass this gate.
+        const pending=this.db.prepare(`SELECT 1 FROM mock_steering WHERE task_id=? AND origin<>'delegated'
+          AND state IN ('pending','sending','review') LIMIT 1`).get(id);
+        if(pending)return {state:'running' as const,completion:'held' as const,reason:'operator-steering' as const};
+      }
       this.db.prepare(`INSERT INTO mock_agent_status VALUES(?,?,?,?)
         ON CONFLICT(task_id) DO UPDATE SET seq=excluded.seq,state=excluded.state`)
         .run(id,event.externalId,event.seq,event.state);
