@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import test from 'node:test';
+import {DurableMockDriver} from '../packages/agent-drivers/src/durable-mock.ts';
+
+test('durable Mock recovers the original ID and orders completion and cancellation across restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-durable-mock-'));
+  const file=join(dir,'provider.sqlite');
+  let now=1,driver=new DurableMockDriver(file,()=>now);
+  let closed=false;
+  t.after(async()=>{if(!closed)driver.close();await rm(dir,{recursive:true,force:true});});
+  const input={runId:'early',idempotencyKey:'early:start',prompt:'synthetic prompt not persisted verbatim'};
+  const one=await driver.start(input);
+  const two=await driver.start({...input,runId:'late',idempotencyKey:'late:start'});
+  assert.deepEqual(await driver.start(input),one);
+  await assert.rejects(driver.start({...input,prompt:'different'}),/不同内容/);
+  assert.equal(await driver.lookup('missing'),undefined);
+  now=250;await driver.requestCancel(one.externalId);
+  now=990;await driver.requestCancel(one.externalId);await driver.requestCancel(two.externalId);
+  driver.close();driver=new DurableMockDriver(file,()=>now);
+  assert.deepEqual(await driver.lookup('early:start'),one);
+  now=2000;
+  assert.deepEqual(await driver.getStatus(one.externalId),{state:'cancelled'});
+  assert.equal((await driver.getStatus(two.externalId)).state,'succeeded');
+  await assert.rejects(driver.getStatus('old-path'),/未找到/);
+  driver.close();closed=true;
+  assert.doesNotMatch((await readFile(file)).toString('utf8'),/synthetic prompt not persisted verbatim/);
+});

@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices, MockPairing } from '@rundo/db';
-import { MockDriver } from '@rundo/agent-drivers/mock';
+import { DurableMockDriver } from '@rundo/agent-drivers/durable-mock';
 import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 import {makeProtocolFixture} from './protocol-fixture.ts';
@@ -28,7 +28,7 @@ if(storage.kind==='postgres'){
   const db=new Ledger(dbPath);
   const devices=new MockDevices(dbPath);
   const pairing=new MockPairing(dbPath,secret);
-  const mock=new MockDriver();
+  const mock=new DurableMockDriver(join(path,'mock-executor.sqlite'));
   const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
   const expected=Buffer.from('Bearer '+secret);
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
@@ -48,7 +48,6 @@ if(storage.kind==='postgres'){
   const stopDeviceSocket=webSocketEnabled?attachMockDeviceSocket(server,devices,port,authenticate):undefined;
   let active:Promise<void>|undefined;
   let cursor='';
-  const finishAt=new Map<string,number>();
   let nextLeaseSweep=0;
   let closing=false;
   const timer=setInterval(()=>{
@@ -58,26 +57,13 @@ if(storage.kind==='postgres'){
       if(now>=nextLeaseSweep){db.expireChildLeases();nextLeaseSweep=now+1000;}
       const rows=db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
-      for(const {id,...who} of rows){
-        const task=await plane.tick(who,id);
-        if(task?.externalId && mock.executions.has(task.externalId)){
-          const remote=await mock.getStatus(task.externalId);
-          if(remote.state==='running'){
-            const finish=finishAt.get(task.externalId)??(Date.now()+1000);
-            finishAt.set(task.externalId,finish);
-            if(task.state==='cancel_requested'||Date.now()>=finish){
-              mock.finish(task.externalId,task.state==='cancel_requested'?'cancelled':'succeeded');
-              finishAt.delete(task.externalId);
-            }
-          }
-        }
-      }
+      for(const {id,...who} of rows)await plane.tick(who,id);
     })().catch(()=>{console.error('Rundo Mock tick failed');}).finally(()=>{active=undefined;});
   },200);
   const stop=()=>{
     if(closing)return;
     closing=true;clearInterval(timer);stopDeviceSocket?.();
-    server.close(async()=>{await active;pairing.close();devices.close();db.close();});
+    server.close(async()=>{await active;pairing.close();devices.close();mock.close();db.close();});
   };
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);

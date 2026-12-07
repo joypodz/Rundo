@@ -116,19 +116,23 @@ try{
   const {leaseId}=await opened.json() as {leaseId:string};
   const frame={...base,leaseId,op:'status',seq:1,state:'busy'};
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:false});
-  // The preview driver is intentionally process-local. Persist the terminal
-  // receipts before rebooting; the later checks prove ledger, not driver, recovery.
-  for(const id of [slackId,feishuId]){
-    let state:string|undefined;
-    for(let i=0;i<100;i++){
-      state=(await (await get('/v1/tasks/'+id)).json() as {task:{state:string}}).task.state;
-      if(state==='succeeded')break;
-      await delay(30);
-    }
-    assert.equal(state,'succeeded');
+  const restartTask=await post('/v1/tasks',{channel:'cli',installation:'restart',thread:'proof',
+    messageId:randomUUID(),text:'synthetic in-flight restart'});
+  const {task:restart}=await restartTask.json() as {task:{id:string}};
+  let originalId:string|undefined;
+  for(let i=0;i<100;i++){
+    const result=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};
+    if(result.task.state==='running'){originalId=result.task.externalId;break;}
+    await delay(20);
   }
+  assert.ok(originalId,'Mock execution running before restart');
   await stop();
   await start();
+  const restartProof=await get('/v1/tasks/'+restart.id+'/events');
+  assert.match(await restartProof.text(),/event: terminal/);
+  const recovered=await (await get('/v1/tasks/'+restart.id)).json() as {task:{state:string;externalId:string}};
+  assert.equal(recovered.task.state,'succeeded');
+  assert.equal(recovered.task.externalId,originalId);
   const redeem={...base,op:'redeem',challengeId,code};
   assert.equal((await post('/v1/mock/pair',redeem)).status,200);
   assert.equal((await post('/v1/mock/pair',redeem)).status,409);
