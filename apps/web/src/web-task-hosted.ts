@@ -125,7 +125,7 @@ function openInboxHandoff(row){
     hostedLease=lease;
     try{observeHandoff(card,lease,row.id);}catch(error){resetHosted();throw error;}
     hostedResourceReady=lease.state==='active'&&['pending','held'].includes(handoff.state);
-    by('handoff-panel').open=true;
+    by('handoff-panel').open=true;showCanvas('hosted',true);
     return hostedResourceReady?'已打开原模拟接管卡；没有申请新预约。':'此接管卡已处理或不再有效。';
   });
 }

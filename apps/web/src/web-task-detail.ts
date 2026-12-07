@@ -1,8 +1,8 @@
 import {webCsvPreviewHtml,webCsvPreviewScript} from './web-csv-preview.ts';
 import {webMarkdownPreviewHtml,webMarkdownPreviewScript} from './web-markdown-preview.ts';
 
-export const webTaskDetailHtml=`
-<section aria-labelledby="tree-heading"><h2 id="tree-heading">子任务与产物</h2>
+export const webTaskTreeHtml=`
+<section aria-labelledby="tree-heading"><h2 id="tree-heading">任务树与子任务</h2>
 <p id="detail-task">先打开一个任务。点击任务节点可切换。</p>
 <p>连接线表示实际父子关系；可打开节点并跟随 Mock 状态。此处不展示终端输出或计费用量。</p>
 <ul id="web-tree" class="task-topology" aria-label="任务与子任务拓扑"></ul>
@@ -12,6 +12,9 @@ export const webTaskDetailHtml=`
 <textarea id="child-prompt" rows="2" maxlength="12000" required></textarea>
 <p>只可为正在运行的任务创建子任务。子任务需要单独审批；默认不继承产物。</p>
 <button id="child-submit" type="submit" disabled>创建子任务</button></form>
+</section>`;
+export const webTaskDetailHtml=`
+<section aria-labelledby="artifact-heading"><h2 id="artifact-heading">产物、差异与批注</h2>
 <button id="artifact-list" disabled>列出当前任务的产物</button>
 <ul id="web-artifacts"></ul><pre id="artifact-output"></pre>
 ${webMarkdownPreviewHtml}

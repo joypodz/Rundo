@@ -33,6 +33,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const layout=await (await app.request('/web')).text();
   assert.match(layout,/<aside class="workspace-pane" aria-label="注意力与记录">/);
   assert.match(layout,/role="region" aria-labelledby="canvas-heading"/);
+  assert.match(layout,/role="tablist" aria-label="当前任务工作台分区"/);
+  assert.match(layout,/id="canvas-hosted" role="tabpanel" aria-labelledby="canvas-tab-hosted" tabindex="0" hidden/);
   assert.match(layout,/<dialog class="local-settings" id="local-settings"/);
   assert.ok(layout.indexOf('id="history-heading"')<layout.indexOf('id="submit-heading"'));
   assert.ok(layout.indexOf('id="task-heading"')<layout.indexOf('id="canvas-heading"'));
@@ -44,6 +46,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   type FixtureFile={name:string;size:number;arrayBuffer:()=>Promise<ArrayBuffer>};
   type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
   const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;hidden:boolean;selectionStart:number;selectionEnd:number;files?:FixtureFile[];actions:Map<string,Handler>}>();
+  let focused='';
+  const attributes=new Map<string,string>();
   const element=(name:string)=>{
     let el=elements.get(name);
     if(!el){el={value:'',textContent:'',disabled:false,checked:false,hidden:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
@@ -53,7 +57,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
       get checked(){return el!.checked;},set checked(v){el!.checked=v;},
-      get hidden(){return el!.hidden;},set hidden(v){el!.hidden=v;},setAttribute(){},
+      get hidden(){return el!.hidden;},set hidden(v){el!.hidden=v;},setAttribute(key:string,value:string){attributes.set(name+':'+key,value);},focus(){focused=name;},
       get selectionStart(){return el!.selectionStart;},set selectionStart(v){el!.selectionStart=v;},
       get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
@@ -143,6 +147,19 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     await action({preventDefault(){},...state});
   }
   const details=()=>JSON.parse(element('web-output').textContent);
+  assert.equal(element('canvas-execution').hidden,true);
+  assert.equal(attributes.get('canvas-tab-artifacts:aria-selected'),'true');
+  await fire('canvas-tab-execution');
+  assert.equal(element('canvas-artifacts').hidden,true);
+  assert.equal(element('canvas-execution').hidden,false);
+  await fire('canvas-tab-execution','keydown',{key:'ArrowRight'});
+  assert.equal(focused,'canvas-tab-hosted');
+  assert.equal(attributes.get('canvas-tab-hosted:tabindex'),'0');
+  assert.equal(attributes.get('canvas-tab-execution:tabindex'),'-1');
+  assert.equal(element('canvas-hosted').hidden,false);
+  await fire('canvas-tab-hosted','keydown',{key:'Home'});
+  assert.equal(focused,'canvas-tab-artifacts');
+  assert.equal(element('canvas-artifacts').hidden,false);
   assert.equal(element('send').disabled,true);
   assert.equal(element('composer-fast-run').disabled,true);
   assert.equal(element('inspect-runtime').disabled,true);
@@ -251,6 +268,8 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   hostedRequests.length=0;
   await resumeFromInbox({preventDefault(){}});
   assert.equal(details().id,first.id);
+  assert.equal(focused,'canvas-tab-hosted');
+  assert.equal(element('canvas-hosted').hidden,false);
   assert.match(element('handoff-status').textContent,/等待交还/);
   assert.equal(element('handoff-resume').disabled,false);
   assert.equal(element('hosted-provision').disabled,true);

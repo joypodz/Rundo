@@ -6,7 +6,7 @@ import {webDepthSettingsScript} from './web-depth-settings.ts';
 import {webComposerPreferenceScript} from './web-composer-preferences.ts';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
-import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
+import {webTaskTreeHtml,webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
 import {webApprovalSettingsScript} from './web-approval-settings.ts';
 import {webPulseHtml,webPulseScript} from './web-pulse.ts';
@@ -37,7 +37,7 @@ export const webHtml=`<!doctype html>
 <div class="workspace-grid">
 <aside class="workspace-pane" aria-label="注意力与记录">
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
-<p>待审批、待确认草案和恢复待核对的任务放在前面。完整主任务记录可在本栏筛选。</p>
+<p>待审批、待确认草案、模拟接管与恢复待核对都放在前面。完整主任务记录可在本栏筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
 <div id="web-inbox" aria-live="polite"></div></section>
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
@@ -87,11 +87,23 @@ ${webTaskTimelineHtml}
 </div>
 <div class="workspace-pane canvas" role="region" aria-labelledby="canvas-heading">
 <h2 id="canvas-heading">当前任务工作台</h2>
+<div class="canvas-tabs" role="tablist" aria-label="当前任务工作台分区">
+<button id="canvas-tab-artifacts" role="tab" type="button" aria-selected="true" aria-controls="canvas-artifacts">产物与差异</button>
+<button id="canvas-tab-execution" role="tab" type="button" aria-selected="false" aria-controls="canvas-execution" tabindex="-1">任务树与执行</button>
+<button id="canvas-tab-hosted" role="tab" type="button" aria-selected="false" aria-controls="canvas-hosted" tabindex="-1">托管与模拟接管</button>
+</div>
+<div id="canvas-artifacts" role="tabpanel" aria-labelledby="canvas-tab-artifacts" tabindex="0">
 ${webTaskDetailHtml}
+</div>
+<div id="canvas-execution" role="tabpanel" aria-labelledby="canvas-tab-execution" tabindex="0" hidden>
+${webTaskTreeHtml}
 ${webTaskSteerHtml}
 ${webTaskRoutingHtml}
-${webTaskHostedHtml}
 ${webWorkspaceRiskHtml}
+</div>
+<div id="canvas-hosted" role="tabpanel" aria-labelledby="canvas-tab-hosted" tabindex="0" hidden>
+${webTaskHostedHtml}
+</div>
 </div>
 </div>
 ${webSettingsHtml}
@@ -112,6 +124,9 @@ main{max-width:110rem;margin:auto;padding:2rem 1rem}
 .settings-grid>nav [aria-pressed="true"]{font-weight:700}
 @media(min-width:38rem){.settings-grid{grid-template-columns:10rem minmax(0,1fr)}.settings-grid>nav button{width:100%;text-align:start}}
 .canvas>h2{margin:0 0 .75rem}
+.canvas-tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1rem}
+.canvas-tabs [aria-selected="true"]{font-weight:700;border-block-end:3px solid currentColor}
+.canvas [role="tabpanel"][hidden]{display:none}
 .csv-scroll{max-width:100%;overflow:auto}
 .csv-scroll table{border-collapse:collapse;width:max-content;max-width:100%}
 .csv-scroll td{border:1px solid #8887;padding:.3rem .6rem;white-space:pre-wrap;max-width:20rem;vertical-align:top}
@@ -142,6 +157,29 @@ return String.raw`
 'use strict';
 const by=id=>document.getElementById(id);
 const input=by('web-token'),prompt=by('web-prompt'),target=by('web-id');
+const canvasTabs=['artifacts','execution','hosted'];
+function showCanvas(name,focus=false){
+  if(!canvasTabs.includes(name))return;
+  for(const key of canvasTabs){
+    const tab=by('canvas-tab-'+key),active=key===name;
+    tab.setAttribute('aria-selected',String(active));
+    tab.setAttribute('tabindex',active?'0':'-1');
+    by('canvas-'+key).hidden=!active;
+  }
+  if(focus)by('canvas-tab-'+name).focus();
+}
+canvasTabs.forEach((name,index)=>{
+  const tab=by('canvas-tab-'+name);
+  tab.addEventListener('click',()=>showCanvas(name));
+  tab.addEventListener('keydown',event=>{
+    if(event.altKey||event.ctrlKey||event.metaKey)return;
+    const count=canvasTabs.length;
+    const move={ArrowLeft:(index+count-1)%count,ArrowRight:(index+1)%count,Home:0,End:count-1};
+    if(!Object.hasOwn(move,event.key))return;
+    event.preventDefault();showCanvas(canvasTabs[move[event.key]],true);
+  });
+});
+showCanvas('artifacts');
 const status=by('web-status'),output=by('web-output');
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const digest=/^[a-f0-9]{64}$/;
@@ -189,6 +227,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
+  showCanvas('artifacts');
   stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
