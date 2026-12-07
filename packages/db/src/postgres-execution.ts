@@ -137,17 +137,21 @@ export class PostgresExecutionRepository implements ExecutionRepository {
   async webInbox(who:Principal){
     const {channel,installation,thread}=WebChannelSource;
     return (await this.database.query(`WITH scoped AS (
-        SELECT t.id,t.state,a.state AS approval,CASE
+        SELECT t.id,t.state,a.state AS approval,CASE WHEN c.task_id IS NULL THEN 0 ELSE 1 END AS child,CASE
           WHEN t.state='queued' AND a.state='pending' THEN 0
           WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1
           ELSE 2 END AS priority
         FROM rundo_tasks t LEFT JOIN rundo_approvals a ON a.task_id=t.id
+        LEFT JOIN rundo_task_children c ON c.task_id=t.id
         WHERE t.tenant=$1 AND t.actor=$2 AND t.channel=$3 AND t.installation=$4 AND t.thread=$5
-          AND NOT EXISTS(SELECT 1 FROM rundo_task_children c WHERE c.task_id=t.id)
+          AND (c.task_id IS NULL OR (t.state='queued' AND a.state='pending' AND EXISTS(
+            SELECT 1 FROM rundo_tasks root WHERE root.id=c.root_id AND root.tenant=t.tenant AND root.actor=t.actor
+              AND root.channel=t.channel AND root.installation=t.installation AND root.thread=t.thread
+          )))
       ), ranked AS (
         SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
       )
-      SELECT id,state,approval,priority FROM ranked WHERE position<=11 ORDER BY priority,id`,[who.tenant,who.actor,channel,installation,thread])).rows;
+      SELECT id,state,approval,priority,child FROM ranked WHERE position<=11 ORDER BY priority,id`,[who.tenant,who.actor,channel,installation,thread])).rows;
   }
   async webTasks(who:Principal,after:string,filter="all"){
     const {channel,installation,thread}=WebChannelSource;

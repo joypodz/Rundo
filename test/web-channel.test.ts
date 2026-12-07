@@ -258,6 +258,11 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const child=details();
   assert.equal(child.approval,'pending');
   assert.notEqual(child.id,first.id);
+  const childAttention=await (await app.request('/v1/web/inbox',{headers:{authorization:'Bearer '+token}})).json() as {
+    groups:{tasks:{id:string;child?:boolean}[]}[];
+  };
+  assert.ok(childAttention.groups[0].tasks.some(row=>row.id===child.id&&row.child===true));
+
   const inputs=await app.request('/v1/tasks/'+child.id+'/inputs',{headers:{authorization:'Bearer '+token}});
   const body=await inputs.json() as {inputs:{name:string;bytes:number}[]};
   assert.deepEqual(body.inputs.map(i=>[i.name,i.bytes]),[['sample.txt',20]]);
@@ -331,7 +336,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('history');
   assert.match(element('web-status').textContent,/已读取 Web 任务记录/);
   await fire('inbox-read');
-  assert.deepEqual(inboxSections,['待人工审批','后台进行中','已结束']);
+  assert.deepEqual(inboxSections,['待人工审批','后台进行中','定时巡检','巡检 0 项 · 待复核观察 0 条','已结束']);
   assert.match(element('web-status').textContent,/已更新注意力收件箱/);
   assert.equal(element('schedule-save').disabled,true);
   await fire('schedule-list');
@@ -360,6 +365,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   now+=5000;
   assert.equal(db.tickMockSchedules(),1);
   assert.equal(db.receipts(who,'accepted').length,beforeObserve);
+  const observeInbox=await (await app.request('/v1/web/inbox',{headers:{authorization:'Bearer '+token}})).json() as {
+    schedules:{scheduled:number;observePending:number};
+  };
+  assert.deepEqual(observeInbox.schedules,{scheduled:1,observePending:1});
   await fire('schedule-list');
   const dismissProposal=buttons.get('忽略这条观察提议');
   assert.ok(dismissProposal);
@@ -519,7 +528,8 @@ test('optional PostgreSQL Web feed uses a bound metadata-only database query',as
         assert.match(sql,/LIMIT 31/);
       }
       assert.match(sql,/tenant=\$1 AND t\.actor=\$2/);
-      assert.match(sql,/NOT EXISTS.*rundo_task_children/);
+      assert.match(sql,/rundo_task_children/);
+      if(sql.includes('PARTITION BY priority'))assert.match(sql,/root\.actor=t\.actor/);
       assert.doesNotMatch(sql,/t\.text|action_digest/);
       return {rows:[] as Row[]};
     },

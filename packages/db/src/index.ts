@@ -114,17 +114,21 @@ export class Ledger implements Outbox {
   webInbox(who:Principal){
     const {channel,installation,thread}=WebChannelSource;
     return this.db.prepare(`WITH scoped AS (
-        SELECT t.id,t.state,a.state AS approval,CASE
+        SELECT t.id,t.state,a.state AS approval,CASE WHEN c.task_id IS NULL THEN 0 ELSE 1 END AS child,CASE
           WHEN t.state='queued' AND a.state='pending' THEN 0
           WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1
           ELSE 2 END AS priority
         FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
+        LEFT JOIN task_children c ON c.task_id=t.id
         WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
-          AND NOT EXISTS(SELECT 1 FROM task_children c WHERE c.task_id=t.id)
+          AND (c.task_id IS NULL OR (t.state='queued' AND a.state='pending' AND EXISTS(
+            SELECT 1 FROM tasks root WHERE root.id=c.root_id AND root.tenant=t.tenant AND root.actor=t.actor
+              AND root.channel=t.channel AND root.installation=t.installation AND root.thread=t.thread
+          )))
       ), ranked AS (
         SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
       )
-      SELECT id,state,approval,priority FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
+      SELECT id,state,approval,priority,child FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
   }
   webProjectArtifacts(who:Principal,projectId:string){
     return this.db.prepare(`SELECT 'artifact://'||a.id AS ref,a.name,a.bytes FROM mock_artifacts a
@@ -328,6 +332,7 @@ export class Ledger implements Outbox {
     return this.tx(()=>this.schedules.create(who,parsed));
   }
   mockSchedules(who:Principal){return this.schedules.list(who);}
+  mockScheduleAttention(who:Principal){return this.schedules.attention(who);}
   mockObserveProposals(who:Principal){return this.schedules.proposals(who);}
   dismissMockObserveProposal(who:Principal,id:string){return this.tx(()=>this.schedules.dismissProposal(who,id));}
   stopMockSchedule(who:Principal,id:string){return this.tx(()=>this.schedules.stop(who,id));}

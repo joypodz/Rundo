@@ -68,6 +68,13 @@ export class MockScheduleRows {
       .run(id,who.tenant,who.actor);
     return this.detail(who,id);
   }
+  attention(who:Principal){
+    const schedules=this.db.prepare("SELECT COUNT(*) AS n FROM mock_schedules WHERE tenant=? AND actor=? AND state='scheduled'")
+      .get(who.tenant,who.actor);
+    const pending=this.db.prepare(`SELECT COUNT(*) AS n FROM mock_observe_proposals p JOIN mock_schedules s ON s.id=p.schedule_id
+      WHERE s.tenant=? AND s.actor=? AND p.dismissed=0`).get(who.tenant,who.actor);
+    return {scheduled:Number(schedules?.n??0),observePending:Number(pending?.n??0)};
+  }
   proposals(who:Principal){
     const rows=this.db.prepare(`SELECT p.id,p.schedule_id AS scheduleId,p.run,p.created_at AS createdAt,s.prompt AS suggestion
       FROM mock_observe_proposals p JOIN mock_schedules s ON s.id=p.schedule_id

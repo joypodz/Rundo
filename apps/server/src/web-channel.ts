@@ -25,7 +25,7 @@ export const webHtml=`<!doctype html>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
 <pre id="runtime-output" aria-label="本机预览功能"></pre></section>
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>
-<p>需要你处理的审批放在最上面。此处只显示你的 Web 主任务；完整记录可在下方筛选。</p>
+<p>需要你处理的审批放在最上面。此处显示你的 Web 主任务和待审批的子任务；完整主任务记录可在下方筛选。</p>
 <button id="inbox-read" disabled>更新收件箱</button>
 <div id="web-inbox" aria-live="polite"></div></section>
 <section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
@@ -298,17 +298,26 @@ function view(event){
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
 by('inbox-read').addEventListener('click',()=>act(async run=>{
-  const {groups,pendingPlans=[],hasMorePlans=false}=await request(run,'/v1/web/inbox');
+  const {groups,pendingPlans=[],hasMorePlans=false,schedules=null}=await request(run,'/v1/web/inbox');
   const expected=['human_required','running','info'],labels=['待人工审批','后台进行中','已结束'];
   if(!Array.isArray(groups)||groups.length!==3||typeof hasMorePlans!=='boolean'||!Array.isArray(pendingPlans)||pendingPlans.length>10||
     !pendingPlans.every(row=>row&&typeof row.id==='string'&&uuid.test(row.id)&&
       Number.isSafeInteger(row.revision)&&row.revision>=1&&row.revision<=1000))throw Error('inbox');
+  if(schedules!==null&&(!Number.isSafeInteger(schedules.scheduled)||schedules.scheduled<0||schedules.scheduled>16||
+    !Number.isSafeInteger(schedules.observePending)||schedules.observePending<0||schedules.observePending>128))throw Error('schedules');
   const valid=groups.every((group,i)=>group?.attention===expected[i]&&typeof group.hasMore==='boolean'&&
-    Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&
+    Array.isArray(group.tasks)&&group.tasks.length<=10&&group.tasks.every(row=>row&&uuid.test(row.id)&&states.has(row.state)&&(row.child===undefined||(i===0&&row.child===true))&&
       (i===0?row.state==='queued'&&row.approval==='pending':i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
   if(!valid)throw Error('inbox');
   const box=by('web-inbox');box.textContent='';
   groups.forEach((group,i)=>{
+    if(i===2&&schedules){
+      const title=document.createElement('h3');title.textContent='定时巡检';box.append(title);
+      const open=document.createElement('button');open.type='button';
+      open.textContent='巡检 '+schedules.scheduled+' 项 · 待复核观察 '+schedules.observePending+' 条';
+      open.addEventListener('click',()=>act(async run=>{const message=await listSchedules(run,true);by('schedule-list').focus?.();return message;}));
+      box.append(open);
+    }
     const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
     const list=document.createElement('ul');
     if(i===0)for(const plan of pendingPlans){
@@ -320,12 +329,12 @@ by('inbox-read').addEventListener('click',()=>act(async run=>{
     if(i===0&&hasMorePlans){const more=document.createElement('li');more.textContent='还有待确认计划；可按计划 ID 查找。';list.append(more);}
     for(const row of group.tasks){
       const item=document.createElement('li'),open=document.createElement('button');
-      open.type='button';open.textContent=row.id+' · '+row.state;
+      open.type='button';open.textContent=(row.child?'子任务 ':'')+row.id+' · '+row.state;
       open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
       item.append(open);list.append(item);
     }
     if((!group.tasks.length&&(i!==0||!pendingPlans.length))||group.hasMore){
-      const note=document.createElement('li');note.textContent=group.hasMore?'其余任务可在下方筛选。':'暂无任务。';list.append(note);
+      const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用下方筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
     }
     box.append(list);
   });
@@ -440,18 +449,19 @@ const webTaskFilter=z.enum(['all','approval','active','finished']);
 type WebRows=ReadonlyArray<Record<string,unknown>>;
 type WebFeed={webInbox(who:Principal):WebRows|Promise<WebRows>;webTasks(who:Principal,after:string,filter:z.infer<typeof webTaskFilter>):ReadonlyArray<Record<string,unknown>>|
   Promise<ReadonlyArray<Record<string,unknown>>>};
-export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed,pending?:(who:Principal)=>WebRows){
+export function webTaskFeed<E extends Env>(who:(c:Context<E>)=>Principal,store:WebFeed,pending?:(who:Principal)=>WebRows,
+  scheduleAttention?:(who:Principal)=>{scheduled:number;observePending:number}){
   const app=new Hono<E>();
   app.get('/v1/web/inbox',async c=>{
     try{
       const owner=who(c),rows=await store.webInbox(owner);
       const groups=['human_required','running','info'].map((attention,index)=>{
         const bucket=rows.filter(row=>row.priority===index);
-        return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval})=>({id,state,approval}))};
+        return {attention,hasMore:bucket.length>10,tasks:bucket.slice(0,10).map(({id,state,approval,child})=>({id,state,approval,...(child===1?{child:true}:{})}))};
       });
       const planRows=pending?.(owner)??[];
       const pendingPlans=planRows.slice(0,10).map(({id,revision})=>({id,revision}));
-      return c.json({groups,pendingPlans,hasMorePlans:planRows.length>10});
+      return c.json({groups,pendingPlans,hasMorePlans:planRows.length>10,...(scheduleAttention?{schedules:scheduleAttention(owner)}:{})});
     }catch{return c.json({error:'暂时无法读取注意力收件箱'},503);}
   });
   app.get('/v1/web/tasks',async c=>{
