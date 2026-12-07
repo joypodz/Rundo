@@ -8,11 +8,11 @@ type State='starting'|'ready'|'review';
 type Lease={id:string;taskId:string;digest:string;createdAt:number;expiresAt:number;state:string};
 type Provision={state:State;resourceId?:string;resourceUntil?:number};
 type Options={
-  templateId:string;imageDigest:string;actionDigest:string;workspaceId:string;
+  templateId:string;agentId:string;imageDigest:string;actionDigest:string;workspaceId:string;
   mode:'readonly';timeoutMs:number;expiresBy:number;allowInternetAccess:false;
   network:Readonly<{allowPublicTraffic:false}>;
 };
-type MockTransport=(request:Readonly<Options>,signal:AbortSignal)=>Promise<unknown>;
+type MockTransport=(request:Readonly<Options>,signal:AbortSignal,who:Principal)=>Promise<unknown>;
 const id=z.string().regex(/^fixture_[A-Za-z0-9_-]{3,90}$/);
 const reply=z.strictObject({resourceId:id,observation:z.looseObject({
   expiresAt:z.number().int().safe().nonnegative(),
@@ -79,9 +79,9 @@ export class MockHostedProvision {
     try{
       const interrupted=new Promise<never>((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
       const proof=reply.safeParse(await Promise.race([this.createFixture(Object.freeze({
-        templateId:plan.templateId,imageDigest:plan.imageDigest,actionDigest:plan.actionDigest,workspaceId:plan.workspaceId,
+        templateId:plan.templateId,agentId:plan.agentId,imageDigest:plan.imageDigest,actionDigest:plan.actionDigest,workspaceId:plan.workspaceId,
         mode:'readonly',timeoutMs,expiresBy:startedAt+timeoutMs,allowInternetAccess:false,network:Object.freeze({allowPublicTraffic:false}),
-      }),signal),interrupted]));
+      }),signal,who),interrupted]));
       signal.throwIfAborted();
       const current=this.lease(who,leaseId),now=this.now();
       if(proof.success&&current?.state==='active'&&current.expiresAt>now&&

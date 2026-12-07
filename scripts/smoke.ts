@@ -226,10 +226,15 @@ try{
   assert.equal(relayOffer.status,201);
   const {id:offerId}=await relayOffer.json() as {id:string};
   const handoff=await probeDeviceSocket({...base,leaseId,op:'resume',after:2},
-    {...base,leaseId,op:'offers'},{...base,leaseId,op:'offer_ack',offerId});
+    {...base,leaseId,op:'offers'},{...base,leaseId,op:'offer_ack',offerId},
+    {...base,leaseId,op:'offer_report',offerId,seq:1,checkpoint:'started'});
   assert.match(JSON.stringify(handoff[1]),new RegExp(relayId));
   assert.doesNotMatch(JSON.stringify(handoff),/synthetic handoff text/);
   assert.deepEqual(handoff[2],{v:1,offerId,duplicate:false});
+  assert.deepEqual(handoff[3],{v:1,offerId,ack:1,duplicate:false,mockOnly:true});
+  assert.deepEqual(await (await get('/v1/mock/device-offers/'+offerId+'/events')).json(),
+    {events:[{seq:1,checkpoint:'started'}],mockOnly:true});
+
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
   const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};

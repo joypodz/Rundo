@@ -29,12 +29,32 @@ test('Mock device offer stays bound to its original lease and carries no task te
   assert.deepEqual(devices.request(who,pull),{v:1,offers:[{id:first.id,taskId:task.id,expiresAt:first.expiresAt}]});
   assert.throws(()=>devices.request(other,pull),/offline/);
   const ack={...node,leaseId,op:'offer_ack' as const,offerId:first.id};
+  const report={...node,leaseId,op:'offer_report' as const,offerId:first.id,seq:1,checkpoint:'started' as const};
+  const state={...node,leaseId,op:'offer_state' as const,offerId:first.id};
+  assert.deepEqual(devices.request(who,state),{v:1,offerId:first.id,state:'offered',mockOnly:true});
+  assert.throws(()=>devices.request(who,report),/offer_unavailable/);
+
   assert.deepEqual(devices.request(who,ack),{v:1,offerId:first.id,duplicate:false});
   assert.deepEqual(devices.request(who,ack),{v:1,offerId:first.id,duplicate:true});
+  assert.deepEqual(devices.request(who,state),{v:1,offerId:first.id,state:'accepted',mockOnly:true});
+  assert.throws(()=>devices.request(who,{...report,seq:2}),/sequence_conflict/);
+  assert.deepEqual(devices.request(who,report),{v:1,offerId:first.id,ack:1,duplicate:false,mockOnly:true});
+  assert.throws(()=>devices.request(who,{...report,checkpoint:'progress'}),/sequence_conflict/);
+  assert.deepEqual(devices.offerEvents(who,first.id),[{seq:1,checkpoint:'started'}]);
+  assert.equal(devices.offerEvents(other,first.id),undefined);
+  devices.close();devices=new MockDevices(file,()=>now);
+  assert.deepEqual(devices.request(who,report),{v:1,offerId:first.id,ack:1,duplicate:true,mockOnly:true});
+
   assert.equal(db.get(who,task.id)?.state,'queued');
   assert.equal(db.get(who,task.id)?.externalId,null);
   const pending=devices.offer(who,{...offer,requestId:randomUUID()});
   assert.equal(db.flagCancel(who,task.id)?.state,'cancelled');
+  assert.deepEqual(devices.request(who,state),{v:1,offerId:first.id,state:'withdrawn',mockOnly:true});
+  assert.throws(()=>devices.request(who,{...report,seq:2,checkpoint:'progress'}),/offer_unavailable/);
+  assert.deepEqual(devices.request(who,{...report,seq:2,checkpoint:'withdrawn'}),
+    {v:1,offerId:first.id,ack:2,duplicate:false,mockOnly:true});
+  assert.deepEqual(devices.offerEvents(who,first.id),[{seq:1,checkpoint:'started'},{seq:2,checkpoint:'withdrawn'}]);
+
   assert.deepEqual(devices.request(who,pull),{v:1,offers:[]});
   assert.throws(()=>devices.request(who,{...ack,offerId:pending.id}),/offer_unavailable/);
   now+=180_001;

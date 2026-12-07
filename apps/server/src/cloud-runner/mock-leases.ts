@@ -4,6 +4,7 @@ import {Principal} from '@rundo/protocol';
 import {approveHostedPlan} from './policy.ts';
 import {MockHostedProvision} from './mock-provision.ts';
 import {mockActiveTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
+import {MockTemplateCache} from './mock-template-cache.ts';
 
 const deny=()=>Error('模拟沙盒许可无法领取或核对');
 type Lease={
@@ -33,11 +34,14 @@ export class MockHostedLeases {
   }
   fixedProvision(){
     // The route is always wired to this inert fixture, never a vendor transport.
-    return new MockHostedProvision(this.db,async request=>({
-      resourceId:'fixture_'+randomUUID(),
-      observation:{actionDigest:request.actionDigest,workspaceId:request.workspaceId,imageDigest:request.imageDigest,
-        mode:request.mode,network:'none',credentials:'none',snapshot:'none',expiresAt:request.expiresBy},
-    }),this.now,this.taskBound);
+    const cache=new MockTemplateCache(this.db);
+    return new MockHostedProvision(this.db,async (request,_signal,who)=>{
+      cache.resolve(who,{templateId:request.templateId,agentId:request.agentId,imageDigest:request.imageDigest,
+        mode:request.mode,network:'none',credentials:'none'});
+      return {resourceId:'fixture_'+randomUUID(),
+        observation:{actionDigest:request.actionDigest,workspaceId:request.workspaceId,imageDigest:request.imageDigest,
+          mode:request.mode,network:'none',credentials:'none',snapshot:'none',expiresAt:request.expiresBy}};
+    },this.now,this.taskBound);
   }
   private clock(){
     const now=this.now();

@@ -29,7 +29,7 @@ test('approved fixture starts once with no network or secrets, and expires at ob
   const pending=Promise.withResolvers<object>();
   const provider=new MockHostedProvision(first,async(request,signal)=>{
     calls++;
-    assert.deepEqual(request,{templateId:'pinned',imageDigest:d('b'),actionDigest:plan.actionDigest,workspaceId:'isolated',
+    assert.deepEqual(request,{templateId:'pinned',agentId:'fixed-mock',imageDigest:d('b'),actionDigest:plan.actionDigest,workspaceId:'isolated',
       mode:'readonly',timeoutMs:60_000,expiresBy:61_000,allowInternetAccess:false,network:{allowPublicTraffic:false}});
     assert.equal(signal.aborted,false);
     return pending.promise;
@@ -78,6 +78,7 @@ test('task-bound resources require task approval and disappear at cancellation e
   ledger.decideApproval(who,task.id,{approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
   const ready=await provision.provision(who,lease.id,requested,policy,decision);
   assert.equal(ready?.state,'ready');
+  assert.equal(connection.prepare('SELECT count(*) AS n FROM mock_template_cache').get()?.n,1);
   assert.equal(ledger.flagCancel(who,task.id)?.state,'cancelled');
   leases.reap();
   assert.equal(leases.observe(who,lease.id)?.state,'released');

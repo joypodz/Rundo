@@ -27,6 +27,12 @@ export function ensureMockDeviceTables(db:DatabaseSync){
         request_id TEXT NOT NULL,task_id TEXT NOT NULL,expires_at INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
         UNIQUE(tenant,actor,request_id)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS mock_device_offer_events(
+        offer_id TEXT NOT NULL REFERENCES mock_device_offers(id),
+        seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND 16),
+        checkpoint TEXT NOT NULL CHECK(checkpoint IN ('started','progress','finished','withdrawn')),
+        PRIMARY KEY(offer_id,seq)
+      ) WITHOUT ROWID;
   `);
 }
 export class MockDevices {
@@ -82,6 +88,13 @@ export class MockDevices {
     });
   }
 
+  offerEvents(who:Principal,id:string){
+    const offer=this.db.prepare('SELECT id FROM mock_device_offers WHERE id=? AND tenant=? AND actor=?')
+      .get(id,who.tenant,who.actor);
+    if(!offer)return undefined;
+    return this.db.prepare('SELECT seq,checkpoint FROM mock_device_offer_events WHERE offer_id=? ORDER BY seq LIMIT 16')
+      .all(id).map(row=>({seq:Number(row.seq),checkpoint:String(row.checkpoint)}));
+  }
   request(who:Principal,input:MockDeviceRequest){
     // Serialize lease ownership, offers and stream writes in the same ledger.
     return this.transaction(()=>({v:1 as const,...this.apply(who,input)}));
@@ -133,11 +146,30 @@ export class MockDevices {
         id:String(item.id),taskId:String(item.taskId),expiresAt:Number(item.expiresAt),
       }))};
     }
-    if(input.op==='offer_ack'){
+    if(input.op==='offer_ack'||input.op==='offer_state'||input.op==='offer_report'){
       const offer=this.db.prepare(`SELECT id,task_id,accepted FROM mock_device_offers
         WHERE id=? AND lease_id=? AND expires_at>?`).get(input.offerId,row.leaseId,now);
       if(!offer)throw new MockDeviceError('offer_unavailable');
-      if(!offer.accepted&&!this.canOffer(who,String(offer.task_id)))throw new MockDeviceError('offer_unavailable');
+      const available=this.canOffer(who,String(offer.task_id));
+      if(input.op==='offer_state')return {offerId:input.offerId,state:available?(offer.accepted?'accepted':'offered'):'withdrawn',mockOnly:true};
+      if(input.op==='offer_report'){
+        if(!offer.accepted)throw new MockDeviceError('offer_unavailable');
+        const saved=this.db.prepare('SELECT checkpoint FROM mock_device_offer_events WHERE offer_id=? AND seq=?').get(input.offerId,input.seq);
+        if(saved){
+          if(saved.checkpoint!==input.checkpoint)throw new MockDeviceError('sequence_conflict');
+          return {offerId:input.offerId,ack:input.seq,duplicate:true,mockOnly:true};
+        }
+        const latest=this.db.prepare('SELECT seq,checkpoint FROM mock_device_offer_events WHERE offer_id=? ORDER BY seq DESC LIMIT 1').get(input.offerId);
+        if(input.seq!==Number(latest?.seq??0)+1||
+          (latest?input.checkpoint==='started':!['started','withdrawn'].includes(input.checkpoint)))
+          throw new MockDeviceError('sequence_conflict');
+        // Reports are telemetry, not permission to do work or set the task's real state.
+        if(available===(input.checkpoint==='withdrawn')||latest?.checkpoint==='finished'||latest?.checkpoint==='withdrawn')
+          throw new MockDeviceError('offer_unavailable');
+        this.db.prepare('INSERT INTO mock_device_offer_events VALUES(?,?,?)').run(input.offerId,input.seq,input.checkpoint);
+        return {offerId:input.offerId,ack:input.seq,duplicate:false,mockOnly:true};
+      }
+      if(!offer.accepted&&!available)throw new MockDeviceError('offer_unavailable');
       this.db.prepare('UPDATE mock_device_offers SET accepted=1 WHERE id=?').run(input.offerId);
       return {offerId:input.offerId,duplicate:Boolean(offer.accepted)};
     }
