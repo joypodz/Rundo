@@ -11,3 +11,14 @@ export const MockDeviceRequest=z.discriminatedUnion('op',[
   z.strictObject({...connected,op:z.literal('status'),seq:seq.min(1),state:z.enum(['idle','busy'])}),
 ]);
 export type MockDeviceRequest=z.infer<typeof MockDeviceRequest>;
+
+const v={v:z.literal(1)};
+export const MockDeviceReply={
+  register:z.strictObject({...v,leaseId:z.uuid(),expiresAt:z.number().int().positive()}),
+  status:z.strictObject({...v,ack:seq.min(1),duplicate:z.boolean()}),
+  resume:z.strictObject({...v,nextAfter:seq,
+    events:z.array(z.strictObject({seq:seq.min(1),state:z.enum(['idle','busy'])})).max(64)}),
+  error:z.strictObject({...v,error:z.enum([
+    'offline','leased','capacity','cursor_expired','sequence_conflict','invalid_message','bind_required','unavailable',
+  ])}),
+};

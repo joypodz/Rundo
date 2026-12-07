@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {MockDevices} from '../packages/db/src/index.ts';
+import type {MockDeviceRequest} from '../packages/protocol/src/index.ts';
+import {flushMockDevice} from '../apps/cli/src/commands/mock-device.ts';
+
+const owner={tenant:'t',actor:'a'};
+const noWait=async()=>{};
+const pending=['idle','busy','idle'] as const;
+
+test('Mock device reconnects with the same registration and only replays uncommitted state',async t=>{
+  const db=new MockDevices(':memory:',()=>1);
+  t.after(()=>db.close());
+  let opened=0,closed=0;
+  const requests:MockDeviceRequest[]=[];
+  const result=await flushMockDevice('terminal-fixture',pending,async()=>{
+    const generation=++opened;
+    return {
+      exchange:async request=>{
+        requests.push(request);
+        if(generation===3&&request.op==='status'&&request.seq===2)throw new Error('disconnected before delivery');
+        const result=db.request(owner,request);
+        if((generation===1&&request.op==='register')||(generation===2&&request.op==='status'))
+          throw new Error('confirmation dropped after commit');
+        return result;
+      },
+      close:()=>{closed++;},
+    };
+  },noWait);
+  assert.deepEqual(result,{nodeId:'terminal-fixture',acknowledged:3,mockOnly:true});
+  assert.equal(opened,4);
+  assert.equal(closed,4);
+  assert.deepEqual(requests.map(r=>r.op),['register','register','status','resume','status','resume','status','status']);
+  assert.deepEqual(requests[0],requests[1]);
+  assert.deepEqual(requests.filter(r=>r.op==='resume').map(r=>r.after),[0,1]);
+  assert.deepEqual(requests.filter(r=>r.op==='status').map(r=>r.seq),[1,2,2,3]);
+});
+
+test('Mock device stops on conflicting replay or lease expiry without creating a new lease',async t=>{
+  for(const fail of ['foreign','expired'] as const){
+    let now=1,opened=0;
+    const db=new MockDevices(':memory:',()=>now);
+    t.after(()=>db.close());
+    const ops:string[]=[];
+    await assert.rejects(flushMockDevice('terminal-fixture',pending,async()=>{
+      ++opened;
+      return {
+        exchange:async request=>{
+          ops.push(request.op);
+          if(request.op==='status'){
+            if(fail==='expired')now+=180_001;
+            else db.request(owner,{...request,state:'busy'});
+            throw new Error('late response');
+          }
+          try{return db.request(owner,request);}
+          catch{return {v:1,error:'offline'};}
+        },
+        close:()=>{},
+      };
+    },noWait),/不能安全续传/);
+    assert.equal(opened,2);
+    assert.deepEqual(ops,['register','status','resume']);
+  }
+});
+
+test('Mock device bounds its offline buffer and amount of reconnect work',async()=>{
+  let attempts=0;
+  const open=async()=>{attempts++;throw new Error('temporarily disconnected');};
+  await assert.rejects(flushMockDevice('node',Array(65).fill('idle'),open,noWait),/1 至 64/);
+  assert.equal(attempts,0);
+  await assert.rejects(flushMockDevice('node',pending,open,noWait),/未确认状态/);
+  assert.equal(attempts,8);
+});

@@ -23,6 +23,8 @@ pnpm smoke
 
 `pnpm smoke` 会用临时目录和回环端口启动并重启 Mock 服务，验证设备状态重放、签名接单和原线程回执。结束时自动清理，不接触已有数据或外部服务。
 
+如需演练模拟设备，可运行 `RUNDO_MOCK_DEVICE_WS=1 pnpm rundo up --local`，在另一终端运行 `pnpm rundo device mock demo idle busy idle`。只向本机 SQLite Mock 预览提交有限状态，不启动或注册真实 Agent。请为每次演练使用不同节点名，或等待原模拟租约到期。
+
 本机 Mock 演示只需一条命令：
 
 ```sh

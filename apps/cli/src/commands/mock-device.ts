@@ -1,0 +1,122 @@
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import WebSocket from 'ws';
+import {MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
+
+type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};
+type DeviceState='idle'|'busy';
+export class MockDeviceProtocolError extends Error {}
+const timeoutMs=2500,maxPending=64,maxAttempts=8;
+
+class Retryable extends Error {}
+const protocolError=()=>new MockDeviceProtocolError('模拟设备状态不能安全续传；未登记新租约。');
+
+export async function flushMockDevice(nodeId:string,states:readonly DeviceState[],
+  open:()=>Promise<Link>,pause:(ms:number)=>Promise<unknown>){
+  const version={v:1 as const,nodeId};
+  const begin=MockDeviceRequest.parse({...version,op:'register',requestId:randomUUID()});
+  // The finite batch is the offline buffer. Never silently drop its oldest status.
+  const pending=[...states];
+  if(!pending.length||pending.length>maxPending||pending.some(state=>state!=='idle'&&state!=='busy'))
+    throw new MockDeviceProtocolError('模拟设备只接受 1 至 64 个 idle 或 busy 状态。');
+  let leaseId:string|undefined,confirmed=0;
+  for(let attempt=0;attempt<maxAttempts;attempt++){
+    if(attempt)await pause(Math.min(100*2**(attempt-1),2000));
+    let link:Link|undefined;
+    try{
+      link=await open();
+      const send=async(request:MockDeviceRequest)=>{
+        const result=await link!.exchange(request);
+        const error=MockDeviceReply.error.safeParse(result);
+        if(error.success){
+          if(error.data.error==='unavailable')throw new Retryable();
+          throw protocolError();
+        }
+        return result;
+      };
+      if(!leaseId){
+        // A lost register reply can safely retry only the original request ID.
+        const first=MockDeviceReply.register.safeParse(await send(begin));
+        if(!first.success)throw protocolError();
+        leaseId=first.data.leaseId;
+      }else{
+        const replay=MockDeviceReply.resume.safeParse(await send({...version,leaseId,op:'resume',after:confirmed}));
+        if(!replay.success)throw protocolError();
+        const {events,nextAfter}=replay.data;
+        // One write can be in flight: only its exact recorded sequence and status
+        // can prove a lost acknowledgement. Foreign or discontinuous replay stops.
+        if(nextAfter!==confirmed+events.length||events.length>1||nextAfter>pending.length||
+          events.some(({seq,state})=>seq!==confirmed+1||state!==pending[confirmed]))
+          throw protocolError();
+        confirmed=nextAfter;
+      }
+      while(confirmed<pending.length){
+        const seq=confirmed+1;
+        const ack=MockDeviceReply.status.safeParse(await send({...version,leaseId,op:'status',seq,state:pending[confirmed]}));
+        if(!ack.success||ack.data.ack!==seq)throw protocolError();
+        confirmed=seq;
+      }
+      return {nodeId,acknowledged:confirmed,mockOnly:true};
+    }catch(error){
+      if(error instanceof MockDeviceProtocolError)throw error;
+      if(attempt===maxAttempts-1)throw new MockDeviceProtocolError('模拟设备连接中断；未确认状态没有当作成功。');
+    }finally{link?.close();}
+  }
+  throw new Error('模拟设备未完成');
+}
+
+async function localLink(port:number,token:string,deadline:AbortSignal):Promise<Link>{
+  const signal=()=>AbortSignal.any([deadline,AbortSignal.timeout(timeoutMs)]);
+  deadline.throwIfAborted();
+  const ws=new WebSocket('ws://127.0.0.1:'+port+'/v1/mock/devices/ws',{
+    headers:{authorization:'Bearer '+token},handshakeTimeout:timeoutMs,followRedirects:false,
+    perMessageDeflate:false,maxPayload:16*1024,
+  });
+  // A disconnect may occur between two requests. Never report dependency errors
+  // verbatim because an HTTP handshake can contain local authentication details.
+  ws.on('error',()=>{});
+  let permanent=false;
+  ws.once('unexpected-response',(req,res)=>{
+    permanent=res.statusCode!==503;
+    res.resume();req.destroy();ws.terminate();
+  });
+  try{await once(ws,'open',{signal:signal()});}
+  catch{
+    ws.terminate();
+    if(permanent)throw new MockDeviceProtocolError('本地模拟设备入口不可用或未授权。');
+    throw new Retryable();
+  }
+  return {
+    async exchange(message){
+      const timer=signal();
+      if(ws.readyState!==WebSocket.OPEN)throw new Retryable();
+      const done=new AbortController();
+      const wait={signal:AbortSignal.any([timer,done.signal])};
+      try{
+        const response=Promise.race([
+          once(ws,'message',wait),
+          once(ws,'close',wait).then(()=>{throw new Retryable();}),
+        ]);
+        const [, [bytes,binary]]=await Promise.all([
+          new Promise<void>((resolve,reject)=>ws.send(JSON.stringify(message),err=>err?reject(new Retryable()):resolve())),
+          response,
+        ]);
+        if(binary)throw protocolError();
+        try{return JSON.parse(String(bytes));}catch{throw protocolError();}
+      }finally{done.abort();}
+    },
+    close:()=>ws.terminate(),
+  };
+}
+
+export async function mockDeviceCommand(args:string[],port:number,token:()=>Promise<string>){
+  const [mode,nodeId,...states]=args;
+  if(mode!=='mock'||!nodeId||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(nodeId)||
+    !states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy'))
+    throw new MockDeviceProtocolError('用法：device mock <node-id> <idle|busy> [idle|busy ...]（最多 64 个状态）');
+  const secret=await token();
+  // Stop before the three-minute lease horizon; never re-register after expiry.
+  const deadline=AbortSignal.timeout(170_000);
+  return flushMockDevice(nodeId,states,()=>localLink(port,secret,deadline),ms=>delay(ms,undefined,{signal:deadline}));
+}

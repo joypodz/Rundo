@@ -9,6 +9,7 @@ const usage = [
   'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
+  'pnpm rundo device mock <node-id> <idle|busy> [idle|busy ...]',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
 const taskCommands=new Set(['submit','status','trace','cancel','children','tree','inputs','spawn','approve','reject']);
@@ -54,6 +55,11 @@ async function main([command, value, ...extra]: string[]) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口');
   const origin = 'http://127.0.0.1:' + port;
 
+  if(command==='device'){
+    const {mockDeviceCommand}=await import('./commands/mock-device.ts');
+    console.log(JSON.stringify(await mockDeviceCommand(value===undefined?[]:[value,...extra],port,previewToken)));
+    return;
+  }
   if (command === 'doctor') {
     const response = await fetch(origin + '/health', {signal:AbortSignal.timeout(5000),redirect:'error'});
     if (!response.ok) process.exitCode = 1;

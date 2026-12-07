@@ -35,6 +35,8 @@
 
 SQLite 预览明确设定 `RUNDO_MOCK_DEVICE_WS=1` 后，原生测试客户端可连接 `ws://127.0.0.1:<port>/v1/mock/devices/ws`；默认关闭，PostgreSQL 预览不提供。升级请求必须携带预览 Bearer 令牌，拒绝浏览器 Origin、转发头和 URL 令牌。首帧使用相同版本 1 消息，以 register 或携原租约的 resume/snapshot 绑定一个节点；每次状态变更仍检查持久租约。断开不注销，重连或服务重启后可按原游标续传；游标过期须先读取快照。连接、帧、速率和发送队列都有上限；只传 Mock 状态，不提供 TLS、远程访问、任务派发或真实端云隧道。
 
+`pnpm rundo device mock <node-id> <idle|busy> ...` 使用最多 64 个内存状态的有限批次。在登记确认丢失时重复同一个登记请求；已取得租约后重连先按已确认序号重放，只接受与本地唯一未确认写入一致的记录。旧租约、冲突状态或无法证明的续传直接停止，不自动开新租约。不读取系统活动、保存离线日志、安装守护进程或连接远端。
+
 ## 模拟渠道接单
 
 设置独立的 `RUNDO_MOCK_CHANNEL_SECRET`（64 位随机十六进制）后，回环预览提供 `POST /v1/mock/channel`。除本地预览身份外，还校验 `x-rundo-timestamp` 毫秒时间和 `x-rundo-signature`。用十六进制密钥解码为字节，对 UTF-8 前缀 `rundo/mock-channel/v1\\n<timestamp>\\n` 拼接原始请求字节计算 HMAC-SHA256，再将签名编码为 `v1=<hex>`。只接受 `{sender:"mock-sender", thread, id, text}`；租户、操作者和安装标识从服务端分配。它复用已有外部消息去重和回执账本，不会主动发送外部消息，也不兼容真实 Slack 签名。

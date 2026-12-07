@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomUUID,createHmac,createHash,createCipheriv} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import WebSocket from 'ws';
+import {promisify} from 'node:util';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const localEntry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
@@ -125,6 +126,9 @@ try{
   const snapshot={v:1,nextAfter:1,events:[{seq:1,state:'busy'}]};
   assert.deepEqual(await (await post(device,resume)).json(),snapshot);
   assert.deepEqual(await probeDeviceSocket(resume),snapshot);
+  const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock','smoke-cli','idle','busy','idle'],
+    {cwd:root,env,timeout:5000});
+  assert.deepEqual(JSON.parse(deviceCli.stdout),{nodeId:'smoke-cli',acknowledged:3,mockOnly:true});
 
   const message={sender:'mock-sender',id:randomUUID(),thread:'smoke',text:'synthetic loopback task'};
   const timestamp=String(Date.now());

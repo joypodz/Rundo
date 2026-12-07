@@ -65,6 +65,6 @@ export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
 export type TerminalRunState=z.infer<typeof TerminalRunState>;
 
 export { AgentManifest, AgentName } from './agent.ts';
-export { MockDeviceRequest } from './mock-device.ts';
+export { MockDeviceRequest, MockDeviceReply } from './mock-device.ts';
 export { MockPairRequest } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';
