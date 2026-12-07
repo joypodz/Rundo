@@ -35,6 +35,8 @@ export const webHtml=`<!doctype html>
 <select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
 <option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option></select>
 <label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
+<button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
+<div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
 ${webPlanCardHtml}
 <section aria-labelledby="history-heading"><h2 id="history-heading">Web 任务记录</h2>
@@ -57,6 +59,7 @@ ${webPlanCardHtml}
 <div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
 <button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
 <p id="web-recovery" aria-live="polite"></p>
+<pre id="web-task-context" aria-label="此任务显式引用的产物"></pre>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
 ${webTaskSteerHtml}
@@ -95,11 +98,13 @@ const terminal=new Set(['succeeded','failed','cancelled']);
 const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
 let token='',operation,selected,draft,historyCursor,projectCursor;
+let projectArtifacts=new Map();
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
   by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
+  by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
   by('project-history-open').disabled=!ready;
   by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
@@ -110,7 +115,13 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
-function resetProject(){by('web-project').value=by('project-history-id').value='';clearProjectHistory();}
+function clearProjectArtifacts(){
+  projectArtifacts=new Map();by('project-artifact-picks').textContent='';by('project-artifact-selected').textContent='';
+}
+function resetProject(){
+  by('web-project').value=by('project-history-id').value='';clearProjectHistory();clearProjectArtifacts();
+  by('web-task-context').textContent='';
+}
 function lock(){
   clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
@@ -122,7 +133,7 @@ window.addEventListener('pagehide',lock);
 target.addEventListener('input',()=>{
   if(selected?.id!==target.value.trim()){
     if(waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
-    selected=undefined;output.textContent='';by('web-recovery').textContent='';
+    selected=undefined;output.textContent='';by('web-recovery').textContent='';by('web-task-context').textContent='';
     clearTaskExtras();forgetMockOffer();resetHosted();resetSteering();
   }
   controls();
@@ -152,7 +163,7 @@ function record(value,expected){
   return task;
 }
 async function inspect(run,id){
-  if(selected?.id!==id)by('web-recovery').textContent='';
+  if(selected?.id!==id){by('web-recovery').textContent='';by('web-task-context').textContent='';}
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
   if(target.value.trim()!==id)throw Error('stale task');
@@ -162,6 +173,12 @@ async function inspect(run,id){
     '还没有收到执行确认；不要重新提交任务。':'';
 
   if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
+  if(typeof task.projectId==='string'&&projectPattern.test(task.projectId)){
+    const value=await request(run,'/v1/mock/web-project-tasks/'+id+'/context');
+    if(target.value.trim()!==id||!Array.isArray(value?.artifacts)||value.artifacts.length>3||
+      !value.artifacts.every(validProjectArtifact))throw Error('project context');
+    by('web-task-context').textContent=value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）').join('\n');
+  }else by('web-task-context').textContent='';
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
@@ -212,17 +229,53 @@ by('inspect-runtime').addEventListener('click',()=>act(async run=>{
   ].join('\n');
   return '已核对当前预览实例的功能。';
 }));
+function validProjectArtifact(row){
+  return row&&typeof row.ref==='string'&&row.ref.startsWith('artifact://')&&uuid.test(row.ref.slice(11))&&
+    typeof row.name==='string'&&row.name.length<=80&&Number.isSafeInteger(row.bytes)&&row.bytes>=1&&row.bytes<=16384;
+}
+function pickProjectArtifacts(){
+  const projectId=by('web-project').value.trim();
+  if(!projectPattern.test(projectId)||!['manual',''].includes(by('web-mode').value))return;
+  return act(async run=>{
+    const cap=await request(run,'/v1/mock/capabilities');
+    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
+      return '当前预览不提供项目产物。';
+    const result=await request(run,'/v1/mock/web-project-artifacts?projectId='+projectId);
+    if(projectId!==by('web-project').value.trim()||result?.projectId!==projectId||!Array.isArray(result.artifacts)||
+      result.artifacts.length>20||!result.artifacts.every(validProjectArtifact))throw Error('project artifact list');
+    const picker=by('project-artifact-picks');picker.textContent='';
+    for(const item of result.artifacts){
+      const select=document.createElement('button');select.type='button';select.textContent='引用产物：'+item.name;
+      select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+      select.addEventListener('click',()=>{
+        if(operation||!token||projectId!==by('web-project').value.trim()||!['manual',''].includes(by('web-mode').value))return;
+        if(projectArtifacts.has(item.ref))projectArtifacts.delete(item.ref);
+        else if(projectArtifacts.size>=3){status.textContent='一次最多引用 3 份产物。';return;}
+        else {projectArtifacts.set(item.ref,item.name);if(prompt.value.endsWith('@'))prompt.value=prompt.value.slice(0,-1);}
+        select.setAttribute('aria-pressed',String(projectArtifacts.has(item.ref)));
+        by('project-artifact-selected').textContent=[...projectArtifacts.values()].join('、');
+      });
+      picker.append(select);
+    }
+    return result.artifacts.length?'请选择要引用的产物；不会自动读原文。':'此项目没有可引用的产物。';
+  });
+}
+for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{clearProjectArtifacts();controls();});
+by('web-project').addEventListener('input',()=>{clearProjectArtifacts();controls();});
+by('project-artifacts').addEventListener('click',pickProjectArtifacts);
+prompt.addEventListener('input',()=>{if(prompt.value.endsWith('@')&&!operation&&token)return pickProjectArtifacts();});
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim();
+  const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim(),
+    artifactRefs=[...projectArtifacts.keys()].sort();
   if(!text||text.length>12000||!['manual','direct'].includes(mode))return;
   if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
     status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
   }
   return act(async run=>{
     // Never silently reroute a submission whose acknowledgement may have been lost.
-    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId))return '原提交尚未确认，请先用原方式重试。';
-    if(!draft||draft.text!==text)draft={text,mode,projectId,messageId:crypto.randomUUID()};
+    if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
+    if(!draft||draft.text!==text)draft={text,mode,projectId,artifactRefs,messageId:crypto.randomUUID()};
     if(mode==='direct'||projectId){
       const cap=await request(run,'/v1/mock/capabilities');
       if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
@@ -230,10 +283,10 @@ by('submit-form').addEventListener('submit',event=>{
       }
     }
     const payload=mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
-      projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId}):
+      projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId,artifactRefs:draft.artifactRefs}):
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(WebChannelSource)},text,messageId:draft.messageId});
     const {id}=record(payload);
-    draft=undefined;prompt.value='';target.value=id;
+    draft=undefined;clearProjectArtifacts();prompt.value='';target.value=id;
     await inspect(run,id);
     return '已接单。状态和审批要求见下方。';
   });

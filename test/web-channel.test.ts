@@ -48,11 +48,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
   let confirmRevoke=false,truncateArtifact=false;
+  const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','project-history-items','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -440,6 +441,16 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await fire('project-history-form','submit');
   assert.match(element('web-status').textContent,/不会自动把历史加入任务/);
   assert.ok(buttons.has(tagged.id+' · queued'));
+  assert.ok(db.writeMockArtifact(who,tagged.id,{requestId:randomUUID(),name:'capsule.txt',text:'sample bytes not forwarded'}));
+  element('web-prompt').value='synthetic context @';
+  await fire('web-prompt','input');
+  const capsule=buttons.get('引用产物：capsule.txt');assert.ok(capsule);
+  await capsule({preventDefault(){}});
+  assert.equal(element('project-artifact-selected').textContent,'capsule.txt');
+  await fire('submit-form','submit');
+  assert.match(element('web-task-context').textContent,/capsule.txt/);
+  assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
+  assert.equal(element('project-artifact-selected').textContent,'');
   await fire('lock');
   assert.equal(element('web-project').value,'');
   assert.equal(element('project-history-id').value,'');

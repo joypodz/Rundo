@@ -26,6 +26,19 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
       return c.json(result,result.duplicate?200:201);
     }catch(error){return failure(c,error);}
   });
+  app.get('/v1/mock/web-project-artifacts',c=>{
+    try{
+      const projectId=MockWebProjectId.parse(c.req.query('projectId'));
+      return c.json({projectId,artifacts:api.ledger.webProjectArtifacts(who(c),projectId)});
+    }catch(error){return failure(c,error);}
+  });
+  app.get(projectPath+'/:id/context',c=>{
+    try{
+      const id=z.uuid().parse(c.req.param('id'));
+      const artifacts=api.ledger.webProjectContext(who(c),id);
+      return artifacts?c.json({artifacts}):c.json({error:'项目任务不存在'},404);
+    }catch(error){return failure(c,error);}
+  });
   app.get(projectPath, c=>{
     try{
       const projectId=MockWebProjectId.parse(c.req.query('projectId'));

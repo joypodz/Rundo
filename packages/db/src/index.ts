@@ -42,7 +42,11 @@ export class Ledger implements Outbox {
     this.diffReviews=new MockDiffReviews(this.db,this.now);
     this.webPlans=new MockWebPlans(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_web_projects(task_id TEXT PRIMARY KEY REFERENCES tasks(id),project_id TEXT NOT NULL) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS mock_web_projects_id ON mock_web_projects(project_id,task_id)`);
+      CREATE INDEX IF NOT EXISTS mock_web_projects_id ON mock_web_projects(project_id,task_id);
+      CREATE TABLE IF NOT EXISTS mock_web_project_context (
+        task_id TEXT NOT NULL REFERENCES mock_web_projects(task_id),artifact_id TEXT NOT NULL REFERENCES mock_artifacts(id),
+        PRIMARY KEY(task_id,artifact_id)
+      ) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_direct_tasks(task_id TEXT PRIMARY KEY REFERENCES tasks(id)) WITHOUT ROWID`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS mock_channel_controls(
       tenant TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,message_id TEXT NOT NULL,
@@ -121,6 +125,17 @@ export class Ledger implements Outbox {
         SELECT *,ROW_NUMBER() OVER(PARTITION BY priority ORDER BY id) AS position FROM scoped
       )
       SELECT id,state,approval,priority FROM ranked WHERE position<=11 ORDER BY priority,id`).all(who.tenant,who.actor,channel,installation,thread);
+  }
+  webProjectArtifacts(who:Principal,projectId:string){
+    return this.db.prepare(`SELECT 'artifact://'||a.id AS ref,a.name,a.bytes FROM mock_artifacts a
+      JOIN tasks t ON t.id=a.task_id JOIN mock_web_projects p ON p.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND p.project_id=? ORDER BY a.id LIMIT 20`)
+      .all(who.tenant,who.actor,projectId);
+  }
+  webProjectContext(who:Principal,id:string){
+    if(!this.webProject(who,id))return undefined;
+    return this.db.prepare(`SELECT 'artifact://'||a.id AS ref,a.name,a.bytes FROM mock_web_project_context c
+      JOIN mock_artifacts a ON a.id=c.artifact_id WHERE c.task_id=? ORDER BY a.id`).all(id);
   }
   webProjectTasks(who:Principal,projectId:string,after:string){
     const {channel,installation,thread}=WebChannelSource;
@@ -253,7 +268,24 @@ export class Ledger implements Outbox {
     const event={...WebChannelSource,messageId:MockWebProjectPrefix+input.requestId,text:input.prompt};
     const ttl=approvalPolicy?.(who,event);
     if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
-    return this.tx(()=>this.receiveInTransaction(who,event,'preview-mock',ttl,false,false,input.projectId));
+    return this.tx(()=>{
+      const refs=(input.artifactRefs??[]).map(ref=>ref.slice(11)).sort();
+      const result=this.receiveInTransaction(who,event,'preview-mock',ttl,false,false,input.projectId);
+      if(result.duplicate){
+        const prior=this.db.prepare('SELECT artifact_id FROM mock_web_project_context WHERE task_id=? ORDER BY artifact_id')
+          .all(result.task.id).map(row=>String(row.artifact_id));
+        if(JSON.stringify(prior)!==JSON.stringify(refs))throw new Conflict('任务请求已绑定其他产物引用');
+        return result;
+      }
+      for(const ref of refs){
+        const allowed=this.db.prepare(`SELECT 1 FROM mock_artifacts a JOIN tasks t ON t.id=a.task_id
+          JOIN mock_web_projects p ON p.task_id=t.id
+          WHERE a.id=? AND t.tenant=? AND t.actor=? AND p.project_id=?`).get(ref,who.tenant,who.actor,input.projectId);
+        if(!allowed)throw new Conflict('产物不在当前项目的授权范围内');
+        this.db.prepare('INSERT INTO mock_web_project_context VALUES(?,?)').run(result.task.id,ref);
+      }
+      return result;
+    });
   }
   private receiveInTransaction(who:Principal,event:Inbound,driverId:string,approvalTtlMs:number|undefined,external:boolean,direct=false,projectId?:string){
     const {channel,installation,thread,messageId,text}=event;
