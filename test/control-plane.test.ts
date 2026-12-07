@@ -80,3 +80,40 @@ test('排队时取消不会启动 Provider；取消请求发出后若执行先�
   assert.equal((await cp.tick(owner,next.id))?.state,'succeeded');
   assert.deepEqual(ledger.receipts(owner).map(x=>x.state),['cancelled','succeeded']);
 });
+
+test('审批绑定任务与操作者，账本重开后只放行一次',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-approval-'));const path=join(dir,'ledger.sqlite');
+  let ledger=new Ledger(path);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver();
+  let cp=new ControlPlane(ledger,driver,'mock',()=>60000);
+  const {task}=cp.receive(owner,event);
+  assert.equal(task.approval?.state,'pending');
+  assert.equal((await cp.tick(owner,task.id))?.state,'queued');
+  assert.equal(driver.starts,0);
+  const data={approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'};
+  assert.equal(cp.approve({...owner,actor:'other'},task.id,data),undefined);
+  const other=cp.receive(owner,{...event,messageId:'other'}).task;
+  assert.throws(()=>cp.approve(owner,other.id,data),/审批/);
+  assert.throws(()=>cp.approve(owner,task.id,{...data,actionDigest:'0'.repeat(64)}),/审批/);
+  ledger.close();ledger=new Ledger(path);cp=new ControlPlane(ledger,driver,'mock',()=>60000);
+  assert.equal(cp.approve(owner,task.id,data)?.approval?.state,'approved');
+  assert.equal(cp.approve(owner,task.id,data)?.approval?.state,'approved');
+  assert.throws(()=>cp.approve(owner,task.id,{...data,decision:'reject'}),/审批/);
+  await Promise.all([cp.tick(owner,task.id),cp.tick(owner,task.id)]);
+  assert.equal(driver.starts,1);
+});
+
+test('拒绝或逾期的审批不执行，只存一条终态回执',async t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.close());
+  const driver=new MockDriver(),cp=new ControlPlane(ledger,driver,'mock',()=>60000);
+  const first=cp.receive(owner,event).task;
+  const reject={approvalId:first.approval!.id,actionDigest:first.approval!.actionDigest,decision:'reject'};
+  assert.equal(cp.approve(owner,first.id,reject)?.state,'cancelled');
+  cp.approve(owner,first.id,reject);
+  const second=cp.receive(owner,{...event,messageId:'two'}).task;
+  assert.equal(ledger.expireApproval(owner,second.id,second.approval!.expiresAt),true);
+  assert.throws(()=>cp.approve(owner,second.id,{approvalId:second.approval!.id,actionDigest:second.approval!.actionDigest,decision:'approve'}),/过期/);
+  await cp.tick(owner,first.id);await cp.tick(owner,second.id);
+  assert.equal(driver.starts,0);
+  assert.equal(ledger.receipts(owner).length,2);
+});

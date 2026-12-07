@@ -9,6 +9,10 @@ export const Inbound=z.strictObject({
   installation:Id,thread:Id,messageId:Id,text:Text
 });
 export type Inbound=z.infer<typeof Inbound>;
+export const ApprovalDecision=z.strictObject({
+  approvalId:Id,actionDigest:z.string().regex(/^[0-9a-f]{64}$/),decision:z.enum(['approve','reject'])
+});
+export type ApprovalDecision=z.infer<typeof ApprovalDecision>;
 export const AgentConnection=z.strictObject({
   id:Id,adapter:Id,credentialRef:Id.optional(),execution:z.enum(['local','hosted'])
 });

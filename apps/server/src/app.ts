@@ -31,6 +31,16 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const task=api.get(c.get('principal'),c.req.param('id'));
     return task?c.json({task}):c.json({error:'任务不存在'},404);
   });
+  app.post('/v1/tasks/:id/approval',async c=>{
+    try{
+      const task=api.approve(c.get('principal'),c.req.param('id'),await c.req.json());
+      return task?c.json({task}):c.json({error:'任务不存在'},404);
+    }catch(error){
+      if(error instanceof Conflict)return c.json({error:error.message},409);
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'审批格式无效'},400);
+      return c.json({error:'暂时无法记录审批'},503);
+    }
+  });
   app.post('/v1/tasks/:id/cancel',async c=>{
     const task=await api.cancel(c.get('principal'),c.req.param('id'));
     return task?c.json({task}):c.json({error:'任务不存在'},404);

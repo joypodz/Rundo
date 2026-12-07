@@ -33,3 +33,7 @@ pnpm dev
 当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。测试里的模拟远端独立于账本实例；预览项目进程重启会丢失其内置 Mock 状态，不等于真实续跑。SQLite 不等于多租户生产存储。设备配对、真实 Agent、外部渠道、云沙盒、PostgreSQL 和 VS Code 扩展均未接通，也没有启用自动对外动作。
 
 [架构决策与下一阶段验收](docs/architecture.md)
+
+### Mock 审批
+
+设置 `RUNDO_PREVIEW_APPROVAL=1` 启动时，新任务须先由所属操作者批准。任务响应含 `approval.id`、`approval.actionDigest` 和 `approval.expiresAt`。向 `POST /v1/tasks/:id/approval` 提交对应的 `approvalId`、`actionDigest` 与 `decision`（`approve` 或 `reject`）。未审批、拒绝、过期的任务不能启动。此处只授权启动一个指定的 Mock 任务，不授权真实工具调用。

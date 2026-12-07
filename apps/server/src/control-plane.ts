@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Inbound,Principal,RemoteStatus } from '@rundo/protocol';
+import { ApprovalDecision,Inbound,Principal,RemoteStatus } from '@rundo/protocol';
 import type { Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
@@ -9,13 +9,26 @@ export class ControlPlane {
   readonly ledger:Ledger;
   readonly driver:Driver;
   readonly driverId:string;
-  constructor(ledger:Ledger,driver:Driver,driverId:string){this.ledger=ledger;this.driver=driver;this.driverId=driverId;}
-  receive(who:Principal,event:unknown){return this.ledger.receive(Principal.parse(who),Inbound.parse(event),this.driverId);}
+  readonly approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined;
+  constructor(ledger:Ledger,driver:Driver,driverId:string,approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined){
+    this.ledger=ledger;this.driver=driver;this.driverId=driverId;this.approvalPolicy=approvalPolicy;
+  }
+  receive(who:Principal,event:unknown){
+    const actor=Principal.parse(who),input=Inbound.parse(event);
+    const ttl=this.approvalPolicy?.(actor,input);
+    if(ttl!==undefined && (!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw new Error('审批期限配置无效');
+    return this.ledger.receive(actor,input,this.driverId,ttl);
+  }
+  approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}
   get(who:Principal,id:string){return this.ledger.get(who,id);}
   async tick(who:Principal,id:string){
     const task=this.get(who,id);
     if(!task||task.driverId!==this.driverId)return task;
     const key=id+':start';
+    if(task.state==='queued' && task.approval?.state==='pending'){
+      this.ledger.expireApproval(who,id);
+      return this.get(who,id);
+    }
     if(task.state==='queued' && this.ledger.begin(who,id)){
       try{
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
