@@ -50,6 +50,11 @@ async function post(path:string,payload:object,headers:Record<string,string>={})
 const device='/v1/mock/devices',channel='/v1/mock/channel';
 try{
   await start();
+  const res=await get('/v1/mock/capabilities');
+  assert.equal(res.status,200);
+  const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean}};
+  assert.equal(capabilities.realProviders,false);
+  assert.equal(capabilities.local.pairing,true);
   const pairing=await post('/v1/mock/pair',{v:1,nodeId:'smoke-device',op:'issue'});
   assert.equal(pairing.status,200);
   const {challengeId,code}=await pairing.json() as {challengeId:string;code:string};

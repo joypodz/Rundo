@@ -31,6 +31,18 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  app.get('/v1/mock/capabilities',c=>c.json({
+    v:1,mode:'mock-only',
+    driver:{
+      id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,
+      recovery:api.driver.capabilities.recoveryLookup&&typeof api.driver.lookup==='function',
+      cancellation:api.driver.capabilities.cancellation&&typeof api.driver.requestCancel==='function',
+      steering:Boolean(mockDevices&&api.driver.capabilities.mockSteering&&typeof api.driver.steerMock==='function'),
+    },
+    local:{children:api.allowMockChildren,devices:Boolean(mockDevices),pairing:Boolean(mockPairing),
+      artifacts:Boolean(mockDevices),channelFixture:Boolean(mockIngress)},
+    realProviders:false,
+  }));
   if(mockDevices)app.post('/v1/mock/devices',async c=>{
     try{
       return c.json(mockDevices.request(c.get('principal'),MockDeviceRequest.parse(await c.req.json())));
