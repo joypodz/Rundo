@@ -1,0 +1,191 @@
+import {Hono} from 'hono';
+
+export const webHtml=`<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rundo Web Channel</title><link rel="stylesheet" href="/web.css">
+<main>
+<header><p class="eyebrow">RUNDO / 本机预览</p><h1>Web Channel</h1><p>在一个页面完成任务提交、审批、取消和结果查看。只执行 Mock 任务。</p></header>
+<section aria-labelledby="credential-heading"><h2 id="credential-heading">本机连接</h2>
+<form id="unlock-form" autocomplete="off"><label for="web-token">预览令牌</label>
+<input id="web-token" type="password" required maxlength="256" autocomplete="off">
+<button>连接</button><button type="button" id="lock">锁定</button></form></section>
+<section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
+<form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
+<textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
+<button id="send" disabled type="submit">提交 Mock 任务</button></form></section>
+<section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
+<form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
+<input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
+<div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
+<button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button></div>
+<p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
+<p><a href="/console">打开只读会话控制台</a></p></main>
+<script src="/web.js" defer></script></html>`;
+
+const css=`
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
+main{max-width:48rem;margin:auto;padding:2rem 1rem}
+header{border-bottom:2px solid currentColor;margin-bottom:1.2rem}
+.eyebrow{letter-spacing:.12em;font-size:.8rem}h1{margin:.3em 0}h2{font-size:1.15rem;margin-top:0}
+section{border:1px solid #8887;border-radius:.7rem;padding:1rem;margin-bottom:1rem}
+form{display:grid;gap:.6rem;justify-items:start;margin-bottom:.75rem}
+label{font-weight:600}input,textarea{box-sizing:border-box;width:100%;font:inherit;padding:.55rem}
+button{font:inherit;padding:.35rem .7rem}button:not(:disabled){cursor:pointer}
+.actions{display:flex;gap:.5rem;flex-wrap:wrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #8887;padding-top:.6rem}
+`;
+
+export const webScript=String.raw`
+'use strict';
+const by=id=>document.getElementById(id);
+const input=by('web-token'),prompt=by('web-prompt'),target=by('web-id');
+const status=by('web-status'),output=by('web-output');
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const digest=/^[a-f0-9]{64}$/;
+const terminal=new Set(['succeeded','failed','cancelled']);
+const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
+const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
+let token='',operation,selected,draft;
+function controls(){
+  const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
+  by('send').disabled=!ready;by('find').disabled=!ready;
+  by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
+  by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
+  by('refresh').disabled=by('wait').disabled=!current;
+}
+function lock(){
+  operation?.abort();operation=undefined;token='';selected=undefined;draft=undefined;
+  input.value='';prompt.value='';target.value='';output.textContent='';
+  status.textContent='已锁定。';controls();
+}
+by('lock').addEventListener('click',lock);
+window.addEventListener('pagehide',lock);
+target.addEventListener('input',controls);
+by('unlock-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const value=input.value.trim();
+  if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
+  operation?.abort();operation=undefined;token=value;input.value='';selected=undefined;draft=undefined;
+  output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+});
+const path=id=>'/v1/tasks/'+id;
+async function request(run,url,method='GET',body){
+  const response=await fetch(url,{
+    method,cache:'no-store',redirect:'error',credentials:'omit',signal:run.signal,
+    headers:{authorization:'Bearer '+token,...(body===undefined?{}:{'content-type':'application/json'})},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  if(!response.ok){const error=Error('request');error.status=response.status;throw error;}
+  const value=await response.json();
+  if(operation!==run)throw Error('stale');
+  return value;
+}
+function record(value,expected){
+  const task=value?.task;
+  if(!task||!uuid.test(task.id)||!states.has(task.state)||(expected&&task.id!==expected))throw Error('task');
+  return task;
+}
+async function inspect(run,id){
+  const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree'),request(run,path(id)+'/trace')]);
+  const task=record(a,id);
+  if(!Array.isArray(b.nodes)||!Array.isArray(c.events))throw Error('trace');
+  selected={id,state:task.state,approval:decisions.has(task.approval?.state)?task.approval.state:null};
+  output.textContent=JSON.stringify({...selected,
+    ...(terminal.has(task.state)&&typeof task.summary==='string'?{summary:task.summary.slice(0,500)}:{}),
+    nodes:b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
+      .map(n=>({id:n.id,depth:n.depth,state:n.state})),
+    events:c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
+      (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
+      .map(e=>({seq:e.seq,kind:e.kind,state:e.state})),
+  },null,2);
+  return task.state;
+}
+async function act(work,ms=5000){
+  if(!token||operation)return;
+  const run=new AbortController();operation=run;controls();status.textContent='处理中…';
+  const timer=setTimeout(()=>run.abort(),ms);
+  try{
+    const message=await work(run);
+    if(operation===run)status.textContent=message;
+  }catch(error){
+    if(operation===run)status.textContent=error.status===401?'令牌未通过验证。':
+      error.status===409?'状态已变化，请刷新后再操作。':
+      '没有取得确认。可刷新任务；若提交未确认，保持原内容再次提交会使用同一个请求 ID。';
+  }finally{
+    clearTimeout(timer);
+    if(operation===run){operation=undefined;controls();}
+  }
+}
+by('submit-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const text=prompt.value.trim();
+  if(!text||text.length>12000)return;
+  return act(async run=>{
+    // Keep the same ID if the response was lost before the browser confirmed admission.
+    if(!draft||draft.text!==text)draft={text,messageId:crypto.randomUUID()};
+    const {id}=record(await request(run,'/v1/tasks','POST',{channel:'web',installation:'preview',
+      thread:'web-console',...draft}));
+    draft=undefined;prompt.value='';target.value=id;
+    await inspect(run,id);
+    return '已接单。状态和审批要求见下方。';
+  });
+});
+function view(event){
+  event?.preventDefault();
+  const id=target.value.trim();
+  if(!uuid.test(id))return;
+  return act(async run=>{await inspect(run,id);return '已读取状态。';});
+}
+by('find-form').addEventListener('submit',view);
+by('refresh').addEventListener('click',view);
+function change(kind){
+  const id=target.value.trim();
+  if(!selected||selected.id!==id)return;
+  return act(async run=>{
+    const current=record(await request(run,path(id)),id);
+    if(kind==='cancel'){
+      if(!terminal.has(current.state)&&current.state!=='cancel_requested')await request(run,path(id)+'/cancel','POST');
+    }else{
+      const a=current.approval;
+      if(a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)){
+        await request(run,path(id)+'/approval','POST',{approvalId:a.id,actionDigest:a.actionDigest,decision:kind});
+      }
+    }
+    await inspect(run,id);
+    return '已重新读取任务。取消请求不等于任务已经停止。';
+  });
+}
+for(const kind of ['approve','reject','cancel'])by(kind).addEventListener('click',()=>change(kind));
+by('wait').addEventListener('click',()=>{
+  const id=target.value.trim();
+  if(!selected||selected.id!==id)return;
+  return act(async run=>{
+    for(let attempt=0;attempt<20;attempt++){
+      const state=await inspect(run,id);
+      if(terminal.has(state))return '任务已结束。';
+      if(selected.approval==='pending')return '任务在等待审批。';
+      await new Promise(resolve=>setTimeout(resolve,350));
+      if(run.signal.aborted)throw Error('stopped');
+    }
+    return '等待已结束，任务仍未结束，可再次刷新。';
+  },12000);
+});
+controls();
+`;
+
+export function webChannel(){
+  const app=new Hono();
+  for(const [path,type,value] of [
+    ['/web','text/html; charset=utf-8',webHtml],
+    ['/web.css','text/css; charset=utf-8',css],
+    ['/web.js','text/javascript; charset=utf-8',webScript],
+  ] as const)app.get(path,c=>{
+    c.header('Content-Type',type);
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    c.header('Referrer-Policy','no-referrer');
+    c.header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    return c.body(value);
+  });
+  return app;
+}

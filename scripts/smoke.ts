@@ -74,6 +74,10 @@ async function probeDeviceSocket(payload:object,...more:object[]){
 }
 try{
   await start();
+  const web=await get('/web');
+  assert.equal(web.status,200);
+  assert.match(await web.text(),/Web Channel/);
+  assert.equal((await get('/web.js')).status,200);
   const res=await get('/v1/mock/capabilities');
   assert.equal(res.status,200);
   const capabilities=await res.json() as {realProviders:boolean;local:{pairing:boolean;deviceWebSocket:boolean;pairedDevicesRequired:boolean}};

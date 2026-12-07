@@ -12,6 +12,8 @@
 | 托管执行 | 离线授权和预算、模板镜像绑定、只读定时任务、合成资源只启动一次并可查询原结果 | E2B、实际沙盒隔离、计费或凭据注入已验收 |
 | 数据层 | SQLite 的旧库升级与恢复；真 PostgreSQL 17 回环 Mock 服务、双连接数据库并发 | PostgreSQL 多实例 Rundo 服务、Redis 协调、跨主机故障切换 |
 
+Web Channel 的 `/web` 通过同一任务 API 验证接单、审批、拒绝、取消、运行结果和重复提交时的原请求标识。前端控制器测试使用模拟 DOM 和真实 Mock API；这不代表已验收真实 Agent 或桌面宿主。
+
 ## 干净副本验收
 
 在干净的 Git 工作区运行 `bash scripts/verify-clean-preview.sh`。脚本打印并验证准确的 Git 树，在临时目录使用项目锁文件安装依赖、运行全量检查和回环验收，不使用已有的 Rundo 令牌或个人 Node 配置。需要离线时，加上 `--offline --store-dir <依赖仓库绝对路径> --cache-dir <包元数据缓存绝对路径>`。可追加 `--mock-transports` 验证本机 WSS（需 OpenSSL），或在支持用户与网络命名空间的 Linux 上追加 `--isolated-plugin` 验证固定子进程。后者不能证明任意插件安全；命名空间不可用时直接失败。脚本不会调用真实模型、安装编辑器、连接渠道或发布仓库。

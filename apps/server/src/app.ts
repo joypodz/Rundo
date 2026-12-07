@@ -17,6 +17,7 @@ import type {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
+import {webChannel} from './web-channel.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string){
   const app=new Hono<{Variables:{principal:Principal}}>();
@@ -24,6 +25,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
   app.route('/',previewConsole());
+  app.route('/',webChannel());
   app.use('/v1/*',async(c,next)=>{
     const who=authenticate(c.req.raw);
     if(!who)return c.json({error:'未授权'},401);

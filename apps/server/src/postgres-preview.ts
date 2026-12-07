@@ -21,6 +21,7 @@ import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
+import {webChannel} from './web-channel.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
 
@@ -60,6 +61,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
+  app.route('/',webChannel());
   const expected=Buffer.from('Bearer '+token);
   app.get('/health',c=>c.json({ok:true,mode:'mock',storage:'postgres'}));
   app.use('/v1/*',async(c,next)=>{
