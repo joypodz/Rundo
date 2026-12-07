@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { initLocalPreview, previewToken } from '@rundo/protocol/local-preview';
+import { doctorOffline } from './commands/doctor.ts';
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
-  'pnpm rundo up --local | init | doctor | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | spawn <parent-id> <request-id> <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
 ].join('\n');
@@ -30,6 +31,11 @@ async function main([command, value, ...extra]: string[]) {
     if(value!==undefined)throw new Error('用法：init');
     const result=await initLocalPreview();
     console.log(JSON.stringify({localPreview:true,created:result.created}));
+    return;
+  }
+  if(command==='doctor'&&value!==undefined){
+    if(value!=='--offline'||extra.length!==0)throw new Error('用法：doctor [--offline]');
+    console.log(JSON.stringify(await doctorOffline()));
     return;
   }
   const port = Number(process.env.PORT || 8787);
