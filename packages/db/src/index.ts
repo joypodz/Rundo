@@ -92,10 +92,9 @@ export class Ledger implements Outbox {
   readWebPlan(who:Principal,id:string){return this.webPlans.read(who,id);}
   editWebPlan(who:Principal,id:string,input:MockWebPlanEdit){return this.tx(()=>this.webPlans.edit(who,id,input));}
   confirmWebPlan(who:Principal,id:string,input:MockWebPlanConfirm,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
-    // Confirmation and every admitted Mock work item share one commit.
-    return this.tx(()=>this.webPlans.confirm(who,id,input,(step,prompt)=>{
-      const event={...WebChannelSource,messageId:MockWebPlanPrefix+id+':'+step.id,
-        text:'Mock plan step '+step.id+' ('+step.node+'): '+prompt};
+    // A confirmed plan first admits one parent; its workers wait until this parent really starts.
+    return this.tx(()=>this.webPlans.confirm(who,id,input,prompt=>{
+      const event={...WebChannelSource,messageId:MockWebPlanPrefix+id+':root',text:'Mock plan root: '+prompt};
       const ttl=approvalPolicy?.(who,event);
       if(ttl!==undefined&&(!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw Error('审批期限配置无效');
       return this.receiveInTransaction(who,event,'preview-mock',ttl,false).task.id;
@@ -291,7 +290,10 @@ export class Ledger implements Outbox {
       this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,true).task.id));
   }
   spawnChild(who:Principal,parentId:string,input:MockChildRequest,driverId:string){
-    return this.tx(()=>{
+    return this.tx(()=>this.spawnChildInTransaction(who,parentId,input,driverId));
+  }
+  private spawnChildInTransaction(who:Principal,parentId:string,input:MockChildRequest,driverId:string){
+
       const parent=this.get(who,parentId);
       if(!parent||parent.driverId!==driverId||
         this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(parentId))return undefined;
@@ -338,7 +340,6 @@ export class Ledger implements Outbox {
       this.db.prepare("INSERT INTO approvals(id,task_id,action_digest,expires_at,state) VALUES(?,?,?,?,'pending')")
         .run(randomUUID(),id,actionDigest,Date.now()+900_000);
       return {id,duplicate:false};
-    });
   }
   childInputs(who:Principal,id:string){
     if(!this.ownsTask(who,id))return undefined;
@@ -453,8 +454,18 @@ export class Ledger implements Outbox {
     return result;
   }
   attach(who:Principal,id:string,externalId:string){
-    this.db.prepare(`UPDATE tasks SET external_id=?,state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
-      WHERE id=? AND tenant=? AND actor=? AND state='submitting'`).run(externalId,id,who.tenant,who.actor);
+    this.tx(()=>{
+      const changed=this.db.prepare(`UPDATE tasks SET external_id=?,state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
+        WHERE id=? AND tenant=? AND actor=? AND state='submitting'`).run(externalId,id,who.tenant,who.actor);
+      if(changed.changes===0||this.taskState(who,id)!=='running')return;
+      // On an acknowledged or reconciled start, worker creation shares the root attach transaction.
+      this.webPlans.beginWorkers(who,id,(planId,step,prompt)=>{
+        const child=this.spawnChildInTransaction(who,id,{requestId:'plan:'+planId+':'+step.id,
+          prompt:'Mock plan step '+step.id+' ('+step.node+'): '+prompt},'preview-mock');
+        if(!child)throw Error('无法创建已确认的模拟子任务');
+        return child.id;
+      });
+    });
   }
   private priorMockControl(who:Principal,event:Inbound){
     return this.db.prepare(`SELECT actor,thread,task_id AS taskId FROM mock_channel_controls

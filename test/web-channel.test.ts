@@ -403,7 +403,12 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await pendingPlanLink({preventDefault(){}});
   assert.equal(JSON.parse(element('plan-output').textContent).版本,2);
   await fire('plan-confirm');
-  assert.equal(JSON.parse(element('plan-output').textContent).任务.length,1);
+  const confirmedPlan=JSON.parse(element('plan-output').textContent);
+  assert.equal(confirmedPlan.任务.length,0);
+  assert.match(confirmedPlan.状态,/尚未创建 Worker/);
+  await fire('plan-open-root');
+  assert.equal(details().id,confirmedPlan.主任务);
+  assert.equal(details().approval,'pending');
   assert.equal(element('plan-confirm').disabled,true);
   element('web-mode').value='direct';
   element('web-prompt').value='direct Web smoke';

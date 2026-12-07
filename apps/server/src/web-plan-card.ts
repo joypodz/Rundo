@@ -10,6 +10,7 @@ export const webPlanCardHtml=`
 <div id="plan-steps"></div>
 <button id="plan-save" disabled>保存步骤调整</button>
 <button id="plan-confirm" disabled>确认当前版本并提交 Mock 任务</button>
+<button id="plan-open-root" disabled>打开计划主任务和 Worker 树</button>
 <pre id="plan-output"></pre></section>`;
 
 export const webPlanCardScript=String.raw`
@@ -26,6 +27,7 @@ function planControls(ready){
   for(const control of planInputs)control.disabled=!(ready&&draft);
   by('plan-save').disabled=!(ready&&draft&&planDirty&&planChoices?.some(x=>x.enabled));
   by('plan-confirm').disabled=!(ready&&draft&&!planDirty);
+  by('plan-open-root').disabled=!(ready&&matching&&currentPlan?.rootTaskId);
 }
 function showPlan(payload,expected){
   const plan=payload?.plan,expectedIds=['inspect','prepare','check'];
@@ -35,7 +37,9 @@ function showPlan(payload,expected){
     !plan.steps.every((row,i)=>row?.id===expectedIds[i]&&typeof row.enabled==='boolean'&&
       ['local','cloud'].includes(row.node)&&typeof row.label==='string'&&row.label.length<=40)||
     !Array.isArray(plan.tasks)||plan.tasks.length>3||!plan.tasks.every(task=>typeof task==='string'&&uuid.test(task))||
-    (plan.state==='draft'&&plan.tasks.length)||(plan.state==='confirmed'&&plan.tasks.length!==plan.steps.filter(x=>x.enabled).length))throw Error('plan');
+    (plan.rootTaskId!==undefined&&(!uuid.test(plan.rootTaskId)||plan.state!=='confirmed'))||
+    (plan.state==='draft'&&plan.tasks.length)||
+    (plan.state==='confirmed'&&!(plan.rootTaskId&&plan.tasks.length===0)&&plan.tasks.length!==plan.steps.filter(x=>x.enabled).length))throw Error('plan');
   currentPlan=plan;planId.value=plan.id;planDirty=false;
   planChoices=plan.steps.map(({id,enabled,node})=>({id,enabled,node}));
   planSteps.textContent='';planInputs=[];
@@ -56,11 +60,13 @@ function showPlan(payload,expected){
     check.addEventListener('change',changed);node.addEventListener('change',changed);
     row.append(check);row.append(label);row.append(node);planSteps.append(row);
   }
-  planStatus.textContent=JSON.stringify({id:plan.id,版本:plan.revision,状态:plan.state==='draft'?'草案':'已提交 Mock',任务:plan.tasks},null,2);
+  planStatus.textContent=JSON.stringify({id:plan.id,版本:plan.revision,状态:plan.state==='draft'?'草案':
+    plan.rootTaskId&&!plan.tasks.length?'已提交主任务，尚未创建 Worker':'已提交 Mock',
+    ...(plan.rootTaskId?{主任务:plan.rootTaskId}:{}),任务:plan.tasks},null,2);
 }
 const planAvailable=async run=>{
   const cap=await request(run,'/v1/mock/capabilities');
-  return cap?.mode==='mock-only'&&cap.realProviders===false&&cap.storage==='sqlite'&&cap.driver?.id==='preview-mock';
+  return cap?.mode==='mock-only'&&cap.realProviders===false&&cap.storage==='sqlite'&&cap.driver?.id==='preview-mock'&&cap.local?.children===true;
 };
 by('plan-create').addEventListener('submit',event=>{
   event.preventDefault();const prompt=planPrompt.value.trim();
@@ -114,7 +120,11 @@ by('plan-confirm').addEventListener('click',()=>{
     const result=await request(run,planBase+'/'+plan.id+'/confirm','POST',planConfirmDraft);
     if(currentPlan!==plan||planId.value.trim()!==plan.id)throw Error('stale plan selection');
     showPlan(result,plan.id);
-    return '已提交选中的 Mock 任务；可在 Web 记录中查看。';
+    return result.plan.rootTaskId?'已提交主任务。主任务开始后才会生成选中的 Mock Worker。':'已提交选中的 Mock 任务；可在 Web 记录中查看。';
   });
+});
+by('plan-open-root').addEventListener('click',()=>{
+  const plan=currentPlan;if(operation||plan?.id!==planId.value.trim()||!plan?.rootTaskId)return;
+  target.value=plan.rootTaskId;return view();
 });
 `;

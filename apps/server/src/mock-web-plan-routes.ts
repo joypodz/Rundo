@@ -20,6 +20,7 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
   });
   const path='/v1/mock/web-plans';
   app.post(path,async c=>{
+    if(!api.allowMockChildren)return c.json({error:'当前预览未启用模拟子任务'},404);
     try{
       const result=api.ledger.createWebPlan(who(c),MockWebPlanCreate.parse(await c.req.json()));
       return result?c.json(result,result.duplicate?200:201):c.json({error:'模拟计划请求冲突或已达到容量'},409);
@@ -41,6 +42,7 @@ export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,a
     }catch(error){return failure(c,error);}
   });
   app.post(path+'/:id/confirm',async c=>{
+    if(!api.allowMockChildren)return c.json({error:'当前预览未启用模拟子任务'},404);
     try{
       const id=z.uuid().parse(c.req.param('id'));
       const result=api.ledger.confirmWebPlan(who(c),id,MockWebPlanConfirm.parse(await c.req.json()),api.approvalPolicy);

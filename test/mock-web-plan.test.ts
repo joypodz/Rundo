@@ -11,9 +11,10 @@ import {makeApp} from '../apps/server/src/app.ts';
 
 test('stale Web plan confirmation never dispatches, matching revision is admitted only once after restart',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-plan-')),dbPath=join(dir,'ledger.sqlite');
-  let ledger=new Ledger(dbPath);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  let now=Date.now(),ledger=new Ledger(dbPath,()=>now);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver();
-  const make=()=>makeApp(new ControlPlane(ledger,driver,'preview-mock',()=>60_000),req=>{
+  let plane:ControlPlane;
+  const make=()=>makeApp(plane=new ControlPlane(ledger,driver,'preview-mock',()=>60_000,true),req=>{
     const actor=req.headers.get('authorization');
     return actor?{tenant:'fixture',actor}:undefined;
   });
@@ -44,19 +45,43 @@ test('stale Web plan confirmation never dispatches, matching revision is admitte
   assert.equal(driver.starts,0);
   const confirmed={revision:two.revision,digest:two.digest,requestId:randomUUID()};
   const good=await post(path+'/'+one.id+'/confirm',confirmed);assert.equal(good.status,200);
-  const first=await good.json() as {plan:{tasks:string[]};duplicate:boolean};
-  assert.equal(first.plan.tasks.length,1);
+  const first=await good.json() as {plan:{rootTaskId:string;tasks:string[]};duplicate:boolean};
+  assert.equal(first.plan.tasks.length,0);
   assert.equal(first.duplicate,false);
   assert.deepEqual(await attention(),[]);
-  ledger.close();ledger=new Ledger(dbPath);app=make();
-  const duplicate=await (await post(path+'/'+one.id+'/confirm',confirmed)).json() as {plan:{tasks:string[]};duplicate:boolean};
-  assert.equal(duplicate.duplicate,true);assert.deepEqual(duplicate.plan.tasks,first.plan.tasks);
+  ledger.close();ledger=new Ledger(dbPath,()=>now);app=make();
+  const duplicate=await (await post(path+'/'+one.id+'/confirm',confirmed)).json() as {plan:{rootTaskId:string;tasks:string[]};duplicate:boolean};
+  assert.equal(duplicate.duplicate,true);assert.deepEqual(duplicate.plan,first.plan);
   assert.equal((await post(path+'/'+one.id+'/confirm',{...confirmed,requestId:randomUUID()})).status,409);
-  const stored=ledger.get({tenant:'fixture',actor:'owner'},first.plan.tasks[0]);
+  const owner={tenant:'fixture',actor:'owner'},root=first.plan.rootTaskId;
+  const stored=ledger.get(owner,root);
   assert.equal(stored?.approval?.state,'pending');
-  assert.match(stored?.text??'',/inspect \(cloud\)/);
-  assert.equal(ledger.webTasks({tenant:'fixture',actor:'owner'},'').length,1);
+  assert.equal(ledger.children(owner,root)?.length,0);
   assert.equal(driver.starts,0);
+  assert.equal((await post('/v1/tasks/'+root+'/approval',{approvalId:stored!.approval!.id,
+    actionDigest:stored!.approval!.actionDigest,decision:'approve'})).status,200);
+  driver.loseStartReply=true;
+  assert.equal((await plane!.tick(owner,root))?.state,'submitting');
+  assert.equal(ledger.children(owner,root)?.length,0);
+  ledger.close();ledger=new Ledger(dbPath,()=>now);app=make();
+  now+=2000;
+  assert.equal((await plane!.tick(owner,root))?.state,'running');
+  assert.equal(driver.starts,1);
+  assert.equal(ledger.webTasks(owner,'').length,1);
+  const view=(await (await get(path+'/'+one.id)).json() as {plan:{tasks:string[]}}).plan;
+  assert.equal(view.tasks.length,1);
+  const child=view.tasks[0];
+  assert.equal(ledger.get(owner,child)?.approval?.state,'pending');
+  assert.match(ledger.get(owner,child)?.text??'',/inspect \(cloud\)/);
+  assert.equal(ledger.taskTree(owner,root).length,2);
+  ledger.close();ledger=new Ledger(dbPath,()=>now);app=make();
+  await plane!.tick(owner,root);
+  const final=(await (await post(path+'/'+one.id+'/confirm',confirmed)).json() as {plan:{tasks:string[]}});
+  assert.deepEqual(final.plan.tasks,[child]);
+  assert.equal(ledger.taskTree(owner,root).length,2);
+  await plane!.cancel(owner,root);
+  assert.equal(ledger.get(owner,child)?.state,'cancelled');
+  assert.equal(driver.starts,1);
 });
 
 test('direct Mock intake is durable, cannot be spoofed, and denies child tools',async t=>{
