@@ -33,6 +33,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const layout=await (await app.request('/web')).text();
   assert.match(layout,/<aside class="workspace-pane" aria-label="注意力与记录">/);
   assert.match(layout,/role="region" aria-labelledby="canvas-heading"/);
+  assert.match(layout,/<dialog class="local-settings" id="local-settings"/);
   assert.ok(layout.indexOf('id="history-heading"')<layout.indexOf('id="submit-heading"'));
   assert.ok(layout.indexOf('id="task-heading"')<layout.indexOf('id="canvas-heading"'));
   const style=await (await app.request('/web.css')).text();
@@ -41,15 +42,16 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(style,/\.task-topology ul>li:before/);
   const script=await (await app.request('/web.js')).text();
   type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
-  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
+  const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;hidden:boolean;selectionStart:number;selectionEnd:number;actions:Map<string,Handler>}>();
   const element=(name:string)=>{
     let el=elements.get(name);
-    if(!el){el={value:'',textContent:'',disabled:false,checked:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
+    if(!el){el={value:'',textContent:'',disabled:false,checked:false,hidden:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
     return {...el,addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
       get value(){return el!.value;},set value(v){el!.value=v;},
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
       get checked(){return el!.checked;},set checked(v){el!.checked=v;},
+      get hidden(){return el!.hidden;},set hidden(v){el!.hidden=v;},setAttribute(){},
       get selectionStart(){return el!.selectionStart;},set selectionStart(v){el!.selectionStart=v;},
       get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
@@ -68,7 +70,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   };
   const topology:DomNode[]=[];
   const topologyList={set textContent(_value:string){topology.length=0;},append(item:DomNode){topology.push(item);}};
-  let confirmRevoke=false,truncateArtifact=false,corruptTree=false;
+  const settingsDialog={open:false,showModal(){this.open=true;},close(){this.open=false;},
+    addEventListener:(name:string,handler:Handler)=>element('local-settings').actions.set(name,handler)};
+  let confirmRevoke=false,truncateArtifact=false,corruptTree=false,unsafeSettings=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const markdownBody=node('fixture-markdown-container');
   const markdownPanel={hidden:true};
@@ -78,7 +82,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -95,6 +99,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         if(finish)await finish();
       }
       const response=await app.request(url,config);
+      if(unsafeSettings&&url==='/v1/mock/capabilities'&&response.ok)return Response.json({...(await response.json()),realProviders:true});
       if(corruptTree&&url.endsWith('/tree')&&response.ok){
         const unsafe=await response.json() as {nodes:{depth:number;parentId:string|null}[]};
         const child=unsafe.nodes.find(row=>row.depth>0);
@@ -128,6 +133,26 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('runtime-output').textContent,/本机 Agent 声明：可用/);
   assert.match(element('runtime-output').textContent,/设备配对：可用/);
   assert.doesNotMatch(element('runtime-output').textContent,/web-fixture/);
+  unsafeSettings=true;
+  await fire('settings-open');
+  assert.equal(settingsDialog.open,false);
+  unsafeSettings=false;
+  await fire('settings-open');
+  assert.equal(settingsDialog.open,true);
+  assert.equal(element('settings-providers').hidden,false);
+  assert.equal(element('settings-catalog').hidden,false);
+  assert.equal(element('settings-orchestration').hidden,true);
+  await fire('settings-show-orchestration');
+  assert.equal(element('settings-providers').hidden,true);
+  assert.match(element('settings-modes').textContent,/直连不会创建子任务/);
+  await fire('settings-show-nodes');
+  assert.equal(element('settings-nodes').hidden,false);
+  assert.equal(element('settings-pairing').hidden,false);
+  assert.equal(element('settings-channels').hidden,true);
+  await fire('settings-close');
+  assert.equal(settingsDialog.open,false);
+  assert.equal(element('settings-nodes').hidden,true);
+
   element('thread-preview-id').value='CFIXTURE:1000000000.000001';
   await fire('thread-preview-id','input');
   assert.equal(element('thread-preview-submit').disabled,false);
@@ -586,6 +611,9 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('agent-selected').textContent,'');
   assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
   assert.equal(element('project-artifact-selected').textContent,'');
+  await fire('settings-open');
+  await fire('settings-show-safety');
+  assert.equal(element('settings-approval').hidden,false);
   await fire('web-policy-read');
   assert.equal(element('web-policy-mode').value,'inherit');
   element('web-policy-mode').value='strict';
@@ -593,7 +621,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(element('web-policy-save').disabled,false);
   await fire('web-policy-save');
   assert.match(element('web-policy-current').textContent,/每个新任务都要审批/);
-  await fire('lock');
+  assert.match(element('settings-feedback').textContent,/只影响以后/);
+  await fire('settings-lock');
+  assert.equal(settingsDialog.open,false);
+  assert.equal(element('settings-feedback').textContent,'');
   assert.equal(element('web-policy-current').textContent,'');
   assert.equal(element('web-project').value,'');
   assert.equal(element('project-history-id').value,'');

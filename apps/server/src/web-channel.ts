@@ -2,19 +2,20 @@ import {Hono,type Context,type Env} from 'hono';
 import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
+import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
-import {webApprovalSettingsHtml,webApprovalSettingsScript} from './web-approval-settings.ts';
+import {webApprovalSettingsScript} from './web-approval-settings.ts';
 import {webPulseHtml,webPulseScript} from './web-pulse.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
 import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
 import {webTaskHostedHtml,webTaskHostedScript} from './web-task-hosted.ts';
 import {webTaskSteerHtml,webTaskSteerScript} from './web-task-steer.ts';
-import {webTaskPairingHtml,webTaskPairingScript} from './web-task-pairing.ts';
-import {webThreadPreviewHtml,webThreadPreviewScript} from './web-thread-preview.ts';
+import {webTaskPairingScript} from './web-task-pairing.ts';
+import {webThreadPreviewScript} from './web-thread-preview.ts';
 import {webPlanCardHtml,webPlanCardScript} from './web-plan-card.ts';
-import {webAgentCatalogHtml,webAgentCatalogScript} from './web-agent-catalog.ts';
+import {webAgentCatalogScript} from './web-agent-catalog.ts';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -26,7 +27,8 @@ export const webHtml=`<!doctype html>
 <input id="web-token" type="password" required maxlength="256" autocomplete="off">
 <button>连接</button><button type="button" id="lock">锁定</button></form>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
-<pre id="runtime-output" aria-label="本机预览功能"></pre>${webApprovalSettingsHtml}</section>
+<button type="button" id="settings-open" disabled>打开本机设置</button>
+<pre id="runtime-output" aria-label="本机预览功能"></pre></section>
 <nav class="workspace-nav" aria-label="工作台导航">
 <a href="#inbox-heading">收件箱</a><a href="#submit-heading">任务与决策</a><a href="#canvas-heading">工作台</a></nav>
 <div class="workspace-grid">
@@ -86,11 +88,7 @@ ${webTaskHostedHtml}
 ${webWorkspaceRiskHtml}
 </div>
 </div>
-<details class="workspace-tools"><summary>本机设备、Agent 声明与模拟渠道</summary>
-${webTaskPairingHtml}
-${webAgentCatalogHtml}
-${webThreadPreviewHtml}
-</details>
+${webSettingsHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
@@ -100,8 +98,13 @@ main{max-width:110rem;margin:auto;padding:2rem 1rem}
 .workspace-grid{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr);align-items:start}
 .workspace-pane{min-width:0;overflow-wrap:anywhere}
 .workspace-nav{display:flex;gap:.7rem 1rem;flex-wrap:wrap;margin:1rem 0}
-.workspace-tools{margin-top:1rem}
-.workspace-tools>summary{margin-bottom:1rem}
+.local-settings{width:min(48rem,calc(100% - 2rem));border:1px solid #888;border-radius:.75rem;padding:1.2rem}
+.local-settings::backdrop{background:#0007}
+.settings-title{display:flex;justify-content:space-between;align-items:start;gap:.75rem;margin-bottom:1rem}
+.settings-grid{display:grid;gap:1rem}
+.settings-grid>nav{display:flex;flex-wrap:wrap;gap:.5rem;align-content:start}
+.settings-grid>nav [aria-pressed="true"]{font-weight:700}
+@media(min-width:38rem){.settings-grid{grid-template-columns:10rem minmax(0,1fr)}.settings-grid>nav button{width:100%;text-align:start}}
 .canvas>h2{margin:0 0 .75rem}
 #markdown-body p,#markdown-body blockquote{white-space:pre-wrap}
 #markdown-body blockquote{margin-inline:0;border-inline-start:3px solid #888c;padding-inline-start:.75rem}
@@ -142,7 +145,7 @@ function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
-  approvalSettingsControls(ready);
+  approvalSettingsControls(ready);settingsControls(ready);
   by('send').disabled=by('web-mode').disabled=by('web-project').disabled=!ready;
   by('mention-open').disabled=by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
   by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
@@ -170,7 +173,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  stopPulse();  clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  stopPulse();resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -190,7 +193,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
+  resetSettings();clearTimeline();clearApprovalSettings();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -266,15 +269,16 @@ async function inspect(run,id){
 }
 async function act(work,ms=5000){
   if(!token||operation)return;
-  const run=new AbortController();operation=run;controls();status.textContent='处理中…';
+  const run=new AbortController();operation=run;controls();status.textContent='处理中…';settingsFeedback(status.textContent);
   const timer=setTimeout(()=>run.abort(),ms);
   try{
     const message=await work(run);
-    if(operation===run)status.textContent=message;
+    if(operation===run){status.textContent=message;settingsFeedback(message);}
   }catch(error){
     if(operation===run)status.textContent=error.status===401?'令牌未通过验证。':
       error.status===409?'状态已变化，请刷新后再操作。':
       '没有取得确认。可刷新任务；若提交未确认，保持原内容再次提交会使用同一个请求 ID。';
+    if(operation===run)settingsFeedback(status.textContent);
   }finally{
     clearTimeout(timer);
     if(operation===run){operation=undefined;controls();}
@@ -525,7 +529,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();
