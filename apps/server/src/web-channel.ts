@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
+import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -30,6 +31,7 @@ export const webHtml=`<!doctype html>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
 ${webTaskScheduleHtml}
+${webTaskRoutingHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
@@ -40,7 +42,7 @@ header{border-bottom:2px solid currentColor;margin-bottom:1.2rem}
 .eyebrow{letter-spacing:.12em;font-size:.8rem}h1{margin:.3em 0}h2{font-size:1.15rem;margin-top:0}
 section{border:1px solid #8887;border-radius:.7rem;padding:1rem;margin-bottom:1rem}
 form{display:grid;gap:.6rem;justify-items:start;margin-bottom:.75rem}
-label{font-weight:600}input,textarea{box-sizing:border-box;width:100%;font:inherit;padding:.55rem}
+label{font-weight:600}input,textarea,select{box-sizing:border-box;width:100%;font:inherit;padding:.55rem}
 button{font:inherit;padding:.35rem .7rem}button:not(:disabled){cursor:pointer}
 .actions{display:flex;gap:.5rem;flex-wrap:wrap}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #8887;padding-top:.6rem}
@@ -64,11 +66,11 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();scheduleControls(ready);
+  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
-  clearHistory();clearTaskExtras();resetSchedules();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
@@ -81,7 +83,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
-  clearHistory();clearTaskExtras();resetSchedules();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearHistory();clearTaskExtras();resetSchedules();resetRouting();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -212,7 +214,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskScheduleScript+webTaskDetailScript;
+`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

@@ -159,6 +159,19 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('web-status').textContent,/以后不再触发/);
   now+=5000;
   assert.equal(db.tickMockSchedules(),0);
+  const beforeRouting=driver.starts;
+  await fire('route-form','submit');
+  assert.deepEqual(JSON.parse(element('route-output').textContent),{execution:'hosted',agentId:'preview-mock',dispatched:false});
+  element('route-location').value='local';
+  await fire('route-form','submit');
+  assert.match(element('web-status').textContent,/没有满足条件/);
+  assert.equal(element('route-output').textContent,'');
+  element('fast-input').value='中文';
+  await fire('fast-form','submit');
+  assert.deepEqual(JSON.parse(element('route-output').textContent),{codePoints:2,lines:1,bytes:6});
+  assert.match(element('web-status').textContent,/没有分配沙盒/);
+  assert.equal(driver.starts,beforeRouting);
+
 
   await fire('lock');
   assert.equal(element('send').disabled,true);
