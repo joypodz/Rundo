@@ -106,6 +106,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       return stopped?c.json({schedule:stopped}):c.json({error:'定时任务不存在'},404);
     });
   }
+  if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/mock/route/nodes',c=>{
+    try{return c.json({mockOnly:true,nodes:mockDevices.idleNodes(c.get('principal'))});}
+    catch{return c.json({error:'暂时无法查看可用模拟节点'},503);}
+  });
   if(mockDevices)app.post('/v1/mock/route',async c=>{
     try{
       const request=MockRouteRequest.parse(await c.req.json());

@@ -63,7 +63,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     };
   };
   const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
-  const hostedRequests:string[]=[];
+  const hostedRequests:string[]=[],offerRequests:string[]=[];let loseOfferAck=false;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
@@ -89,7 +89,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list']);
+  const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list','route-node-options']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
@@ -112,6 +112,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       }
       if(url.startsWith('/v1/mock/hosted/'))hostedRequests.push(config.method+' '+url);
       const response=await app.request(url,config);
+      if(url==='/v1/mock/device-offers'&&config.method==='POST'){
+        offerRequests.push(JSON.parse(String(config.body)).requestId);
+        if(loseOfferAck){loseOfferAck=false;throw Error('lost Mock offer reply');}
+      }
       if(unsafeSettings&&url==='/v1/mock/capabilities'&&response.ok)return Response.json({...(await response.json()),realProviders:true});
       if(corruptTree&&url.endsWith('/tree?mockTiming=1')&&response.ok){
         const unsafe=await response.json() as {nodes:{depth:number;parentId:string|null}[]};
@@ -332,16 +336,36 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(element('steer-output').textContent,/acknowledged/);
 
   const mockNode={v:1 as const,nodeId:'web-fixture-node'};
+  const otherNode={v:1 as const,nodeId:'a-alternative'};
+  const alternate=devices.request(who,{...otherNode,op:'register',requestId:randomUUID()}).leaseId!;
+  devices.request(who,{...otherNode,leaseId:alternate,op:'status',seq:1,state:'idle'});
   const {leaseId}=devices.request(who,{...mockNode,op:'register',requestId:randomUUID()});
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'status',seq:1,state:'idle'});
   await fire('refresh');
   element('route-location').value='local';
+  await fire('route-nodes-read');
+  assert.match(element('web-status').textContent,/2 个空闲模拟节点/);
+  element('route-node').value='unknown';
+  await fire('route-form','submit');
+  assert.match(element('web-status').textContent,/没有满足条件/);
+  assert.equal(element('route-offer').disabled,true);
+  element('route-node').value=mockNode.nodeId;
   await fire('route-form','submit');
   assert.equal(JSON.parse(element('route-output').textContent).nodeId,mockNode.nodeId);
   assert.equal(element('route-offer').disabled,false);
+  loseOfferAck=true;
   await fire('route-offer');
+  assert.equal(element('route-node').disabled,true);
+  assert.equal(element('route-offer').disabled,false);
+  await fire('route-form','submit');
+  await fire('route-offer');
+  assert.equal(offerRequests.length,2);
+  assert.equal(offerRequests[0],offerRequests[1]);
   const mockOffer=JSON.parse(element('route-output').textContent);
   assert.equal(mockOffer.acceptedByDevice,false);
+  assert.equal(element('route-node').disabled,true);
+  await fire('route-form','submit');
+  assert.equal(JSON.parse(element('route-output').textContent).offerId,mockOffer.offerId);
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_ack',offerId:mockOffer.offerId});
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'offer_report',offerId:mockOffer.offerId,seq:1,checkpoint:'started'});
   await fire('route-checkpoints');

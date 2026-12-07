@@ -3,6 +3,10 @@ export const webTaskRoutingHtml=`
 <form id="route-form" autocomplete="off">
 <label for="route-location">模拟运行位置</label>
 <select id="route-location"><option value="hosted">托管</option><option value="local">本机设备</option></select>
+<label for="route-node">精确模拟节点（选填，仅本机设备）</label>
+<input id="route-node" list="route-node-options" maxlength="63" autocomplete="off" placeholder="留空按可用性选择" disabled>
+<datalist id="route-node-options"></datalist>
+<button type="button" id="route-nodes-read" disabled>列出当前空闲模拟节点</button>
 <label><input id="route-recovery" type="checkbox">要求支持恢复</label>
 <button id="route-check" type="submit" disabled>查看模拟执行计划</button>
 </form>
@@ -24,32 +28,60 @@ function resetRouting(){
   forgetMockOffer();
   by('fast-input').value='';by('fast-operation').value='count';by('route-location').value='hosted';
   by('route-recovery').checked=false;by('route-output').textContent='';
+  by('route-node').value='';by('route-node-options').textContent='';
+}
+const routeNodePattern=/^[a-z0-9][a-z0-9-]{0,62}$/;
+function localRouteNode(){return by('route-location').value==='local'?by('route-node').value.trim():'';}
+function routeBusy(){return Boolean(offerDraft&&!deviceOffer||deviceOffer&&['offered','accepted'].includes(observedOffer));}
+function matchesRoutingSelection(){
+  return devicePlan&&by('route-location').value==='local'&&localRouteNode()===devicePlan.explicitNode&&
+    by('route-recovery').checked===devicePlan.recovery;
 }
 function routingControls(ready){
-  const id=chosenTask(),same=ready&&id&&devicePlan?.taskId===id;
-  by('route-check').disabled=by('fast-run').disabled=!ready;
-  by('route-offer').disabled=!(same&&!deviceOffer&&['queued','submitting','running'].includes(selected.state)&&
+  const id=chosenTask(),same=ready&&id&&devicePlan?.taskId===id,unlocked=ready&&!routeBusy();
+  by('route-location').disabled=by('route-recovery').disabled=!unlocked;
+  by('route-node').disabled=by('route-nodes-read').disabled=!(unlocked&&by('route-location').value==='local');
+  by('route-check').disabled=!unlocked||Boolean(localRouteNode()&&!routeNodePattern.test(localRouteNode()));
+  by('fast-run').disabled=!ready;
+  by('route-offer').disabled=!(same&&matchesRoutingSelection()&&!deviceOffer&&['queued','submitting','running'].includes(selected.state)&&
     (selected.approval===null||selected.approval==='approved'));
   by('route-checkpoints').disabled=!(same&&deviceOffer);
   by('route-revoke').disabled=!(same&&deviceOffer&&['offered','accepted'].includes(observedOffer));
 }
+for(const field of ['route-location','route-node','route-recovery'])by(field).addEventListener('change',controls);
+by('route-node').addEventListener('input',controls);
+by('route-nodes-read').addEventListener('click',()=>{
+  if(routeBusy()||by('route-location').value!=='local')return;
+  return act(async run=>{
+    const cap=await request(run,'/v1/mock/capabilities');
+    if(cap?.mode!=='mock-only'||cap.local?.deviceOffers!==true)return '当前预览未启用模拟节点选择。';
+    const result=await request(run,'/v1/mock/route/nodes');
+    if(result?.mockOnly!==true||!Array.isArray(result.nodes)||result.nodes.length>16||
+      !result.nodes.every(node=>typeof node==='string'&&routeNodePattern.test(node))||
+      new Set(result.nodes).size!==result.nodes.length)throw Error('Mock node choices');
+    if(by('route-location').value!=='local')throw Error('stale route');
+    const choices=by('route-node-options');choices.textContent='';
+    for(const node of result.nodes){const option=document.createElement('option');option.value=node;choices.append(option);}
+    return result.nodes.length?'已列出 '+result.nodes.length+' 个空闲模拟节点，未派发。':'暂无空闲模拟节点。';
+  });
+});
 by('route-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const execution=by('route-location').value;
-  if(execution!=='hosted'&&execution!=='local')return;
+  const execution=by('route-location').value,explicitNode=localRouteNode(),recovery=by('route-recovery').checked;
+  if(routeBusy()||execution!=='hosted'&&execution!=='local'||explicitNode&&!routeNodePattern.test(explicitNode))return;
   return act(async run=>{
     forgetMockOffer();by('route-output').textContent='';
     const cap=await request(run,'/v1/mock/capabilities');
     if(cap?.mode!=='mock-only'||cap.local?.devices!==true)return '当前预览不提供模拟选路。';
-    const requires=by('route-recovery').checked?['recovery']:[];
+    const requires=recovery?['recovery']:[];
     try{
-      const result=await request(run,'/v1/mock/route','POST',{execution,requires});
+      const result=await request(run,'/v1/mock/route','POST',{execution,requires,...(explicitNode?{nodeId:explicitNode}:{})});
       if(result?.dispatched!==false||result.plan?.execution!==execution||
         !/^[a-z0-9][a-z0-9-]{0,63}$/.test(result.plan?.agentId))throw Error('route');
       const nodeId=result.plan.nodeId;
-      if(nodeId!==undefined&&!/^[a-z0-9][a-z0-9-]{0,63}$/.test(nodeId))throw Error('route');
+      if(nodeId!==undefined&&!routeNodePattern.test(nodeId)||explicitNode&&nodeId!==explicitNode)throw Error('route');
       const taskId=chosenTask();
-      if(execution==='local'&&taskId&&nodeId)devicePlan={taskId,nodeId};
+      if(execution==='local'&&taskId&&nodeId)devicePlan={taskId,nodeId,explicitNode,recovery};
       by('route-output').textContent=JSON.stringify({execution,agentId:result.plan.agentId,nodeId,dispatched:false},null,2);
       return '已生成模拟计划，没有派发。';
     }catch(error){
@@ -60,12 +92,19 @@ by('route-form').addEventListener('submit',event=>{
 });
 by('route-offer').addEventListener('click',()=>{
   const taskId=chosenTask();
-  if(!devicePlan||devicePlan.taskId!==taskId||deviceOffer||
+  if(!devicePlan||devicePlan.taskId!==taskId||!matchesRoutingSelection()||deviceOffer||
     !['queued','submitting','running'].includes(selected.state)||
     !(selected.approval===null||selected.approval==='approved'))return;
   return act(async run=>{
     offerDraft??=crypto.randomUUID();
-    const offer=await request(run,'/v1/mock/device-offers','POST',{v:1,...devicePlan,requestId:offerDraft});
+    let offer;
+    try{
+      const {taskId,nodeId}=devicePlan;
+      offer=await request(run,'/v1/mock/device-offers','POST',{v:1,taskId,nodeId,requestId:offerDraft});
+    }catch(error){
+      if(error.status===404&&operation===run){forgetMockOffer();return '原模拟节点或任务已不可用，未切换到其他节点。';}
+      throw error;
+    }
     if(!uuid.test(offer?.id)||!Number.isSafeInteger(offer.expiresAt)||typeof offer.duplicate!=='boolean')throw Error('offer');
     deviceOffer=offer.id;observedOffer='offered';
     by('route-output').textContent=JSON.stringify({mockOnly:true,offerId:offer.id,acceptedByDevice:false},null,2);
