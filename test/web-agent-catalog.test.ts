@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {chmod,link,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
@@ -32,5 +32,25 @@ test('registered Agent declarations are visible in the authorized Web API withou
   assert.doesNotMatch(raw,/example.invalid|PRIVATE_AGENT_TEST_TOKEN|must-not-return/);
   assert.deepEqual(JSON.parse(raw),{agents:[{name:'catalog-agent',driver:'http-sse',runtime:'cloud',
     capabilities:capability}],declarationOnly:true,executionEnabled:false});
+  if(process.platform!=='win32'){
+    const registered=join(storage,'agents','catalog-agent.json');
+    const disallowed=async()=>{
+      const invalid=await app.request('/v1/mock/agents',{headers:{authorization:'Bearer test'}});
+      assert.equal(invalid.status,503);
+      assert.deepEqual(await invalid.json(),{error:'本机 Agent 清单无法安全读取'});
+    };
+    await chmod(registered,0o644);
+    await disallowed();
+    await chmod(registered,0o600);
+    const alias=join(dir,'outside-hardlink.json');
+    await link(registered,alias);
+    await disallowed();
+    await rm(alias);
+    const linked=join(storage,'agents','not-followed.json');
+    await symlink(first,linked);
+    await disallowed();
+    await rm(linked);
+    assert.equal((await app.request('/v1/mock/agents',{headers:{authorization:'Bearer test'}})).status,200);
+  }
   assert.equal(driver.starts,0);
 });
