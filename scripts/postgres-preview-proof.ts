@@ -89,9 +89,24 @@ try{
   assert.equal(view.status,200);
   assert.match(view.headers.get('Content-Security-Policy')??'',/frame-ancestors 'none'/);
   assert.doesNotMatch(await view.text(),/synthetic preview/);
+  const artifactPath='/v1/tasks/'+task.id+'/artifacts';
+  const artifact={requestId:randomUUID(),name:'preview.txt',text:'synthetic artifact'};
+  const [writeA,writeB]=await Promise.all([call(artifactPath,artifact),call(artifactPath,artifact)]);
+  assert.deepEqual([writeA.status,writeB.status].sort(),[200,201]);
+  const saved=await writeA.json() as {ref:string};
+  assert.equal((await writeB.json() as {ref:string}).ref,saved.ref);
+  const ref='/v1/artifacts/'+saved.ref.split('//')[1];
+  assert.equal((await call(ref,undefined,false)).status,401);
+  assert.equal(await (await call(ref)).text(),'synthetic artifact');
+  const results=await Promise.all(Array.from({length:8},()=>call(artifactPath,{...artifact,requestId:randomUUID()})));
+  assert.equal(results.filter(r=>r.status===201).length,7);
+  assert.equal(results.filter(r=>r.status===409).length,1);
+  const list=await (await call(artifactPath)).json() as {artifacts:Array<{text?:string}>};
+  assert.equal(list.artifacts.length,8);
+  assert.ok(list.artifacts.every(item=>item.text===undefined));
   assert.equal((await call('/v1/tasks/'+task.id+'/children')).status,404);
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态和拒绝静默回退。');
+  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、Mock 终态、私有产物并发和拒绝静默回退。');
 }finally{
   if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
   const guard=setTimeout(()=>child.kill('SIGKILL'),3000);

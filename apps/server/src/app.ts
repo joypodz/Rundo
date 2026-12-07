@@ -2,12 +2,13 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
-import { MockArtifact, MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
+import { MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
 import {makeTaskEvents,parseEventCursor} from './task-events.ts';
+import {artifactRoutes} from './artifact-routes.ts';
 import {previewConsole} from './console.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing){
@@ -88,28 +89,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
       const requests=api.ledger.mockSteering(c.get('principal'),c.req.param('id'));
       return requests?c.json({requests}):c.json({error:'任务不存在'},404);
     });
-    app.post('/v1/tasks/:id/artifacts',async c=>{
-      try{
-        const artifact=api.ledger.writeMockArtifact(c.get('principal'),c.req.param('id'),MockArtifact.parse(await c.req.json()));
-        return artifact?c.json(artifact,artifact.duplicate?200:201):c.json({error:'预览任务不存在'},404);
-      }catch(error){
-        if(error instanceof Conflict)return c.json({error:error.message},409);
-        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'产物格式无效'},400);
-        return c.json({error:'暂时无法保存产物'},503);
-      }
-    });
-    app.get('/v1/tasks/:id/artifacts',c=>{
-      const artifacts=api.ledger.mockArtifacts(c.get('principal'),c.req.param('id'));
-      return artifacts?c.json({artifacts}):c.json({error:'任务不存在'},404);
-    });
-    app.get('/v1/artifacts/:id',c=>{
-      const artifact=api.ledger.readMockArtifact(c.get('principal'),c.req.param('id'));
-      if(!artifact)return c.json({error:'产物不存在'},404);
-      c.header('X-Content-Type-Options','nosniff');
-      c.header('Content-Security-Policy',"default-src 'none'; sandbox");
-      c.header('Content-Disposition','attachment; filename="'+artifact.name+'"');
-      return c.text(artifact.text);
-    });
+    app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
   }
   if(mockIngress)app.post('/v1/mock/channel',async c=>{
     try{

@@ -5,6 +5,8 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import {Conflict} from '@rundo/db';
+import {PostgresArtifacts,postgresArtifactMigration} from '@rundo/db/postgres-artifacts';
+import {artifactRoutes} from './artifact-routes.ts';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import type {Queryable} from '@rundo/db/postgres-outbox';
@@ -36,7 +38,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(!got.rows[0]?.ok)throw Error('lease required');
     // The verified identifier is fixed before opening the app. No provider schema or user query is accepted.
     await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
-    await lock.query(postgresIntakeMigration,[]);
+    await lock.query(postgresIntakeMigration+postgresArtifactMigration,[]);
   }catch{
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
@@ -59,9 +61,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
   });
+  app.route('/',artifactRoutes(new PostgresArtifacts(pool),()=>owner));
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:false,devices:false,pairing:false,artifacts:false,channelFixture:false},realProviders:false}));
+    local:{children:false,devices:false,pairing:false,artifacts:true,channelFixture:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     const result=await inbox.receive(owner,input,driverId,process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);

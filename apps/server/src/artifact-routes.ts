@@ -1,0 +1,37 @@
+import {Hono,type Context,type Env} from 'hono';
+import {z} from 'zod';
+import {Conflict} from '@rundo/db';
+import {MockArtifact,type Principal} from '@rundo/protocol';
+
+type Result<T>=T|Promise<T>;
+type Artifacts={
+  writeMockArtifact(who:Principal,taskId:string,input:MockArtifact):Result<{ref:string;duplicate:boolean}|undefined>;
+  mockArtifacts(who:Principal,taskId:string):Result<unknown[]|undefined>;
+  readMockArtifact(who:Principal,id:string):Result<{name:string;text:string}|undefined>;
+};
+export function artifactRoutes<E extends Env>(store:Artifacts,principal:(c:Context<E>)=>Principal){
+  const app=new Hono<E>();
+    app.post('/v1/tasks/:id/artifacts',async c=>{
+      try{
+        const artifact=await store.writeMockArtifact(principal(c),c.req.param('id'),MockArtifact.parse(await c.req.json()));
+        return artifact?c.json(artifact,artifact.duplicate?200:201):c.json({error:'预览任务不存在'},404);
+      }catch(error){
+        if(error instanceof Conflict)return c.json({error:error.message},409);
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'产物格式无效'},400);
+        return c.json({error:'暂时无法保存产物'},503);
+      }
+    });
+    app.get('/v1/tasks/:id/artifacts',async c=>{
+      const artifacts=await store.mockArtifacts(principal(c),c.req.param('id'));
+      return artifacts?c.json({artifacts}):c.json({error:'任务不存在'},404);
+    });
+    app.get('/v1/artifacts/:id',async c=>{
+      const artifact=await store.readMockArtifact(principal(c),c.req.param('id'));
+      if(!artifact)return c.json({error:'产物不存在'},404);
+      c.header('X-Content-Type-Options','nosniff');
+      c.header('Content-Security-Policy',"default-src 'none'; sandbox");
+      c.header('Content-Disposition','attachment; filename="'+artifact.name+'"');
+      return c.text(artifact.text);
+    });
+  return app;
+}
