@@ -191,7 +191,7 @@ export function sessionMcpRoutes<E extends Env>(ledger:ReadStore,principal:(c:Co
           const item=parsed.data;
           if(!await inside(item.id))return fail(id,-32004,'Child is not in this tree');
           if(!stillActive())return revoked();
-          const accepted=actions.submitMockSteer(who,item.id,item.requestId,item.text);
+          const accepted=actions.submitMockSteer(who,item.id,item.requestId,item.text,'delegated');
           return accepted?content(id,accepted):fail(id,-32004,'Mock steering unavailable');
         }
         if(target.data.name==='session_close'){

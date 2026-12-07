@@ -39,9 +39,9 @@ export class ControlPlane {
     if(!this.allowMockChildren||this.get(who,parentId)?.installation===MockScheduleInstallation)return undefined;
     return this.ledger.spawnChild(Principal.parse(who),parentId,MockChildRequest.parse(input),this.driverId);
   }
-  submitMockSteer(who:Principal,id:string,requestId:string,text:string){
+  submitMockSteer(who:Principal,id:string,requestId:string,text:string,origin:'operator'|'delegated'='operator'){
     if(!this.driver.capabilities.mockSteering||!this.driver.steerMock||this.get(who,id)?.installation===MockScheduleInstallation)return undefined;
-    return this.ledger.enqueueMockSteer(who,id,requestId,text,this.driverId);
+    return this.ledger.enqueueMockSteer(who,id,requestId,text,this.driverId,origin);
   }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}
   get(who:Principal,id:string){return this.ledger.get(who,id);}

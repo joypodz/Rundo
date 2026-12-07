@@ -49,3 +49,31 @@ test('successful Mock acknowledgement has a durable status without exposing prom
   assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),[{id:turn.id,state:'acknowledged'}]);
   assert.equal(db.mockSteering({...who,actor:'stranger'},task.id),undefined);
 });
+
+test('operator steering advances ahead of pending delegation without overtaking an uncertain send',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-priority-steer-')),path=join(dir,'ledger.sqlite');
+  let db=new Ledger(path);t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(),issued:string[]=[];
+  driver.steerMock=async(_id,turn)=>{issued.push(turn);};
+  let plane=new ControlPlane(db,driver,'preview-mock');
+  const {task}=plane.receive(who,event);
+  await plane.tick(who,task.id);
+  const delegate=Array.from({length:7},(_,i)=>plane.submitMockSteer(who,task.id,randomUUID(),'synthetic '+i,'delegated')!);
+  assert.throws(()=>plane.submitMockSteer(who,task.id,randomUUID(),'no reserve use','delegated'),Conflict);
+  const request=randomUUID(),operator=plane.submitMockSteer(who,task.id,request,'operator')!;
+  assert.throws(()=>plane.submitMockSteer(who,task.id,request,'operator','delegated'),Conflict);
+  db.close();db=new Ledger(path);plane=new ControlPlane(db,driver,'preview-mock');
+  await plane.tick(who,task.id);
+  await plane.tick(who,task.id);
+  assert.deepEqual(issued,[operator.id,delegate[0]!.id]);
+
+  const second=plane.receive(who,{...event,messageId:'second'}).task;
+  await plane.tick(who,second.id);
+  const first=plane.submitMockSteer(who,second.id,randomUUID(),'ambiguous','delegated')!;
+  driver.steerMock=async(_id,turn)=>{issued.push(turn);throw Error('lost ack');};
+  await plane.tick(who,second.id);
+  const pending=plane.submitMockSteer(who,second.id,randomUUID(),'operator after ambiguity')!;
+  await plane.tick(who,second.id);
+  assert.deepEqual(issued,[operator.id,delegate[0]!.id,first.id]);
+  assert.deepEqual(db.mockSteering(who,second.id)?.map(row=>({...row})),[{id:first.id,state:'review'},{id:pending.id,state:'pending'}]);
+});

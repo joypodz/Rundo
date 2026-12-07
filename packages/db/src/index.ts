@@ -395,24 +395,26 @@ export class Ledger implements Outbox {
   private mockSteerLeaseExpired(taskId:string){
     return Boolean(this.db.prepare('SELECT 1 FROM child_leases WHERE task_id=? AND expires_at<=?').get(taskId,this.now()));
   }
-  enqueueMockSteer(who:Principal,taskId:string,requestId:string,instruction:string,driverId:string){
+  enqueueMockSteer(who:Principal,taskId:string,requestId:string,instruction:string,driverId:string,origin:'operator'|'delegated'='operator'){
     return this.tx(()=>{
       const task=this.get(who,taskId);
       if(!task||task.driverId!==driverId||this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(taskId))
         return undefined;
       const fingerprint=createHash('sha256').update(instruction).digest('hex');
-      const prior=this.db.prepare('SELECT id,fingerprint FROM mock_steering WHERE task_id=? AND request_id=?').get(taskId,requestId);
+      const prior=this.db.prepare('SELECT id,fingerprint,origin FROM mock_steering WHERE task_id=? AND request_id=?').get(taskId,requestId);
       if(prior){
-        if(prior.fingerprint!==fingerprint)throw new Conflict('转向请求标识已用于其他内容');
+        if(prior.fingerprint!==fingerprint||(prior.origin!=='legacy'&&prior.origin!==origin))throw new Conflict('转向请求标识已用于其他内容或来源');
         return {id:String(prior.id),duplicate:true};
       }
       if(task.state!=='running'||task.cancelPending||this.mockSteerLeaseExpired(taskId))
         throw new Conflict('任务没有在运行、正在停止或租约已到期');
-      const count=this.db.prepare('SELECT count(*) AS count FROM mock_steering WHERE task_id=?').get(taskId);
-      if(Number(count?.count)>=8)throw new Conflict('任务转向次数已达上限');
+      // Leave one of the eight steering admissions available to the operator route.
+      const count=this.db.prepare("SELECT count(*) AS count,COALESCE(sum(origin<>'operator'),0) AS ordinary FROM mock_steering WHERE task_id=?").get(taskId);
+      if(Number(count?.count)>=8||(origin==='delegated'&&Number(count?.ordinary)>=7))throw new Conflict('任务转向次数已达上限');
       this.chargeWebMockAction(taskId);
       const id=randomUUID();
-      this.db.prepare("INSERT INTO mock_steering VALUES(?,?,?,?,?,'pending',NULL)").run(id,taskId,requestId,instruction,fingerprint);
+      this.db.prepare("INSERT INTO mock_steering(id,task_id,request_id,instruction,fingerprint,state,sent_at,origin) VALUES(?,?,?,?,?,'pending',NULL,?)")
+        .run(id,taskId,requestId,instruction,fingerprint,origin);
       return {id,duplicate:false};
     });
   }
@@ -426,7 +428,7 @@ export class Ledger implements Outbox {
       // An ambiguous command blocks later commands; never replay it or silently overtake it.
       if(this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state IN ('sending','review')").get(taskId))
         return undefined;
-      const next=this.db.prepare("SELECT id,instruction FROM mock_steering WHERE task_id=? AND state='pending' ORDER BY rowid LIMIT 1")
+      const next=this.db.prepare("SELECT id,instruction FROM mock_steering WHERE task_id=? AND state='pending' ORDER BY CASE WHEN origin='operator' THEN 0 ELSE 1 END,rowid LIMIT 1")
         .get(taskId) as {id:string;instruction:string}|undefined;
       if(!next)return undefined;
       this.db.prepare("UPDATE mock_steering SET state='sending',sent_at=? WHERE id=?").run(now,next.id);
