@@ -1,3 +1,5 @@
+import {isAbsolute} from 'node:path';
+
 export const stagingChecks=['linux-isolation','editor-host','agent-command'] as const;
 export type StagingCheck=typeof stagingChecks[number];
 export type IsolationProbe='not-linux'|'not-installed'|'blocked'|'no-op-passed';
@@ -7,18 +9,24 @@ type Evidence={
   editor:{desktopDetected:boolean;displayDetected:boolean};
   agentCommands:ReadonlyArray<{found:boolean}>;
 };
-export const usage='Usage: node scripts/staging-readiness.ts [--require linux-isolation|editor-host|agent-command]...';
+export const usage='Usage: node scripts/staging-readiness.ts [--require linux-isolation|editor-host|agent-command]... [--editor-executable /absolute/path]';
 
 export function parseStagingArgs(args:readonly string[]){
   if(args.length===1&&args[0]==='--help')return {help:true,required:[]} as const;
   const required=new Set<StagingCheck>();
+  let editorExecutable:string|undefined;
   for(let i=0;i<args.length;i+=2){
-    if(args[i]!=='--require')throw Error(usage);
-    const flag=stagingChecks.find(check=>check===args[i+1]);
-    if(!flag)throw Error(usage);
-    required.add(flag);
+    const name=args[i],value=args[i+1];
+    if(name==='--require'){
+      const flag=stagingChecks.find(check=>check===value);
+      if(!flag)throw Error(usage);
+      required.add(flag);
+    }else if(name==='--editor-executable'){
+      if(editorExecutable||!value||!isAbsolute(value)||value.length>4096||/[\x00-\x1f\x7f]/.test(value))throw Error(usage);
+      editorExecutable=value;
+    }else throw Error(usage);
   }
-  return {help:false,required:[...required]} as const;
+  return {help:false,required:[...required],...(editorExecutable&&{editorExecutable})} as const;
 }
 
 /** Reports only prerequisite observations. Even all passes authorize no actual run. */

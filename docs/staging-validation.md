@@ -27,4 +27,12 @@ node scripts/staging-readiness.ts --require linux-isolation --require editor-hos
 | VS Code | 具备桌面宿主的测试环境 | 本机令牌导入、任务树和跟随、断线以及忘记令牌后不再读取，在真实编辑器中通过 |
 | 托管沙盒 | 单独授权的测试项目、固定模板、明确费用上限 | 禁止未授权出网；结束或超时后回收；记录实际计费和凭据销毁证据 |
 
+## 单独验证 VS Code，不依赖真实 Agent
+
+真实 VS Code 宿主可与同一测试机上的回环 Mock 后端联调；它不需要 Linux Agent 隔离通过，也不需要模型、沙盒或渠道凭据。这项联调仍需一个已授权的独立桌面测试机，或支持正常 Electron 安全配置及显示服务的 Linux 测试机。
+
+1. 对于放在非系统路径的测试编辑器，可运行 `node scripts/staging-readiness.ts --editor-executable /absolute/path/to/code --require editor-host`。探测只检查指定常规文件的可执行权限和显示环境标志，不运行、不打印路径，也不证明实际宿主已经启动。
+2. 使用批准的编辑器版本，配合全新的临时用户数据、扩展目录和合成工作区。服务端用当次 `pnpm demo:web` 的回环实例，临时令牌只在测试机本地导入。使用 [VS Code 扩展测试说明](https://code.visualstudio.com/api/working-with-extensions/testing-extension) 的 Extension Development Host，或在 [无头 Linux CI](https://code.visualstudio.com/api/working-with-extensions/continuous-integration) 由测试机提供显示；不要关闭编辑器沙盒或工作区信任。
+3. 在实际宿主验证任务树、实时跟随及断开后续读；执行「忘记令牌」后核对不再读取任务，再退出并清理两个临时环境。记录 Git 树、编辑器版本及通过的动作，不记录令牌或任务正文。没有实际启动证据时，只标为 Mock 编辑器验收。
+
 先做 Agent＋工作区隔离和真实编辑器测试，不要求一开始就有所有渠道账号。密钥只注入测试环境的凭据管理设施，不放进聊天、仓库或验收日志。未经明确授权，不加入真实会话、不发送测试消息、不分配付费资源。

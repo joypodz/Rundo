@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access,mkdtemp,rm} from 'node:fs/promises';
+import {access,lstat,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
@@ -24,7 +24,16 @@ async function linuxIsolation():Promise<IsolationProbe>{
   }catch{return 'blocked';}
   finally{await rm(home,{recursive:true,force:true});}
 }
-async function desktopPresent(){
+async function desktopPresent(candidate?:string){
+  if(candidate){
+    try{
+      // Runner-provided candidates may be outside system install paths, but are never run here.
+      // Avoid following an explicit symlink to a different target.
+      if(!(await lstat(candidate)).isFile())return false;
+      await access(candidate,constants.X_OK);
+      return true;
+    }catch{return false;}
+  }
   // Probe only fixed shortcuts; do not start VS Code or read any application profile.
   const choices=process.platform==='darwin'?['/Applications/Visual Studio Code.app/Contents/MacOS/Electron']:
     ['/usr/bin/code','/usr/local/bin/code','/snap/bin/code'];
@@ -36,10 +45,11 @@ async function main(){
   if(selection.help){console.log(usage);return;}
   const [agentProbe,isolatedNoOp,desktop]=await Promise.all([
     // Isolate the command discovery from Rundo credentials and custom Node configuration.
-    doctorOffline({PATH:process.env.PATH,RUNDO_PREVIEW_TOKEN:''}),linuxIsolation(),desktopPresent(),
+    doctorOffline({PATH:process.env.PATH,RUNDO_PREVIEW_TOKEN:''}),linuxIsolation(),desktopPresent(selection.editorExecutable),
   ]);
   const evidence={linuxIsolation:isolatedNoOp,
-    editor:{desktopDetected:desktop,displayDetected:Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY)},
+    editor:{desktopDetected:desktop,displayDetected:Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY),
+      probeSource:selection.editorExecutable?'explicit-candidate':'system-paths'},
     agentCommands:agentProbe.detected,
   };
   const result=evaluateStaging(evidence,selection.required);
