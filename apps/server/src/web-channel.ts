@@ -2,6 +2,7 @@ import {Hono,type Context,type Env} from 'hono';
 import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
+import {webTaskFollowScript} from './web-task-follow.ts';
 
 export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -24,7 +25,7 @@ export const webHtml=`<!doctype html>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
 <div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
-<button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button></div>
+<button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
 ${webTaskDetailHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
@@ -61,12 +62,12 @@ function controls(){
   by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);
+  detailControls(current,selected);followControls();
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function lock(){
   clearHistory();clearTaskExtras();
-  operation?.abort();operation=undefined;token='';selected=undefined;draft=undefined;
+  operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';output.textContent='';
   status.textContent='已锁定。';controls();
 }
@@ -77,7 +78,7 @@ by('unlock-form').addEventListener('submit',event=>{
   event.preventDefault();
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
-  operation?.abort();operation=undefined;token=value;input.value='';selected=undefined;draft=undefined;
+  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;
   clearHistory();clearTaskExtras();output.textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
@@ -105,12 +106,16 @@ async function inspect(run,id){
   const nodes=b.nodes.slice(0,9).filter(n=>n&&uuid.test(n.id)&&states.has(n.state)&&Number.isInteger(n.depth)&&n.depth>=0&&n.depth<=2)
     .map(n=>({id:n.id,depth:n.depth,state:n.state}));
   renderDetail(id,nodes);
+  const events=c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
+    (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
+    .map(e=>({seq:e.seq,kind:e.kind,state:e.state}));
+  const cursor=events.every((e,i)=>e.seq===i+1)?events.length:0;
+  selected.cursor=cursor;
+
   output.textContent=JSON.stringify({...selected,
     ...(terminal.has(task.state)&&typeof task.summary==='string'?{summary:task.summary.slice(0,500)}:{}),
     nodes,
-    events:c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
-      (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
-      .map(e=>({seq:e.seq,kind:e.kind,state:e.state})),
+    events,
   },null,2);
   return task.state;
 }
@@ -192,17 +197,20 @@ by('wait').addEventListener('click',()=>{
   const id=target.value.trim();
   if(!selected||selected.id!==id)return;
   return act(async run=>{
-    for(let attempt=0;attempt<20;attempt++){
+    waiting=run;
+    controls();
+    try{
       const state=await inspect(run,id);
       if(terminal.has(state))return '任务已结束。';
       if(selected.approval==='pending')return '任务在等待审批。';
-      await new Promise(resolve=>setTimeout(resolve,350));
-      if(run.signal.aborted)throw Error('stopped');
-    }
-    return '等待已结束，任务仍未结束，可再次刷新。';
-  },12000);
+      status.textContent='正在接收实时状态…';
+      await followTask(run,id,selected.cursor);
+      const finalState=await inspect(run,id);
+      return terminal.has(finalState)?'任务已结束。':'等待窗口已结束，可再次刷新。';
+    }finally{if(waiting===run)waiting=undefined;}
+  },23_000);
 });
-`+webTaskDetailScript;
+`+webTaskFollowScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();

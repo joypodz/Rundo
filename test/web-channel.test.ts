@@ -31,17 +31,27 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       get disabled(){return el!.disabled;},set disabled(v){el!.disabled=v;},
     };
   };
-  const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false;
+  const sent:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
   const node=()=>({type:'',textContent:'',handler:undefined as Handler|undefined,
     append(open:{textContent:string;handler?:Handler}){list.push(open.textContent);if(open.handler)buttons.set(open.textContent,open.handler);},
     addEventListener(_event:string,h:Handler){this.handler=h;},setAttribute(){}});
   const renderedLists=new Set(['task-list','web-tree','web-artifacts']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{}},crypto,
-    AbortController,setTimeout,clearTimeout,
+    AbortController,setTimeout,clearTimeout,TextDecoder,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/tasks')||url.startsWith('/v1/artifacts/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
+      if(url.includes('/events?')){
+        streams++;cursors.push(new Headers(config.headers).get('last-event-id')!);
+        if(cutStream){
+          cutStream=false;
+          // A truncated SSE frame must not advance the persisted cursor.
+          return new Response('id: incomplete',{headers:{'Content-Type':'text/event-stream'}});
+        }
+        const finish=finishOnStream;finishOnStream=undefined;
+        if(finish)await finish();
+      }
       const response=await app.request(url,config);
       if(url==='/v1/tasks'&&config.method==='POST'){
         sent.push(JSON.parse(String(config.body)).messageId);
@@ -106,11 +116,17 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().state,'cancelled');
   element('web-id').value=first.id;
   await fire('find-form','submit');
-  driver.finish(running!.externalId!);
-  await plane.tick(who,first.id);
+  cutStream=true;
+  finishOnStream=async()=>{
+    driver.finish(running!.externalId!);
+    await plane.tick(who,first.id);
+  };
   await fire('wait');
+  assert.equal(streams,2);
+  assert.equal(cursors[0],cursors[1]);
   assert.equal(details().state,'succeeded');
   assert.match(element('web-status').textContent,/已结束/);
+  assert.equal(element('stop-wait').disabled,true);
   assert.equal(element('cancel').disabled,true);
   const rejected=await submit('reject synthetic');
   await fire('reject');
