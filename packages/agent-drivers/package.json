@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./mock": "./src/mock.ts"
+    "./mock": "./src/mock.ts",
+    "./http-mock": "./src/http-mock.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*"
