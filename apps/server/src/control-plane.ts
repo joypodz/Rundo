@@ -50,22 +50,26 @@ export class ControlPlane {
       try{
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
         this.ledger.attach(who,id,RemoteId.parse(run.externalId));
-      }catch{/* Ambiguous. Keep submitting; reconciliation never issues a second start. */}
+      }catch{
+        // A lost acknowledgement backs off reconciliation, never schedules another start.
+        this.ledger.deferRecovery(who,id);
+      }
     }else if(task.state==='submitting' && this.driver.capabilities.recoveryLookup && this.driver.lookup){
       try{
         const run=await this.driver.lookup(key);
-        if(run)this.ledger.attach(who,id,RemoteId.parse(run.externalId));
-      }catch{/* Keep original attempt pending for later reconciliation. */}
+        if(run){this.ledger.attach(who,id,RemoteId.parse(run.externalId));this.ledger.clearRecovery(who,id);}
+        else this.ledger.deferRecovery(who,id);
+      }catch{this.ledger.deferRecovery(who,id);}
     }else if(task.externalId && (task.state==='running'||task.state==='cancel_requested')){
       let remote;
       try{remote=RemoteStatus.parse(await this.driver.getStatus(task.externalId));}
-      catch{return this.get(who,id);}
+      catch{this.ledger.deferRecovery(who,id);return this.get(who,id);}
       // A cancel request only changes intent. The provider's terminal observation controls the result.
       if(remote.state!=='running')this.ledger.finish(who,id,task.externalId,remote);
       else if(task.state==='cancel_requested' && this.driver.capabilities.cancellation && this.driver.requestCancel){
-        try{await this.driver.requestCancel(task.externalId,id+':cancel');}
-        catch{/* An unknown acknowledgement does not change task state. */}
-      }
+        try{await this.driver.requestCancel(task.externalId,id+':cancel');this.ledger.clearRecovery(who,id);}
+        catch{this.ledger.deferRecovery(who,id);}
+      }else this.ledger.clearRecovery(who,id);
     }
     return this.get(who,id);
   }

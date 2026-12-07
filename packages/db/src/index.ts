@@ -60,6 +60,9 @@ export class Ledger implements Outbox {
         task_id TEXT PRIMARY KEY REFERENCES task_children(task_id),expires_at INTEGER NOT NULL,deadline INTEGER NOT NULL
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS child_leases_due ON child_leases(expires_at);
+      CREATE TABLE IF NOT EXISTS recovery_delays(
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id),failures INTEGER NOT NULL,next_at INTEGER NOT NULL
+      ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,due_at);
     `);
     this.tx(()=>{
@@ -310,6 +313,7 @@ export class Ledger implements Outbox {
       const changed=this.db.prepare(`UPDATE tasks SET state=?,summary=? WHERE id=? AND tenant=? AND actor=? AND external_id=?
         AND state IN ('running','cancel_requested')`).run(status.state,'summary' in status?status.summary:null,id,who.tenant,who.actor,externalId).changes;
       if(changed){
+        this.clearRecovery(who,id);
         this.terminal(id,status.state);
         this.cancelSubtree(who,id,false);
       }
@@ -373,11 +377,24 @@ export class Ledger implements Outbox {
       WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
     return row?{state:row.state,receipt:row.receipt,attempts:row.attempts}:undefined;
   }
+  deferRecovery(who:Principal,id:string){
+    const now=this.now();
+    // Delays change polling frequency, never the execution state or its original idempotency key.
+    this.db.prepare(`INSERT INTO recovery_delays(task_id,failures,next_at)
+      SELECT id,1,? FROM tasks WHERE id=? AND tenant=? AND actor=? AND state IN ('submitting','running','cancel_requested')
+      ON CONFLICT(task_id) DO UPDATE SET failures=MIN(recovery_delays.failures+1,6),
+        next_at=?+MIN(30000,1000*(1<<recovery_delays.failures))`).run(now+1000,id,who.tenant,who.actor,now);
+  }
+  clearRecovery(who:Principal,id:string){
+    this.db.prepare(`DELETE FROM recovery_delays WHERE task_id IN(
+      SELECT id FROM tasks WHERE id=? AND tenant=? AND actor=?)`).run(id,who.tenant,who.actor);
+  }
   runnable(after:string){
     return this.db.prepare(`SELECT t.id,t.tenant,t.actor FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
-      WHERE t.id>? AND t.state IN ('queued','submitting','running','cancel_requested')
+      LEFT JOIN recovery_delays d ON d.task_id=t.id
+      WHERE t.id>? AND (d.next_at IS NULL OR d.next_at<=?) AND t.state IN ('queued','submitting','running','cancel_requested')
         AND (a.state IS NULL OR a.state='approved' OR a.expires_at<=?)
-      ORDER BY t.id LIMIT 25`).all(after,Date.now()) as unknown as Array<{id:string;tenant:string;actor:string}>;
+      ORDER BY t.id LIMIT 25`).all(after,this.now(),Date.now()) as unknown as Array<{id:string;tenant:string;actor:string}>;
   }
   receipts(who:Principal,kind:'terminal'|'accepted'='terminal'){
     return this.db.prepare(`SELECT o.id,o.state,t.channel,t.installation,t.thread FROM outbox o

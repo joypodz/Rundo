@@ -117,3 +117,28 @@ test('拒绝或逾期的审批不执行，只存一条终态回执',async t=>{
   assert.equal(driver.starts,0);
   assert.equal(ledger.receipts(owner).length,2);
 });
+
+test('background recovery backs off without losing the original attempt across restarts',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-poll-delay-')),path=join(dir,'ledger.sqlite');
+  let now=1000,ledger=new Ledger(path,()=>now);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver();driver.loseStartReply=true;
+  const originalLookup=driver.lookup.bind(driver);
+  let recover=false;
+  driver.lookup=key=>recover?originalLookup(key):Promise.resolve(undefined);
+  let plane=new ControlPlane(ledger,driver,'mock');
+  const {task}=plane.receive(owner,event);
+  assert.equal((await plane.tick(owner,task.id))?.state,'submitting');
+  assert.equal(driver.starts,1);
+  assert.equal(ledger.runnable('').length,0);
+  ledger.close();ledger=new Ledger(path,()=>now);plane=new ControlPlane(ledger,driver,'mock');
+  now=1999;assert.equal(ledger.runnable('').length,0);
+  now=2000;assert.equal(ledger.runnable('').length,1);
+  await plane.tick(owner,task.id);
+  now=3999;assert.equal(ledger.runnable('').length,0);
+  now=4000;assert.equal(ledger.runnable('').length,1);
+  recover=true;
+  assert.equal((await plane.tick(owner,task.id))?.state,'running');
+  assert.equal(ledger.runnable('').length,1);
+  assert.equal(driver.starts,1);
+});
