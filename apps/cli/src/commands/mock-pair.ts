@@ -1,5 +1,6 @@
 import {addAbortSignal} from 'node:stream';
 import {MockPairReply,MockPairRequest} from '@rundo/protocol';
+import {readLoopbackJson} from '../loopback-json.ts';
 
 const usage='用法：pair mock issue <node-id> | pair mock status <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin';
 const invalidCode=()=>new Error('请通过标准输入提供一行六位模拟配对码。');
@@ -39,22 +40,9 @@ export async function mockPairCommand(args:string[],port:number,token:()=>Promis
     throw new Error(response.status===409?'模拟配对请求已失效、已消费或不匹配。':
       response.status===429?'模拟配对名额用尽。':'本地模拟配对入口不可用或未授权。');
   }
-  const reader=response.body?.getReader();
-  if(!reader)throw new Error('本地模拟配对响应无效。');
-  let size=0;
-  const parts:Uint8Array[]=[];
   try{
-    while(true){
-      const {done,value}=await reader.read();
-      if(done)break;
-      size+=value.byteLength;
-      if(size>1024)throw new Error();
-      parts.push(value);
-    }
-    const result=MockPairReply[input.op].safeParse(JSON.parse(Buffer.concat(parts).toString('utf8')));
-    if(!result.success)throw new Error();
-    if(result.data.kind==='paired'&&result.data.nodeId!==input.nodeId)throw new Error();
-    return {...result.data,mockOnly:true};
-  }catch{throw new Error('本地模拟配对响应无效。');}
-  finally{await reader.cancel().catch(()=>{});}
+    const result=MockPairReply[input.op].parse(await readLoopbackJson(response,1024));
+    if(result.kind==='paired'&&result.nodeId!==input.nodeId)throw Error();
+    return {...result,mockOnly:true};
+  }catch{throw Error('本地模拟配对响应无效。');}
 }

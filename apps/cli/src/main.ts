@@ -9,6 +9,7 @@ const usage = [
   'pnpm rundo up --local | init | doctor [--offline] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path]',
+  'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
   'pnpm rundo pair mock issue <node-id> | pair mock status <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
   'pnpm rundo device mock <node-id> <idle|busy> [idle|busy ...]',
   'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent list',
@@ -56,6 +57,11 @@ async function main([command, value, ...extra]: string[]) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口');
   const origin = 'http://127.0.0.1:' + port;
 
+  if(command==='schedule'){
+    const {mockScheduleCommand}=await import('./commands/mock-schedule.ts');
+    console.log(JSON.stringify(await mockScheduleCommand(value===undefined?[]:[value,...extra],port,previewToken)));
+    return;
+  }
   if(command==='pair'){
     const {mockPairCommand}=await import('./commands/mock-pair.ts');
     console.log(JSON.stringify(await mockPairCommand(value===undefined?[]:[value,...extra],port,previewToken)));

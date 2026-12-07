@@ -74,10 +74,10 @@ try{
   assert.equal(capabilities.local.pairing,true);
   assert.equal(capabilities.local.deviceWebSocket,true);
   assert.equal(capabilities.local.pairedDevicesRequired,true);
-  const scheduled=await post('/v1/mock/schedules',{requestId:randomUUID(),mode:'readonly',intervalSeconds:5,
-    maxRuns:1,prompt:'synthetic scheduled status'});
-  assert.equal(scheduled.status,201);
-  const scheduleId=(await scheduled.json() as {schedule:{id:string}}).schedule.id;
+  const scheduleCli=promisify(execFile);
+  const scheduled=await scheduleCli(process.execPath,[localEntry,'schedule','mock','add',randomUUID(),'5','1','--',
+    'synthetic scheduled status'],{cwd:root,env,timeout:5000});
+  const scheduleId=(JSON.parse(scheduled.stdout) as {schedule:{id:string}}).schedule.id;
   const preview=await post('/v1/mock/route',{execution:'hosted',requires:['recovery']});
   assert.deepEqual(await preview.json(),{v:1,plan:{agentId:'preview-mock',execution:'hosted'},dispatched:false});
   assert.equal((await post('/v1/mock/route',{execution:'local'})).status,404);
@@ -312,6 +312,15 @@ try{
   assert.ok(scheduleResult?.lastTaskId);
   const scheduleTrace=await get('/v1/tasks/'+scheduleResult.lastTaskId+'/events');
   assert.match(await scheduleTrace.text(),/event: terminal/);
+  const pending=await scheduleCli(process.execPath,[localEntry,'schedule','mock','add',randomUUID(),'86400','1','--',
+    'synthetic stopped schedule'],{cwd:root,env,timeout:5000});
+  const pendingId=(JSON.parse(pending.stdout) as {schedule:{id:string}}).schedule.id;
+  const stoppedSchedule=await scheduleCli(process.execPath,[localEntry,'schedule','mock','stop',pendingId],
+    {cwd:root,env,timeout:5000});
+  assert.equal((JSON.parse(stoppedSchedule.stdout) as {schedule:{state:string}}).schedule.state,'stopped');
+  const scheduleList=await scheduleCli(process.execPath,[localEntry,'schedule','mock','list'],{cwd:root,env,timeout:5000});
+  assert.doesNotMatch(scheduleList.stdout,/synthetic.*schedul/);
+  assert.equal((JSON.parse(scheduleList.stdout) as {schedules:unknown[]}).schedules.length,2);
   console.log('Rundo 回环验收通过：只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');

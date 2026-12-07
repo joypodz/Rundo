@@ -68,4 +68,4 @@ export { AgentManifest, AgentName } from './agent.ts';
 export { MockDeviceRequest, MockDeviceReply } from './mock-device.ts';
 export { MockPairRequest, MockPairReply } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';
-export {MockScheduleInstallation,MockScheduleRequest} from './mock-schedule.ts';
+export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './mock-schedule.ts';
