@@ -3,6 +3,10 @@ import { z } from 'zod';
 const base={v:z.literal(1),nodeId:z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)};
 const connected={...base,leaseId:z.uuid()};
 const seq=z.number().int().min(0).max(2_147_483_647);
+const deviceState=z.enum(['idle','busy']);
+export const MockDeviceBatchMax=12;
+const batch=z.array(z.strictObject({seq:seq.min(1),state:deviceState})).min(1).max(MockDeviceBatchMax)
+  .refine(entries=>entries.every((row,index)=>index===0||row.seq===entries[index-1]!.seq+1));
 const checkpoint=z.enum(['started','progress','finished','withdrawn']);
 export const MockDeviceRequest=z.discriminatedUnion('op',[
   z.strictObject({...base,op:z.literal('register'),requestId:z.uuid()}),
@@ -13,7 +17,8 @@ export const MockDeviceRequest=z.discriminatedUnion('op',[
   z.strictObject({...connected,op:z.literal('offer_ack'),offerId:z.uuid()}),
   z.strictObject({...connected,op:z.literal('offer_state'),offerId:z.uuid()}),
   z.strictObject({...connected,op:z.literal('offer_report'),offerId:z.uuid(),seq:seq.min(1).max(16),checkpoint}),
-  z.strictObject({...connected,op:z.literal('status'),seq:seq.min(1),state:z.enum(['idle','busy'])}),
+  z.strictObject({...connected,op:z.literal('status'),seq:seq.min(1),state:deviceState}),
+  z.strictObject({...connected,op:z.literal('status_batch'),entries:batch}),
 ]);
 export type MockDeviceRequest=z.infer<typeof MockDeviceRequest>;
 export const MockDeviceOfferRequest=z.strictObject({...base,requestId:z.uuid(),taskId:z.uuid()});

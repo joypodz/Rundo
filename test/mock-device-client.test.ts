@@ -71,3 +71,42 @@ test('Mock device bounds its offline buffer and amount of reconnect work',async(
   await assert.rejects(flushMockDevice('node',pending,open,noWait),/未确认状态/);
   assert.equal(attempts,8);
 });
+
+test('finite 50 ms Mock batches resume only exact entire commits with the same lease',async t=>{
+  const db=new MockDevices(':memory:',()=>1);t.after(()=>db.close());
+  const submitted:MockDeviceRequest[]=[],pauses:number[]=[];
+  const states=Array.from({length:25},(_,i)=>i%2?'busy' as const:'idle' as const);
+  let connections=0,successfulBatches=0;
+  const result=await flushMockDevice('batched-fixture',states,async()=>{
+    connections++;
+    return {exchange:async request=>{
+      submitted.push(request);
+      const value=db.request(owner,request);
+      if(request.op==='status_batch'&&++successfulBatches===1)throw Error('lost batched acknowledgement');
+      return value;
+    },close(){}};
+  },async n=>{pauses.push(n);},true);
+  assert.equal(connections,2);
+  assert.equal(result.acknowledged,25);
+  assert.deepEqual(pauses,[50,100,50,50]);
+  assert.deepEqual(submitted.map(r=>r.op),['register','status_batch','resume','status_batch','status_batch']);
+  assert.deepEqual(submitted.filter(r=>r.op==='status_batch').map(r=>r.entries.map(e=>e.seq)),
+    [states.slice(0,12).map((_,i)=>i+1),states.slice(12,24).map((_,i)=>i+13),[25]]);
+});
+
+test('partial batch recovery fails closed without a new lease or resend',async t=>{
+  const db=new MockDevices(':memory:',()=>1);t.after(()=>db.close());
+  const ops:string[]=[];
+  await assert.rejects(flushMockDevice('batched-fixture',pending,async()=>({
+    exchange:async request=>{
+      ops.push(request.op);
+      if(request.op==='status_batch'){
+        const {entries,...scope}=request;
+        db.request(owner,{...scope,op:'status',...entries[0]!});
+        throw Error('partial fixture only');
+      }
+      return db.request(owner,request);
+    },close(){},
+  }),noWait,true),/不能安全续传/);
+  assert.deepEqual(ops,['register','status_batch','resume']);
+});

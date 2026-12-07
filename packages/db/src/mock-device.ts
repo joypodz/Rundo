@@ -229,16 +229,25 @@ export class MockDevices {
         .all(row.leaseId,input.after) as Entry[];
       return {nextAfter:row.lastSeq,events};
     }
-    if(input.seq<=row.lastSeq){
-      const saved=this.db.prepare('SELECT state FROM mock_device_events WHERE lease_id=? AND seq=?').get(row.leaseId,input.seq);
-      if(!saved)throw new MockDeviceError('cursor_expired');
-      if(saved.state!==input.state)throw new MockDeviceError('sequence_conflict');
-      return {ack:input.seq,duplicate:true};
+    const updates=input.op==='status_batch'?input.entries:[{seq:input.seq,state:input.state}];
+    let seen=row.lastSeq;
+    const readEvent=this.db.prepare('SELECT state FROM mock_device_events WHERE lease_id=? AND seq=?'),
+      append=this.db.prepare('INSERT INTO mock_device_events VALUES(?,?,?)');
+    for(const item of updates){
+      if(item.seq<=row.lastSeq){
+        const saved=readEvent.get(row.leaseId,item.seq);
+        if(!saved)throw new MockDeviceError('cursor_expired');
+        if(saved.state!==item.state)throw new MockDeviceError('sequence_conflict');
+      }else{
+        if(item.seq!==seen+1)throw new MockDeviceError('sequence_conflict');
+        append.run(row.leaseId,item.seq,item.state);seen=item.seq;
+      }
     }
-    if(input.seq!==row.lastSeq+1)throw new MockDeviceError('sequence_conflict');
-    this.db.prepare('INSERT INTO mock_device_events VALUES(?,?,?)').run(row.leaseId,input.seq,input.state);
-    this.db.prepare('UPDATE mock_devices SET last_seq=? WHERE lease_id=?').run(input.seq,row.leaseId);
-    this.db.prepare('DELETE FROM mock_device_events WHERE lease_id=? AND seq<=?').run(row.leaseId,input.seq-maxEvents);
-    return {ack:input.seq,duplicate:false};
+    // A conflicting batch rolls back as one transaction; only then do we advance the exact lease cursor.
+    if(seen>row.lastSeq){
+      this.db.prepare('UPDATE mock_devices SET last_seq=? WHERE lease_id=?').run(seen,row.leaseId);
+      this.db.prepare('DELETE FROM mock_device_events WHERE lease_id=? AND seq<=?').run(row.leaseId,seen-maxEvents);
+    }
+    return {ack:updates.at(-1)!.seq,duplicate:seen===row.lastSeq};
   }
 }

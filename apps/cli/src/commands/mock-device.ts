@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {mockDeviceTlsPort,readMockTlsPem} from '@rundo/protocol/local-preview';
-import {MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
+import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
 import {watchMockDevice} from './mock-device-worker.ts';
 
 type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};
@@ -15,14 +15,14 @@ class Retryable extends Error {}
 const protocolError=()=>new MockDeviceProtocolError('模拟设备状态不能安全续传；未登记新租约。');
 
 export async function flushMockDevice(nodeId:string,states:readonly DeviceState[],
-  open:()=>Promise<Link>,pause:(ms:number)=>Promise<unknown>){
+  open:()=>Promise<Link>,pause:(ms:number)=>Promise<unknown>,microbatch=false){
   const version={v:1 as const,nodeId};
   const begin=MockDeviceRequest.parse({...version,op:'register',requestId:randomUUID()});
   // The finite batch is the offline buffer. Never silently drop its oldest status.
   const pending=[...states];
   if(!pending.length||pending.length>maxPending||pending.some(state=>state!=='idle'&&state!=='busy'))
     throw new MockDeviceProtocolError('模拟设备只接受 1 至 64 个 idle 或 busy 状态。');
-  let leaseId:string|undefined,confirmed=0;
+  let leaseId:string|undefined,confirmed=0,inFlight=0;
   for(let attempt=0;attempt<maxAttempts;attempt++){
     if(attempt)await pause(Math.min(100*2**(attempt-1),2000));
     let link:Link|undefined;
@@ -47,18 +47,24 @@ export async function flushMockDevice(nodeId:string,states:readonly DeviceState[
         const replay=MockDeviceReply.resume.safeParse(await send({...version,leaseId,op:'resume',after:confirmed}));
         if(!replay.success)throw protocolError();
         const {events,nextAfter}=replay.data;
-        // One write can be in flight: only its exact recorded sequence and status
-        // can prove a lost acknowledgement. Foreign or discontinuous replay stops.
-        if(nextAfter!==confirmed+events.length||events.length>1||nextAfter>pending.length||
-          events.some(({seq,state})=>seq!==confirmed+1||state!==pending[confirmed]))
+        // The one outstanding write is atomic, whether a single status or one bounded batch.
+        // Never infer success from a partial batch, a foreign prefix, or an unrequested extra event.
+        if(nextAfter!==confirmed+events.length||events.length!==0&&events.length!==inFlight||nextAfter>pending.length||
+          events.some(({seq,state},index)=>seq!==confirmed+index+1||state!==pending[confirmed+index]))
           throw protocolError();
-        confirmed=nextAfter;
+        confirmed=nextAfter;inFlight=0;
       }
       while(confirmed<pending.length){
-        const seq=confirmed+1;
-        const ack=MockDeviceReply.status.safeParse(await send({...version,leaseId,op:'status',seq,state:pending[confirmed]}));
-        if(!ack.success||ack.data.ack!==seq)throw protocolError();
-        confirmed=seq;
+        if(microbatch)await pause(50);
+        const entries=pending.slice(confirmed,confirmed+(microbatch?MockDeviceBatchMax:1))
+          .map((state,index)=>({seq:confirmed+index+1,state}));
+        inFlight=entries.length;
+        const write:MockDeviceRequest=microbatch?{...version,leaseId,op:'status_batch',entries}:
+          {...version,leaseId,op:'status',...entries[0]!};
+        const ack=MockDeviceReply.status.safeParse(await send(write));
+        const last=entries.at(-1)!.seq;
+        if(!ack.success||ack.data.ack!==last)throw protocolError();
+        confirmed=last;inFlight=0;
       }
       return {nodeId,acknowledged:confirmed,mockOnly:true};
     }catch(error){
@@ -118,12 +124,12 @@ async function localLink(port:number,token:string,deadline:AbortSignal,ca?:Buffe
 
 export async function mockDeviceCommand(args:string[],port:number,token:()=>Promise<string>){
   const [mode,nodeId,...states]=args;
-  const worker=mode==='worker';
+  const worker=mode==='worker',microbatch=mode==='mock-batch';
   const seconds=Number(states[0]??10);
   if(!nodeId||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(nodeId)||
     (worker?states.length>1||!Number.isInteger(seconds)||seconds<1||seconds>30:
-      mode!=='mock'||!states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy')))
-    throw new MockDeviceProtocolError('用法：device mock <node-id> <idle|busy> [...] | device worker <node-id> [1 至 30 秒]');
+      mode!=='mock'&&!microbatch||!states.length||states.length>maxPending||!states.every(v=>v==='idle'||v==='busy')))
+    throw new MockDeviceProtocolError('用法：device <mock|mock-batch> <node-id> <idle|busy> [...] | device worker <node-id> [1 至 30 秒]');
   const rawPort=process.env.RUNDO_MOCK_DEVICE_TLS_PORT,file=process.env.RUNDO_MOCK_DEVICE_TLS_CA_FILE;
   let ca:Buffer|undefined,devicePort=port;
   if(rawPort!==undefined||file!==undefined){
@@ -141,5 +147,5 @@ export async function mockDeviceCommand(args:string[],port:number,token:()=>Prom
     open:()=>localLink(devicePort,secret,deadline,ca),pause:ms=>delay(ms,undefined,{signal:deadline}),now:()=>performance.now(),
   });
   if(!states.every((state):state is DeviceState=>state==='idle'||state==='busy'))throw protocolError();
-  return flushMockDevice(nodeId,states,()=>localLink(devicePort,secret,deadline,ca),ms=>delay(ms,undefined,{signal:deadline}));
+  return flushMockDevice(nodeId,states,()=>localLink(devicePort,secret,deadline,ca),ms=>delay(ms,undefined,{signal:deadline}),microbatch);
 }

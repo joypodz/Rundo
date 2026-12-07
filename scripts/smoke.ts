@@ -254,7 +254,7 @@ try{
   assert.deepEqual(JSON.parse((await redeemCli).stdout),{kind:'paired',nodeId:'smoke-cli',mockOnly:true});
   const statusCli=await run(process.execPath,[localEntry,...pair,'status','smoke-cli'],{cwd:root,env,timeout:5000});
   assert.deepEqual(JSON.parse(statusCli.stdout),{kind:'status',paired:true,mockOnly:true});
-  const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock','smoke-cli','idle','busy','idle'],
+  const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock-batch','smoke-cli','idle','busy','idle'],
     {cwd:root,env,timeout:5000});
   assert.deepEqual(JSON.parse(deviceCli.stdout),{nodeId:'smoke-cli',acknowledged:3,mockOnly:true});
 

@@ -75,3 +75,27 @@ test('HTTP requires authorization and rejects arbitrary commands and unknown ver
   assert.equal((await post(registration())).headers.get('Cache-Control'),'no-store');
   assert.equal((await makeApp(plane,auth).request(url,{method:'POST',headers:{authorization:'owner'}})).status,404);
 });
+
+test('batch status accepts only contiguous scoped records and rolls back the whole batch on conflict',async t=>{
+  const ledger=new Ledger(':memory:'),store=new MockDevices(':memory:',()=>1);
+  t.after(()=>{store.close();ledger.close();});
+  const app=makeApp(new ControlPlane(ledger,new MockDriver(),'mock'),req=>{
+    const actor=req.headers.get('authorization');return actor?{...who,actor}:undefined;
+  },store);
+  const leaseId=store.request(who,registration()).leaseId!,leased={...base,leaseId};
+  const post=(entries:unknown[],actor=who.actor)=>app.request('/v1/mock/devices',{
+    method:'POST',headers:{authorization:actor,'content-type':'application/json'},
+    body:JSON.stringify({...leased,op:'status_batch',entries}),
+  });
+  const entries=[{seq:1,state:'idle'},{seq:2,state:'busy'}] as const;
+  assert.equal((await post([...entries], 'another')).status,404);
+  assert.equal((await post([{seq:1,state:'idle'},{seq:3,state:'busy'}])).status,400);
+  assert.equal((await post(Array.from({length:13},(_,i)=>({seq:i+1,state:'idle'})))).status,400);
+  assert.equal((await post([{seq:1,state:'idle',text:'never accepted'}])).status,400);
+  assert.throws(()=>store.request(who,{...leased,op:'status_batch',entries:[{seq:1,state:'idle'},{seq:3,state:'busy'}]}),code('sequence_conflict'));
+  assert.deepEqual(store.request(who,{...leased,op:'snapshot'}),{v:1,nextAfter:0,state:null});
+  assert.deepEqual(await (await post([...entries])).json(),{v:1,ack:2,duplicate:false});
+  assert.deepEqual(await (await post([...entries])).json(),{v:1,ack:2,duplicate:true});
+  assert.equal((await post([{seq:2,state:'idle'},{seq:3,state:'busy'}])).status,409);
+  assert.deepEqual(store.request(who,{...leased,op:'snapshot'}),{v:1,nextAfter:2,state:'busy'});
+});
