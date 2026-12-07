@@ -106,6 +106,17 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const overview=offer.success?mockDevices.offerOverview(c.get('principal'),offer.data):undefined;
     return overview?c.json({...overview,mockOnly:true}):c.json({error:'模拟设备指派不存在'},404);
   });
+  if(mockDevices&&api.driverId==='preview-mock')app.post('/v1/mock/device-offers/:id/revoke',c=>{
+    const id=z.uuid().safeParse(c.req.param('id'));
+    if(!id.success)return c.json({error:'模拟设备指派不存在'},404);
+    try{
+      const outcome=mockDevices.revokeOffer(c.get('principal'),id.data);
+      return outcome?c.json(outcome):c.json({error:'模拟设备指派不存在'},404);
+    }catch(error){
+      if(error instanceof MockDeviceError)return c.json({error:error.code},409);
+      return c.json({error:'暂时无法撤回模拟设备指派'},503);
+    }
+  });
   if(mockDevices&&api.driverId==='preview-mock')app.post('/v1/mock/device-offers',async c=>{
     try{
       const outcome=mockDevices.offer(c.get('principal'),MockDeviceOfferRequest.parse(await c.req.json()));

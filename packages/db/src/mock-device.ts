@@ -27,6 +27,9 @@ export function ensureMockDeviceTables(db:DatabaseSync){
         request_id TEXT NOT NULL,task_id TEXT NOT NULL,expires_at INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
         UNIQUE(tenant,actor,request_id)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS mock_device_offer_revocations(
+        offer_id TEXT PRIMARY KEY REFERENCES mock_device_offers(id),revoked_at INTEGER NOT NULL
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS mock_device_offer_events(
         offer_id TEXT NOT NULL REFERENCES mock_device_offers(id),
         seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND 16),
@@ -77,7 +80,8 @@ export class MockDevices {
       if(!this.idleNodes(who).includes(input.nodeId))throw new MockDeviceError('offline');
       const node=this.db.prepare(`SELECT lease_id,expires_at FROM mock_devices
         WHERE tenant=? AND actor=? AND node_id=?`).get(...bind,input.nodeId)!;
-      if(this.db.prepare(`SELECT 1 FROM mock_device_offers WHERE lease_id=? AND accepted=0 AND expires_at>?`)
+      if(this.db.prepare(`SELECT 1 FROM mock_device_offers WHERE lease_id=? AND accepted=0 AND expires_at>?
+        AND NOT EXISTS(SELECT 1 FROM mock_device_offer_revocations r WHERE r.offer_id=mock_device_offers.id)`)
         .get(node.lease_id!,now))throw new MockDeviceError('leased');
       const count=this.db.prepare('SELECT count(*) AS n FROM mock_device_offers WHERE tenant=? AND actor=?').get(...bind);
       if(Number(count?.n)>=64)throw new MockDeviceError('capacity');
@@ -97,17 +101,30 @@ export class MockDevices {
   }
   offerOverview(who:Principal,id:string){
     const offer=this.db.prepare(`SELECT o.task_id AS taskId,o.accepted,o.expires_at AS expiresAt,
-      d.expires_at AS leaseExpiresAt FROM mock_device_offers o LEFT JOIN mock_devices d
+      d.expires_at AS leaseExpiresAt,r.revoked_at AS revokedAt FROM mock_device_offers o
+      LEFT JOIN mock_device_offer_revocations r ON r.offer_id=o.id LEFT JOIN mock_devices d
       ON d.tenant=o.tenant AND d.actor=o.actor AND d.node_id=o.node_id AND d.lease_id=o.lease_id
       WHERE o.id=? AND o.tenant=? AND o.actor=?`).get(id,who.tenant,who.actor);
     if(!offer)return undefined;
     const events=this.offerEvents(who,id)!;
     const now=this.now(),last=events.at(-1)?.checkpoint;
-    const state=last==='finished'?'finished':last==='withdrawn'||!this.canOffer(who,String(offer.taskId))?'withdrawn':
+    const state=last==='finished'?'finished':last==='withdrawn'||offer.revokedAt!==null||!this.canOffer(who,String(offer.taskId))?'withdrawn':
       Number(offer.leaseExpiresAt??0)<=now?'lease-ended':Number(offer.expiresAt)<=now?'expired':
       offer.accepted?'accepted':'offered';
     // This projection never advances the task or renews the device lease.
     return {events,state,expiresAt:Number(offer.expiresAt)};
+  }
+
+  revokeOffer(who:Principal,id:string){
+    return this.transaction(()=>{
+      const offer=this.offerOverview(who,id);
+      if(!offer)return undefined;
+      if(this.db.prepare('SELECT 1 FROM mock_device_offer_revocations WHERE offer_id=?').get(id))
+        return {offerId:id,duplicate:true,mockOnly:true as const};
+      if(offer.state!=='offered'&&offer.state!=='accepted')throw new MockDeviceError('offer_unavailable');
+      this.db.prepare('INSERT INTO mock_device_offer_revocations VALUES(?,?)').run(id,this.now());
+      return {offerId:id,duplicate:false,mockOnly:true as const};
+    });
   }
 
   request(who:Principal,input:MockDeviceRequest){
@@ -156,7 +173,9 @@ export class MockDevices {
     }
     if(input.op==='offers'){
       const items=this.db.prepare(`SELECT id,task_id AS taskId,expires_at AS expiresAt FROM mock_device_offers
-        WHERE lease_id=? AND expires_at>? AND accepted=0 ORDER BY id LIMIT 4`).all(row.leaseId,now);
+        WHERE lease_id=? AND expires_at>? AND accepted=0
+        AND NOT EXISTS(SELECT 1 FROM mock_device_offer_revocations r WHERE r.offer_id=mock_device_offers.id)
+        ORDER BY id LIMIT 4`).all(row.leaseId,now);
       return {offers:items.filter(item=>this.canOffer(who,String(item.taskId))).map(item=>({
         id:String(item.id),taskId:String(item.taskId),expiresAt:Number(item.expiresAt),
       }))};
@@ -165,7 +184,8 @@ export class MockDevices {
       const offer=this.db.prepare(`SELECT id,task_id,accepted FROM mock_device_offers
         WHERE id=? AND lease_id=? AND expires_at>?`).get(input.offerId,row.leaseId,now);
       if(!offer)throw new MockDeviceError('offer_unavailable');
-      const available=this.canOffer(who,String(offer.task_id));
+      const revoked=Boolean(this.db.prepare('SELECT 1 FROM mock_device_offer_revocations WHERE offer_id=?').get(input.offerId));
+      const available=!revoked&&this.canOffer(who,String(offer.task_id));
       if(input.op==='offer_state')return {offerId:input.offerId,state:available?(offer.accepted?'accepted':'offered'):'withdrawn',mockOnly:true};
       if(input.op==='offer_report'){
         if(!offer.accepted)throw new MockDeviceError('offer_unavailable');
@@ -184,7 +204,7 @@ export class MockDevices {
         this.db.prepare('INSERT INTO mock_device_offer_events VALUES(?,?,?)').run(input.offerId,input.seq,input.checkpoint);
         return {offerId:input.offerId,ack:input.seq,duplicate:false,mockOnly:true};
       }
-      if(!offer.accepted&&!available)throw new MockDeviceError('offer_unavailable');
+      if(revoked||(!offer.accepted&&!available))throw new MockDeviceError('offer_unavailable');
       this.db.prepare('UPDATE mock_device_offers SET accepted=1 WHERE id=?').run(input.offerId);
       return {offerId:input.offerId,duplicate:Boolean(offer.accepted)};
     }

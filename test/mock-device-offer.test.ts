@@ -76,3 +76,32 @@ test('Mock device offer stays bound to its original lease and carries no task te
   assert.throws(()=>devices.request(who,{...ack,leaseId:renewed.leaseId!}),/offer_unavailable/);
   assert.deepEqual(devices.offer(who,offer),{...first,duplicate:true});
 });
+
+test('explicit Mock offer withdrawal survives reopening and never cancels the underlying task',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-withdraw-offer-')),file=join(dir,'ledger.sqlite');
+  const who={tenant:'fixture',actor:'owner'},other={...who,actor:'other'};
+  const db=new Ledger(file);
+  let devices=new MockDevices(file);
+  t.after(async()=>{devices.close();db.close();await rm(dir,{recursive:true,force:true});});
+  const {task}=db.receive(who,{channel:'cli',installation:'fixture',thread:'local',messageId:randomUUID(),text:'synthetic'},'preview-mock');
+  const node={v:1 as const,nodeId:'worker'};
+  const lease=devices.request(who,{...node,op:'register',requestId:randomUUID()}).leaseId!;
+  const params={...node,leaseId:lease};
+  devices.request(who,{...params,op:'status',seq:1,state:'idle'});
+  const input={...node,taskId:task.id,requestId:randomUUID()};
+  const first=devices.offer(who,input);
+  assert.equal(devices.revokeOffer(other,first.id),undefined);
+  assert.deepEqual(devices.revokeOffer(who,first.id),{offerId:first.id,duplicate:false,mockOnly:true});
+  assert.deepEqual(devices.request(who,{...params,op:'offers'}),{v:1,offers:[]});
+  const second=devices.offer(who,{...input,requestId:randomUUID()});
+  devices.request(who,{...params,op:'offer_ack',offerId:second.id});
+  devices.request(who,{...params,op:'offer_report',offerId:second.id,seq:1,checkpoint:'started'});
+  assert.equal(devices.revokeOffer(who,second.id)?.duplicate,false);
+  devices.close();devices=new MockDevices(file);
+  assert.equal(devices.revokeOffer(who,second.id)?.duplicate,true);
+  assert.equal(devices.offerOverview(who,second.id)?.state,'withdrawn');
+  assert.throws(()=>devices.request(who,{...params,op:'offer_ack',offerId:second.id}),/offer_unavailable/);
+  assert.throws(()=>devices.request(who,{...params,op:'offer_report',offerId:second.id,seq:2,checkpoint:'finished'}),/offer_unavailable/);
+  devices.request(who,{...params,op:'offer_report',offerId:second.id,seq:2,checkpoint:'withdrawn'});
+  assert.equal(db.get(who,task.id)?.state,'queued');
+});

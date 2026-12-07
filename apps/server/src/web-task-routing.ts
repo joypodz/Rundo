@@ -8,6 +8,7 @@ export const webTaskRoutingHtml=`
 </form>
 <button id="route-offer" disabled>发布当前任务的模拟指派</button>
 <button id="route-checkpoints" disabled>读取模拟设备检查点</button>
+<button id="route-revoke" disabled>撤回模拟指派</button>
 <p>模拟指派只传任务标识；接收设备不会执行真实任务。</p>
 <form id="fast-form" autocomplete="off">
 <label for="fast-input">短文本（不调用模型）</label><textarea id="fast-input" rows="2" required maxlength="2000"></textarea>
@@ -17,8 +18,8 @@ export const webTaskRoutingHtml=`
 <pre id="route-output" aria-label="模拟执行计划或短文本结果"></pre></section>`;
 
 export const webTaskRoutingScript=String.raw`
-let devicePlan,deviceOffer,offerDraft;
-function forgetMockOffer(){devicePlan=deviceOffer=offerDraft=undefined;}
+let devicePlan,deviceOffer,offerDraft,observedOffer;
+function forgetMockOffer(){devicePlan=deviceOffer=offerDraft=observedOffer=undefined;}
 function resetRouting(){
   forgetMockOffer();
   by('fast-input').value='';by('fast-operation').value='count';by('route-location').value='hosted';
@@ -30,6 +31,7 @@ function routingControls(ready){
   by('route-offer').disabled=!(same&&!deviceOffer&&['queued','submitting','running'].includes(selected.state)&&
     (selected.approval===null||selected.approval==='approved'));
   by('route-checkpoints').disabled=!(same&&deviceOffer);
+  by('route-revoke').disabled=!(same&&deviceOffer&&['offered','accepted'].includes(observedOffer));
 }
 by('route-form').addEventListener('submit',event=>{
   event.preventDefault();
@@ -65,7 +67,7 @@ by('route-offer').addEventListener('click',()=>{
     offerDraft??=crypto.randomUUID();
     const offer=await request(run,'/v1/mock/device-offers','POST',{v:1,...devicePlan,requestId:offerDraft});
     if(!uuid.test(offer?.id)||!Number.isSafeInteger(offer.expiresAt)||typeof offer.duplicate!=='boolean')throw Error('offer');
-    deviceOffer=offer.id;
+    deviceOffer=offer.id;observedOffer='offered';
     by('route-output').textContent=JSON.stringify({mockOnly:true,offerId:offer.id,acceptedByDevice:false},null,2);
     return '已发布模拟指派，设备尚未确认接收。';
   });
@@ -78,8 +80,21 @@ by('route-checkpoints').addEventListener('click',()=>{
     const label={offered:'尚未接收',accepted:'已接收',finished:'设备已报告结束',withdrawn:'已撤回',expired:'指派已过期','lease-ended':'原设备租约已结束'};
     if(mockOnly!==true||!Object.hasOwn(label,state)||!Number.isSafeInteger(expiresAt)||!Array.isArray(events)||events.length>16||!events.every((e,i)=>e&&e.seq===i+1&&
       ['started','progress','finished','withdrawn'].includes(e.checkpoint)))throw Error('checkpoints');
+    observedOffer=state;
     by('route-output').textContent=JSON.stringify({mockOnly:true,state,expiresAt,events:events.map(({seq,checkpoint})=>({seq,checkpoint}))},null,2);
     return 'Mock 指派：'+label[state]+'。这不是任务执行结果。';
+  });
+});
+by('route-revoke').addEventListener('click',()=>{
+  const taskId=chosenTask(),id=deviceOffer;
+  if(!token||operation||!id||devicePlan?.taskId!==taskId||!['offered','accepted'].includes(observedOffer)||
+    !window.confirm('只撤回这份设备 Mock 指派，不取消原任务。继续吗？'))return;
+  return act(async run=>{
+    const result=await request(run,'/v1/mock/device-offers/'+id+'/revoke','POST');
+    if(result?.mockOnly!==true||result.offerId!==id||typeof result.duplicate!=='boolean')throw Error('revoke');
+    observedOffer='withdrawn';
+    by('route-output').textContent=JSON.stringify({mockOnly:true,offerId:id,state:'withdrawn',taskCancelled:false},null,2);
+    return '已撤回模拟指派。原任务未取消。';
   });
 });
 by('fast-form').addEventListener('submit',event=>{
