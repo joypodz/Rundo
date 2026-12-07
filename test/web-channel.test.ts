@@ -51,7 +51,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const inboxSections:string[]=[];
   const inbox={textContent:'',append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
-  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','project-history-items','risk-review-items','plan-steps']);
+  const renderedLists=new Set(['task-list','web-tree','web-artifacts','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,

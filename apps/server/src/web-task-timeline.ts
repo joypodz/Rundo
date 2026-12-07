@@ -1,0 +1,51 @@
+export const webTaskTimelineHtml=`
+<section aria-labelledby="timeline-heading"><h2 id="timeline-heading">任务时间线</h2>
+<p>按接单、审批、执行和结束折叠。只显示已记录的状态事件，不是终端输出。</p>
+<div id="web-timeline"></div></section>`;
+
+export const webTaskTimelineScript=String.raw`
+let timelineTask,timelineRows=[];
+const timelineState={
+  queued:['接单','已排队'],submitting:['执行','等待原执行确认'],running:['执行','正在执行'],
+  cancel_requested:['取消','已请求取消，尚未确认停止'],cancelled:['结束','已取消'],
+  succeeded:['结束','已完成'],failed:['结束','执行失败'],
+};
+const timelineApproval={pending:'待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',withdrawn:'已撤回'};
+function timelineLabel(row){
+  if(row.kind==='approval'&&Object.hasOwn(timelineApproval,row.state))return ['审批',timelineApproval[row.state]];
+  if((row.kind==='state'||row.kind==='snapshot')&&Object.hasOwn(timelineState,row.state)){
+    return row.kind==='snapshot'?['恢复快照',timelineState[row.state][1]]:timelineState[row.state];
+  }
+}
+function clearTimeline(){
+  timelineTask=undefined;timelineRows=[];by('web-timeline').textContent='';
+}
+function recordTimeline(id,rows){
+  if(timelineTask!==id){clearTimeline();timelineTask=id;}
+  const merged=new Map(timelineRows.map(row=>[row.seq,row]));
+  for(const row of rows){
+    if(!Number.isSafeInteger(row?.seq)||row.seq<1||!timelineLabel(row))continue;
+    merged.set(row.seq,{seq:row.seq,kind:row.kind,state:row.state});
+  }
+  timelineRows=[...merged.values()].sort((a,b)=>a.seq-b.seq).slice(-50);
+  const chunks=[];
+  for(const row of timelineRows){
+    const [phase,label]=timelineLabel(row),last=chunks.at(-1);
+    if(last?.phase===phase&&last.rows.at(-1).seq+1===row.seq)last.rows.push({seq:row.seq,label});
+    else chunks.push({phase,rows:[{seq:row.seq,label}]});
+  }
+  const box=by('web-timeline');
+  const expanded=new Set(Array.from(box.children??[]).filter(x=>x.open).map(x=>x.id));
+  box.textContent='';
+  for(const chunk of chunks){
+    const section=document.createElement('details'),heading=document.createElement('summary'),lines=document.createElement('ol');
+    section.id='timeline-steps-'+chunk.rows[0].seq;
+    section.open=expanded.has(section.id);
+    heading.textContent=chunk.phase+' · '+chunk.rows.at(-1).label+'（'+chunk.rows.length+' 条）';
+    for(const row of chunk.rows){
+      const line=document.createElement('li');line.textContent='#'+row.seq+' '+row.label;lines.append(line);
+    }
+    section.append(heading);section.append(lines);box.append(section);
+  }
+}
+`;

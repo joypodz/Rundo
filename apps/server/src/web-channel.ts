@@ -3,6 +3,7 @@ import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
+import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
 import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
@@ -61,6 +62,7 @@ ${webPlanCardHtml}
 <p id="web-recovery" aria-live="polite"></p>
 <pre id="web-task-context" aria-label="此任务显式引用的产物"></pre>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
+${webTaskTimelineHtml}
 ${webTaskDetailHtml}
 ${webTaskSteerHtml}
 ${webTaskPairingHtml}
@@ -123,7 +125,7 @@ function resetProject(){
   by('web-task-context').textContent='';
 }
 function lock(){
-  clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
+  clearTimeline();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
   operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
@@ -133,7 +135,7 @@ window.addEventListener('pagehide',lock);
 target.addEventListener('input',()=>{
   if(selected?.id!==target.value.trim()){
     if(waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
-    selected=undefined;output.textContent='';by('web-recovery').textContent='';by('web-task-context').textContent='';
+    selected=undefined;clearTimeline();output.textContent='';by('web-recovery').textContent='';by('web-task-context').textContent='';
     clearTaskExtras();forgetMockOffer();resetHosted();resetSteering();
   }
   controls();
@@ -143,7 +145,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
-  clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
+  clearTimeline();clearHistory();resetProject();by('web-inbox').textContent='';by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();
 });
 const path=id=>'/v1/tasks/'+id;
 async function request(run,url,method='GET',body){
@@ -189,6 +191,7 @@ async function inspect(run,id){
     .map(e=>({seq:e.seq,kind:e.kind,state:e.state}));
   const cursor=events.every((e,i)=>e.seq===i+1)?events.length:0;
   selected.cursor=cursor;
+  recordTimeline(id,events);
 
   output.textContent=JSON.stringify({...selected,
     ...(paused?{recovery:{pausedUntil}}:{}),
@@ -425,7 +428,7 @@ by('wait').addEventListener('click',()=>{
     }finally{if(waiting===run)waiting=undefined;}
   },23_000);
 });
-`+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 
 export function webChannel(){
   const app=new Hono();
