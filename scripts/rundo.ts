@@ -1,0 +1,16 @@
+// The repository entry point composes independent apps; they never import each other.
+import {initLocalPreview} from '../packages/protocol/src/local-preview.ts';
+
+try{
+  const [, ,command,scope,...extra]=process.argv;
+  if(command!=='up'){
+    await import('../apps/cli/src/main.ts');
+  }else{
+    if(scope!=='--local'||extra.length!==0)throw new Error('用法：pnpm rundo up --local');
+    if(process.env.RUNDO_PREVIEW_TOKEN===undefined)await initLocalPreview();
+    await import('../apps/server/src/main.ts');
+  }
+}catch(error){
+  console.error(error instanceof Error?error.message:'Rundo 启动失败');
+  process.exitCode=1;
+}

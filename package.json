@@ -11,7 +11,7 @@
     "test": "node --test \"test/*.test.ts\"",
     "check": "pnpm typecheck && pnpm test",
     "dev": "node apps/server/src/main.ts",
-    "rundo": "node apps/cli/src/main.ts"
+    "rundo": "node scripts/rundo.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

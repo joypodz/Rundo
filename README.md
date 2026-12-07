@@ -20,14 +20,13 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-本机 Mock 演示先初始化随机预览令牌：
+本机 Mock 演示只需一条命令：
 
 ```sh
-pnpm rundo init
-pnpm dev
+pnpm rundo up --local
 ```
 
-在相同项目目录的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。只监听 `127.0.0.1`，不要通过代理公开。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
+在相同项目目录的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。启动命令自动初始化令牌，只在前台监听 `127.0.0.1`，按 Ctrl+C 停止，不要通过代理公开。也可分别运行 `pnpm rundo init` 和 `pnpm dev`。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
 
 ## 范围
 

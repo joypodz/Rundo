@@ -4,5 +4,5 @@
     "allowImportingTsExtensions": true, "noEmit": true,
     "verbatimModuleSyntax": true, "erasableSyntaxOnly": true, "skipLibCheck": true
   },
-  "include": ["apps/**/*.ts", "packages/**/*.ts", "test/**/*.ts"]
+  "include": ["apps/**/*.ts", "packages/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }
