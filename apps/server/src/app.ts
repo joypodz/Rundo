@@ -6,10 +6,23 @@ import { MockDeviceRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {previewHtml,previewCss,previewScript} from './console.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>){
   const app=new Hono<{Variables:{principal:Principal}}>();
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
+  for(const [route,type,payload] of [
+    ['/console','text/html; charset=utf-8',previewHtml],
+    ['/console.css','text/css; charset=utf-8',previewCss],
+    ['/console.js','text/javascript; charset=utf-8',previewScript],
+  ] as const)app.get(route,c=>{
+    c.header('Content-Type',type);
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    c.header('Referrer-Policy','no-referrer');
+    c.header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    return c.body(payload);
+  });
   app.use('/v1/*',async(c,next)=>{
     const who=authenticate(c.req.raw);
     if(!who)return c.json({error:'未授权'},401);
