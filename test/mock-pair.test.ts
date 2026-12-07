@@ -78,3 +78,49 @@ test('optional device binding gate cannot be satisfied by another owner or a lea
   assert.throws(()=>device.request(other,{...base,nodeId:'sibling',leaseId,op:'resume',after:0}),/unpaired/);
   assert.deepEqual(device.request(other,{...base,leaseId,op:'resume',after:0}),{v:1,nextAfter:0,events:[]});
 });
+
+test('scoped pair revocation consumes pending codes and old leases permanently, even after re-pairing',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-unpair-')),path=join(dir,'pair.sqlite');
+  const ledger=new Ledger(path);
+  const pair=new MockPairing(path,secret,()=>1_000),device=new MockDevices(path,()=>1_000,true);
+  t.after(async()=>{device.close();pair.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  const issue=(principal=who,nodeId=base.nodeId)=>{
+    const issued=pair.request(principal,{...base,nodeId,op:'issue'});
+    if(issued.kind!=='issued')throw Error('not issued');
+    return {...base,nodeId,op:'redeem' as const,challengeId:issued.challengeId,code:issued.code};
+  };
+  const revoke={...base,op:'revoke' as const};
+  const other={tenant:'t',actor:'other'};
+  const original=issue(),elsewhere=issue(other),sibling=issue(who,'sibling');
+  assert.deepEqual(pair.request(who,revoke),{kind:'revoked',revoked:true});
+  assert.deepEqual(pair.request(who,revoke),{kind:'revoked',revoked:false});
+  assert.equal(pair.request(who,original).kind,'refused');
+  assert.equal(pair.request(other,elsewhere).kind,'paired');
+  assert.equal(pair.request(who,sibling).kind,'paired');
+  assert.equal(pair.request(who,issue()).kind,'paired');
+  const register={...base,op:'register' as const,requestId:randomUUID()};
+  const old=device.request(who,register).leaseId!;
+  const foreign=device.request(other,register).leaseId!;
+  assert.notEqual(old,foreign);
+  assert.deepEqual(device.request(who,{...base,op:'status',leaseId:old,seq:1,state:'idle'}),
+    {v:1,ack:1,duplicate:false});
+  assert.deepEqual(device.idleNodes(who),[base.nodeId]);
+  const {task}=ledger.receive(who,{channel:'cli',installation:'fixture',thread:'local',
+    messageId:randomUUID(),text:'synthetic fixture'},'preview-mock');
+  const offer={...base,taskId:task.id,requestId:randomUUID()};
+  const offered=device.offer(who,offer);
+  assert.deepEqual(pair.request(who,revoke),{kind:'revoked',revoked:true});
+  const resume={...base,op:'resume' as const,leaseId:old,after:0};
+  assert.throws(()=>device.request(who,resume),/unpaired/);
+  assert.deepEqual(device.idleNodes(who),[]);
+  assert.equal(pair.request(who,sibling).kind,'refused');
+  assert.deepEqual(pair.request(who,{...base,nodeId:'sibling',op:'status'}),{kind:'status',paired:true});
+  assert.deepEqual(device.request(other,{...resume,leaseId:foreign}),{v:1,nextAfter:0,events:[]});
+  assert.equal(pair.request(who,issue()).kind,'paired');
+  const fresh=device.request(who,register).leaseId!;
+  assert.notEqual(fresh,old);
+  assert.throws(()=>device.request(who,resume),/offline/);
+  assert.deepEqual(device.request(who,{...resume,leaseId:fresh}),{v:1,nextAfter:0,events:[]});
+  assert.deepEqual(device.offer(who,offer),{...offered,duplicate:true});
+  assert.throws(()=>device.request(who,{...base,leaseId:fresh,op:'offer_ack',offerId:offered.id}),/offer_unavailable/);
+});

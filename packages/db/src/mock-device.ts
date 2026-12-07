@@ -10,15 +10,9 @@ export class MockDeviceError extends Error {
   readonly code:ErrorCode;
   constructor(code:ErrorCode){super(code);this.code=code;}
 }
-export class MockDevices {
-  private readonly db:DatabaseSync;
-  private readonly now:()=>number;
-  readonly pairingRequired:boolean;
-  constructor(path:string,now=Date.now,pairingRequired=false){
-    this.now=now;this.pairingRequired=pairingRequired;
-    this.db=new DatabaseSync(path);
-    this.db.exec(`
-      PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+/** Shared by the device and pairing writer connections. */
+export function ensureMockDeviceTables(db:DatabaseSync){
+  db.exec(`
       CREATE TABLE IF NOT EXISTS mock_devices(
         tenant TEXT NOT NULL,actor TEXT NOT NULL,node_id TEXT NOT NULL,
         lease_id TEXT NOT NULL UNIQUE,request_id TEXT NOT NULL,expires_at INTEGER NOT NULL,last_seq INTEGER NOT NULL DEFAULT 0,
@@ -33,7 +27,17 @@ export class MockDevices {
         request_id TEXT NOT NULL,task_id TEXT NOT NULL,expires_at INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
         UNIQUE(tenant,actor,request_id)
       ) WITHOUT ROWID;
-    `);
+  `);
+}
+export class MockDevices {
+  private readonly db:DatabaseSync;
+  private readonly now:()=>number;
+  readonly pairingRequired:boolean;
+  constructor(path:string,now=Date.now,pairingRequired=false){
+    this.now=now;this.pairingRequired=pairingRequired;
+    this.db=new DatabaseSync(path);
+    this.db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
+    ensureMockDeviceTables(this.db);
   }
   close(){this.db.close();}
 

@@ -2,7 +2,7 @@ import {addAbortSignal} from 'node:stream';
 import {MockPairReply,MockPairRequest} from '@rundo/protocol';
 import {readLoopbackJson} from '../loopback-json.ts';
 
-const usage='用法：pair mock issue <node-id> | pair mock status <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin';
+const usage='用法：pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin';
 const invalidCode=()=>new Error('请通过标准输入提供一行六位模拟配对码。');
 
 async function codeFromInput(){
@@ -20,7 +20,7 @@ async function codeFromInput(){
 }
 export async function mockPairCommand(args:string[],port:number,token:()=>Promise<string>){
   const [mode,op,nodeId,challengeId,from,...extra]=args;
-  if(mode!=='mock'||extra.length||((op==='issue'||op==='status')&&args.length!==3)||
+  if(mode!=='mock'||extra.length||((op==='issue'||op==='status'||op==='revoke')&&args.length!==3)||
     (op==='redeem'&&(args.length!==5||from!=='--code-stdin')))throw new Error(usage);
   // Validate identifiers before reading a code or obtaining the preview token.
   const parsed=MockPairRequest.safeParse({v:1,op,nodeId,...(op==='redeem'&&{challengeId,code:'000000'})});

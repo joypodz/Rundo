@@ -23,7 +23,7 @@ pnpm smoke
 
 `pnpm smoke` 会用临时目录和回环端口启动并重启 Mock 服务，验证设备状态重放、签名接单和原线程回执。结束时自动清理，不接触已有数据或外部服务。
 
-如需演练模拟设备，可运行 `RUNDO_MOCK_DEVICE_WS=1 pnpm rundo up --local`，在另一终端运行 `pnpm rundo device mock demo idle busy idle`。只向本机 SQLite Mock 预览提交有限状态，不启动或注册真实 Agent。请为每次演练使用不同节点名，或等待原模拟租约到期。
+如需演练模拟设备，可运行 `RUNDO_MOCK_DEVICE_WS=1 pnpm rundo up --local`，在另一终端运行 `pnpm rundo device mock demo idle busy idle`。只向本机 SQLite Mock 预览提交有限状态，不启动或注册真实 Agent。请为每次演练使用不同节点名，或等待原模拟租约到期。如果明确启用了 `RUNDO_MOCK_REQUIRE_PAIRING=1`，可用 `pnpm rundo pair mock revoke <node-id>` 撤销本机模拟配对并失效旧租约。
 
 如需本机加密演练，在 SQLite 服务端额外设定 `RUNDO_MOCK_DEVICE_TLS_PORT`（例如 `8791`，不能与 HTTP 端口相同）、`RUNDO_MOCK_DEVICE_TLS_CERT_FILE` 和 `RUNDO_MOCK_DEVICE_TLS_KEY_FILE`。客户端运行 `device mock` 时设定同一 TLS 端口和 `RUNDO_MOCK_DEVICE_TLS_CA_FILE`，不需要服务端私钥。证书必须覆盖 IP `127.0.0.1`；私钥应为当前用户可读的 `0600` 文件。加密模式关闭普通预览端口的 WebSocket 升级；常规本机 HTTP API 保持不变，不提供公网接入。
 

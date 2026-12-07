@@ -1,11 +1,13 @@
 import {createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import type {MockPairRequest,Principal} from '@rundo/protocol';
+import {ensureMockDeviceTables} from './mock-device.ts';
 
 const lifetime=120_000,attemptLimit=5,issueLimit=16;
 type Outcome=
   | {kind:'issued';challengeId:string;code:string;expiresAt:number}
   | {kind:'status';paired:boolean}
+  | {kind:'revoked';revoked:boolean}
   | {kind:'paired';nodeId:string}
   | {kind:'refused'}
   | {kind:'limit'};
@@ -20,7 +22,7 @@ export class MockPairing {
     this.key=createHmac('sha256',installationSecret).update('rundo/mock-pair/key/v1').digest();
     this.db=new DatabaseSync(path);
     this.db.exec(`
-      PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+      PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS mock_pair_challenges (
         tenant TEXT NOT NULL,actor TEXT NOT NULL,node_id TEXT NOT NULL,id TEXT NOT NULL,
         digest BLOB NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,
@@ -31,6 +33,7 @@ export class MockPairing {
         PRIMARY KEY(tenant,actor,node_id)
       ) WITHOUT ROWID;
     `);
+    ensureMockDeviceTables(this.db);
   }
   close(){this.db.close();}
   private digest(who:Principal,nodeId:string,id:string,code:string){
@@ -49,6 +52,16 @@ export class MockPairing {
     const key=[who.tenant,who.actor,input.nodeId] as const,now=this.now();
     const binding=this.db.prepare('SELECT 1 FROM mock_pair_bindings WHERE tenant=? AND actor=? AND node_id=?').get(...key);
     if(input.op==='status')return {kind:'status',paired:Boolean(binding)};
+    if(input.op==='revoke'){
+      const dropped=this.db.prepare('DELETE FROM mock_pair_challenges WHERE tenant=? AND actor=? AND node_id=?').run(...key);
+      if(binding){
+        this.db.prepare('DELETE FROM mock_pair_bindings WHERE tenant=? AND actor=? AND node_id=?').run(...key);
+        // Invalidate the old lease and cascade its events in this same writer transaction.
+        // Keep offer IDs as dedupe receipts; a fresh lease cannot acknowledge an old one.
+        this.db.prepare('DELETE FROM mock_devices WHERE tenant=? AND actor=? AND node_id=?').run(...key);
+      }
+      return {kind:'revoked',revoked:Boolean(binding)||Number(dropped.changes)>0};
+    }
     if(binding)return {kind:'refused'};
     const row=this.db.prepare('SELECT id,digest,expires_at,attempts FROM mock_pair_challenges WHERE tenant=? AND actor=? AND node_id=?')
       .get(...key);
