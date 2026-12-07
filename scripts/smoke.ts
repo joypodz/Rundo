@@ -116,6 +116,17 @@ try{
   const {leaseId}=await opened.json() as {leaseId:string};
   const frame={...base,leaseId,op:'status',seq:1,state:'busy'};
   assert.deepEqual(await (await post(device,frame)).json(),{v:1,ack:1,duplicate:false});
+  // The preview driver is intentionally process-local. Persist the terminal
+  // receipts before rebooting; the later checks prove ledger, not driver, recovery.
+  for(const id of [slackId,feishuId]){
+    let state:string|undefined;
+    for(let i=0;i<100;i++){
+      state=(await (await get('/v1/tasks/'+id)).json() as {task:{state:string}}).task.state;
+      if(state==='succeeded')break;
+      await delay(30);
+    }
+    assert.equal(state,'succeeded');
+  }
   await stop();
   await start();
   const redeem={...base,op:'redeem',challengeId,code};
@@ -129,6 +140,16 @@ try{
   const deviceCli=await promisify(execFile)(process.execPath,[localEntry,'device','mock','smoke-cli','idle','busy','idle'],
     {cwd:root,env,timeout:5000});
   assert.deepEqual(JSON.parse(deviceCli.stdout),{nodeId:'smoke-cli',acknowledged:3,mockOnly:true});
+  const run=promisify(execFile),pair=['pair','mock'];
+  const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
+  const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};
+  assert.equal(cliChallenge.mockOnly,true);
+  const redeemCli=run(process.execPath,[localEntry,...pair,'redeem','smoke-cli',cliChallenge.challengeId,'--code-stdin'],
+    {cwd:root,env,timeout:5000});
+  redeemCli.child.stdin?.end(cliChallenge.code+'\n');
+  assert.deepEqual(JSON.parse((await redeemCli).stdout),{kind:'paired',nodeId:'smoke-cli',mockOnly:true});
+  const statusCli=await run(process.execPath,[localEntry,...pair,'status','smoke-cli'],{cwd:root,env,timeout:5000});
+  assert.deepEqual(JSON.parse(statusCli.stdout),{kind:'status',paired:true,mockOnly:true});
 
   const message={sender:'mock-sender',id:randomUUID(),thread:'smoke',text:'synthetic loopback task'};
   const timestamp=String(Date.now());

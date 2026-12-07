@@ -66,5 +66,5 @@ export type TerminalRunState=z.infer<typeof TerminalRunState>;
 
 export { AgentManifest, AgentName } from './agent.ts';
 export { MockDeviceRequest, MockDeviceReply } from './mock-device.ts';
-export { MockPairRequest } from './mock-pair.ts';
+export { MockPairRequest, MockPairReply } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';
