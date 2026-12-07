@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
-const usage='用法：pnpm demo:web（仅本机 Mock，退出后清理临时数据）';
+const usage='用法：pnpm demo:web [--project-sample]（仅本机 Mock，退出后清理临时数据）';
 async function seedChannel(origin:string,tokenFile:string,secret:string){
   const token=(await readFile(tokenFile,'utf8')).trim();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
@@ -29,9 +29,29 @@ async function seedChannel(origin:string,tokenFile:string,secret:string){
   await reply.arrayBuffer();
   return 'CFIXTURE:'+thread;
 }
+const sampleProject='demo-project',sampleName='capsule.txt';
+async function seedProject(origin:string,tokenFile:string){
+  const token=(await readFile(tokenFile,'utf8')).trim();
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
+  const post=(path:string,body:object)=>fetch(origin+path,{method:'POST',redirect:'error',signal:AbortSignal.timeout(1200),
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
+  const task=await post('/v1/mock/web-project-tasks',{
+    requestId:randomUUID(),projectId:sampleProject,prompt:'本机演练：固定的合成项目样例。',
+  });
+  if(task.status!==201)throw Error('无法建立合成项目样例。');
+  const payload=await task.json() as {task?:{id?:string;projectId?:string;approval?:{state?:string}}};
+  if(!payload.task?.id||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(payload.task.id)||
+    payload.task.projectId!==sampleProject||payload.task.approval?.state!=='pending')throw Error('合成项目任务未通过隔离检查。');
+  const result=await post('/v1/tasks/'+payload.task.id+'/artifacts',{
+    requestId:randomUUID(),name:sampleName,text:'这是公开样式的本机合成示例，不包含用户数据。',
+  });
+  if(result.status!==201)throw Error('无法保存合成项目产物。');
+  await result.arrayBuffer();
+}
 async function main(){
   if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);return;}
-  if(process.argv.length!==2)throw Error(usage);
+  const projectSample=process.argv.length===3&&process.argv[2]==='--project-sample';
+  if(process.argv.length!==2&&!projectSample)throw Error(usage);
   const root=await mkdtemp(join(tmpdir(),'rundo-web-demo-')),data=join(root,'data');
   let child:ChildProcess|undefined,ended:Promise<number|null>|undefined,stopping=false;
   const interrupted=Promise.withResolvers<void>();
@@ -66,9 +86,12 @@ async function main(){
     if(!ready)throw Error('本机 Mock 演练未启动。现有 Rundo 数据未被使用。');
     const tokenFile=join(data,'local.token'),thread=await seedChannel(origin,tokenFile,fixtureSecret);
     if(stopping)return;
+    if(projectSample)await seedProject(origin,tokenFile);
+    if(stopping)return;
     console.log('Web 演练：'+origin+'/web');
     console.log('本次预览令牌文件：'+tokenFile);
     console.log('可查的 Slack 合成线程：'+thread);
+    if(projectSample)console.log('可用 @ 引用的合成产物：'+sampleProject+' / '+sampleName);
     console.log('仅本机 Mock；Ctrl+C 退出并清理本次临时数据。');
     const code=await Promise.race([ended,interrupted.promise]);
     if(!stopping&&code!==0)throw Error('本机 Mock 演练异常结束。');

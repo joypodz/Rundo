@@ -14,7 +14,7 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const entry=fileURLToPath(new URL('../scripts/web-demo.ts',import.meta.url));
   const fixtureToken='old-fixture-must-not-be-inherited-0123456789';
-  const child=spawn(process.execPath,[entry],{
+  const child=spawn(process.execPath,[entry,'--project-sample'],{
     env:{PATH:'/usr/bin:/bin',HOME:directory,RUNDO_DATA_DIR:existing,RUNDO_PREVIEW_TOKEN:fixtureToken,
       RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture',RUNDO_MOCK_CHANNEL_SECRET:'ignored secret'},stdio:['ignore','pipe','pipe'],
   });
@@ -46,6 +46,25 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   assert.equal(preview.pending.length,1);
   assert.deepEqual(preview.ready,[]);
   assert.deepEqual(preview.review,[]);
+  const local=(path:string,body?:unknown)=>fetch(new URL(path,url),{
+    method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(1500),
+    headers:{authorization:'Bearer '+token,...(body===undefined?{}:{'content-type':'application/json'})},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const picks=(await (await local('/v1/mock/web-project-artifacts?projectId=demo-project')).json()) as
+    {artifacts:{name:string;ref:string;bytes:number}[]};
+  assert.equal(picks.artifacts.length,1);
+  assert.equal(picks.artifacts[0].name,'capsule.txt');
+  const using=await local('/v1/mock/web-project-tasks',{
+    requestId:'501e5738-43cf-4c5e-9e7e-60072d539ba4',projectId:'demo-project',
+    prompt:'verify scope only',artifactRefs:[picks.artifacts[0].ref],
+  });
+  assert.equal(using.status,201);
+  const linked=(await using.json() as {task:{id:string;text:string;approval:{state:string}}}).task;
+  assert.equal(linked.text,'verify scope only');
+  assert.equal(linked.approval.state,'pending');
+  const context=await local('/v1/mock/web-project-tasks/'+linked.id+'/context');
+  assert.deepEqual(await context.json(),{artifacts:picks.artifacts});
   const api=await fetch(new URL('/v1/tasks',url),{method:'POST',signal:AbortSignal.timeout(1500),
     headers:{authorization:'Bearer '+token,'content-type':'application/json'},
     body:JSON.stringify({channel:'web',installation:'preview',thread:'web-console',messageId:'demo-fixture',text:'synthetic only'}),
