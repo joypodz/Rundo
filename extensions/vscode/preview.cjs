@@ -3,6 +3,7 @@ const http=require('node:http');
 const {randomUUID}=require('node:crypto');
 const {submitMockTask}=require('./mock-submit.cjs');
 const {registerMockChat}=require('./mock-chat.cjs');
+const {readMockApproval,decideMockApproval}=require('./mock-approval.cjs');
 const {registerContextPreview,selectionPrompt,selectionSnapshot}=require('./context-preview.cjs');
 const {artifactId,decodeDiff,decodeDiffOptions,diffHtml}=require('./diff-preview.cjs');
 const {readLocalToken}=require('./local-token.cjs');
@@ -86,7 +87,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
   registerContextPreview(vscode,context);
   const changes=new vscode.EventEmitter();
   let selected,rendered,traceOutput,diffPanel,revision=0,traceRevision=0,diffRevision=0,credentialRevision=0;
-  let credentialWrite=Promise.resolve(),following,submission,submitDraft,chat;
+  let credentialWrite=Promise.resolve(),following,submission,submitDraft,chat,approval;
   const setCredential=(ticket,value)=>{
     const job=credentialWrite.catch(()=>{}).then(()=>{
       if(ticket!==credentialRevision)return;
@@ -109,9 +110,9 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
   }});
   const closeDiff=()=>{diffPanel?.dispose();diffPanel=undefined;};
   const stopFollowing=()=>{following?.abort();following=undefined;};
-  const stopSubmitting=()=>{submission?.abort();submission=undefined;submitDraft=undefined;chat?.clear();};
+  const stopSubmitting=()=>{submission?.abort();submission=undefined;submitDraft=undefined;chat?.clear();approval?.abort();};
   context.subscriptions.push({dispose:()=>{stopFollowing();stopSubmitting();closeDiff();}});
-  const clear=()=>{revision++;stopFollowing();rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
+  const clear=()=>{revision++;approval?.abort();stopFollowing();rendered=undefined;traceOutput?.clear();closeDiff();changes.fire();};
   const outputFor=id=>{
     if(!traceOutput){
       traceOutput=vscode.window.createOutputChannel('Rundo Task Trace');
@@ -265,6 +266,29 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
       if(ticket===credentialRevision)await vscode.window.showWarningMessage('Rundo could not use this local selection.');
     }
   };
+  const reviewMock=async item=>{
+    if(vscode.workspace?.isTrusted!==true||approval)return;
+    const id=item?.id??selected,job=revision,ticket=credentialRevision;
+    if(!id||!contains(rendered,id))return;
+    const controller=new AbortController();approval=controller;
+    const active=()=>approval===controller&&!controller.signal.aborted&&job===revision&&ticket===credentialRevision;
+    try{
+      const token=await context.secrets.get(secretKey);
+      if(!active()||!token)return;
+      const gate=await readMockApproval(id,token,8787,controller.signal);
+      if(!active())return;
+      if(!gate){await vscode.window.showInformationMessage('This local Mock task has no pending approval.');return;}
+      const approve='Approve Mock start',reject='Reject Mock start';
+      const decision=await vscode.window.showWarningMessage('Review this local Mock task?',{
+        modal:true,detail:'Task '+id+'. This does not approve a file change, shell command, live Agent or external service.',
+      },approve,reject);
+      if(!active()||(decision!==approve&&decision!==reject))return;
+      await decideMockApproval(gate,decision===approve?'approve':'reject',token,8787,controller.signal);
+      if(active())await refresh();
+    }catch{
+      if(active())await vscode.window.showWarningMessage('Rundo could not confirm the local Mock approval; refresh the task before trying again.');
+    }finally{if(approval===controller)approval=undefined;}
+  };
   chat=registerMockChat(vscode,context,submitLocal);
   const command=(name,callback)=>vscode.commands.registerCommand('rundo.preview.'+name,callback);
   context.subscriptions.push(view,changes,
@@ -301,6 +325,7 @@ function activatePreview(vscode,context,load=fetchTree,readTrace=fetchTrace,impo
     command('refresh',refresh),
     command('submitMock',()=>submitLocal()),
     command('submitSelection',submitWithSelection),
+    command('reviewMock',reviewMock),
     command('trace',openTrace),
     command('follow',openFollow),
     command('stopFollow',stopFollowing),

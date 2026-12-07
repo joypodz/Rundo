@@ -16,8 +16,10 @@ Use **Rundo: Show Local Task Trace** for the open task, or right-click a node in
 
 **Follow Local Task State** opens a bounded, read-only state stream for a selected tree node. It reconnects from the last validated sequence and stops on terminal state, a bounded window, **Stop Following Local Task**, task switch, or token forget. Only state metadata is shown; no prompts, task logs, or diagnostics are streamed.
 
-**Submit Local Mock Task** asks for an explicit text prompt in a trusted workspace and submits only that typed text to the local Mock service. It does not read editor selection, attach files or diagnostics, or start a live Agent. If the service requires approval, use the Web Channel or CLI for the decision.
+**Submit Local Mock Task** asks for an explicit text prompt in a trusted workspace and submits only that typed text to the local Mock service. It does not read editor selection, attach files or diagnostics, or start a live Agent. If the service requires approval, review it in the task tree, the Web Channel, or the CLI.
 
 The **Rundo Mock Chat** view in Explorer also accepts a typed message, shows its local task ID, and selects that task in the session tree. Its isolated page has no network access or token; the extension host makes the authorized loopback request.
 
 **Submit Local Mock Task with Selection** is separate from the chat composer. It requires a trusted local file, an explicitly selected range, a typed task and confirmation before saving the exact selection and diagnostic locations to the local Mock ledger. It never attaches an entire file or reads a diagnostic message.
+
+**Review Local Mock Start Approval** appears in the task tree. It shows an explicit modal and submits only the matching task approval; it does not approve file changes, shell commands or real Agent execution.
