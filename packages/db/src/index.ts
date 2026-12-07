@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
+import {recoveryWatchdog} from './execution-port.ts';
 import { createHash,randomUUID } from 'node:crypto';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {MockChannelSource,type PreviewReceiptScope} from '@rundo/protocol';
@@ -12,7 +13,7 @@ export interface Approval {
 }
 export interface Task {
   id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval;
+  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; recovery?:{pausedUntil:number};
 }
 const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
@@ -39,7 +40,9 @@ export class Ledger implements Outbox {
     if(!task)return undefined;
     const approval=this.db.prepare("SELECT id,'start' AS action, action_digest AS actionDigest,expires_at AS expiresAt,state FROM approvals WHERE task_id=?")
       .get(id) as unknown as Approval|undefined;
-    return approval?{...task,approval}:task;
+    const recovery=this.db.prepare('SELECT next_at AS pausedUntil FROM recovery_delays WHERE task_id=? AND failures>=?')
+      .get(id,recoveryWatchdog.failures) as {pausedUntil:number}|undefined;
+    return {...task,...(approval&&{approval}),...(recovery&&{recovery:{pausedUntil:recovery.pausedUntil}})};
   }
   trace(who:Principal,id:string,after:number){
     // Scope the lookup and page together; a missing or other owner's task is indistinguishable.
@@ -406,13 +409,24 @@ export class Ledger implements Outbox {
       WHERE t.id=? AND t.tenant=? AND t.actor=?`).get(id,who.tenant,who.actor);
     return row?{state:row.state,receipt:row.receipt,attempts:row.attempts}:undefined;
   }
+  claimRecoveryProbe(who:Principal,id:string){
+    const now=this.now(),args=[id,who.tenant,who.actor] as const;
+    const live="id=? AND tenant=? AND actor=? AND state IN ('submitting','running','cancel_requested')";
+    // The normal no-delay path stays read-only. A due delayed probe takes a
+    // persisted claim so an overlapping request cannot immediately poll again.
+    if(this.db.prepare(`SELECT 1 FROM tasks WHERE ${live}
+      AND NOT EXISTS(SELECT 1 FROM recovery_delays d WHERE d.task_id=tasks.id)`).get(...args))return true;
+    return this.db.prepare(`UPDATE recovery_delays SET next_at=? WHERE next_at<=?
+      AND task_id IN(SELECT id FROM tasks WHERE ${live})`).run(now+recoveryWatchdog.claimMs,now,...args).changes===1;
+  }
   deferRecovery(who:Principal,id:string){
     const now=this.now();
     // Delays change polling frequency, never the execution state or its original idempotency key.
     this.db.prepare(`INSERT INTO recovery_delays(task_id,failures,next_at)
       SELECT id,1,? FROM tasks WHERE id=? AND tenant=? AND actor=? AND state IN ('submitting','running','cancel_requested')
       ON CONFLICT(task_id) DO UPDATE SET failures=MIN(recovery_delays.failures+1,6),
-        next_at=?+MIN(30000,1000*(1<<recovery_delays.failures))`).run(now+1000,id,who.tenant,who.actor,now);
+        next_at=?+CASE WHEN recovery_delays.failures+1>=${recoveryWatchdog.failures}
+        THEN ${recoveryWatchdog.cooldownMs} ELSE 1000*(1<<recovery_delays.failures) END`).run(now+1000,id,who.tenant,who.actor,now);
   }
   clearRecovery(who:Principal,id:string){
     this.db.prepare(`DELETE FROM recovery_delays WHERE task_id IN(

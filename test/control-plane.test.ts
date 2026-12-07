@@ -35,12 +35,13 @@ test('重投仅接单一次，完成回执只进原线程且不能跨用户访�
 
 test('远端接单丢响应后重启可查原执行，不会新建执行；取消必须确认',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-ledger-'));const path=join(dir,'ledger.sqlite');
-  let ledger=new Ledger(path);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  let now=Date.now(),ledger=new Ledger(path,()=>now);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver();driver.loseStartReply=true;
   let cp=new ControlPlane(ledger,driver,'mock');
   const {task}=cp.receive(owner,event);
   assert.equal((await cp.tick(owner,task.id))?.state,'submitting');
-  ledger.close();ledger=new Ledger(path);cp=new ControlPlane(ledger,driver,'mock');
+  ledger.close();ledger=new Ledger(path,()=>now);cp=new ControlPlane(ledger,driver,'mock');
+  now+=1000;
   assert.equal((await cp.tick(owner,task.id))?.state,'running');
   assert.equal(driver.starts,1);
   const pending=await cp.cancel(owner,task.id);assert.equal(pending?.state,'cancel_requested');
@@ -140,5 +141,52 @@ test('background recovery backs off without losing the original attempt across r
   recover=true;
   assert.equal((await plane.tick(owner,task.id))?.state,'running');
   assert.equal(ledger.runnable('').length,1);
+  assert.equal(driver.starts,1);
+});
+
+test('execution watchdog survives restart, fences repeated cancels and admits one due read',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-watchdog-')),path=join(dir,'ledger.sqlite');
+  let now=1000,ledger=new Ledger(path,()=>now);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver();
+  let cp=new ControlPlane(ledger,driver,'mock');
+  const {task}=cp.receive(owner,event);
+  const started=await cp.tick(owner,task.id);
+  let polls=0,cancels=0;
+  const original=driver.getStatus.bind(driver);
+  driver.getStatus=async()=>{polls++;throw new Error('synthetic polling error');};
+  driver.requestCancel=async()=>{cancels++;};
+  for(const timestamp of [1000,2000,4000,8000]){
+    now=timestamp;
+    assert.equal((await cp.tick(owner,task.id))?.state,'running');
+  }
+  assert.equal(polls,4);
+  assert.deepEqual(ledger.get(owner,task.id)?.recovery,{pausedUntil:128000});
+  ledger.close();ledger=new Ledger(path,()=>now);cp=new ControlPlane(ledger,driver,'mock');
+  assert.equal((await cp.cancel(owner,task.id))?.state,'cancel_requested');
+  assert.equal((await cp.cancel(owner,task.id))?.state,'cancel_requested');
+  assert.equal(cancels,0);
+  assert.equal(polls,4);
+  assert.equal(ledger.receipts(owner).length,0);
+  now=127999;assert.equal(ledger.runnable('').length,0);
+  now=128000;assert.equal(ledger.runnable('').length,1);
+  assert.equal(ledger.claimRecoveryProbe({...owner,actor:'other'},task.id),false);
+  let entered!:()=>void,release!:()=>void;
+  const entry=new Promise<void>(resolve=>{entered=resolve;});
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  driver.getStatus=async id=>{polls++;entered();await gate;return original(id);};
+  const check=cp.tick(owner,task.id);
+  await entry;
+  const competing=new Ledger(path,()=>now);
+  try{
+    assert.equal(competing.claimRecoveryProbe(owner,task.id),false);
+    assert.deepEqual(competing.get(owner,task.id)?.recovery,{pausedUntil:143000});
+  }finally{competing.close();release();}
+  assert.equal((await check)?.state,'cancel_requested');
+  assert.equal(polls,5);
+  assert.equal(cancels,1);
+  assert.equal(ledger.get(owner,task.id)?.recovery,undefined);
+  driver.finish(started!.externalId!,'cancelled');
+  assert.equal((await cp.tick(owner,task.id))?.state,'cancelled');
   assert.equal(driver.starts,1);
 });

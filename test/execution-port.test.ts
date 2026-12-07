@@ -14,7 +14,7 @@ test('worker waits for asynchronous durable begin before calling the execution p
   const port:ExecutionRepository={
     get:async(...args)=>db.get(...args),expireApproval:async(...args)=>db.expireApproval(...args),
     begin:async(...args)=>{noticed();await gate;return db.begin(...args);},
-    attach:async(...args)=>db.attach(...args),deferRecovery:async(...args)=>db.deferRecovery(...args),
+    attach:async(...args)=>db.attach(...args),claimRecoveryProbe:async(...args)=>db.claimRecoveryProbe(...args),deferRecovery:async(...args)=>db.deferRecovery(...args),
     clearRecovery:async(...args)=>db.clearRecovery(...args),finish:async(...args)=>db.finish(...args),
     flagCancel:async(...args)=>db.flagCancel(...args),claimMockSteer:async(...args)=>db.claimMockSteer(...args),
     settleMockSteer:async(...args)=>db.settleMockSteer(...args),

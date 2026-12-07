@@ -9,13 +9,24 @@ export class ExecutionWorker {
   private readonly store:ExecutionRepository;
   private readonly driver:Driver;
   private readonly driverId:string;
+  private readonly active=new Map<string,Promise<Awaited<ReturnType<ExecutionRepository['get']>>>>();
   constructor(store:ExecutionRepository,driver:Driver,driverId:string){
     this.store=store;this.driver=driver;this.driverId=driverId;
   }
-  async tick(who:Principal,id:string){
+  tick(who:Principal,id:string){
+    const key=JSON.stringify([who.tenant,who.actor,id]);
+    const previous=this.active.get(key);
+    if(previous)return previous;
+    const work=this.runTick(who,id).finally(()=>this.active.delete(key));
+    this.active.set(key,work);
+    return work;
+  }
+  private async runTick(who:Principal,id:string){
     const task=await this.store.get(who,id);
     if(!task||task.driverId!==this.driverId)return task;
     const key=id+':start';
+    if((task.state==='submitting'||task.state==='running'||task.state==='cancel_requested')&&
+      !await this.store.claimRecoveryProbe(who,id))return this.store.get(who,id);
     if(task.state==='queued' && task.approval?.state==='pending'){
       await this.store.expireApproval(who,id);
       return this.store.get(who,id);
@@ -35,6 +46,8 @@ export class ExecutionWorker {
         if(run){await this.store.attach(who,id,RemoteId.parse(run.externalId));await this.store.clearRecovery(who,id);}
         else await this.store.deferRecovery(who,id);
       }catch{await this.store.deferRecovery(who,id);}
+    }else if(task.state==='submitting'){
+      await this.store.deferRecovery(who,id);
     }else if(task.externalId && (task.state==='running'||task.state==='cancel_requested')){
       let remote;
       try{remote=RemoteStatus.parse(await this.driver.getStatus(task.externalId));}

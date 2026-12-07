@@ -1,6 +1,6 @@
 import type {ApprovalDecision,Principal,RemoteStatus} from '@rundo/protocol';
 import {Conflict,type Approval,type Task} from './index.ts';
-import type {ExecutionRepository} from './execution-port.ts';
+import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
 import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
 
 export const postgresExecutionMigration=postgresOutboxMigration+`
@@ -76,7 +76,8 @@ const terminalDelivery=`
       WHERE d.task_id=c.id AND c.state IN ('succeeded','failed','cancelled')
   )
 `;
-type Row=Omit<Task,'approval'> & {
+type Row=Omit<Task,'approval'|'recovery'> & {
+  pausedUntil:string|number|null;
   approvalId:string|null;actionDigest:string|null;expiresAt:string|number|null;approvalState:Approval['state']|null;
 };
 
@@ -88,12 +89,16 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     const {rows}=await this.database.query<Row>(`
       SELECT t.id,t.tenant,t.actor,t.channel,t.installation,t.thread,t.text,t.driver_id AS "driverId",t.state,
         t.external_id AS "externalId",t.cancel_pending::integer AS "cancelPending",t.summary,
-        g.id AS "approvalId",g.action_digest AS "actionDigest",g.expires_at AS "expiresAt",g.state AS "approvalState"
+        g.id AS "approvalId",g.action_digest AS "actionDigest",g.expires_at AS "expiresAt",g.state AS "approvalState",
+        d.next_at AS "pausedUntil"
       FROM rundo_tasks t LEFT JOIN rundo_approvals g ON g.task_id=t.id
+      LEFT JOIN rundo_recovery_delays d ON d.task_id=t.id AND d.failures>=${recoveryWatchdog.failures}
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3
     `,[who.tenant,who.actor,id]);
     if(!rows[0])return undefined;
-    const {approvalId,actionDigest,expiresAt,approvalState,...task}=rows[0];
+    const {approvalId,actionDigest,expiresAt,approvalState,pausedUntil,...row}=rows[0];
+    const pause=pausedUntil===null?undefined:Number(pausedUntil);
+    const task:Task={...row,...(pause!==undefined&&Number.isSafeInteger(pause)&&{recovery:{pausedUntil:pause}})};
     if(!approvalId||!actionDigest||expiresAt===null||!approvalState)return task;
     const expires=Number(expiresAt);
     if(!Number.isSafeInteger(expires))throw Error('PostgreSQL 审批截止时间格式无效');
@@ -199,13 +204,28 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       ) ${terminalDelivery} SELECT state FROM changed
     `,[who.tenant,who.actor,id,this.now(),status.state,'summary' in status?status.summary:null,externalId]);
   }
+  async claimRecoveryProbe(who:Principal,id:string){
+    const {rows}=await this.database.query<{allowed:boolean}>(`
+      WITH active AS (
+        SELECT id FROM rundo_tasks WHERE ${scoped} AND state IN ('submitting','running','cancel_requested')
+      ), claimed AS (
+        UPDATE rundo_recovery_delays d SET next_at=$4::bigint+${recoveryWatchdog.claimMs}
+        FROM active a WHERE d.task_id=a.id AND d.next_at<=$4::bigint RETURNING d.task_id
+      )
+      SELECT EXISTS(SELECT 1 FROM claimed) OR EXISTS(
+        SELECT 1 FROM active a WHERE NOT EXISTS(SELECT 1 FROM rundo_recovery_delays d WHERE d.task_id=a.id)
+      ) AS allowed
+    `,[who.tenant,who.actor,id,this.now()]);
+    return rows[0]?.allowed===true;
+  }
   async deferRecovery(who:Principal,id:string){
     const now=this.now();
     await this.database.query(`
       INSERT INTO rundo_recovery_delays(task_id,failures,next_at) SELECT id,1,$4::bigint+1000 FROM rundo_tasks
       WHERE ${scoped} AND state IN ('submitting','running','cancel_requested')
       ON CONFLICT(task_id) DO UPDATE SET failures=LEAST(rundo_recovery_delays.failures+1,6),
-        next_at=$4::bigint+LEAST(30000,1000*(1<<rundo_recovery_delays.failures))
+        next_at=$4::bigint+CASE WHEN rundo_recovery_delays.failures+1>=${recoveryWatchdog.failures}
+        THEN ${recoveryWatchdog.cooldownMs} ELSE 1000*(1<<rundo_recovery_delays.failures) END
     `,[who.tenant,who.actor,id,now]);
   }
   async clearRecovery(who:Principal,id:string){

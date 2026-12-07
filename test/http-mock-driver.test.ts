@@ -37,13 +37,15 @@ test('authenticated HTTP fixture drops the start acknowledgement without provoki
     }catch{return res.writeHead(500).end();}
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
-  const ledger=new Ledger(':memory:');
+  let now=Date.now();
+  const ledger=new Ledger(':memory:',()=>now);
   t.after(async()=>{await new Promise<void>(r=>server.close(()=>r()));ledger.close();});
   const driver=new HttpMockDriver((server.address() as {port:number}).port,token);
   const whom={tenant:'mock',actor:'owner'};
   const plane=new ControlPlane(ledger,driver,'http-mock');
   const {task}=plane.receive(whom,{channel:'cli',installation:'test',thread:'original',messageId:'one',text:'fixture'});
   assert.equal((await plane.tick(whom,task.id))?.state,'submitting');
+  now+=1000;
   assert.equal((await plane.tick(whom,task.id))?.state,'running');
   assert.equal(starts,1);
   assert.equal(await driver.lookup('missing'),undefined);
