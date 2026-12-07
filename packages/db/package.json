@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./postgres-outbox": "./src/postgres-outbox.ts",
-    "./postgres-execution": "./src/postgres-execution.ts"
+    "./postgres-execution": "./src/postgres-execution.ts",
+    "./postgres-intake": "./src/postgres-intake.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*",
