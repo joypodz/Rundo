@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {Conflict} from '@rundo/db';
 import {MockArtifact,type Principal} from '@rundo/protocol';
 import {previewArtifact} from './artifact-preview.ts';
-import {planMockDiff} from './mock-diff-plan.ts';
+import {inspectMockDiff,planMockDiff} from './mock-diff-plan.ts';
 
 type Result<T>=T|Promise<T>;
 type Artifacts={
@@ -23,11 +23,24 @@ export function artifactRoutes<E extends Env>(store:Artifacts,principal:(c:Conte
         return c.json({error:'暂时无法保存产物'},503);
       }
     });
+    app.post('/v1/tasks/:id/diff-plans/blocks',async c=>{
+      try{
+        const task=z.uuid().parse(c.req.param('id'));
+        if(!await store.mockArtifacts(principal(c),task))return c.json({error:'预览任务不存在'},404);
+        const blocks=inspectMockDiff(await c.req.json());
+        if(blocks===undefined)return c.json({error:'原始文本摘要未匹配'},409);
+        if(blocks===null)return c.json({error:'片段选择仅支持前后均不超过 128 行'},400);
+        return c.json(blocks);
+      }catch(error){
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟差异计划格式无效'},400);
+        return c.json({error:'暂时无法生成差异片段'},503);
+      }
+    });
     app.post('/v1/tasks/:id/diff-plans',async c=>{
       try{
         const task=z.uuid().parse(c.req.param('id'));
         const planned=planMockDiff(await c.req.json());
-        if(planned===undefined)return c.json({error:'原始文本摘要未匹配'},409);
+        if(planned===undefined)return c.json({error:'原始文本或片段选择摘要未匹配'},409);
         if(planned===null)return c.json({error:'没有文本变化'},409);
         const saved=await store.writeMockArtifact(principal(c),task,planned.artifact);
         return saved?c.json({...saved,nextDigest:planned.nextDigest,applied:false,mockOnly:true},saved.duplicate?200:201):

@@ -44,3 +44,45 @@ test('mock diff plans bind exact supplied base, stay private and cannot apply or
   assert.equal(db.get(who,task.id)?.state,'queued');
   assert.equal(driver.starts,0);
 });
+
+test('Web Mock blocks stay owner-scoped and exact selection is what approval permits in memory', async t=>{
+  const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
+  t.after(()=>{devices.close();db.close();});
+  const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock');
+  const {task}=plane.receive(owner,{channel:'web',installation:'preview',thread:'block-test',messageId:randomUUID(),text:'synthetic'});
+  const app=makeApp(plane,r=>r.headers.has('authorization')?{...owner,actor:r.headers.get('authorization')!}:undefined,devices);
+  const path='/v1/tasks/'+task.id;
+  const post=(suffix:string,body?:unknown,authorization='owner')=>app.request(path+suffix,{method:'POST',
+    headers:{authorization,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
+  const before='旧一\nkeep\n旧二',after='新一\nkeep\n新二\n',resultText='旧一\nkeep\n新二\n';
+  const fixture={requestId:randomUUID(),target:'select.txt',before,after,baseDigest:hash(before)};
+  assert.equal((await post('/diff-plans/blocks',fixture,'other')).status,404);
+  assert.equal((await post('/diff-plans/blocks',{...fixture,before:'stale'})).status,409);
+  const many='x\n'.repeat(129);
+  assert.equal((await post('/diff-plans/blocks',{...fixture,before:many,baseDigest:hash(many)})).status,400);
+  const raw=await post('/diff-plans/blocks',fixture);
+  assert.equal(raw.status,200);
+  const {digest,blocks}=await raw.json() as {digest:string;blocks:unknown};
+  assert.deepEqual(blocks,[{index:0,line:1,before:'旧一\n',after:'新一\n'},{index:1,line:3,before:'旧二',after:'新二\n'}]);
+  assert.deepEqual(db.mockArtifacts(owner,task.id),[]);
+  const selected={...fixture,selection:{digest,blocks:[1]}};
+  for(const bad of [{...selected,after:'changed'},{...selected,target:'other.txt'},
+    {...selected,selection:{digest,blocks:[1,1]}},{...selected,selection:{digest,blocks:[2]}}]){
+    assert.equal((await post('/diff-plans',bad)).status,409);
+  }
+  const planned=await post('/diff-plans',selected);
+  assert.equal(planned.status,201);
+  const {ref,nextDigest,applied}=await planned.json() as {ref:string;nextDigest:string;applied:boolean};
+  assert.equal(nextDigest,hash(resultText));
+  assert.equal(applied,false);
+  assert.equal((await post('/diff-plans',{...selected,selection:{digest,blocks:[0]}})).status,409);
+  const reviewPath='/artifacts/'+ref.slice('artifact://'.length)+'/mock-review';
+  const {review}=await (await post(reviewPath)).json() as {review:{id:string;actionDigest:string}};
+  const identity={reviewId:review.id,actionDigest:review.actionDigest},simulate={...identity,before,baseDigest:hash(before)};
+  assert.equal((await post(reviewPath+'/simulate',simulate)).status,404);
+  assert.equal((await post(reviewPath+'/decision',{...identity,decision:'approved'})).status,200);
+  assert.deepEqual(await (await post(reviewPath+'/simulate',simulate)).json(),{text:resultText,resultDigest:hash(resultText),
+    filesWritten:false,scope:'memory-only',mockOnly:true});
+  assert.equal(driver.starts,0);
+});

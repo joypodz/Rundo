@@ -24,14 +24,17 @@ export const webTaskDetailHtml=`
 <label for="diff-target">模拟文件名称</label><input id="diff-target" maxlength="55" placeholder="example.ts" required>
 <label for="diff-before">变更前文本</label><textarea id="diff-before" rows="3" maxlength="4096"></textarea>
 <label for="diff-after">变更后文本</label><textarea id="diff-after" rows="3" maxlength="4096"></textarea>
+<button type="button" id="diff-blocks-read" disabled>选择变更片段（最多 128 行）</button>
+<fieldset id="diff-blocks" hidden><legend>只保留下列勾选的变更</legend><div id="diff-blocks-list"></div></fieldset>
 <button type="submit" id="diff-save" disabled>保存差异预览（不修改文件）</button>
 </form></section>`;
 
 export const webTaskDetailScript=String.raw`
-let detailId,childDraft,artifactDraft,diffDraft,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
+let diffSelectionStale=false;
+let detailId,childDraft,artifactDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
 function clearTaskExtras(){
-  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;artifactRefs=new Set();selectedRefs=new Set();
+  detailId=undefined;childrenInTree=[];childDraft=artifactDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
   for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
@@ -39,7 +42,7 @@ function clearTaskExtras(){
 function detailControls(current,selected){
   by('child-check').disabled=by('child-wait').disabled=!(current&&childrenInTree.length);
   by('child-submit').disabled=!(current&&selected?.state==='running'&&selected.mode!=='direct');
-  by('artifact-list').disabled=by('artifact-save').disabled=by('diff-save').disabled=!current;
+  by('artifact-list').disabled=by('artifact-save').disabled=by('diff-blocks-read').disabled=by('diff-save').disabled=!current;
   by('diff-approve').disabled=by('diff-reject').disabled=!(current&&diffReview?.state==='pending');
   by('diff-simulate').disabled=!(current&&diffReview?.state==='approved');
 }
@@ -240,19 +243,68 @@ by('diff-simulate-form').addEventListener('submit',event=>{
     return '内存预演已完成，没有写入文件。';
   });
 });
-by('diff-form').addEventListener('submit',event=>{
-  event.preventDefault();
+function clearDiffBlocks(){
+  diffBlocks=undefined;by('diff-blocks').hidden=true;by('diff-blocks-list').textContent='';
+}
+function readDiffInput(){
   const id=chosenTask(),target=by('diff-target').value.trim(),before=by('diff-before').value,after=by('diff-after').value;
   if(!id||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,50}\.(txt|md|ts|json)$/.test(target)||
     before===after||before.length>4096||after.length>4096)return;
+  return {id,target,before,after,fingerprint:JSON.stringify([id,target,before,after])};
+}
+for(const name of ['diff-target','diff-before','diff-after'])by(name).addEventListener('input',()=>{
+  if(diffBlocks){
+    clearDiffBlocks();diffSelectionStale=true;
+    by('artifact-output').textContent='文本已变化。请重新选择片段。';
+  }
+});
+by('diff-blocks-read').addEventListener('click',()=>{
+  const input=readDiffInput();
+  if(!input||operation)return;
+  clearDiffBlocks();diffSelectionStale=true;
   return act(async run=>{
-    const fingerprint=JSON.stringify([id,target,before,after]);
+    const {id,target,before,after,fingerprint}=input,baseDigest=await digestText(before);
+    if(operation!==run||run.signal.aborted)throw Error('stale');
+    const result=await request(run,path(id)+'/diff-plans/blocks','POST',{target,before,after,baseDigest,requestId:crypto.randomUUID()});
+    if(readDiffInput()?.fingerprint!==fingerprint)throw Error('stale');
+    if(!digest.test(result.digest)||!Array.isArray(result.blocks)||result.blocks.length<1||result.blocks.length>128||
+      !result.blocks.every((block,i)=>block.index===i&&Number.isInteger(block.line)&&block.line>=1&&block.line<=129&&
+        typeof block.before==='string'&&typeof block.after==='string'))throw Error('blocks');
+    clearDiffBlocks();
+    const options=result.blocks.map(block=>{
+      const row=document.createElement('div'),label=document.createElement('label'),box=document.createElement('input'),preview=document.createElement('pre');
+      box.type='checkbox';box.checked=true;
+      label.append(box,'片段 '+(block.index+1)+' · 原文第 '+block.line+' 行附近');
+      preview.textContent='变更前：\n'+block.before+'\n变更后：\n'+block.after;
+      row.append(label,preview);by('diff-blocks-list').append(row);
+      return box;
+    });
+    diffSelectionStale=false;diffBlocks={digest:result.digest,fingerprint,options};
+    by('diff-blocks').hidden=false;
+    return '取消勾选不想保留的变更。保存后仍需审查该产物。';
+  });
+});
+by('diff-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const input=readDiffInput();
+  if(!input)return;
+  if(diffSelectionStale){by('artifact-output').textContent='文本已变化，请重新选择片段再保存。';return;}
+  const {id,target,before,after}=input;
+  let selection;
+  if(diffBlocks){
+    if(diffBlocks.fingerprint!==input.fingerprint)return;
+    const blocks=diffBlocks.options.flatMap((box,i)=>box.checked?[i]:[]);
+    if(!blocks.length){by('artifact-output').textContent='至少勾选一个片段。';return;}
+    selection={digest:diffBlocks.digest,blocks};
+  }
+  return act(async run=>{
+    const fingerprint=JSON.stringify([input.fingerprint,selection]);
     if(diffDraft?.fingerprint!==fingerprint)diffDraft={fingerprint,requestId:crypto.randomUUID()};
     const baseDigest=await digestText(before);
     if(operation!==run||run.signal.aborted)throw Error('stale');
-    const result=await request(run,path(id)+'/diff-plans','POST',{target,before,after,baseDigest,requestId:diffDraft.requestId});
+    const result=await request(run,path(id)+'/diff-plans','POST',{target,before,after,baseDigest,requestId:diffDraft.requestId,selection});
     if(result.applied!==false||result.mockOnly!==true||!artifactRef.test(result.ref))throw Error('diff');
-    diffDraft=undefined;
+    diffDraft=undefined;clearDiffBlocks();
     for(const name of ['diff-before','diff-after'])by(name).value='';
     await showArtifactList(run,id);
     return '差异预览已保存为私有产物，未修改文件。';
