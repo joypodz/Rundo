@@ -1,5 +1,7 @@
 # Rundo 验收边界
 
+[V1.8 交付对照和 Web 验收清单](v18-readiness.md)区分了已实现、已通过 Mock 验收和未验收的真实集成。
+
 ## 可重复验证
 
 用项目声明的 Node 和 pnpm 版本，在干净副本运行 `pnpm install --frozen-lockfile`、`pnpm check` 和 `pnpm smoke`。已准备相同锁文件的依赖缓存时，可用 `--offline` 再验收。后者只连接本机回环，使用临时账本和测试凭据；测试结束时关闭服务并清理临时数据。正在运行的预览可用 `pnpm rundo doctor --capabilities` 区分默认 SQLite、可选 PostgreSQL 和实际启用的本地能力。

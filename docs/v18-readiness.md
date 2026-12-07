@@ -1,0 +1,31 @@
+# V1.8 交付与验收对照
+
+**结论：Web Mock 主流程可运行，V1.8 尚未全部实现。** 可运行的代码、Mock 测试通过和真实环境联调是不同状态。测试数量不代表需求完成比例。
+
+## 四个实施阶段
+
+| 阶段 | 已落地并有验收证据 | 未完成或需要单独验收 |
+|---|---|---|
+| 1. 基建与协议 | pnpm／Turborepo 工作区，公共 Zod 契约，SQLite 接单、审批和状态迁移；PostgreSQL 为另行配置的后端。 | 目前是显式 SQL，不是 Drizzle ORM。多 Rundo 实例、Redis 协调、生产迁移和故障切换未验收。 |
+| 2. 驱动与本机守护 | 本机启动、初始化、Agent 声明和配对；SQLite Mock WSS 续传、令牌范围及撤销；合成 ACP、HTTP/SSE 和 Webhook 契约；Linux 单文件只读检查。 | 已登记的 Agent 不会因此获得运行权限。真实 CLI 登录态、Agent 执行、通用插件沙盒、真实端侧性能和公网隧道未验收。 |
+| 3. 服务与渠道 | Hono 回环服务、幂等接单、任务树、Mock MCP、暂停恢复与级联取消；合成渠道的验签、原线程回执和 SQLite 只读巡检；Mock 托管租约和合成凭据。 | 真实机器人、E2B、预算计费、人类抢占和结算前门禁的完整语义、跨服务实例投递协调未验收。模拟租约不是实际云资源。 |
+| 4. Web 与编辑器 | 独立 Web 源码、同源交付、三栏、注意力收件箱、分派草案、任务画布、四分区设置；VS Code 扩展用 Mock 宿主和回环 API 验证。 | React／Vite 等前端工具链尚未迁移。未验证真实浏览器视觉、实际编辑器宿主、原始终端直播、真实成本和远程浏览器接管。 |
+
+## Web 验收清单
+
+| 场景 | 可重复核对的结果 | 自动化证据 |
+|---|---|---|
+| 接单、审批、取消、续读 | 丢失回执后保持原请求 ID；取消请求不等于远端已确认停止；恢复待核对不重新派发。 | [Web 控制器](../test/web-channel.test.ts)、[控制平面](../test/control-plane.test.ts) |
+| 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
+| 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
+| 任务画布 | 显示真实的父子关系和记录过的状态；不凭空填充终端或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../test/web-csv-preview.test.ts)、[Markdown](../test/web-markdown-preview.test.ts) |
+| 私有差异与批注 | 选中差异片段后生成独立的私有预览；认可后只能在内存预演，不写文件。报告批注绑定原文，未开启向 Agent 转发。Excel 工作簿未实现。 | [差异计划](../test/mock-diff-plan.test.ts)、[报告批注](../test/mock-report-annotations.test.ts) |
+| 本机短文本 | 显式计数或清除行尾空格；没有任务、沙盒或模型，不会把待确认的提交自动换道。 | [短文本接口](../test/mock-fast-text.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
+
+## 先验收什么
+
+1. 用 `pnpm demo:web --project-sample` 体验 Web；使用当次临时令牌和合成项目，停用后清理数据。不需要 PostgreSQL、机器人、模型账号或真实文件。
+2. 开发验收用 `pnpm check` 和 `pnpm smoke`，另可用 `node scripts/mock-device-tls-proof.ts` 验证本机 Mock WSS。运行日志应能区分「使用已有依赖」和「干净目录全新冻结安装」。不能用前者替代后者。
+3. 真正对外联调前，先检查[隔离环境与授权条件](staging-validation.md)。有独立隔离环境后，可先验收真实编辑器和一次无副作用的 Agent 流程，再考虑外部渠道及付费沙盒；不要将回环预览暴露到公网，也不要把测试凭据写进仓库。
+
+目录与入口见[项目结构](project-layout.md)，技术边界见[功能现状](feature-status.md)。
