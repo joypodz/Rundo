@@ -4,7 +4,7 @@ import {z} from 'zod';
 import type {Task} from '@rundo/db';
 import {MockScheduleInstallation,type Principal} from '@rundo/protocol';
 import {proposeHostedPlan} from './policy.ts';
-import type {MockHostedLeases} from './mock-leases.ts';
+import {maxMockDailyCredits,MockBudgetConflict,type MockHostedLeases} from './mock-leases.ts';
 import type {MockCredentialRehearsal} from './mock-credential-rehearsal.ts';
 
 const planRequest=z.strictObject({taskId:z.uuid(),seconds:z.number().int().min(10).max(60)});
@@ -16,6 +16,21 @@ export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
   tasks:{get(actor:Principal,id:string):Task|undefined},leases:MockHostedLeases,credential?:MockCredentialRehearsal){
   const app=new Hono<E>();
   const provision=leases.fixedProvision();
+  const limit=z.number().int().min(0).max(maxMockDailyCredits).nullable();
+  const changeBudget=z.strictObject({expected:limit,limit});
+  app.get('/v1/mock/hosted/budget',c=>{
+    try{return c.json(leases.budget(who(c)));}catch{return c.json({error:'暂时无法读取模拟额度'},503);}
+  });
+  app.post('/v1/mock/hosted/budget',async c=>{
+    try{
+      const value=changeBudget.parse(await c.req.json());
+      return c.json(leases.setBudget(who(c),value.expected,value.limit));
+    }catch(error){
+      if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟额度格式无效'},400);
+      if(error instanceof MockBudgetConflict)return c.json({error:'模拟额度已变更，请重新读取'},409);
+      return c.json({error:'暂时无法保存模拟额度'},503);
+    }
+  });
   const plan=(actor:Principal,input:z.infer<typeof planRequest>)=>{
     const task=tasks.get(actor,input.taskId);
     if(!task||task.driverId!=='preview-mock'||!['cli','vscode','web'].includes(task.channel))return undefined;
@@ -49,6 +64,7 @@ export function mockHostedRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
       return c.json({lease,providerStarted:false},lease.duplicate?200:201);
     }catch(error){
       if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'模拟预约需要明确确认'},400);
+      if(error instanceof MockBudgetConflict)return c.json({error:'已达今日模拟额度；没有真实费用'},409);
       return c.json({error:'模拟预约不可用或达到配额'},409);
     }
   });

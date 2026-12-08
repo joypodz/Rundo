@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {MockBudgetConflict,MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
 const d=(n:string)=>n.repeat(64);
@@ -42,4 +42,38 @@ test('synthetic hosted leases preserve reservation identity on restart and never
   assert.equal(store.release(principal,acquired.id)?.state,'expired');
   clock=999;
   assert.equal(store.observe(principal,acquired.id),undefined);
+});
+
+test('synthetic daily budget releases unused holds, keeps ambiguous launches and isolates owners',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-hosted-budget-')),path=join(dir,'test.sqlite');
+  let clock=1_000;
+  const db=new DatabaseSync(path),otherDb=new DatabaseSync(path);
+  t.after(async()=>{otherDb.close();db.close();await rm(dir,{recursive:true,force:true});});
+  const store=new MockHostedLeases(db,()=>clock),peer=new MockHostedLeases(otherDb,()=>clock);
+  const first=intent('hold'),second=intent('used'),third=intent('expires'),other={...principal,actor:'other'};
+  assert.equal(store.budget(other).dailyLimit,null);
+  assert.equal(store.setBudget(principal,null,10).remaining,10);
+  assert.throws(()=>peer.setBudget(principal,null,11),MockBudgetConflict);
+  assert.equal(peer.setBudget(principal,null,10).dailyLimit,10);
+  const firstLease=store.acquire(principal,first,policy,decision(first));
+  assert.deepEqual(peer.budget(principal),{mockOnly:true,unit:'mock-credit',timeZone:'UTC',dayStart:0,dailyLimit:10,used:0,held:10,remaining:0});
+  assert.equal(peer.acquire(principal,first,policy,decision(first)).duplicate,true);
+  assert.throws(()=>peer.acquire(principal,second,policy,decision(second)),MockBudgetConflict);
+  assert.equal(peer.budget(other).held,0);
+  store.release(principal,firstLease.id);
+  assert.equal(peer.budget(principal).remaining,10);
+  const used=peer.acquire(principal,second,policy,decision(second));
+  db.prepare("INSERT INTO mock_hosted_provisions(lease_id,state) VALUES(?,'starting')").run(used.id);
+  peer.release(principal,used.id);
+  assert.equal(store.budget(principal).used,10);
+  assert.equal(store.budget(principal).remaining,0);
+  assert.throws(()=>store.acquire(principal,third,policy,decision(third)),MockBudgetConflict);
+  store.setBudget(principal,10,20);
+  store.acquire(principal,third,policy,decision(third));
+  assert.equal(peer.budget(principal).held,10);
+  clock=11_000;
+  assert.equal(peer.budget(principal).held,0);
+  assert.equal(peer.budget(principal).remaining,10);
+  clock=86_400_000;
+  assert.deepEqual(peer.budget(principal),{mockOnly:true,unit:'mock-credit',timeZone:'UTC',dayStart:clock,dailyLimit:20,used:0,held:0,remaining:20});
 });

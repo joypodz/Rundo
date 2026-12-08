@@ -2,11 +2,14 @@ import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
 import {approveHostedPlan} from './policy.ts';
-import {MockHostedProvision} from './mock-provision.ts';
+import {ensureMockHostedProvisionSchema,MockHostedProvision} from './mock-provision.ts';
 import {mockActiveTask,mockProvisionLeaseTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
 import {MockTemplateCache} from './mock-template-cache.ts';
 
 const deny=()=>Error('模拟沙盒许可无法领取或核对');
+export const maxMockDailyCredits=1_000;
+const dayMs=86_400_000;
+export class MockBudgetConflict extends Error{}
 type Lease={
   id:string;taskId:string;workspaceId:string;digest:string;state:'active'|'released'|'expired';
   createdAt:number;expiresAt:number;reservedCredits:number;
@@ -37,7 +40,12 @@ export class MockHostedLeases {
       lease_id TEXT PRIMARY KEY REFERENCES mock_hosted_leases(id),id TEXT NOT NULL UNIQUE,
       state TEXT NOT NULL CHECK(state IN ('pending','held','resumed')),
       revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 3),expires_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS mock_hosted_budget_limits (
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,daily_limit INTEGER NOT NULL CHECK(daily_limit BETWEEN 0 AND 1000),
+      PRIMARY KEY(tenant,actor)
     ) WITHOUT ROWID;`);
+    ensureMockHostedProvisionSchema(db);
   }
   fixedProvision(){
     // The route is always wired to this inert fixture, never a vendor transport.
@@ -68,6 +76,36 @@ export class MockHostedLeases {
     return this.db.prepare(`SELECT ${fields} FROM mock_hosted_leases WHERE tenant=? AND actor=? AND id=?`)
       .get(who.tenant,who.actor,id) as unknown as Lease|undefined;
   }
+  private budgetStatus(who:Principal,now:number){
+    // Synthetic usage is attributed to the reservation's UTC day. A persisted
+    // launch intent counts even when its outcome is ambiguous.
+    const start=Math.floor(now/dayMs)*dayMs,end=start+dayMs;
+    const limit=this.db.prepare('SELECT daily_limit AS dailyLimit FROM mock_hosted_budget_limits WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor)?.dailyLimit;
+    const counters=this.db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN p.lease_id IS NOT NULL THEN l.reserved_credits ELSE 0 END),0) AS used,
+      COALESCE(SUM(CASE WHEN p.lease_id IS NULL AND l.state='active' AND l.expires_at>? THEN l.reserved_credits ELSE 0 END),0) AS held
+      FROM mock_hosted_leases l LEFT JOIN mock_hosted_provisions p ON p.lease_id=l.id
+      WHERE l.tenant=? AND l.actor=? AND l.created_at>=? AND l.created_at<? AND l.created_at<=?`)
+      .get(now,who.tenant,who.actor,start,end,now);
+    const dailyLimit=typeof limit==='number'?limit:null,used=Number(counters?.used),held=Number(counters?.held);
+    return {mockOnly:true as const,unit:'mock-credit' as const,timeZone:'UTC' as const,dayStart:start,dailyLimit,used,held,
+      remaining:dailyLimit===null?null:Math.max(0,dailyLimit-used-held)};
+  }
+  budget(who:Principal){return this.budgetStatus(Principal.parse(who),this.clock());}
+  setBudget(who:Principal,expected:number|null,limit:number|null){
+    const actor=Principal.parse(who),now=this.clock();
+    const valid=(value:number|null)=>value===null||Number.isSafeInteger(value)&&value>=0&&value<=maxMockDailyCredits;
+    if(!valid(expected)||!valid(limit))throw new MockBudgetConflict('无效的模拟额度');
+    return this.transaction(()=>{
+      const current=this.budgetStatus(actor,now).dailyLimit;
+      if(current!==expected&&current!==limit)throw new MockBudgetConflict('模拟额度已变更');
+      if(limit===null)this.db.prepare('DELETE FROM mock_hosted_budget_limits WHERE tenant=? AND actor=?').run(actor.tenant,actor.actor);
+      else this.db.prepare(`INSERT INTO mock_hosted_budget_limits VALUES(?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET daily_limit=excluded.daily_limit`).run(actor.tenant,actor.actor,limit);
+      return this.budgetStatus(actor,now);
+    });
+  }
   acquire(who:Principal,intent:unknown,policy:unknown,decision:unknown){
     const actor=Principal.parse(who),now=this.clock();
     const requested=intent&&typeof intent==='object'&&'principal' in intent?Principal.safeParse(intent.principal):undefined;
@@ -87,6 +125,9 @@ export class MockHostedLeases {
       const count=this.db.prepare(`SELECT count(*) AS total,COALESCE(sum(state='active'),0) AS active
         FROM mock_hosted_leases WHERE tenant=? AND actor=?`).get(actor.tenant,actor.actor);
       if(Number(count?.active)>=2||Number(count?.total)>=32)throw deny();
+      const budget=this.budgetStatus(actor,now);
+      if(budget.dailyLimit!==null&&budget.used+budget.held+plan.reservedCredits>budget.dailyLimit)
+        throw new MockBudgetConflict('已达今日模拟额度');
       const id=randomUUID(),expiresAt=now+plan.seconds*1000;
       this.db.prepare("INSERT INTO mock_hosted_leases VALUES(?,?,?,?,?,?,?,?,?,'active')")
         .run(id,actor.tenant,actor.actor,plan.taskId,plan.workspaceId,plan.actionDigest,plan.reservedCredits,now,expiresAt);

@@ -19,6 +19,16 @@ const reply=z.strictObject({resourceId:id,observation:z.looseObject({
 })});
 const rejected=()=>new Error('模拟资源启动未获本地授权。');
 
+export function ensureMockHostedProvisionSchema(db:DatabaseSync){
+  db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_provisions(
+    lease_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK(state IN ('starting','ready','review')),
+    resource_id TEXT,resource_until INTEGER,
+    CHECK((state='ready' AND resource_id IS NOT NULL AND resource_until IS NOT NULL) OR
+          (state<>'ready' AND resource_id IS NULL AND resource_until IS NULL))
+  ) WITHOUT ROWID;`);
+}
+
 /** Only a fixed readonly Mock fixture is allowed to supply a transport. No provider SDK, real resources or credentials. */
 export class MockHostedProvision {
   private readonly db:DatabaseSync;
@@ -27,13 +37,7 @@ export class MockHostedProvision {
   private readonly taskBound:boolean;
   constructor(db:DatabaseSync,createFixture:MockTransport,now=Date.now,taskBound=false){
     this.db=db;this.createFixture=createFixture;this.now=now;this.taskBound=taskBound;
-    db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_provisions(
-      lease_id TEXT PRIMARY KEY,
-      state TEXT NOT NULL CHECK(state IN ('starting','ready','review')),
-      resource_id TEXT,resource_until INTEGER,
-      CHECK((state='ready' AND resource_id IS NOT NULL AND resource_until IS NOT NULL) OR
-            (state<>'ready' AND resource_id IS NULL AND resource_until IS NULL))
-    ) WITHOUT ROWID;`);
+    ensureMockHostedProvisionSchema(db);
   }
   private lease(who:Principal,leaseId:string){
     return this.db.prepare(`SELECT id,task_id AS taskId,digest,state,created_at AS createdAt,expires_at AS expiresAt FROM mock_hosted_leases

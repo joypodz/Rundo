@@ -8,6 +8,7 @@ const knownTables=new Set(['tasks','approvals','outbox','external_sources','deli
 
 knownTables.add('mock_web_agent_declarations');
 knownTables.add('mock_workbook_notes');
+knownTables.add('mock_hosted_budget_limits');
 
 function inspect(db:DatabaseSync){
   const app=Number(db.prepare('PRAGMA application_id').get()?.application_id);

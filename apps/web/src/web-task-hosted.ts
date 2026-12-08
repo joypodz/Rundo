@@ -68,7 +68,8 @@ function leaseView(value,taskId=hostedPlan?.taskId){
 by('hosted-reserve').addEventListener('click',()=>{
   if(!hostedPlan||hostedPlan.taskId!==chosenTask()||hostedLease)return;
   return act(async run=>{
-    hostedLease=leaseView(await request(run,hostedPath+'/leases','POST',{...hostedPlan,approved:true}));
+    try{hostedLease=leaseView(await request(run,hostedPath+'/leases','POST',{...hostedPlan,approved:true}));}
+    catch(error){if(error.status===409)return '未能预约。请核对当前任务和审批与安全里的模拟额度。';throw error;}
     by('hosted-output').textContent=JSON.stringify(hostedLease,null,2);
     return '已记录模拟预约，没有启动真实资源。';
   });

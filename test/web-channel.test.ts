@@ -1042,6 +1042,15 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('settings-open');
   await fire('settings-show-safety');
   assert.equal(element('settings-approval').hidden,false);
+  assert.equal(element('settings-mock-budget').hidden,false);
+  assert.equal(element('mock-budget-save').disabled,true);
+  await fire('mock-budget-read');
+  assert.match(element('mock-budget-output').textContent,/模拟点数/);
+  assert.equal(element('mock-budget-save').disabled,false);
+  element('mock-budget-limit').value='60';
+  await fire('mock-budget-form','submit');
+  assert.equal(JSON.parse(element('mock-budget-output').textContent).上限,60);
+  assert.match(element('settings-feedback').textContent,/不会产生真实费用/);
   assert.equal(element('settings-watchdog').hidden,false);
   await fire('watchdog-read');
   assert.equal(element('watchdog-value').checked,false);

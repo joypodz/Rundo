@@ -46,7 +46,18 @@ ${webActionSettingsHtml}
 ${webWatchdogSettingsHtml}
 <p id="settings-no-approval">此实例未开启 Web 本机审批设置。</p>
 <p id="settings-schedules"></p>
-<p>此预览没有真实计费，不能设置每日花费上限，也不会调用真实服务。</p>
+<section id="settings-mock-budget" hidden aria-labelledby="mock-budget-heading">
+<h4 id="mock-budget-heading">每日模拟额度（UTC）</h4>
+<p>单位为虚构点数，并非金额。启动演练后按预约日记为模拟已用；未启动即释放或到期的预约归还占用。</p>
+<button id="mock-budget-read" type="button" disabled>读取模拟额度</button>
+<form id="mock-budget-form">
+<label for="mock-budget-limit">每日额度（留空表示不限）</label>
+<input id="mock-budget-limit" type="number" min="0" max="1000" step="1" disabled>
+<button id="mock-budget-save" type="submit" disabled>保存模拟额度</button>
+</form>
+<pre id="mock-budget-output" aria-live="polite"></pre>
+</section>
+<p>此预览不设置真实花费，也不会调用收费服务。</p>
 </section>
 </div>
 </div>
@@ -59,7 +70,14 @@ const settingsLabels=['Agent 声明','主会话与分派','设备与渠道','审
 const settingsDialog=by('local-settings');
 const settingsView=inboxView?globalThis.rundoInboxView.mountSettings(by('settings-nav')):null;
 let settingsRevision=0,settingsActive=false;
-function settingsControls(ready){by('settings-open').disabled=!ready;}
+let mockBudget;
+const mockBudgetPath='/v1/mock/hosted/budget',mockBudgetLimit=by('mock-budget-limit');
+function settingsControls(ready){
+  by('settings-open').disabled=!ready;
+  const allowed=ready&&settingsActive&&!by('settings-mock-budget').hidden;
+  by('mock-budget-read').disabled=!allowed;
+  by('mock-budget-save').disabled=mockBudgetLimit.disabled=!(allowed&&mockBudget);
+}
 function settingsTab(name){
   for(const panel of settingsPanels){
     by('settings-'+panel).hidden=panel!==name;
@@ -77,6 +95,8 @@ function resetSettings(){
   if(settingsDialog.open)settingsDialog.close();
   settingsTab('');clearPairInventory();resetThreadPreview();by('pair-inventory').hidden=true;
   resetCatalog();
+  mockBudget=undefined;mockBudgetLimit.value=by('mock-budget-output').textContent='';
+  by('settings-mock-budget').hidden=true;
   for(const id of ['settings-catalog','catalog-web-declarations','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
@@ -104,6 +124,7 @@ by('settings-open').addEventListener('click',()=>{
     by('settings-steps').hidden=!(webLite&&cap.local.children===true);
     by('settings-action-budget').hidden=!webLite;
     by('settings-watchdog').hidden=!webLite;
+    by('settings-mock-budget').hidden=!(webLite&&cap.local.hostedReservations===true);
     by('settings-approval').hidden=!webLite;by('settings-no-approval').hidden=webLite;
     by('settings-modes').textContent=webLite?
       (cap.local.children===true?'可在输入框切换普通 Mock、直连 Mock 和智能分派草案。直连不会创建子任务。':
@@ -114,6 +135,37 @@ by('settings-open').addEventListener('click',()=>{
     settingsTab('providers');
     settingsDialog.showModal();settingsActive=true;
     return '已核对本机 Mock 设置，不连接任何真实服务。';
+  });
+});
+function showMockBudget(value){
+  const integer=n=>Number.isSafeInteger(n)&&n>=0;
+  if(value?.mockOnly!==true||value.unit!=='mock-credit'||value.timeZone!=='UTC'||!integer(value.dayStart)||
+    !integer(value.used)||!integer(value.held)||(value.dailyLimit!==null&&(!integer(value.dailyLimit)||value.dailyLimit>1000))||
+    value.remaining!==(value.dailyLimit===null?null:Math.max(0,value.dailyLimit-value.used-value.held)))throw Error('mock budget');
+  mockBudget={dailyLimit:value.dailyLimit};
+  mockBudgetLimit.value=value.dailyLimit===null?'':String(value.dailyLimit);
+  by('mock-budget-output').textContent=JSON.stringify({上限:value.dailyLimit,已用:value.used,已预约:value.held,
+    可用:value.remaining,单位:'模拟点数',日期UTC:new Date(value.dayStart).toISOString().slice(0,10)},null,2);
+}
+by('mock-budget-read').addEventListener('click',()=>{
+  if(!settingsActive||by('settings-mock-budget').hidden)return;
+  const revision=settingsRevision;
+  return act(async run=>{
+    const value=await request(run,mockBudgetPath);
+    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
+    showMockBudget(value);return '已读取模拟额度，没有真实费用。';
+  });
+});
+by('mock-budget-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const text=mockBudgetLimit.value.trim();
+  if(!settingsActive||!mockBudget||by('settings-mock-budget').hidden||
+    (text!==''&&(!/^(0|[1-9][0-9]{0,3})$/.test(text)||Number(text)>1000)))return;
+  const revision=settingsRevision,expected=mockBudget.dailyLimit,limit=text===''?null:Number(text);
+  return act(async run=>{
+    const value=await request(run,mockBudgetPath,'POST',{expected,limit});
+    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
+    showMockBudget(value);return '已保存模拟额度，不会产生真实费用。';
   });
 });
 `;
