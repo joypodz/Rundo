@@ -1,7 +1,7 @@
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from '@rundo/protocol';
-import {tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,tunnelLeaseWindowMs as windowMs,
-  tunnelSecret as secret,tunnelSlug as slug,tunnelValidSequence as validSeq,type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelStore} from './tunnel-contract.ts';
+import {summarizeTunnelTask,tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,tunnelLeaseWindowMs as windowMs,
+  tunnelSecret as secret,tunnelSlug as slug,tunnelValidSequence as validSeq,type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelStore,type TunnelTaskMetadata} from './tunnel-contract.ts';
 export type {TunnelScope,TunnelCommand,TunnelEvent,TunnelLease,TunnelStore} from './tunnel-contract.ts';
 
 export class SqliteTunnelStore implements TunnelStore{
@@ -108,6 +108,16 @@ export class SqliteTunnelStore implements TunnelStore{
       return rows.map(row=>({...row,observedAgeMs:row.lastSeen===null?null:now-row.lastSeen}));
     });
   }
+  ownerTaskStatus(owner:Principal,scope:TunnelScope,taskId:string):TunnelTaskMetadata|undefined{
+    return this.#tx(()=>{
+      if(!slug(taskId)||!this.#valid(scope,this.#clock())||!this.#owned(owner,scope))return undefined;
+      const key=this.#scope(scope);
+      if(!this.#db.prepare('SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? LIMIT 1').get(...key,taskId))return undefined;
+      const seen=this.#db.prepare('SELECT last_seen FROM tunnel_observations WHERE node=? AND lease=?').get(...key);
+      const events=this.#db.prepare('SELECT kind FROM tunnel_events WHERE node=? AND lease=? AND task=? ORDER BY seq').all(...key,taskId);
+      return {lastSeen:typeof seen?.last_seen==='number'?seen.last_seen:null,...summarizeTunnelTask(events.map(e=>String(e.kind)))};
+    });
+  }
   authenticate(header:string){
     if(typeof header!=='string'||!/^Bearer [a-f0-9]{64}$/.test(header))return undefined;
     const scope=this.#tx(()=>{
@@ -173,6 +183,8 @@ export class SqliteTunnelStore implements TunnelStore{
       if(first!==end+1||last>256)return undefined;
       const dispatched=this.#db.prepare('SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? LIMIT 1');
       if(!batch.every(item=>Boolean(dispatched.get(...key,item.taskId))))return undefined;
+      const launched=this.#db.prepare("SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? AND kind='TASK_DISPATCH' LIMIT 1");
+      if(batch.some(item=>!['accepted','refused','finished'].includes(item.kind)&&!launched.get(...key,item.taskId)))return undefined;
       const insert=this.#db.prepare('INSERT INTO tunnel_events VALUES(?,?,?,?,?)');
       for(const item of batch)insert.run(...key,item.seq,item.kind,item.taskId);
       return last;

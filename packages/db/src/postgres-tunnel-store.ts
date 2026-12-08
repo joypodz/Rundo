@@ -1,8 +1,8 @@
 import type {Principal} from '@rundo/protocol';
 import type {RuntimePostgres} from './postgres-runtime.ts';
-import {tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,
+import {summarizeTunnelTask,tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,
   tunnelLeaseWindowMs as windowMs,tunnelSecret as secret,tunnelSlug as slug,tunnelValidSequence as validSeq,
-  type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelIntent,type TunnelStore} from './tunnel-contract.ts';
+  type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelIntent,type TunnelStore,type TunnelTaskMetadata} from './tunnel-contract.ts';
 
 export const postgresTunnelMigration=`
   CREATE TABLE IF NOT EXISTS tunnel_clock(key int PRIMARY KEY CHECK(key=1),watermark bigint NOT NULL);
@@ -82,6 +82,16 @@ export class PostgresTunnelStore implements TunnelStore{
       });
     });
   }
+  ownerTaskStatus(owner:Principal,scope:TunnelScope,taskId:string):Promise<TunnelTaskMetadata|undefined>{
+    return this.#tx(async(tx,now)=>{
+      const lease=await this.#active(tx,scope,now);
+      if(!slug(taskId)||!lease||!owned(lease,owner))return undefined;
+      const key=[...scopeKey(scope),taskId];
+      if(!(await tx.query('SELECT 1 FROM tunnel_commands WHERE node=$1 AND lease=$2 AND task=$3 LIMIT 1',key)).rows.length)return undefined;
+      const events=(await tx.query<{kind:string}>('SELECT kind FROM tunnel_events WHERE node=$1 AND lease=$2 AND task=$3 ORDER BY seq',key)).rows;
+      return {lastSeen:lease.last_seen===null?null:Number(lease.last_seen),...summarizeTunnelTask(events.map(e=>e.kind))};
+    });
+  }
   async authenticate(header:string){
     if(typeof header!=='string'||!/^Bearer [a-f0-9]{64}$/.test(header))return undefined;
     const row=await this.#tx(async(tx,now)=>(await tx.query<Pick<LeaseRow,'node'|'lease'>>(`
@@ -138,8 +148,8 @@ export class PostgresTunnelStore implements TunnelStore{
         return previous.length===batch.length&&previous.every((value,i)=>value.seq===batch[i].seq&&value.kind===batch[i].kind&&value.taskId===batch[i].taskId)?last:undefined;
       }
       if(first!==end+1||last>256)return undefined;
-      const tasks=(await tx.query<{task:string}>('SELECT DISTINCT task FROM tunnel_commands WHERE node=$1 AND lease=$2 AND task=ANY($3::text[])',[...key,batch.map(x=>x.taskId)])).rows;
-      if(batch.some(value=>!tasks.some(row=>row.task===value.taskId)))return undefined;
+      const tasks=(await tx.query<{task:string;kind:string}>('SELECT DISTINCT task,kind FROM tunnel_commands WHERE node=$1 AND lease=$2 AND task=ANY($3::text[])',[...key,batch.map(x=>x.taskId)])).rows;
+      if(batch.some(value=>!tasks.some(row=>row.task===value.taskId&&(['accepted','refused','finished'].includes(value.kind)||row.kind==='TASK_DISPATCH'))))return undefined;
       for(const value of batch)
         await tx.query('INSERT INTO tunnel_events(node,lease,seq,kind,task) VALUES($1,$2,$3,$4,$5)',[...key,value.seq,value.kind,value.taskId]);
       return last;

@@ -1,6 +1,7 @@
+import {deviceEventKinds} from '@rundo/protocol';
 type Scope=Readonly<{nodeId:string;leaseId:string}>;
 export type TunnelCommand=Scope&Readonly<{v:1;seq:number;kind:'TASK_DISPATCH'|'TASK_STEER'|'TASK_CANCEL';taskId:string}>;
-type Progress=Readonly<{seq:number;kind:'accepted'|'refused'|'finished';taskId:string}>;
+type Progress=Readonly<{seq:number;kind:(typeof deviceEventKinds)[number];taskId:string}>;
 const key=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(value);
 const number=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
 const fail=()=>Error('设备隧道未得到可归属的确认');
@@ -59,7 +60,7 @@ export function tunnelClient(origin:string,scope:Scope,token:string,request:type
       if(!Array.isArray(events)||events.length<1||events.length>16)throw fail();
       const batch=events.map((event,i)=>{
         if(!event||!number(event.seq)||event.seq===0||(i>0&&event.seq!==events[i-1].seq+1)||!key(event.taskId)||
-          !['accepted','refused','finished'].includes(event.kind))throw fail();
+          !deviceEventKinds.includes(event.kind))throw fail();
         return {seq:event.seq,kind:event.kind,taskId:event.taskId};
       });
       const timer=AbortSignal.timeout(5000);

@@ -40,3 +40,7 @@ export {TerminalRunState} from './execution.ts';
 export { AgentManifest, AgentName } from './agent.ts';
 export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
 export {protectedWorkspaceSegment} from './protected-workspace.ts';
+
+/** Device reports are observations, never authoritative task transitions. */
+export const deviceTaskPhases=['running','succeeded','failed','cancelled'] as const;
+export const deviceEventKinds=['accepted','refused','finished',...deviceTaskPhases] as const;

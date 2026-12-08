@@ -481,6 +481,15 @@ test('PostgreSQL device tunnel fences lease scope and survives competing retries
   assert.deepEqual(await Promise.all([primary.accept(active,events),replica.accept(active,events)]),[2,2]);
   assert.equal(await primary.accept(active,[{...events[0],kind:'refused'}]),undefined);
   assert.equal(await primary.accept(active,[events[1],{...events[1],seq:3}]),undefined);
+  assert.equal(await primary.accept(active,[{seq:3,kind:'running',taskId}]),undefined);
+  assert.equal(await primary.append(active,'TASK_DISPATCH',taskId,{owner:identity,requestId:randomUUID()}),2);
+  const observed=[{seq:3,kind:'running',taskId},{seq:4,kind:'failed',taskId}] as const;
+  assert.equal(await primary.accept(active,observed),4);
+  assert.equal(await replica.accept(active,observed),4);
+  assert.equal(await replica.accept(active,[{seq:5,kind:'running',taskId}]),5);
+  assert.deepEqual(await replica.ownerTaskStatus(identity,active,taskId),{lastReceipt:'accepted',lastReportedState:'failed',lastSeen:1000});
+  assert.equal(await replica.ownerTaskStatus(foreign,active,taskId),undefined);
+
   now=181000;
   assert.equal(await lease.valid(),false);
   now=1100;

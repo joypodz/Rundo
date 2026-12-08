@@ -5,7 +5,7 @@ import {daemonRuntimeLaunch,daemonRuntimeStatus,localLaunchGrant,localTaskId,typ
 import {tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelRelay} from './tunnel-relay.ts';
 
-type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant}>;
+type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant;observe?:true}>;
 type RelayConfig=Readonly<{
   origin:string;nodeId:string;leaseId:string;token:string;port:number;
   lastCommand:number;lastEvent:number;bindings:readonly Binding[];
@@ -29,11 +29,12 @@ export function parseRelayConfig(value:unknown):RelayConfig{
   if(parsed.protocol!=='https:'||parsed.origin!==origin)throw fail();
   const entries:Binding[]=[];
   for(const item of bindings){
-    if(!record(item)||Object.keys(item).length!==(Object.hasOwn(item,'dispatch')?4:3)||
-      (Object.hasOwn(item,'dispatch')&&!localLaunchGrant(item.dispatch))||!localTaskId(item.remoteTaskId)||!localTaskId(item.localTaskId)||
+    if(!record(item)||Object.keys(item).length!==3+Number(Object.hasOwn(item,'dispatch'))+Number(Object.hasOwn(item,'observe'))||
+      (Object.hasOwn(item,'dispatch')&&!localLaunchGrant(item.dispatch))||
+      (Object.hasOwn(item,'observe')&&(item.observe!==true||!localLaunchGrant(item.dispatch)))||!localTaskId(item.remoteTaskId)||!localTaskId(item.localTaskId)||
       typeof item.allowCancel!=='boolean'||entries.some(b=>b.remoteTaskId===item.remoteTaskId||b.localTaskId===item.localTaskId))throw fail();
     entries.push(Object.freeze({remoteTaskId:item.remoteTaskId,localTaskId:item.localTaskId,allowCancel:item.allowCancel,
-      ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{})}));
+      ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{}),...(item.observe===true?{observe:true as const}:{})}));
   }
   return Object.freeze({origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings:Object.freeze(entries)});
 }
@@ -64,6 +65,21 @@ export function scopedDeviceAction(config:RelayConfig,local:LocalRuntime,launch?
   };
 }
 
+export function scopedDeviceObservation(config:RelayConfig,local:LocalRuntime){
+  return (command:Readonly<TunnelCommand>)=>{
+    if(command.kind!=='TASK_DISPATCH'||command.nodeId!==config.nodeId||command.leaseId!==config.leaseId)return undefined;
+    const binding=config.bindings.find(entry=>entry.observe===true&&entry.remoteTaskId===command.taskId);
+    if(!binding)return undefined;
+    return async()=>{
+      const task=await local(binding.localTaskId);
+      if(task?.id!==binding.localTaskId)return undefined;
+      const {state}=task;
+      if(state==='running'||state==='succeeded'||state==='failed'||state==='cancelled')return state;
+      return undefined;
+    };
+  };
+}
+
 async function readPrivate(path:string){
   if(!isAbsolute(path)||process.getuid===undefined||await realpath(path)!==path)throw fail();
   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -90,7 +106,7 @@ export async function runDeviceRelay(path:string,localToken:string){
     const local=daemonRuntimeStatus(String(config.port),localToken);
     if(!local)throw fail();
     const transport=tunnelClient(config.origin,{nodeId:config.nodeId,leaseId:config.leaseId},config.token);
-    const relay=tunnelRelay(transport,{lastCommand:config.lastCommand,lastEvent:config.lastEvent,apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
+    const relay=tunnelRelay(transport,{lastCommand:config.lastCommand,lastEvent:config.lastEvent,observe:scopedDeviceObservation(config,local),apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
     stop=new AbortController();
     process.once('SIGINT',finish);process.once('SIGTERM',finish);
     await relay.run(stop.signal);

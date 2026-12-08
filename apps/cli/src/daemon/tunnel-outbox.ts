@@ -1,4 +1,5 @@
-type Event=Readonly<{kind:'accepted'|'refused'|'finished';taskId:string}>;
+import {deviceEventKinds} from '@rundo/protocol';
+type Event=Readonly<{kind:(typeof deviceEventKinds)[number];taskId:string}>;
 type WireEvent=Event&Readonly<{seq:number}>;
 type Batch=readonly WireEvent[];
 type Slot=Readonly<{event:WireEvent;born:number}>;
@@ -25,7 +26,7 @@ export function tunnelOutbox(from=0,clock=()=>performance.now()){
     put(entry:Event){
       const born=now();
       if(expired||waiting.length>=maxSlots||cursor===Number.MAX_SAFE_INTEGER||
-        !entry||!['accepted','refused','finished'].includes(entry.kind)||typeof entry.taskId!=='string'||!taskKey.test(entry.taskId))throw invalid();
+        !entry||!deviceEventKinds.includes(entry.kind)||typeof entry.taskId!=='string'||!taskKey.test(entry.taskId))throw invalid();
       const event=Object.freeze({seq:++cursor,kind:entry.kind,taskId:entry.taskId});
       waiting.push({event,born});
       return event.seq;

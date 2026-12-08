@@ -4,7 +4,7 @@ import {expect,it,vi} from 'vitest';
 import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
 import {tunnelClient} from '../../apps/cli/src/daemon/sse-post-client.ts';
 import {tunnelRelay} from '../../apps/cli/src/daemon/tunnel-relay.ts';
-import {parseRelayConfig,scopedDeviceAction} from '../../apps/cli/src/daemon/device-relay-command.ts';
+import {parseRelayConfig,scopedDeviceAction,scopedDeviceObservation} from '../../apps/cli/src/daemon/device-relay-command.ts';
 import {deviceOwnerRoutes} from '../../apps/server/src/runtime-device-owner.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
 import {SqliteTunnelStore} from '../../packages/db/src/tunnel-store.ts';
@@ -125,21 +125,38 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
   const executable=await realpath(process.execPath);
   const bind=vi.fn(async(_who:{tenant:string;actor:string},task:{id:string})=>({agent:{executable,cwd:root,args:[peer,'ready',task.id+':start']},
     grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true}));
+  const terminal=Promise.withResolvers<void>(),stop=new AbortController();
+  let runner:Promise<void>|undefined;
   const runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',hooks:{bind,onText(){},
-    async reconcileResult(_task,evidence){if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'fixture verified'};}}});
+    async reconcileResult(_task,evidence){
+      if(evidence.stopReason==='end_turn'){await terminal.promise;return {state:'succeeded',summary:'fixture verified'};}
+    }}});
   const server=await listenRuntimeLoopback(runtime);
+  const remoteDb=new DatabaseSync(':memory:');
+  const cloud=createRuntimeApp({db:remoteDb,owner,ownerToken,driverId:'local-acp',enableTunnel:true,
+    hooks:{async bind(){return undefined;},onText(){}}});
   try{
     const ledger=new SqliteRuntimeLedger(db,clock);
     const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:randomUUID(),
       text:'synthetic approved text'},'local-acp');
-    const {id,approval}=task,remoteId=randomUUID();
+    const {id,approval}=task;
+    const remoteLedger=new SqliteRuntimeLedger(remoteDb,clock);
+    const remoteId=remoteLedger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:randomUUID(),
+      text:'synthetic cloud task'},'local-acp').task.id;
+    const admin='Bearer rundo-owner-'+ownerToken;
+    const post=(suffix:string,body:object)=>cloud.app.request(endpoint+suffix,{method:'POST',
+      headers:{authorization:admin,'content-type':'application/json'},body:JSON.stringify(body)});
+    const {nodeId,leaseId,token}=await (await post('',{nodeId:'device'})).json() as {nodeId:string;leaseId:string;token:string};
+    const path=endpoint+'/'+nodeId+'/'+leaseId+'/tasks/'+remoteId;
+    const view=async()=>(await cloud.app.request(path,{headers:{authorization:admin}})).json();
+    expect((await cloud.app.request(path,{headers:{authorization:'Bearer '+token}})).status).toBe(401);
     if(!approval)throw Error("fixture missing local approval");
     await runtime.pump();
     expect(bind).not.toHaveBeenCalled();
     const port=new URL(server.url).port;
     const local=daemonRuntimeStatus(port,ownerToken)!,launch=daemonRuntimeLaunch(port,ownerToken);
-    const binding={origin:'https://fixture.invalid',nodeId:'device',leaseId:randomUUID(),token:'de'.repeat(32),port:Number(port),
-      lastCommand:0,lastEvent:0,bindings:[{remoteTaskId:remoteId,localTaskId:id,allowCancel:false,
+    const binding={origin:'https://fixture.invalid',nodeId,leaseId,token,port:Number(port),
+      lastCommand:0,lastEvent:0,bindings:[{remoteTaskId:remoteId,localTaskId:id,allowCancel:false,observe:true,
         dispatch:{approvalId:approval.id,actionDigest:approval.actionDigest}}]};
     const command={v:1 as const,nodeId:binding.nodeId,leaseId:binding.leaseId,seq:1,kind:'TASK_DISPATCH' as const,taskId:remoteId};
     const bad=parseRelayConfig({...binding,bindings:[{...binding.bindings[0],
@@ -150,8 +167,27 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
     expect(await act(command,signal)).toBe('accepted');
     expect(await act(command,signal)).toBe('accepted'); // Same exact local decision is durable and idempotent.
     expect(ledger.get(owner,id)?.approval?.state).toBe('approved');
-    await vi.waitFor(async()=>{await runtime.pump();expect(ledger.get(owner,id)?.state).toBe('succeeded');},{timeout:3500,interval:30});
+    await post('/commands',{nodeId,leaseId,requestId:randomUUID(),taskId:remoteId,kind:'TASK_DISPATCH'});
+    expect(await view()).toMatchObject({lastReceipt:null,lastReportedState:null});
+    const config=parseRelayConfig(binding);
+    const transport=tunnelClient(config.origin,{nodeId,leaseId},token,async(input,options)=>cloud.app.fetch(new Request(input,options)));
+    const relay=tunnelRelay(transport,{lastCommand:0,lastEvent:0,apply:act,observe:scopedDeviceObservation(config,local)});
+    runner=relay.run(stop.signal);
+    void runner.catch(()=>{});
+    await vi.waitFor(async()=>{void runtime.pump();expect(await view()).toMatchObject({lastReceipt:'accepted',lastReportedState:'running'});},
+      {timeout:3500,interval:40});
+    terminal.resolve();
+    await vi.waitFor(async()=>{void runtime.pump();expect(await view()).toMatchObject({lastReceipt:'accepted',lastReportedState:'succeeded'});},
+      {timeout:3500,interval:40});
     expect(bind).toHaveBeenCalledTimes(1);
+    expect(relay.lastCommand).toBe(1);
+    expect(remoteLedger.get(owner,remoteId)?.state).toBe('queued');
     expect(ledger.get(owner,id)?.text).toBe('synthetic approved text');
-  }finally{await server.close();db.close();await rm(root,{recursive:true,force:true});}
-},8000);
+    expect(JSON.stringify(await view())).not.toContain('synthetic');
+    await post('/revoke',{nodeId,leaseId});
+    expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
+  }finally{
+    terminal.resolve();stop.abort();
+    try{await runner;}finally{await cloud.close();await server.close();remoteDb.close();db.close();await rm(root,{recursive:true,force:true});}
+  }
+},12000);
