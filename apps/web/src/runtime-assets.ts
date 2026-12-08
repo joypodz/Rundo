@@ -30,6 +30,12 @@ export const runtimeHtml=`<!doctype html>
 <form id="artifact-import"><label>已登记工作区内的文本文件<input id="artifact-path" maxlength="512" placeholder="reports/summary.md" required></label>
 <button id="artifact-submit" type="submit">导入只读副本</button></form>
 <div id="artifact-list"></div><h4 id="artifact-label" hidden></h4><pre id="artifact-preview" hidden></pre>
+<div id="artifact-notes" hidden><h4>仅自己可见的批注</h4>
+<p>选择报告原文，再点击“引用所选文字”。批注只保存在 Rundo，不会发送给 Agent。</p>
+<button type="button" id="note-capture">引用所选文字</button>
+<form id="note-form" hidden><blockquote id="note-quote"></blockquote>
+<label>批注<textarea id="note-comment" required maxlength="2000" rows="3"></textarea></label>
+<button id="note-save" type="submit">保存批注</button></form><ol id="note-list"></ol></div>
 </section><h3>输出</h3><pre id="output" aria-live="polite"></pre>
 </section></div></div></main></body></html>`;
 
@@ -43,7 +49,7 @@ section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3e
 input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;margin-bottom:14px}.actions[hidden]{display:none}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p{white-space:pre-wrap;overflow-wrap:anywhere}`;
+pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
 export const runtimeJs=String.raw`
@@ -57,6 +63,11 @@ let features={orchestration:false,followups:false},followups=[],nodes=[],treeRev
 let inboxConnection=0,inboxTimer,inboxRevision='';
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
+let notes=[],noteSelection=null,noteDraft=null,notePending=false,notesKey='';
+function clearNotes(){
+  notes=[];noteSelection=noteDraft=null;
+  find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
+}
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
 async function call(path,body,method='POST'){
   const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
@@ -67,7 +78,7 @@ async function call(path,body,method='POST'){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
-  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;
+  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();
   render();watch();
 }
 function button(label,callback){
@@ -162,9 +173,10 @@ function renderArtifacts(){
       list.append(button(item.name,async()=>{
         const own=taskId,version=++artifactView;
         try{
-          const result=await call('/v1/runtime/tasks/'+own+'/artifacts/'+item.id);
+          const route='/v1/runtime/tasks/'+own+'/artifacts/'+item.id;
+          const [result,comments]=await Promise.all([call(route),call(route+'/notes')]);
           if(own!==taskId||version!==artifactView)return;
-          selectedArtifact=result.item;renderArtifacts();
+          clearNotes();selectedArtifact=result.item;notes=comments.items;renderArtifacts();
         }catch{if(own===taskId&&version===artifactView)status.textContent='没有读取到该产物。';}
       }));
     }
@@ -173,7 +185,19 @@ function renderArtifacts(){
   const title=find('artifact-label'),preview=find('artifact-preview');
   title.hidden=preview.hidden=!selectedArtifact;
   title.textContent=selectedArtifact?.name??'';
-  preview.textContent=selectedArtifact?.text??'';
+  // Avoid replacing the single preview text node while the user is selecting a quotation.
+  const text=selectedArtifact?.text??'';
+  if(preview.textContent!==text)preview.textContent=text;
+  find('artifact-notes').hidden=!selectedArtifact;
+  const listKey=JSON.stringify(notes);
+  if(notesKey!==listKey){
+    notesKey=listKey;const noteList=find('note-list');noteList.replaceChildren();
+    for(const entry of notes){
+      const row=document.createElement('li'),quote=document.createElement('blockquote'),body=document.createElement('p');
+      quote.textContent=entry.quote;body.textContent=entry.comment;
+      row.append(quote,body);noteList.append(row);
+    }
+  }
 }
 function render(){
   taskSection.hidden=!task;
@@ -266,7 +290,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();prompt.value='';output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
@@ -282,6 +306,40 @@ find('artifact-import').addEventListener('submit',async event=>{
     field.value='';status.textContent='已导入文本产物。';watch();
   }catch{if(own===taskId)status.textContent='无法导入此文件，请检查已登记的工作区路径。';}
   finally{artifactPending=false;submitArtifact.disabled=false;}
+});
+find('note-capture').addEventListener('pointerdown',event=>event.preventDefault());
+find('note-capture').addEventListener('click',()=>{
+  const anchor=find('artifact-preview').firstChild,selection=window.getSelection();
+  if(!selectedArtifact||!anchor||!selection||selection.rangeCount!==1)return;
+  const range=selection.getRangeAt(0);
+  if(range.startContainer!==anchor||range.endContainer!==anchor||
+    range.endOffset-range.startOffset>1600||!range.toString().trim()){
+    status.textContent='请选择报告中的 1 到 1600 个字符。';return;
+  }
+  const {startOffset:start,endOffset:end}=range;
+  noteSelection={start,end};find('note-quote').textContent=selectedArtifact.text.slice(start,end);
+  find('note-form').hidden=false;find('note-comment').focus();
+});
+find('note-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(notePending||!taskId||!selectedArtifact||!noteSelection)return;
+  const own=taskId,version=artifactView,field=find('note-comment'),save=find('note-save');
+  const {start,end}=noteSelection,sha256=selectedArtifact.sha256,comment=field.value.trim();
+  if(!comment)return;
+  if(!noteDraft||noteDraft.start!==start||noteDraft.end!==end||noteDraft.comment!==comment)
+    noteDraft={id:crypto.randomUUID(),sha256,start,end,comment};
+  const current=noteDraft,route='/v1/runtime/tasks/'+own+'/artifacts/'+selectedArtifact.id+'/notes';
+  notePending=true;save.disabled=true;
+  try{
+    const {item}=await call(route,current);
+    if(own!==taskId||version!==artifactView)return;
+    if(!notes.some(note=>note.id===item.id))notes=[...notes,item].sort((a,b)=>a.start-b.start||a.end-b.end||a.id.localeCompare(b.id));
+    if(field.value.trim()===comment&&noteSelection?.start===start&&noteSelection?.end===end){
+      noteDraft=noteSelection=null;field.value='';find('note-form').hidden=true;
+    }
+    renderArtifacts();status.textContent='批注已保存，仅你可见。';
+  }catch{if(own===taskId&&version===artifactView)status.textContent='未确认批注已保存；可以重试同一条批注。';}
+  finally{notePending=false;save.disabled=false;}
 });
 find('plan-add').addEventListener('click',()=>{
   if(planBusy||planSteps.length>=8)return;

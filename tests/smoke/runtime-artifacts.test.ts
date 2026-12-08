@@ -13,7 +13,7 @@ it.skipIf(process.platform==='win32')('imports only explicitly selected immutabl
   const external=join(parent,'outside.md');
   await writeFile(external,'outside');
   await symlink(external,join(root,'linked.md'));
-  const text='<script>synthetic and inert</script>';
+  const text='🧪 <script>synthetic and inert</script>';
   await writeFile(join(root,'report.md'),text);
   await writeFile(join(root,'binary.md'),'unsafe\u0000');
   const db=new DatabaseSync(':memory:'),token='ab'.repeat(32),owner={tenant:'fixture',actor:'owner'};
@@ -38,6 +38,21 @@ it.skipIf(process.platform==='win32')('imports only explicitly selected immutabl
     await writeFile(join(root,'report.md'),'edited later');
     expect((await request(base+'/'+other+'/artifacts/'+imported.item.id)).status).toBe(404);
     expect(await (await request(uri+'/'+imported.item.id)).json()).toEqual({item:{...imported.item,text}});
+    const notes=uri+'/'+imported.item.id+'/notes';
+    const note={id:randomUUID(),sha256:imported.item.sha256,start:0,end:2,comment:'确认结果 📝'};
+    expect((await request(notes,undefined,'fixture')).status).toBe(401);
+    expect((await request(notes,{...note,sha256:'0'.repeat(64)})).status).toBe(409);
+    expect((await request(notes,{...note,end:1})).status).toBe(409);
+    expect((await request(base+'/'+other+'/artifacts/'+imported.item.id+'/notes',note)).status).toBe(404);
+    expect(await (await request(notes)).json()).toEqual({items:[]});
+    const saved=await request(notes,note);
+    expect(saved.status).toBe(201);
+    expect(await saved.json()).toEqual({item:{...note,quote:'🧪'},duplicate:false});
+    expect(await (await request(notes,note)).json()).toEqual({item:{...note,quote:'🧪'},duplicate:true});
+    expect((await request(notes,{...note,comment:'Different'})).status).toBe(409);
+    expect(await (await request(notes)).json()).toEqual({items:[{...note,quote:'🧪'}]});
+    const latest=await (await request(uri,{relativePath:'report.md'})).json() as {item:{id:string}};
+    expect(await (await request(uri+'/'+latest.item.id+'/notes')).json()).toEqual({items:[]});
     enabled=false;
     expect((await request(uri,{relativePath:'report.md'})).status).toBe(409);
   }finally{await runtime.close();db.close();await rm(parent,{recursive:true,force:true});}

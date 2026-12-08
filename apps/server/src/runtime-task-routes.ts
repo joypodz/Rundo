@@ -112,6 +112,24 @@ export function makeRuntimeTaskRoutes(config:Config){
       const item=task&&key.success?artifacts.store.read(who,task.id,key.data):undefined;
       return item?c.json({item}):c.json({error:'产物不可读'},404);
     });
+    const annotation=z.strictObject({id:z.uuid(),sha256:z.string().regex(/^[a-f0-9]{64}$/),
+      start:z.number().int().min(0).max(16_384),end:z.number().int().min(1).max(16_384),
+      comment:z.string().trim().min(1).max(2000).refine(value=>!value.includes('\u0000'))});
+    app.get('/v1/runtime/tasks/:id/artifacts/:artifactId/notes',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      const items=task&&key.success?artifacts.store.notes(who,task.id,key.data):undefined;
+      return items?c.json({items}):c.json({error:'产物不可读'},404);
+    });
+    app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/notes',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      if(!task||!key.success)return c.json({error:'产物不可读'},404);
+      const input=annotation.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'批注格式无效'},400);
+      try{
+        const result=artifacts.store.annotate(who,task.id,key.data,input.data);
+        return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
+      }catch{return c.json({error:'批注范围或版本已变更，或超过数量限制'},409);}
+    });
   }
   if(plans&&orchestration){
     const revise=z.strictObject({revision:z.number().int().min(0).max(128),steps:z.array(z.strictObject({

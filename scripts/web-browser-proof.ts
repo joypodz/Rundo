@@ -263,9 +263,27 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         const preview=document.querySelector('#artifact-preview');
         return preview?.textContent==='<script>synthetic inert report</script>'&&preview.querySelector('script')===null;
       },null,{timeout:6500});
+      step='划词批注与重新打开';
+      await page.evaluate(()=>{
+        const preview=document.querySelector('#artifact-preview')?.firstChild;
+        if(!preview)throw Error();
+        const range=document.createRange();range.setStart(preview,0);range.setEnd(preview,8);
+        const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);
+      });
+      await loc('#note-capture').click();
+      await loc('#note-comment').fill('<b>inert annotation</b>');
+      await loc('#note-save').click();
+      const saved=()=>page.waitForFunction(()=>{
+        const note=document.querySelector('#note-list li');
+        return note?.querySelector('blockquote')?.textContent==='<script>'&&
+          note.querySelector('p')?.textContent==='<b>inert annotation</b>'&&note.querySelector('b')===null;
+      },null,{timeout:6500});
+      await saved();
+      await loc('#artifact-list button:has-text("report.md")').click();
+      await saved();
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,realAgent:false}));
       return;
     }
     if(planMode){
