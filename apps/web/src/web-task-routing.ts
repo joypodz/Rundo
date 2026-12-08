@@ -12,6 +12,9 @@ export const webTaskRoutingHtml=`
 </form>
 <button id="route-offer" disabled>发布当前任务的模拟指派</button>
 <button id="route-checkpoints" disabled>读取模拟设备检查点</button>
+<button id="route-recover-status" disabled>核对当前任务已记录的模拟指派</button>
+<p id="route-recover-feedback" role="status"></p>
+<pre id="route-recover-records" aria-label="当前任务的模拟指派历史"></pre>
 <button id="route-revoke" disabled>撤回模拟指派</button>
 <p>模拟指派只传任务标识；接收设备不会执行真实任务。</p>
 <form id="fast-form" autocomplete="off">
@@ -23,7 +26,10 @@ export const webTaskRoutingHtml=`
 
 export const webTaskRoutingScript=String.raw`
 let devicePlan,deviceOffer,offerDraft,observedOffer;
-function forgetMockOffer(){devicePlan=deviceOffer=offerDraft=observedOffer=undefined;}
+function clearRecoveredOffer(){
+  by('route-recover-feedback').textContent=by('route-recover-records').textContent='';
+}
+function forgetMockOffer(){devicePlan=deviceOffer=offerDraft=observedOffer=undefined;clearRecoveredOffer();}
 function resetRouting(){
   forgetMockOffer();
   by('fast-input').value='';by('fast-operation').value='count';by('route-location').value='hosted';
@@ -46,6 +52,7 @@ function routingControls(ready){
   by('route-offer').disabled=!(same&&matchesRoutingSelection()&&!deviceOffer&&['queued','submitting','running'].includes(selected.state)&&
     (selected.approval===null||selected.approval==='approved'));
   by('route-checkpoints').disabled=!(same&&deviceOffer);
+  by('route-recover-status').disabled=!(ready&&id);
   by('route-revoke').disabled=!(same&&deviceOffer&&['offered','accepted'].includes(observedOffer));
 }
 for(const field of ['route-location','route-node','route-recovery'])by(field).addEventListener('change',controls);
@@ -111,17 +118,59 @@ by('route-offer').addEventListener('click',()=>{
     return '已发布模拟指派，设备尚未确认接收。';
   });
 });
+const mockOfferLabels={offered:'尚未接收',accepted:'已接收',finished:'设备已报告结束',
+  withdrawn:'指派已撤回或不再可用',expired:'指派已过期','lease-ended':'原设备租约已结束，设备续传已挂起'};
+function readMockOfferProjection(offer){
+  const {events,state,expiresAt}=offer??{};
+  if(!Object.hasOwn(mockOfferLabels,state)||!Number.isSafeInteger(expiresAt)||expiresAt<1||
+    !Array.isArray(events)||events.length>16||!events.every((e,i)=>e&&e.seq===i+1&&
+      ['started','progress','finished','withdrawn'].includes(e.checkpoint)))throw Error('checkpoints');
+  return {mockOnly:true,state,expiresAt,events:events.map(({seq,checkpoint})=>({seq,checkpoint}))};
+}
+by('route-recover-status').addEventListener('click',()=>{
+  const id=chosenTask();
+  if(!id)return;
+  return act(async run=>{
+    const feedback=by('route-recover-feedback'),output=by('route-recover-records');
+    feedback.textContent='正在核对这次指派…';output.textContent='';
+    const current=()=>operation===run&&!run.signal.aborted&&chosenTask()===id;
+    try{
+      const cap=await request(run,'/v1/mock/capabilities');
+      if(!current())throw Error('stale');
+      if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.local?.deviceOffers!==true){
+        feedback.textContent='当前预览不提供模拟指派记录。';
+        return feedback.textContent;
+      }
+      const result=await request(run,path(id)+'/mock-device-offers');
+      if(!current()||result?.mockOnly!==true||result.taskId!==id||typeof result.hasMore!=='boolean'||
+        !Array.isArray(result.offers)||result.offers.length>8||result.hasMore&&result.offers.length!==8)
+        throw Error('stale offer');
+      if(!result.offers.length){
+        feedback.textContent='当前任务没有模拟指派记录。';
+        return feedback.textContent;
+      }
+      const projections=result.offers.map(readMockOfferProjection);
+      output.textContent=projections.map(({state,events},index)=>
+        (index+1)+' · '+mockOfferLabels[state]+'（'+events.length+' 条检查点）').join('\n');
+      feedback.textContent=(result.hasMore?'仅显示到期时间靠后的 8 条。':'按到期时间倒序显示。')+
+        '设备状态不是任务终态，未重新派发。';
+      return feedback.textContent;
+    }catch(error){
+      if(operation===run&&chosenTask()===id)feedback.textContent='无法核实设备状态。未重派，也未更改任务。';
+      throw error;
+    }
+  });
+});
 by('route-checkpoints').addEventListener('click',()=>{
   const taskId=chosenTask();
   if(!deviceOffer||devicePlan?.taskId!==taskId)return;
   return act(async run=>{
-    const {mockOnly,events,state,expiresAt}=await request(run,'/v1/mock/device-offers/'+deviceOffer+'/events');
-    const label={offered:'尚未接收',accepted:'已接收',finished:'设备已报告结束',withdrawn:'已撤回',expired:'指派已过期','lease-ended':'原设备租约已结束'};
-    if(mockOnly!==true||!Object.hasOwn(label,state)||!Number.isSafeInteger(expiresAt)||!Array.isArray(events)||events.length>16||!events.every((e,i)=>e&&e.seq===i+1&&
-      ['started','progress','finished','withdrawn'].includes(e.checkpoint)))throw Error('checkpoints');
-    observedOffer=state;
-    by('route-output').textContent=JSON.stringify({mockOnly:true,state,expiresAt,events:events.map(({seq,checkpoint})=>({seq,checkpoint}))},null,2);
-    return 'Mock 指派：'+label[state]+'。这不是任务执行结果。';
+    const result=await request(run,'/v1/mock/device-offers/'+deviceOffer+'/events');
+    if(result?.mockOnly!==true)throw Error('checkpoints');
+    const projection=readMockOfferProjection(result);
+    observedOffer=projection.state;
+    by('route-output').textContent=JSON.stringify(projection,null,2);
+    return 'Mock 指派：'+mockOfferLabels[projection.state]+'。这不是任务执行结果。';
   });
 });
 by('route-revoke').addEventListener('click',()=>{

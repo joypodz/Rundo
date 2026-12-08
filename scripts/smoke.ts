@@ -260,6 +260,13 @@ try{
   assert.deepEqual(await (await get('/v1/mock/device-offers/'+offerId+'/events')).json(),
     {events:[{seq:1,checkpoint:'started'}],state:'accepted',expiresAt,mockOnly:true});
 
+  const offerHistoryPath='/v1/tasks/'+relayId+'/mock-device-offers';
+  const offerHistory=await get(offerHistoryPath);
+  assert.equal(offerHistory.status,200);
+  const offerHistoryText=await offerHistory.text();
+  assert.deepEqual(JSON.parse(offerHistoryText),{mockOnly:true,taskId:relayId,hasMore:false,
+    offers:[{state:'accepted',expiresAt,events:[{seq:1,checkpoint:'started'}]}]});
+  assert.doesNotMatch(offerHistoryText,new RegExp(offerId+'|'+leaseId+'|synthetic handoff text'));
   const run=promisify(execFile),pair=['pair','mock'];
   const issued=await run(process.execPath,[localEntry,...pair,'issue','smoke-cli'],{cwd:root,env,timeout:5000});
   const cliChallenge=JSON.parse(issued.stdout) as {challengeId:string;code:string;mockOnly:boolean};

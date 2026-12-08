@@ -63,11 +63,22 @@ test('Mock device offer stays bound to its original lease and carries no task te
   assert.equal(devices.offerOverview(who,first.id)?.state,'withdrawn');
   const otherTask=db.receive(who,{...inbound,messageId:randomUUID()},'preview-mock').task;
   now+=60_001;
+  assert.deepEqual(devices.offerHistoryForTask(who,otherTask.id),{offers:[],hasMore:false});
+  assert.equal(devices.offerHistoryForTask(other,otherTask.id),undefined);
   const upcoming=devices.offer(who,{...offer,taskId:otherTask.id,requestId:randomUUID()});
   now+=60_001;
   assert.equal(devices.offerOverview(who,upcoming.id)?.state,'expired');
-  now+=60_001;
+  now=1000+180_000-1;
+  assert.equal(devices.offerHistoryForTask(who,otherTask.id)?.offers[0].state,'expired');
+  const originalResume={...node,leaseId,op:'resume' as const,after:0};
+  assert.deepEqual(JSON.parse(JSON.stringify(devices.request(who,originalResume))),{v:1,nextAfter:1,events:[{seq:1,state:'idle'}]});
+  assert.throws(()=>devices.request(who,{...originalResume,after:2}),/sequence_conflict/);
+  now++;
+  assert.throws(()=>devices.request(who,originalResume),/offline/);
   assert.equal(devices.offerOverview(who,upcoming.id)?.state,'lease-ended');
+  const reopened=devices.offerHistoryForTask(who,otherTask.id);
+  assert.deepEqual(reopened,{offers:[{events:[],state:'lease-ended',expiresAt:upcoming.expiresAt}],hasMore:false});
+  assert.doesNotMatch(JSON.stringify(reopened),new RegExp(leaseId+'|'+upcoming.id+'|private fixture task'));
   assert.equal(db.get(who,otherTask.id)?.state,'queued');
   assert.throws(()=>devices.request(who,ack),/offline/);
   const renewed=devices.request(who,{...node,op:'register',requestId:randomUUID()});
@@ -75,6 +86,7 @@ test('Mock device offer stays bound to its original lease and carries no task te
   assert.deepEqual(devices.request(who,{...pull,leaseId:renewed.leaseId}),{v:1,offers:[]});
   assert.throws(()=>devices.request(who,{...ack,leaseId:renewed.leaseId!}),/offer_unavailable/);
   assert.deepEqual(devices.offer(who,offer),{...first,duplicate:true});
+  assert.deepEqual(devices.offerHistoryForTask(who,otherTask.id),reopened);
 });
 
 test('explicit Mock offer withdrawal survives reopening and never cancels the underlying task',async t=>{
@@ -103,5 +115,13 @@ test('explicit Mock offer withdrawal survives reopening and never cancels the un
   assert.throws(()=>devices.request(who,{...params,op:'offer_ack',offerId:second.id}),/offer_unavailable/);
   assert.throws(()=>devices.request(who,{...params,op:'offer_report',offerId:second.id,seq:2,checkpoint:'finished'}),/offer_unavailable/);
   devices.request(who,{...params,op:'offer_report',offerId:second.id,seq:2,checkpoint:'withdrawn'});
+  for(let i=0;i<8;i++){
+    const saved=devices.offer(who,{...input,requestId:randomUUID()});
+    devices.revokeOffer(who,saved.id);
+  }
+  const history=devices.offerHistoryForTask(who,task.id)!;
+  assert.equal(history.offers.length,8);
+  assert.equal(history.hasMore,true);
+  assert.ok(history.offers.every(row=>row.state==='withdrawn'));
   assert.equal(db.get(who,task.id)?.state,'queued');
 });

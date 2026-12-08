@@ -124,6 +124,21 @@ export class MockDevices {
     return {events,state,expiresAt:Number(offer.expiresAt)};
   }
 
+  offerHistoryForTask(who:Principal,taskId:string){
+    // One consistent read; no lease extension, new offer, or task state transition.
+    this.db.exec('BEGIN');
+    try{
+      const task=this.db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.tenant=? AND t.actor=?
+        AND t.driver_id='preview-mock' AND NOT EXISTS(SELECT 1 FROM external_sources e WHERE e.task_id=t.id)`)
+        .get(taskId,who.tenant,who.actor);
+      if(!task)return undefined;
+      const offers=this.db.prepare(`SELECT id FROM mock_device_offers WHERE tenant=? AND actor=? AND task_id=?
+        ORDER BY expires_at DESC,id LIMIT 9`).all(who.tenant,who.actor,taskId);
+      // Legacy rows have no issue timestamp; do not claim that deadline order is issue order.
+      return {offers:offers.slice(0,8).map(row=>this.offerOverview(who,String(row.id))!),hasMore:offers.length>8};
+    }finally{this.db.exec('ROLLBACK');}
+  }
+
   revokeOffer(who:Principal,id:string){
     return this.transaction(()=>{
       const offer=this.offerOverview(who,id);

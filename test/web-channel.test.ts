@@ -77,6 +77,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const approvalPosts:string[]=[];
   let blockedApprovalRead:{id:string;started:()=>void;release:Promise<void>}|undefined;
   const hostedRequests:string[]=[],offerRequests:string[]=[];let loseOfferAck=false;
+  let blockOfferRead:{started:()=>void;release:Promise<void>}|undefined;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockMentions:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
@@ -188,6 +189,11 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         }
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
+      }
+      if(blockOfferRead&&url.endsWith('/mock-device-offers')){
+        const blocked=blockOfferRead;blockOfferRead=undefined;
+        const captured=await app.request(url,config);blocked.started();await blocked.release;
+        return captured; // Simulate a late response regardless of abort.
       }
       if(blockMentions&&url.startsWith('/v1/mock/web-project-artifacts?')&&config.method==='GET'){
         const pending=blockMentions;blockMentions=undefined;pending.signal=config.signal??undefined;
@@ -529,6 +535,9 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const {leaseId}=devices.request(who,{...mockNode,op:'register',requestId:randomUUID()});
   devices.request(who,{...mockNode,leaseId:leaseId!,op:'status',seq:1,state:'idle'});
   await fire('refresh');
+  await fire('route-recover-status');
+  assert.match(element('route-recover-feedback').textContent,/没有模拟指派记录/);
+  assert.equal(element('route-recover-records').textContent,'');
   element('route-location').value='local';
   await fire('route-nodes-read');
   assert.match(element('web-status').textContent,/2 个空闲模拟节点/);
@@ -566,6 +575,37 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(db.get(who,first.id)?.state,'running');
   assert.equal(element('route-revoke').disabled,true);
   confirmRevoke=false;
+  const readPath='/v1/tasks/'+first.id+'/mock-device-offers';
+  assert.equal((await app.request(readPath)).status,401);
+  const ownerHeaders={authorization:'Bearer '+token};
+  const absent=await app.request('/v1/tasks/'+randomUUID()+'/mock-device-offers',{headers:ownerHeaders});
+  assert.equal(absent.status,404);
+  const beforeOfferPosts=offerRequests.length;
+  const reopenedId=first.id;
+  element('web-id').value='';
+  await fire('web-id','input');
+  element('web-id').value=reopenedId;
+  await fire('find-form','submit');
+  assert.equal(element('route-checkpoints').disabled,true);
+  await fire('route-recover-status');
+  assert.match(element('route-recover-records').textContent,/指派已撤回/);
+  assert.match(element('route-recover-feedback').textContent,/不是任务终态，未重新派发/);
+  const history=JSON.stringify(await (await app.request(readPath,{headers:ownerHeaders})).json());
+  assert.doesNotMatch(history,new RegExp(leaseId+'|'+mockOffer.offerId+'|web-fixture-node|synthetic prompt'));
+  assert.equal(offerRequests.length,beforeOfferPosts);
+  const offerEntered=Promise.withResolvers<void>(),offerRelease=Promise.withResolvers<void>();
+  blockOfferRead={started:offerEntered.resolve,release:offerRelease.promise};
+  const lateOffer=fire('route-recover-status');
+  await offerEntered.promise;
+  await fire('lock');
+  offerRelease.resolve();
+  await lateOffer;
+  assert.equal(element('route-recover-records').textContent,'');
+  assert.equal(element('route-recover-feedback').textContent,'');
+  element('web-token').value=token;
+  await fire('unlock-form','submit');
+  element('web-id').value=reopenedId;
+  await fire('find-form','submit');
 
   await fire('refresh');
   element('artifact-name').value='sample.txt';

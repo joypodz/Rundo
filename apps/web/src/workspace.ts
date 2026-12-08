@@ -332,7 +332,7 @@ function validatedTopology(root,rows){
   return [...known.values()];
 }
 async function inspect(run,id){
-  if(selected?.id!==id){clearTimeline();by('web-recovery').textContent='';by('web-task-context').textContent='';}
+  if(selected?.id!==id){clearRecoveredOffer();clearTimeline();by('web-recovery').textContent='';by('web-task-context').textContent='';}
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree?mockTiming=1'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
   if(operation!==run||run.signal.aborted||target.value.trim()!==id)throw Error('stale task');

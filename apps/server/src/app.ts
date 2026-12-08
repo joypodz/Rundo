@@ -142,6 +142,15 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   });
   if(mockDevices)app.route('/',sessionMcpRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal'),mockMcpWrites?api:undefined,Date.now,
     (who,id)=>api.ledger.childInputs(who,id),(who,id)=>api.ledger.isDirectTask(who,id)));
+  if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/tasks/:id/mock-device-offers',c=>{
+    const taskId=z.uuid().safeParse(c.req.param('id'));
+    if(!taskId.success)return c.json({error:'任务或模拟设备状态不存在'},404);
+    try{
+      const history=mockDevices.offerHistoryForTask(c.get('principal'),taskId.data);
+      if(history===undefined)return c.json({error:'任务或模拟设备状态不存在'},404);
+      return c.json({mockOnly:true,taskId:taskId.data,...history});
+    }catch{return c.json({error:'暂时无法核实模拟设备状态'},503);}
+  });
   if(mockDevices&&api.driverId==='preview-mock')app.get('/v1/mock/device-offers/:id/events',c=>{
     const offer=z.uuid().safeParse(c.req.param('id'));
     const overview=offer.success?mockDevices.offerOverview(c.get('principal'),offer.data):undefined;
