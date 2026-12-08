@@ -219,7 +219,20 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     });
     app.get('/v1/tasks/:id/steering',c=>{
       const requests=api.ledger.mockSteering(c.get('principal'),c.req.param('id'));
-      return requests?c.json({requests}):c.json({error:'任务不存在'},404);
+      return requests?c.json({requests,reviews:api.ledger.mockSteeringReviewChoices(c.get('principal'),c.req.param('id'))}):c.json({error:'任务不存在'},404);
+    });
+    const steerReview=z.strictObject({id:z.uuid(),requestId:z.uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/)});
+    app.post('/v1/tasks/:id/steering/review-dismiss',async c=>{
+      if(api.driverId!=='preview-mock'||!api.driver.capabilities.mockSteering)return c.json({error:'复核能力不可用'},404);
+      try{
+        const req=steerReview.parse(await c.req.json());
+        const result=api.ledger.dismissMockSteeringReview(c.get('principal'),c.req.param('id'),req);
+        return result?c.json(result):c.json({error:'转向复核不存在'},404);
+      }catch(error){
+        if(error instanceof Conflict)return c.json({error:error.message},409);
+        if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'格式无效'},400);
+        return c.json({error:'暂时无法记录转向复核'},503);
+      }
     });
     app.route('/',artifactRoutes<{Variables:{principal:Principal}}>(api.ledger,c=>c.get('principal')));
     app.route('/',mockDiffReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));

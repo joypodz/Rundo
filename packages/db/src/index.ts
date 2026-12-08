@@ -468,7 +468,7 @@ export class Ledger implements Outbox {
       this.db.prepare(`UPDATE mock_steering SET state='review',instruction='' WHERE task_id=?
         AND state='sending' AND sent_at<=?`).run(taskId,now-10_000);
       // An ambiguous command blocks later commands; never replay it or silently overtake it.
-      if(this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state IN ('sending','review')").get(taskId))
+      if(this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state IN ('sending','review') AND NOT EXISTS(SELECT 1 FROM mock_steering_reviews r WHERE r.steering_id=mock_steering.id)").get(taskId))
         return undefined;
       const next=this.db.prepare("SELECT id,instruction FROM mock_steering WHERE task_id=? AND state='pending' ORDER BY CASE WHEN origin='operator' THEN 0 ELSE 1 END,rowid LIMIT 1")
         .get(taskId) as {id:string;instruction:string}|undefined;
@@ -483,8 +483,51 @@ export class Ledger implements Outbox {
   }
   mockSteering(who:Principal,taskId:string){
     if(!this.ownsTask(who,taskId))return undefined;
-    return this.db.prepare(`SELECT id,CASE WHEN state='sending' AND sent_at<=? THEN 'review' ELSE state END AS state
+    return this.db.prepare(`SELECT id,CASE
+      WHEN EXISTS(SELECT 1 FROM mock_steering_reviews r WHERE r.steering_id=mock_steering.id) THEN 'dismissed'
+      WHEN state='sending' AND sent_at<=? THEN 'review' ELSE state END AS state
       FROM mock_steering WHERE task_id=? ORDER BY rowid`).all(this.now()-10_000,taskId);
+  }
+  private mockSteeringReviewTask(who:Principal,id:string){
+    const task=this.get(who,id);
+    return task?.driverId==='preview-mock'&&task.externalId&&task.installation!==MockScheduleInstallation&&
+      !this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(id)?task:undefined;
+  }
+  private steeringReviewDigest(task:Task,row:{id:string;request_id:string;fingerprint:string}){
+    return createHash('sha256').update(JSON.stringify(['mock-steer-dismiss/v1',task.id,task.externalId,
+      row.id,row.request_id,row.fingerprint])).digest('hex');
+  }
+  mockSteeringReviewChoices(who:Principal,taskId:string){
+    const task=this.mockSteeringReviewTask(who,taskId);
+    if(!task||task.state!=='running'||task.cancelPending||this.mockSteerLeaseExpired(taskId)||
+      this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state='sending'").get(taskId))return [];
+    const rows=this.db.prepare(`SELECT id,request_id,fingerprint FROM mock_steering
+      WHERE task_id=? AND state='review' AND NOT EXISTS(
+        SELECT 1 FROM mock_steering_reviews r WHERE r.steering_id=mock_steering.id
+      ) ORDER BY rowid LIMIT 8`).all(taskId) as {id:string;request_id:string;fingerprint:string}[];
+    return rows.map(row=>({id:row.id,digest:this.steeringReviewDigest(task,row)}));
+  }
+  dismissMockSteeringReview(who:Principal,taskId:string,input:{id:string;requestId:string;digest:string}){
+    return this.tx(()=>{
+      const task=this.mockSteeringReviewTask(who,taskId);
+      if(!task)return undefined;
+      const row=this.db.prepare('SELECT id,request_id,fingerprint,state FROM mock_steering WHERE task_id=? AND id=?')
+        .get(taskId,input.id) as {id:string;request_id:string;fingerprint:string;state:string}|undefined;
+      if(!row)return undefined;
+      if(this.steeringReviewDigest(task,row)!==input.digest)throw new Conflict('转向复核与原执行不匹配');
+      const recorded=this.db.prepare('SELECT request_id,review_digest FROM mock_steering_reviews WHERE steering_id=?').get(row.id);
+      if(recorded){
+        if(recorded.request_id!==input.requestId||recorded.review_digest!==input.digest)throw new Conflict('该转向已复核');
+        return {id:row.id,state:'dismissed' as const,duplicate:true};
+      }
+      if(row.state!=='review'||task.state!=='running'||task.cancelPending||this.mockSteerLeaseExpired(taskId)||
+        this.db.prepare("SELECT 1 FROM mock_steering WHERE task_id=? AND state='sending'").get(taskId))
+        throw new Conflict('转向复核不再可用；不会越过尚在发送的指令');
+      if(this.db.prepare('SELECT 1 FROM mock_steering_reviews WHERE task_id=? AND request_id=?').get(taskId,input.requestId))
+        throw new Conflict('复核请求标识已使用');
+      this.db.prepare('INSERT INTO mock_steering_reviews VALUES(?,?,?,?)').run(row.id,taskId,input.requestId,input.digest);
+      return {id:row.id,state:'dismissed' as const,duplicate:false};
+    });
   }
   private cancelMockSteering(taskId:string){
     this.db.prepare(`UPDATE mock_steering SET instruction='',state=CASE WHEN state='sending' THEN 'review' ELSE 'cancelled' END
@@ -877,7 +920,8 @@ export class Ledger implements Outbox {
         // An intent has not completed yet. Fence it before either sequence or outcome is committed.
         // Legacy commands have unknown provenance, so hold for those too; status observations bypass this gate.
         const pending=this.db.prepare(`SELECT 1 FROM mock_steering WHERE task_id=? AND origin<>'delegated'
-          AND state IN ('pending','sending','review') LIMIT 1`).get(id);
+          AND state IN ('pending','sending','review') AND NOT EXISTS(SELECT 1 FROM mock_steering_reviews r
+            WHERE r.steering_id=mock_steering.id) LIMIT 1`).get(id);
         if(pending)return {state:'running' as const,completion:'held' as const,reason:'operator-steering' as const};
       }
       this.db.prepare(`INSERT INTO mock_agent_status VALUES(?,?,?,?)

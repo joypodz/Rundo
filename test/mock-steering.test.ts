@@ -77,3 +77,40 @@ test('operator steering advances ahead of pending delegation without overtaking 
   assert.deepEqual(issued,[operator.id,delegate[0]!.id,first.id]);
   assert.deepEqual(db.mockSteering(who,second.id)?.map(row=>({...row})),[{id:first.id,state:'review'},{id:pending.id,state:'pending'}]);
 });
+
+test('an exact owner review is durable, never replays the dropped turn, and releases following human work',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-review-steer-')),file=join(dir,'ledger.sqlite');
+  let now=1000,db=new Ledger(file,()=>now);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const driver=new MockDriver(),seen:string[]=[];
+  driver.steerMock=async(_run,id)=>{seen.push(id);};
+  let plane=new ControlPlane(db,driver,'preview-mock');
+  const {task}=plane.receive(who,event);
+  await plane.tick(who,task.id);
+  const first=plane.submitMockSteer(who,task.id,randomUUID(),'not to be replayed')!;
+  const later=plane.submitMockSteer(who,task.id,randomUUID(),'next human item')!;
+  assert.equal(db.claimMockSteer(who,task.id)?.id,first.id);
+  now+=10_001;
+  assert.deepEqual(db.mockSteeringReviewChoices(who,task.id),[]); // Not materialized; still sending.
+  assert.throws(()=>db.dismissMockSteeringReview(who,task.id,{id:first.id,digest:'0'.repeat(64),requestId:randomUUID()}),Conflict);
+  assert.equal(db.claimMockSteer(who,task.id),undefined);
+  const [review]=db.mockSteeringReviewChoices(who,task.id);
+  assert.equal(review?.id,first.id);
+  assert.deepEqual(db.mockSteeringReviewChoices({...who,actor:'other'},task.id),[]);
+  const input={...review!,requestId:randomUUID()};
+  assert.equal(db.dismissMockSteeringReview({...who,actor:'other'},task.id,input),undefined);
+  assert.throws(()=>db.dismissMockSteeringReview(who,task.id,{...input,digest:'f'.repeat(64)}),Conflict);
+  const otherConnection=new Ledger(file,()=>now);
+  try{
+    assert.deepEqual(db.dismissMockSteeringReview(who,task.id,input),{id:first.id,state:'dismissed',duplicate:false});
+    assert.deepEqual(otherConnection.dismissMockSteeringReview(who,task.id,input),{id:first.id,state:'dismissed',duplicate:true});
+  }finally{otherConnection.close();}
+  db.close();db=new Ledger(file,()=>now);plane=new ControlPlane(db,driver,'preview-mock');
+  assert.throws(()=>db.dismissMockSteeringReview(who,task.id,{...input,requestId:randomUUID()}),Conflict);
+  assert.deepEqual(db.mockSteeringReviewChoices(who,task.id),[]);
+  await plane.tick(who,task.id);
+  assert.deepEqual(seen,[later.id]);
+  assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),
+    [{id:first.id,state:'dismissed'},{id:later.id,state:'acknowledged'}]);
+  assert.equal(db.get(who,task.id)?.state,'running');
+});

@@ -70,6 +70,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
     };
   };
   const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  let dropSteerReviewAck=false;
+  const steerReviewPosts:string[]=[];
   let approvalCheck:'unauthorized'|'expired'|'changed'|undefined;
   const approvalPosts:string[]=[];
   let blockedApprovalRead:{id:string;started:()=>void;release:Promise<void>}|undefined;
@@ -218,6 +220,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
       }
       if(config.method==='POST'&&url.endsWith('/approval'))approvalPosts.push(url);
       const response=await app.request(url,config);
+      if(config.method==='POST'&&url.endsWith('/steering/review-dismiss')){
+        steerReviewPosts.push(JSON.parse(String(config.body)).requestId);
+        if(dropSteerReviewAck){dropSteerReviewAck=false;throw Error('lost steering review acknowledgement');}
+      }
       if(loseNextTrace&&url.endsWith('/trace')){
         loseNextTrace=false;
         return new Response(null,{status:503});
@@ -483,6 +489,30 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await plane.tick(who,first.id);
   await fire('steer-list');
   assert.match(element('steer-output').textContent,/acknowledged/);
+
+  const beforeReview=driver.steerMock.bind(driver),beforeConfirm=confirmRevoke;
+  driver.steerMock=async()=>{throw Error('lost steering acknowledgement');};
+  element('steer-text').value='another private instruction';
+  await fire('steer-form','submit');
+  await plane.tick(who,first.id);
+  driver.steerMock=beforeReview;
+  await fire('steer-list');
+  assert.equal(element('steer-review-form').hidden,false);
+  confirmRevoke=false;
+  await fire('steer-review-form','submit');
+  assert.equal(steerReviewPosts.length,0);
+  confirmRevoke=true;dropSteerReviewAck=true;
+  await fire('steer-review-form','submit');
+  assert.match(element('web-status').textContent,/没有取得确认/);
+  await fire('steer-review-form','submit');
+  assert.equal(steerReviewPosts.length,2);
+  assert.equal(steerReviewPosts[0],steerReviewPosts[1]);
+  assert.equal(element('steer-review-form').hidden,true);
+  assert.match(element('steer-output').textContent,/dismissed/);
+  assert.doesNotMatch(element('steer-output').textContent,/another private instruction|digest/);
+  assert.match(element('web-status').textContent,/对端是否执行仍未确认/);
+  assert.equal(db.get(who,first.id)?.state,'running');
+  confirmRevoke=beforeConfirm;
 
   const mockNode={v:1 as const,nodeId:'web-fixture-node'};
   const otherNode={v:1 as const,nodeId:'a-alternative'};

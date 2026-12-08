@@ -86,6 +86,15 @@ test('signed Mock completion intent fences unread operator turns without consumi
   plane.submitMockSteer(who,id,crypto.randomUUID(),'only delegated','delegated');
   assert.deepEqual(await (await request(id,intent)).json(),{seq:1,state:'succeeded',duplicate:false});
   assert.deepEqual(await (await request(id,intent)).json(),{seq:1,state:'succeeded',duplicate:true});
+  const released=start('resolved-intent');
+  const reviewed=plane.submitMockSteer(who,released.id,crypto.randomUUID(),'uncertain operator prompt')!;
+  assert.equal(db.claimMockSteer(who,released.id)?.id,reviewed.id);
+  db.settleMockSteer(who,released.id,reviewed.id,'review');
+  assert.equal((await request(released.id,released.intent)).status,202);
+  const [choice]=db.mockSteeringReviewChoices(who,released.id);
+  const {state}=db.dismissMockSteeringReview(who,released.id,{...choice!,requestId:crypto.randomUUID()})!;
+  assert.equal(state,'dismissed');
+  assert.deepEqual(await (await request(released.id,released.intent)).json(),{seq:1,state:'succeeded',duplicate:false});
   const other=start('observation');
   const ambiguous=plane.submitMockSteer(who,other.id,crypto.randomUUID(),'ambiguous')!;
   assert.equal(db.claimMockSteer(who,other.id)?.id,ambiguous.id);
