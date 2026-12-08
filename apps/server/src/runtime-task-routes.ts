@@ -2,12 +2,13 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import type {Task} from '@rundo/db';
+import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
 type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'>;
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
@@ -22,7 +23,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration,followups}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -66,6 +67,38 @@ export function makeRuntimeTaskRoutes(config:Config){
     const chunks=ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
+  if(followups){
+    const follow=z.strictObject({requestId:z.uuid(),text:z.string().trim().min(1).max(3000),mode:z.enum(['steer','queue'])});
+    const decision=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['approve','reject'])});
+    type Row=NonNullable<ReturnType<SqliteRuntimeFollowups['list']>>[number];
+    const show=(row:Row)=>({id:row.id,mode:row.mode,text:row.text,digest:row.digest,expiresAt:row.expiresAt,state:row.state});
+    app.get('/v1/runtime/tasks/:id/followups',c=>{
+      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      return c.json({items:followups.list(who,task.id)?.map(show)??[]});
+    });
+    app.post('/v1/runtime/tasks/:id/followups',async c=>{
+      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const parsed=follow.safeParse(await c.req.json().catch(()=>null));
+      if(!parsed.success||Buffer.byteLength(parsed.data.text)>3000)return c.json({error:'后续消息格式无效'},400);
+      try{
+        const result=followups.offer(who,task.id,parsed.data);
+        return result?c.json({item:show(result.item),duplicate:result.duplicate},result.duplicate?200:201):
+          c.json({error:'会话不再接受后续消息'},409);
+      }catch{return c.json({error:'后续消息未确认'},409);}
+    });
+    app.post('/v1/runtime/tasks/:id/followups/:followId/approval',async c=>{
+      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const key=id.safeParse(c.req.param('followId')),parsed=decision.safeParse(await c.req.json().catch(()=>null));
+      if(!key.success||!parsed.success)return c.json({error:'后续审批格式无效'},400);
+      try{
+        const result=followups.decide(who,task.id,key.data,parsed.data.digest,parsed.data.decision==='approve');
+        return result?c.json({item:show(result)}):c.json({error:'会话不再接受审批'},409);
+      }catch{return c.json({error:'后续审批未确认'},409);}
+    });
+  }
   if(readApprovals){
     app.get('/v1/runtime/tasks/:id/read-approval',c=>{
       const task=owned(c.get('actor'),c.req.param('id'));

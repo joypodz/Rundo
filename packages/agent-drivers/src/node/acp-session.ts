@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {setTimeout as pause} from 'node:timers/promises';
 import {methods,type McpServer} from '@agentclientprotocol/sdk/experimental/v2';
 import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
@@ -12,6 +13,12 @@ function mcpServers(binding:AcpSessionMcp|undefined):McpServer[]{
   if(!match||Number(match[1])>65535||!/^rundo-session-[a-f0-9]{64}$/.test(binding.bearer))throw stopUnsafe();
   return [{type:'http',name:'Rundo Session',url:binding.url,headers:[{name:'Authorization',value:'Bearer '+binding.bearer}]}];
 }
+
+export type ApprovedLiveFollowUp=Readonly<{id:string;mode:'steer'|'queue';text:string}>;
+export type LiveFollowUpPort=Readonly<{
+  claim():ApprovedLiveFollowUp|undefined;
+  settle(id:string,insertedId?:string):void;
+}>;
 
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
@@ -28,6 +35,7 @@ export async function runApprovedAcpTurn(
   onForeground?:(cancel:(()=>Promise<void>)|undefined)=>void,
   reviewRead?:ReviewAcpReadPermission,
   sessionMcp?:AcpSessionMcp,
+  followups?:LiveFollowUpPort,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
@@ -50,43 +58,89 @@ export async function runApprovedAcpTurn(
     scope=session.sessionId;
     try{
       await guard.assertRoot();
-      const {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
+      let {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
-      let echoed=false,running=false,streamed=0;
-      for(let i=0;i<256;i++){
-        const {notification,update}=await session.nextUpdate(stop);
-        if(!active()||notification.sessionId!==session.sessionId)throw stopUnsafe();
-        if(update.sessionUpdate==='user_message'){
-          if(update.messageId!==messageId||running)throw Error('ACP 提示归属无法确认');
-          echoed=true;
-        }else if(update.sessionUpdate==='state_update'&&echoed){
-          if(update.state==='running'&&!running){
-            running=true;foregroundLive=true;
-            onForeground?.(async()=>{
-              if(!foregroundLive||!active())throw stopUnsafe();
-              stop.throwIfAborted();
-              // ACP cancellation is a notification. Delivery alone is not a terminal result.
-              await ctx.notify(methods.agent.session.cancel,{sessionId:session.sessionId});
-            });
+      let echoed=false,running=false,streamed=0,operatorCancel=false,steerSignalled=false,turns=0;
+      let pending:ApprovedLiveFollowUp|undefined;
+      let waiting:ReturnType<typeof session.nextUpdate>|undefined;
+      const claim=()=>{
+        if(!followups||pending||operatorCancel||turns>=8)return;
+        const item=followups.claim();
+        if(!item)return;
+        pending=item;
+        if(!keyPattern.test(item.id)||!['steer','queue'].includes(item.mode)||!item.text.trim()||
+          Buffer.byteLength(item.text)>3000)throw stopUnsafe();
+      };
+      const notifyCancel=async()=>{
+        await guard.assertRoot();
+        stop.throwIfAborted();
+        await ctx.notify(methods.agent.session.cancel,{sessionId:session.sessionId});
+      };
+      try{
+        for(let i=0;i<256;){
+          waiting??=session.nextUpdate(stop);
+          const frame=waiting.then(event=>({kind:'frame' as const,event}));
+          // Keep exactly one outstanding read while checking trusted, approved control intents.
+          const next=followups&&running?await Promise.race([
+            frame,pause(100,undefined,{signal:stop}).then(()=>({kind:'check' as const})),
+          ]):await frame;
+          if(next.kind==='check'){
+            const previous=pending;
+            claim();
+            if(!previous&&pending?.mode==='steer'){steerSignalled=true;await notifyCancel();}
+            continue;
           }
-          if(update.state==='idle'&&running){
-            const reason=update.stopReason;
-            const consistent=typeof reason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(reason);
-            // A foreground cancel does not stop listed background tools or subagents.
-            const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
-            return {foregroundEnded:true as const,stopReason:consistent&&scopeKnown?reason:'unknown'};
+          waiting=undefined;++i;
+          const {notification,update}=next.event;
+          if(!active()||notification.sessionId!==session.sessionId)throw stopUnsafe();
+          if(update.sessionUpdate==='user_message'){
+            if(update.messageId!==messageId||running)throw Error('ACP 提示归属无法确认');
+            echoed=true;
+          }else if(update.sessionUpdate==='state_update'&&echoed){
+            if(update.state==='running'&&!running){
+              running=true;foregroundLive=true;
+              onForeground?.(async()=>{
+                if(!foregroundLive||!active()||pending?.mode==='steer')throw stopUnsafe();
+                operatorCancel=true;
+                // ACP cancellation delivery alone is not terminal evidence.
+                await notifyCancel();
+              });
+            }
+            if(update.state==='idle'&&running){
+              foregroundLive=false;
+              const reason=update.stopReason;
+              if(!operatorCancel&&!pending&&reason==='end_turn')claim();
+              if(!operatorCancel&&pending){
+                // Queue waits for normal completion; steer waits for an acknowledged cancel.
+                // Never reuse a foreground snapshot while background work may still be active.
+                const expected=steerSignalled?'cancelled':'end_turn';
+                if(reason!==expected||!Array.isArray(update.background)||update.background.length!==0)throw stopUnsafe();
+                await guard.assertRoot();
+                const receipt=await session.prompt(pending.text,{...options,idempotencyKey:pending.id});
+                if(!keyPattern.test(receipt.messageId)||receipt.messageId===messageId||!active())throw stopUnsafe();
+                followups!.settle(pending.id,receipt.messageId);
+                pending=undefined;messageId=receipt.messageId;
+                echoed=false;running=false;steerSignalled=false;++turns;
+                continue;
+              }
+              const consistent=typeof reason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(reason);
+              const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
+              return {foregroundEnded:true as const,stopReason:consistent&&scopeKnown?reason:'unknown'};
+            }
+          }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
+            const block=update.content;
+            if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;
+            const text='text' in block?block.text:undefined;
+            if(typeof text!=='string'||typeof update.messageId!=='string'||!keyPattern.test(update.messageId))throw stopUnsafe();
+            streamed+=Buffer.byteLength(text);
+            if(streamed>streamLimit)throw Error('ACP 流超过限制');
+            onText({text,messageId:update.messageId});
           }
-        }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
-          const block=update.content;
-          if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;
-          const text='text' in block?block.text:undefined;
-          if(typeof text!=='string'||typeof update.messageId!=='string'||!keyPattern.test(update.messageId))throw stopUnsafe();
-          streamed+=Buffer.byteLength(text);
-          if(streamed>streamLimit)throw Error('ACP 流超过限制');
-          onText({text,messageId:update.messageId});
         }
+      }finally{
+        if(pending)followups?.settle(pending.id);
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}

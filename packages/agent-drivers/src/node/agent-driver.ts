@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
-import {runApprovedAcpTurn,type Authorization,type AcpSessionMcpBinding} from './acp-session.ts';
+import {runApprovedAcpTurn,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
 import type {ReviewAcpReadPermission} from './read-permission.ts';
@@ -12,6 +12,7 @@ type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 type Hooks=Readonly<{
   resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
+  followups?(run:Readonly<StartRequest>,externalId:string,principal?:Readonly<Principal>):LiveFollowUpPort|undefined;
   reviewReadPermission?:ReviewAcpReadPermission;
   text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
@@ -72,7 +73,7 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
-          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor);
+          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor,this.#hooks.followups?.(entry.request,id,entry.principal));
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||

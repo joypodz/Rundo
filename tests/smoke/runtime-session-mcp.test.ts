@@ -52,6 +52,12 @@ it('uses a per-session capability, issues children with separate approval and re
     expect(child.state).toBe('queued');
     expect(ledger.get(owner,child.id)?.approval?.state).toBe('pending');
     expect(ledger.begin(owner,child.id)).toBe(false);
+    const cross=await (await rpc('tools/call',{name:'session_await',arguments:{ids:[direct.id],seconds:1}})).json();
+    expect(cross).toMatchObject({error:{code:-32004}});
+    const seeing=rpc('tools/call',{name:'session_await',arguments:{ids:[child.id],seconds:1}});
+    ledger.flagCancel(owner,child.id);
+    const settled=await (await seeing).json() as {result:{content:Array<{text:string}>}};
+    expect(JSON.parse(settled.result.content[0].text)).toEqual({tasks:[{id:child.id,state:'cancelled'}],terminal:true});
     const foreign=await (await rpc('tools/call',{name:'session_read',arguments:{id:direct.id}})).json();
     expect(foreign).toMatchObject({error:{code:-32004}});
     ledger.flagCancel(owner,orch.id);

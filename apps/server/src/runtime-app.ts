@@ -3,6 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {Hono} from 'hono';
 import {runtimeHtml,runtimeCss,runtimeJs} from '@rundo/web/runtime-assets';
 import type {Principal} from '@rundo/protocol';
+import {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
@@ -25,8 +26,9 @@ export function createRuntimeApp(options:Options){
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
   const ledger=new SqliteRuntimeLedger(db,clock);
+  const followups=new SqliteRuntimeFollowups(db,ledger,clock);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
-  const sessions=options.orchestration?createRuntimeSessionMcp(ledger):undefined;
+  const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups):undefined;
   const app=new Hono();
   let localOrigin:string|undefined;
   let closed=false;
@@ -48,7 +50,7 @@ export function createRuntimeApp(options:Options){
   app.get('/runtime/',c=>c.html(runtimeHtml));
   app.get('/runtime/runtime.css',c=>c.body(runtimeCss,200,{'Content-Type':'text/css; charset=utf-8'}));
   app.get('/runtime/runtime.js',c=>c.body(runtimeJs,200,{'Content-Type':'text/javascript; charset=utf-8'}));
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,orchestration:options.orchestration,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,orchestration:options.orchestration,async authenticate(request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
@@ -58,6 +60,12 @@ export function createRuntimeApp(options:Options){
   if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
   if(sessions)app.route('/',sessions.app);
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
+    followups:(run,externalId,actor)=>actor?{
+      claim:()=>followups.claim(actor,run.runId,externalId),
+      settle:(id,insertedId)=>{
+        if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
+      },
+    }:undefined,
     bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
     reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
     onText(event){

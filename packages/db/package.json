@@ -20,7 +20,8 @@
     "./core-mock-import": "./src/core-mock-import.ts",
     "./core-schema": "./src/core-schema.ts",
     "./tunnel-store": "./src/tunnel-store.ts",
-    "./runtime-ledger": "./src/runtime-ledger.ts"
+    "./runtime-ledger": "./src/runtime-ledger.ts",
+    "./runtime-followups": "./src/runtime-followups.ts"
   },
   "dependencies": {
     "@rundo/channels": "workspace:*",
