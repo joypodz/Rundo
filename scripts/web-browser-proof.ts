@@ -1,6 +1,8 @@
 import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {constants} from 'node:fs';
-import {access,lstat,mkdtemp,readFile,realpath,rm} from 'node:fs/promises';
+import {access,lstat,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,sep} from 'node:path';
@@ -9,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -205,13 +207,78 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
   }
 }
 
+async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string){
+  const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
+  const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
+  const owner={tenant:'proof',actor:'owner'},ownerToken=randomBytes(32).toString('hex');
+  const db=new DatabaseSync(':memory:');
+  let runtime:ReturnType<typeof createRuntimeApp>|undefined,server:Awaited<ReturnType<typeof listenRuntimeLoopback>>|undefined;
+  let browser:Browser|undefined,step='生产运行端';
+  try{
+    await writeFile(join(root,'approval.txt'),'synthetic proof',{flag:'wx',mode:0o600});
+    const executable=await realpath(process.execPath);
+    const peer=fileURLToPath(new URL('../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+    runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,hooks:{
+      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,'permission',task.id+':start']},
+        grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
+      onText(){},
+      async reconcileResult(_task,evidence){
+        if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'synthetic proof'};
+      },
+    }});
+    server=await listenRuntimeLoopback(runtime);
+    const origin=server.url;
+    step='Chromium 沙箱';
+    browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
+      args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
+    const context=await browser.newContext({viewport:{width:1240,height:800},serviceWorkers:'block',acceptDownloads:false});
+    let blocked=false;
+    await context.route('**/*',route=>{
+      if(new URL(route.request().url()).origin===origin)return route.continue();
+      blocked=true;return route.abort();
+    });
+    const page=await context.newPage();
+    page.setDefaultTimeout(6500);
+    const loc=(selector:string)=>page.locator(selector);
+    step='生产页面连接';
+    if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
+    await loc('#token').fill(ownerToken);
+    await loc('#connect button').click();
+    await loc('#prompt').fill('synthetic approved text');
+    await loc('#submit-button').click();
+    step='任务审批';
+    await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='等待审批',null,{timeout:6500});
+    await loc('#start').click();
+    step='一次性读取审批';
+    await loc('#read-approve').click();
+    step='终态与明文输出';
+    await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='已成功',null,{timeout:6500});
+    const isolated=await page.evaluate(()=>{
+      const token=document.querySelector<HTMLInputElement>('#token');
+      const approval=document.querySelector<HTMLElement>('#read-actions');
+      return token?.value===''&&approval?.hidden===true&&document.querySelector('#output')?.textContent==='fixture output'&&
+        localStorage.length===0&&sessionStorage.length===0;
+    });
+    if(!isolated||blocked)throw Error();
+    console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
+      productionWeb:true,taskApproval:true,readApproval:true,output:true,terminal:true,realAgent:false}));
+  }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
+  finally{
+    await browser?.close().catch(()=>{});
+    if(server)await server.close();
+    else await runtime?.close();
+    db.close();
+  }
+}
+
 async function proof(){
   const argv=process.argv.slice(2);
   if(argv.length===1&&argv[0]==='--help'){console.log(usage);return;}
   const acpChoice=argv.length===6&&argv[5]==='--synthetic-acp-choice';
   const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
-  if((argv.length!==5&&!synthetic&&!overlap)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
+  const production=argv.length===6&&argv[5]==='--production-runtime';
+  if((argv.length!==5&&!synthetic&&!overlap&&!production)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
   if(process.getuid?.()===0)throw Error('验收需使用保留 Chromium 沙箱的非 root 运行用户。');
@@ -238,8 +305,8 @@ async function proof(){
   const playwright=require(entry) as Playwright;
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
-  if(synthetic||overlap){
-    try{if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
+  if(synthetic||overlap||production){
+    try{if(production)await proveProductionRuntime(playwright,binary,env,root);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }
