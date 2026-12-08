@@ -1,6 +1,6 @@
 // The repository entry point composes independent apps; they never import each other.
 import {initLocalPreview} from '../packages/protocol/src/local-preview.ts';
-import {readStorageConfig} from '../apps/server/src/storage.ts';
+import {readPostgresSteeringFlag,readStorageConfig} from '../apps/server/src/storage.ts';
 
 try{
   const [, ,command,scope,...extra]=process.argv;
@@ -8,7 +8,7 @@ try{
     await import('../apps/cli/src/main.ts');
   }else{
     if(scope!=='--local'||extra.length!==0)throw new Error('用法：pnpm rundo up --local');
-    readStorageConfig();
+    readPostgresSteeringFlag(readStorageConfig().kind);
     if(process.env.RUNDO_PREVIEW_TOKEN===undefined)await initLocalPreview();
     await import('../apps/server/src/main.ts');
   }

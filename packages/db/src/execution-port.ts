@@ -15,6 +15,6 @@ export interface ExecutionRepository {
   clearRecovery(who:Principal,id:string):Result<void>;
   finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>):Result<void>;
   flagCancel(who:Principal,id:string):Result<Task|undefined>;
-  claimMockSteer(who:Principal,id:string):Result<{id:string;instruction:string}|undefined>;
-  settleMockSteer(who:Principal,taskId:string,id:string,state:'acknowledged'|'review'):Result<void>;
+  claimMockSteer(who:Principal,id:string):Result<{id:string;instruction:string;executionId?:string}|undefined>;
+  settleMockSteer(who:Principal,taskId:string,id:string,state:'acknowledged'|'review',executionId?:string):Result<void>;
 }

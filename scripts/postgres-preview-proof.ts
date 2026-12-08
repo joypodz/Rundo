@@ -12,10 +12,11 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {sampleWorkbook} from './sample-workbook.ts';
 
-const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer]（固定回环主机和测试角色）';
+const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer | --mock-steering]（固定回环主机和测试角色）';
 if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);process.exit(0);}
 const abrupt=process.argv.length===4&&process.argv[3]==='--abrupt-writer';
-if((process.argv.length!==3&&!abrupt)||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
+const steeringMode=process.argv.length===4&&process.argv[3]==='--mock-steering';
+if((process.argv.length!==3&&!abrupt&&!steeringMode)||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
 if(!password||!(/^[A-Za-z0-9_-]{24,128}$/).test(password)||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)
   throw Error('请先启动独立回环测试库并提供一次性的合成密码。');
@@ -50,6 +51,7 @@ const port=await availablePort(),origin='http://127.0.0.1:'+port;
 const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
 const fixtureSecret=randomBytes(32).toString('hex');
 const env={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:work,TMPDIR:work,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
+  ...(steeringMode?{RUNDO_MOCK_PG_STEERING:'1'}:{}),
   RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,
   RUNDO_POSTGRES_URL:connectionString,
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
@@ -115,7 +117,8 @@ try{
   assert.equal((await observe('/web')).status,404);
   assert.match(await (await observe('/observer')).text(),/只读观察/);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
-  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean};realProviders:boolean};
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean};realProviders:boolean};
+  assert.equal(viewCaps.driver.steering,steeringMode);
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
   assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.githubFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
@@ -131,7 +134,9 @@ try{
   const message={channel:'cli',installation:'test',thread:'proof',messageId:randomUUID(),text:'synthetic preview'};
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};
-  const observerPath='/v1/observer/tasks/'+task.id;
+  const observerPath='/v1/observer/tasks/'+task.id,steeringPath='/v1/tasks/'+task.id+'/steering';
+  if(!steeringMode)assert.equal((await call(steeringPath)).status,404);
+  else assert.equal((await call(steeringPath,{requestId:randomUUID(),text:'not running'})).status,404);
   assert.equal((await observe(observerPath,'GET',token)).status,401);
   assert.equal((await observe(observerPath+'/cancel','POST')).status,405);
   const observed=(await (await observe(observerPath)).json()) as {task:{id:string;state:string;approval:string};events:unknown[]};
@@ -185,6 +190,50 @@ try{
     await delay(20);
   }
   assert.ok(originalId,'PostgreSQL Mock execution attached before restart');
+  let releaseSteeringFixture:(()=>Promise<void>)|undefined;
+  if(steeringMode){
+    const syntheticDb=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:3000});
+    await syntheticDb.connect();
+    const updateClock=async(finishAt:number)=>{
+      const result=await syntheticDb.query<{id:string}>(`UPDATE rundo_mock_executions SET finish_at=$3
+        WHERE id=$1 AND idempotency_key=$2 AND state='running' RETURNING id`,[originalId,task.id+':start',finishAt]);
+      assert.deepEqual(result.rows,[{id:originalId}]);
+    };
+    try{
+      await syntheticDb.query('SET search_path TO '+schema);
+      await updateClock(Date.now()+90_000);
+      const draft={requestId:randomUUID(),text:'controller fixture, do not execute text'};
+      assert.equal((await call(steeringPath,draft,false)).status,401);
+      const submitted=await call(steeringPath,draft);assert.equal(submitted.status,202);
+      const {id:direction}=await submitted.json() as {id:string};
+      assert.deepEqual(await (await call(steeringPath,draft)).json(),{id:direction,duplicate:true});
+      assert.equal((await call(steeringPath,{...draft,text:'changed selection'})).status,409);
+      let metadata:unknown;
+      for(let i=0;i<80;i++){
+        metadata=await (await call(steeringPath)).json();
+        if(JSON.stringify(metadata).includes('acknowledged'))break;
+        await delay(40);
+      }
+      assert.deepEqual(metadata,{requests:[{id:direction,state:'acknowledged',origin:'operator'}],reviews:[],reviewDismissalSupported:false});
+      const proof=await syntheticDb.query<{execution_id:string;count:number}>(`
+        SELECT execution_id,count(*)::int AS count FROM rundo_mock_steering_ack WHERE command_id=$1 GROUP BY execution_id
+      `,[direction]);
+      assert.deepEqual(proof.rows,[{execution_id:originalId,count:1}]);
+      assert.deepEqual((await syntheticDb.query<{instruction:string}>('SELECT instruction FROM rundo_mock_steering WHERE id=$1',[direction])).rows,
+        [{instruction:''}]);
+      assert.doesNotMatch(JSON.stringify(metadata),/controller fixture/);
+      assert.equal((await call(steeringPath+'/review-dismiss',{id:direction})).status,404);
+    }finally{await syntheticDb.end();}
+    releaseSteeringFixture=async()=>{
+      const release=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
+      await release.connect();
+      try{
+        await release.query('SET search_path TO '+schema);
+        await release.query(`UPDATE rundo_mock_executions SET finish_at=$3
+          WHERE id=$1 AND idempotency_key=$2 AND state='running'`,[originalId,task.id+':start',Date.now()+1500]);
+      }finally{await release.end();}
+    };
+  }
   const firstArtifact=await call('/v1/tasks/'+task.id+'/artifacts',
     {requestId:randomUUID(),name:'grant.txt',text:'hello'});
   assert.equal(firstArtifact.status,201);
@@ -197,6 +246,7 @@ try{
   assert.equal((await call('/v1/tasks/'+childId+'/lease',{})).status,200);
   assert.equal((await call('/v1/tasks/'+childId+'/inputs',undefined,false)).status,401);
   assert.deepEqual(await (await call('/v1/tasks/'+childId+'/inputs')).json(),{inputs:[{ref:grant,name:'grant.txt',bytes:5}]});
+  await releaseSteeringFixture?.();
   await stop();
   child=start();exited=once(child,'exit');
   await ready();
@@ -459,6 +509,7 @@ try{
       console.log('PostgreSQL 独立写入异常退出验收通过：单写锁释放后手动接续；只读观察持续在线，原执行及原议题终态回执均只有一份。');
     }finally{await fixtureDb.end();}
   }
+  if(steeringMode)console.log('PostgreSQL 显式 Mock 转向已通过：原执行确认一次，未执行指令正文。');
   console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 写入排他和只读观察并行、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{

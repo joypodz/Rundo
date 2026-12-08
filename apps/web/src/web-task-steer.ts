@@ -37,7 +37,7 @@ async function readSteering(run,id,check){
     steerSupported=capability?.mode==='mock-only'&&capability.realProviders===false&&capability.driver?.steering===true;
     if(!steerSupported){by('steer-output').textContent='';clearSteerReviews();return '当前预览未启用模拟转向。';}
   }
-  const {requests,reviews=[]}=await request(run,path(id)+'/steering');
+  const {requests,reviews=[],reviewDismissalSupported}=await request(run,path(id)+'/steering');
   if(chosenTask()!==id)throw Error('stale steering');
   if(!Array.isArray(requests)||requests.length>8||
     !requests.every(item=>item&&uuid.test(item.id)&&steerStates.has(item.state)))throw Error('steering');
@@ -52,6 +52,8 @@ async function readSteering(run,id,check){
     const option=document.createElement('option');option.value=item.id;option.textContent=item.id;select.append(option);
   }
   if(reviews.length){select.value=reviews[0].id;by('steer-review-form').hidden=false;}
+  if(reviewDismissalSupported===false&&requests.some(row=>row.state==='review'))
+    return '有待人工核对的指令，不会重发；当前 PostgreSQL 预览不能在此放弃复核。';
   return '已读取转向状态。';
 }
 by('steer-list').addEventListener('click',()=>{

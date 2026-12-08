@@ -62,9 +62,15 @@ export class ExecutionWorker {
         if(task.state==='running'&&this.driver.capabilities.mockSteering&&this.driver.steerMock){
           const next=await this.store.claimMockSteer(who,id);
           if(next){
-            try{await this.driver.steerMock(task.externalId,next.id,next.instruction);}
-            catch{await this.store.settleMockSteer(who,id,next.id,'review');return this.store.get(who,id);}
-            await this.store.settleMockSteer(who,id,next.id,'acknowledged');
+            const execution=next.executionId??task.externalId;
+            try{
+              if(execution!==task.externalId)throw Error('模拟转向执行已变化');
+              await this.driver.steerMock(execution,next.id,next.instruction);
+            }catch{
+              await this.store.settleMockSteer(who,id,next.id,'review',execution);
+              return this.store.get(who,id);
+            }
+            await this.store.settleMockSteer(who,id,next.id,'acknowledged',execution);
           }
         }
       }

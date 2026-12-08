@@ -4,13 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts test/postgres-github-intake.test.ts",
+    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts test/postgres-github-intake.test.ts test/postgres-mock-steering.test.ts",
     "proof:core-mock": "node --test test/core-mock-import.test.ts"
   },
   "exports": {
     ".": "./src/index.ts",
     "./postgres-outbox": "./src/postgres-outbox.ts",
     "./postgres-execution": "./src/postgres-execution.ts",
+    "./postgres-mock-steering": "./src/postgres-mock-steering.ts",
     "./postgres-intake": "./src/postgres-intake.ts",
     "./postgres-artifacts": "./src/postgres-artifacts.ts",
     "./postgres-children": "./src/postgres-children.ts",

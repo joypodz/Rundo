@@ -9,12 +9,13 @@ import {PostgresArtifacts,postgresArtifactMigration} from '@rundo/db/postgres-ar
 import {artifactRoutes} from './artifact-routes.ts';
 import {PostgresChildren} from '@rundo/db/postgres-children';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
+import {PostgresMockSteering,postgresMockSteeringMigration} from '@rundo/db/postgres-mock-steering';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import {PostgresOutbox,type Queryable} from '@rundo/db/postgres-outbox';
 import {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
-import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock-driver.ts';
+import {PostgresMockDriver,postgresMockExecutionMigration,postgresMockSteeringAcknowledgementMigration} from './postgres-mock-driver.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
@@ -31,7 +32,7 @@ import {mockAgentCatalog} from './web-agent-catalog.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
-import type {StorageConfig} from './storage.ts';
+import {readPostgresSteeringFlag,type StorageConfig} from './storage.ts';
 import type {RedisIngress} from './redis-ingress.ts';
 
 type Connection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
@@ -42,6 +43,7 @@ const lockNamespace=2_015_127_887;
 
 export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
+  const steeringEnabled=readPostgresSteeringFlag('postgres');
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
     throw Error('模拟渠道须使用独立的 64 位十六进制密钥');
@@ -57,13 +59,15 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(!got.rows[0]?.ok)throw Error('lease required');
     // The verified identifier is fixed before opening the app. No provider schema or user query is accepted.
     await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
-    await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresWorkbookNoteMigration+postgresMockExecutionMigration,[]);
+    await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresWorkbookNoteMigration+postgresMockExecutionMigration+
+      (steeringEnabled?postgresMockSteeringMigration+postgresMockSteeringAcknowledgementMigration:''),[]);
   }catch{
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
   }
-  const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
-  const mock=new PostgresMockDriver(pool);
+  const steering=steeringEnabled?new PostgresMockSteering(pool):undefined;
+  const db=new PostgresExecutionRepository(pool,Date.now,steering),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
+  const mock=new PostgresMockDriver(pool,Date.now,steeringEnabled);
   const approvalTtl=process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined;
   const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture((scope,who,event)=>{
     const admit=()=>inbox.receive(who,event,driverId,approvalTtl,true);
@@ -113,8 +117,21 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     }catch(error){if(error instanceof WaitLimit)return c.json({error:'并发等待过多'},429);throw error;}
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
-    driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
+    driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:steeringEnabled},
     local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),...(protocolFixture?.githubEnabled?{githubFixture:true}:{}),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
+  if(steering){
+    const request=z.strictObject({requestId:z.uuid(),text:z.string().trim().min(1).max(1000)});
+    app.post('/v1/tasks/:id/steering',async c=>{
+      const input=request.parse(await c.req.json()),taskId=z.uuid().parse(c.req.param('id'));
+      const saved=await steering.enqueue(owner,taskId,input.requestId,input.text,'operator');
+      return saved?c.json(saved,saved.duplicate?200:202):c.json({error:'模拟转向任务不可用'},404);
+    });
+    app.get('/v1/tasks/:id/steering',async c=>{
+      const id=z.uuid().parse(c.req.param('id'));
+      if(!await db.ownsTask(owner,id))return c.json({error:'任务不存在'},404);
+      return c.json({requests:await steering.timeline(owner,id),reviews:[],reviewDismissalSupported:false});
+    });
+  }
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');

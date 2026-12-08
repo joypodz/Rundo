@@ -1,6 +1,7 @@
 import type {ApprovalDecision,PreviewReceiptScope,Principal,RemoteStatus} from '@rundo/protocol';
 import {WebChannelSource} from '@rundo/protocol';
 import {Conflict,type Approval,type Task} from './index.ts';
+import type {PostgresMockSteering} from './postgres-mock-steering.ts';
 import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
 import {postgresChildrenMigration} from './postgres-children.ts';
 import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
@@ -98,7 +99,10 @@ type Row=Omit<Task,'approval'|'recovery'> & {
 export class PostgresExecutionRepository implements ExecutionRepository {
   private readonly database:Queryable;
   private readonly now:()=>number;
-  constructor(database:Queryable,now=Date.now){this.database=database;this.now=now;}
+  private readonly steering:PostgresMockSteering|undefined;
+  constructor(database:Queryable,now=Date.now,steering?:PostgresMockSteering){
+    this.database=database;this.now=now;this.steering=steering;
+  }
   async get(who:Principal,id:string):Promise<Task|undefined>{
     const {rows}=await this.database.query<Row>(`
       SELECT t.id,t.tenant,t.actor,t.channel,t.installation,t.thread,t.text,t.driver_id AS "driverId",t.state,
@@ -298,12 +302,10 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     await this.database.query(`DELETE FROM rundo_recovery_delays WHERE task_id IN (SELECT id FROM rundo_tasks WHERE ${scoped})`,
       [who.tenant,who.actor,id]);
   }
-  // Preview-only steering belongs to SQLite until its PostgreSQL queue and session leases exist.
-  claimMockSteer(who:Principal,id:string):never{
-    void who;void id;
-    throw Error('PostgreSQL 后端尚未启用 Mock 转向');
+  async claimMockSteer(who:Principal,id:string){
+    return this.steering?.claim(who,id);
   }
-  settleMockSteer(){
-    throw Error('PostgreSQL 后端尚未启用 Mock 转向');
+  async settleMockSteer(who:Principal,taskId:string,id:string,state:'acknowledged'|'review',executionId?:string){
+    if(this.steering&&executionId)await this.steering.settle(who,taskId,id,executionId,state);
   }
 }

@@ -16,3 +16,10 @@ export function readStorageConfig(env:NodeJS.ProcessEnv=process.env):StorageConf
   }catch{throw Error('PostgreSQL 预览要求显式认证的 127.0.0.1 连接，'+fallback);}
   return {kind:'postgres',url:url!,schema};
 }
+
+export function readPostgresSteeringFlag(kind:StorageConfig['kind'],env:NodeJS.ProcessEnv=process.env){
+  const flag=env.RUNDO_MOCK_PG_STEERING;
+  if(flag!==undefined&&flag!=='0'&&flag!=='1')throw Error('RUNDO_MOCK_PG_STEERING 必须为 0 或 1');
+  if(flag==='1'&&kind!=='postgres')throw Error('RUNDO_MOCK_PG_STEERING 仅用于可选 PostgreSQL 预览');
+  return flag==='1';
+}

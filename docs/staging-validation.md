@@ -107,3 +107,8 @@ RUNDO_STORAGE_BACKEND=postgres PORT=8790 node scripts/postgres-observer.ts --loc
 浏览器访问回环 `/observer`，输入观察令牌和任务 ID。该进程使用默认事务只读的数据库连接，要求 schema 已存在；只查询当前本机预览所有者所选任务的状态、审批状态及有限事件元数据，不加载请求正文、凭据、产物或 Worker。拒绝写入、迁移、投递和执行，也不会把 PostgreSQL 失效回退成 SQLite。测试覆盖正常 writer 与独立 observer 并行以及第二 writer 被拒绝；这不是多写入实例、跨主机部署或故障转移。
 
 在**一次性 PostgreSQL 17 回环合成集群**中，可运行 `node scripts/postgres-preview-proof.ts --isolated-synthetic --abrupt-writer`。脚本只突然终止自己创建并核对的合成写入进程。独立观察服务保持在线，原锁释放之后才显式启动后继写入进程；验收核对原模拟执行标识、历史顺序和唯一原议题终态回执。不代表自动故障转移或真实 Agent 恢复。
+
+
+### PostgreSQL 合成转向队列
+
+`scripts/postgres-concurrency-proof.ts` 在临时测试 schema 显式加载独立合成转向表，不随正常预览迁移。它核对双连接并发、为人类保留一席、待发送的人类指令优先、确认超时转人工复核而不重发，以及取消时去除原文。默认不迁移、不启用转向。设置 `RUNDO_MOCK_PG_STEERING=1` 可在 PostgreSQL 预览通过 Web 提交并读取运行中 Mock 指令状态，回执只绑定原执行并记录不可逆摘要，不执行文本。未确认的转向当前不能通过 Web 放弃，也未启用 PostgreSQL 的终态门禁。可用 `scripts/postgres-preview-proof.ts --isolated-synthetic --mock-steering` 复验。

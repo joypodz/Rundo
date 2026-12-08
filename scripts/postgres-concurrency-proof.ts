@@ -7,6 +7,7 @@ import {PostgresChildren} from '../packages/db/src/postgres-children.ts';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
 import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgres-intake.ts';
 import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {PostgresMockSteering,postgresMockSteeringMigration} from '../packages/db/src/postgres-mock-steering.ts';
 import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../packages/db/src/postgres-workbook-notes.ts';
 import {PostgresMockDriver,postgresMockExecutionMigration} from '../apps/server/src/postgres-mock-driver.ts';
 
@@ -295,7 +296,43 @@ try{
   assert.ok(controls.every(reply=>reply?.state==='cancelled'));
   assert.equal((await aa.get(gitOwner,gitTarget))?.approval?.state,'withdrawn');
   assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_mock_channel_controls WHERE task_id=$1',[gitTarget])).rows[0].n,1);
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争、停止重放与 GitHub 合成接单与停止并发去重。');
+  await first.query(postgresMockSteeringMigration,[]);
+  const steeringTask=(await a.receive(owner,{channel:'cli',installation:'steer-proof',thread:'synthetic-private',
+    messageId:randomUUID(),text:'synthetic steering task'},'preview-mock')).task;
+  assert.equal(await aa.begin(owner,steeringTask.id),true);
+  const steeringExecution='steer-proof-'+randomUUID();
+  await aa.attach(owner,steeringTask.id,steeringExecution);
+  let steeringNow=1_800_000_000_000;
+  const forks=[first,second].map(db=>new PostgresMockSteering(db,()=>steeringNow));
+  const firstOrdinary=(await forks[0].enqueue(owner,steeringTask.id,randomUUID(),'synthetic ordinary first','delegated'))!;
+  async function fill(conn:PostgresMockSteering){
+    let count=0;
+    for(let i=0;i<4;i++){
+      try{await conn.enqueue(owner,steeringTask.id,randomUUID(),'synthetic other delegate','delegated');count++;}
+      catch(error){assert.match(String(error),/达到上限|已达上限/);}
+    }
+    return count;
+  }
+  assert.equal((await Promise.all(forks.map(fill))).reduce((sum,n)=>sum+n,0),6);
+  const operatorRequest=randomUUID();
+  const receivedSteer=await Promise.all(forks.map(db=>db.enqueue(owner,steeringTask.id,operatorRequest,
+    'synthetic operator priority','operator')));
+  assert.equal(receivedSteer[0]?.id,receivedSteer[1]?.id);
+  assert.deepEqual(receivedSteer.map(result=>result?.duplicate).sort(),[false,true]);
+  const claimed=await Promise.all(forks.map(db=>db.claim(owner,steeringTask.id)));
+  assert.deepEqual(claimed.filter(Boolean),[{id:receivedSteer[0]!.id,instruction:'synthetic operator priority',executionId:steeringExecution}]);
+  assert.equal(await forks[1].settle(owner,steeringTask.id,receivedSteer[0]!.id,steeringExecution,'acknowledged'),true);
+  const following=await forks[1].claim(owner,steeringTask.id);
+  assert.equal(following?.id,firstOrdinary.id);
+  steeringNow+=10_000;
+  assert.equal(await forks[0].claim(owner,steeringTask.id),undefined);
+  assert.equal(await forks[1].settle(owner,steeringTask.id,firstOrdinary.id,steeringExecution,'acknowledged'),false);
+  assert.equal((await aa.flagCancel(owner,steeringTask.id))?.state,'cancel_requested');
+  const steeringTimeline=await forks[1].timeline(owner,steeringTask.id);
+  assert.equal(steeringTimeline.filter(row=>row.state==='review').length,1);
+  assert.equal(steeringTimeline.filter(row=>row.state==='cancelled').length,6);
+  assert.doesNotMatch(JSON.stringify(steeringTimeline),/synthetic|steer-proof/);
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争、停止重放与 GitHub 合成接单与停止并发去重、独立转向队列人工优先。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);
