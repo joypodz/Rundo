@@ -16,3 +16,5 @@ export interface Driver {
   /** The same cancellation key may be delivered again after disconnect. */
   requestCancel?(externalId:string,idempotencyKey:string):Promise<void>;
 }
+
+export {HttpsAgentDriver} from './https-agent-driver.ts';
