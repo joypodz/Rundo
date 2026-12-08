@@ -261,6 +261,26 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('catalog-read');
   assert.match(element('catalog-output').textContent,/API 密钥（不接收凭据）/);
   assert.match(element('catalog-output').textContent,/密钥（必填声明）/);
+  assert.equal(element('catalog-web-declarations').hidden,false);
+  const name='web-declared-acp';
+  const manifest=JSON.stringify({name,displayName:'Discard title',version:'1.0.0',driver:'acp',runtime:'local',
+    entry:'discard scanner-command',capabilities:{tags:['fixture'],costTier:'low',supportsSteer:false}});
+  element('catalog-web-manifest').value=manifest;
+  await fire('catalog-web-form','submit');
+  assert.match(element('catalog-web-output').textContent,/web-declared-acp/);
+  assert.doesNotMatch(element('catalog-web-output').textContent,/Discard title|scanner-command/);
+  assert.equal(element('catalog-web-save').disabled,false);
+  assert.equal(db.mockWebAgentDeclarations(who).length,0);
+  element('catalog-web-manifest').value=manifest;
+  await fire('catalog-web-manifest','input');
+  assert.equal(element('catalog-web-save').disabled,true);
+  await fire('catalog-web-form','submit');
+  await fire('catalog-web-save');
+  assert.match(element('catalog-web-output').textContent,/未验证或连接 Agent/);
+  assert.equal(db.mockWebAgentDeclarations(who)[0]?.name,name);
+  await fire('catalog-web-list');
+  assert.match(element('catalog-web-output').textContent,/web-declared-acp/);
+  assert.equal(driver.starts,0);
   await fire('settings-show-orchestration');
   assert.equal(element('settings-providers').hidden,true);
   const previousSettingsAction=element('settings-show-orchestration').actions.get('click')!;

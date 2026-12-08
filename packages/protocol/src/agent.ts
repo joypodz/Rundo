@@ -61,3 +61,18 @@ export const AgentManifest = z.discriminatedUnion('driver', [
   }
 });
 export type AgentManifest = z.infer<typeof AgentManifest>;
+
+/** Inert metadata saved by Web. It cannot be used to start an Agent. */
+export const WebMockAgentDeclaration=z.strictObject({
+  name:AgentName,
+  driver:z.literal('acp'),
+  runtime:z.literal('local'),
+  capabilities:z.strictObject({
+    tags:z.array(AgentName).max(32),supportsSteer:z.boolean(),costTier:z.enum(['low','medium','high']),
+  }),
+  authPresentation:z.strictObject({
+    authType:z.enum(['native-login','api-key','oauth','bearer-header']),
+    fields:z.array(z.strictObject({kind:z.enum(['secret','url','text']),required:z.boolean()})).max(8),
+  }).optional(),
+});
+export type WebMockAgentDeclaration=z.infer<typeof WebMockAgentDeclaration>;

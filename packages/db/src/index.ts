@@ -7,6 +7,7 @@ import {MockRiskReviews} from './mock-risk-reviews.ts';
 import {MockDiffReviews} from './mock-diff-review.ts';
 import {allMockWebSteps,mockWebStepBit,mockWebStepIds,MockWebPlans,type MockWebPlanStepId} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
+import {WebMockAgentDeclaration} from '@rundo/protocol';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
 import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
@@ -863,6 +864,30 @@ export class Ledger implements Outbox {
       WHERE t.tenant=? AND t.actor=? AND t.channel=? AND t.installation=? AND t.thread=?
       AND g.state='pending' AND g.expires_at>? ORDER BY g.expires_at,g.id LIMIT 25`)
       .all(who.tenant,who.actor,source.channel,source.installation,thread,Date.now());
+  }
+  mockWebAgentDeclarations(who:Principal){
+    return this.db.prepare('SELECT name,declaration FROM mock_web_agent_declarations WHERE tenant=? AND actor=? ORDER BY name LIMIT 32')
+      .all(who.tenant,who.actor).map(row=>{
+        const declaration=WebMockAgentDeclaration.parse(JSON.parse(String(row.declaration)));
+        if(declaration.name!==row.name)throw Error('Agent 声明名称不符');
+        return declaration;
+      });
+  }
+  saveMockWebAgentDeclaration(who:Principal,input:WebMockAgentDeclaration){
+    const declaration=WebMockAgentDeclaration.parse(input),value=JSON.stringify(declaration);
+    return this.tx(()=>{
+      const prior=this.db.prepare('SELECT declaration FROM mock_web_agent_declarations WHERE tenant=? AND actor=? AND name=?')
+        .get(who.tenant,who.actor,declaration.name);
+      if(prior){
+        if(prior.declaration!==value)throw new Conflict('不能覆盖已有声明');
+        return {name:declaration.name,duplicate:true};
+      }
+      const count=this.db.prepare('SELECT COUNT(*) AS count FROM mock_web_agent_declarations WHERE tenant=? AND actor=?')
+        .get(who.tenant,who.actor);
+      if(Number(count?.count)>=32)throw new Conflict('声明数量已达上限');
+      this.db.prepare('INSERT INTO mock_web_agent_declarations VALUES(?,?,?,?)').run(who.tenant,who.actor,declaration.name,value);
+      return {name:declaration.name,duplicate:false};
+    });
   }
   scopedMockChannelResult(who:Principal,id:string,thread:string,source:PreviewReceiptScope){
     const row=this.db.prepare(`SELECT t.state,t.summary FROM tasks t

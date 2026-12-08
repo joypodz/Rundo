@@ -21,6 +21,7 @@
 | 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../test/channel-result.test.ts)、[分批状态](../test/channel-progress.test.ts)、[Web 原线程](../test/web-thread-preview.test.ts) |
 | 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../test/web-agent-declarations.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 | 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
 | 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
 | 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。不填充终端或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../test/web-csv-preview.test.ts)、[Markdown](../test/web-markdown-preview.test.ts)、[XLSX](../test/mock-workbook.test.ts) |

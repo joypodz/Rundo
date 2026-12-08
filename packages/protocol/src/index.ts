@@ -73,7 +73,7 @@ export type ExternalScope=z.infer<typeof ExternalScope>;
 export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
 export type TerminalRunState=z.infer<typeof TerminalRunState>;
 
-export { AgentManifest, AgentName } from './agent.ts';
+export { AgentManifest, AgentName, WebMockAgentDeclaration } from './agent.ts';
 export { MockDeviceRequest, MockDeviceReply, MockDeviceOfferRequest, MockDeviceBatchMax } from './mock-device.ts';
 export { MockPairRequest, MockPairReply, MockDeviceGrantReply } from './mock-pair.ts';
 export { MockArtifact } from './mock-artifact.ts';

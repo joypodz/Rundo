@@ -19,7 +19,7 @@ import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
-import {mockAgentCatalog} from './web-agent-catalog.ts';
+import {mockAgentCatalog,mockWebAgentDeclarations} from './web-agent-catalog.ts';
 import {mockWebPlanRoutes} from './mock-web-plan-routes.ts';
 import {mockReportAnnotationRoutes} from './mock-report-annotations.ts';
 import {mockDiffReviewRoutes} from './mock-diff-review-routes.ts';
@@ -52,6 +52,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   if(api.driverId==='preview-mock')app.route('/',mockWorkbookRoutes());
   if(api.driverId==='preview-mock')app.route('/',mockWebPlanRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api,readAgents));
   if(readAgents)app.route('/',mockAgentCatalog(readAgents));
+  const webAgentDeclarations=Boolean(readAgents&&api.driverId==='preview-mock');
+  if(webAgentDeclarations)app.route('/',mockWebAgentDeclarations<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   app.route('/',mockWorkspaceRisk());
   app.route('/',mockRiskReviewRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger));
   if(mockAgentCallbacks)app.route('/',mockAgentStatusRoutes<{Variables:{principal:Principal}}>(
@@ -70,7 +72,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
+      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),...(webAgentDeclarations?{webAgentDeclarations:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
     realProviders:false,
   }));
   if(schedulePreview){
