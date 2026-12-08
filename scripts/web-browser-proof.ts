@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -207,7 +207,7 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
   }
 }
 
-async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string){
+async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false){
   const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
   const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
   const owner={tenant:'proof',actor:'owner'},ownerToken=randomBytes(32).toString('hex');
@@ -217,9 +217,9 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
   try{
     await writeFile(join(root,'approval.txt'),'synthetic proof',{flag:'wx',mode:0o600});
     const executable=await realpath(process.execPath);
-    const peer=fileURLToPath(new URL('../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+    const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,hooks:{
-      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,'permission',task.id+':start']},
+      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
       onText(){},
       async reconcileResult(_task,evidence){
@@ -244,24 +244,32 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
     await loc('#token').fill(ownerToken);
     await loc('#connect button').click();
-    await loc('#prompt').fill('synthetic approved text');
+    await loc('#prompt').fill(followup?'first':'synthetic approved text');
     await loc('#submit-button').click();
     step='任务审批';
     await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='等待审批',null,{timeout:6500});
     await loc('#start').click();
-    step='一次性读取审批';
-    await loc('#read-approve').click();
+    if(followup){
+      step='同会话转向审批';
+      await loc('#followup-text').fill('approved supplement');
+      await loc('#followup-mode').press('ArrowDown');
+      await loc('#followup-submit').click();
+      await loc('#followup-list button:has-text("批准这条后续消息")').click();
+    }else{
+      step='一次性读取审批';
+      await loc('#read-approve').click();
+    }
     step='终态与明文输出';
     await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='已成功',null,{timeout:6500});
     const isolated=await page.evaluate(()=>{
       const token=document.querySelector<HTMLInputElement>('#token');
       const approval=document.querySelector<HTMLElement>('#read-actions');
-      return token?.value===''&&approval?.hidden===true&&document.querySelector('#output')?.textContent==='fixture output'&&
+      return token?.value===''&&approval?.hidden===true&&['fixture output','firstsecond'].includes(document.querySelector('#output')?.textContent??'')&&
         localStorage.length===0&&sessionStorage.length===0;
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,taskApproval:true,readApproval:true,output:true,terminal:true,realAgent:false}));
+      productionWeb:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});
@@ -277,7 +285,8 @@ async function proof(){
   const acpChoice=argv.length===6&&argv[5]==='--synthetic-acp-choice';
   const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
-  const production=argv.length===6&&argv[5]==='--production-runtime';
+  const productionFollowup=argv.length===6&&argv[5]==='--production-followup';
+  const production=productionFollowup||argv.length===6&&argv[5]==='--production-runtime';
   if((argv.length!==5&&!synthetic&&!overlap&&!production)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
@@ -306,7 +315,7 @@ async function proof(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
   if(synthetic||overlap||production){
-    try{if(production)await proveProductionRuntime(playwright,binary,env,root);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
+    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }

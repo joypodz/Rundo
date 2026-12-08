@@ -7,7 +7,7 @@ import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
-type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'>;
+type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'>;
 type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
@@ -54,6 +54,12 @@ export function makeRuntimeTaskRoutes(config:Config){
         {workspace:orchestration?.workspace??'default',mode:parsed.data.mode??'direct'});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
+  });
+  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups)}));
+  app.get('/v1/runtime/tasks/:id/tree',c=>{
+    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    return c.json({nodes:ledger.sessionTree(who,task.id)??[]});
   });
   app.get('/v1/runtime/tasks/:id',c=>{
     const task=owned(c.get('actor'),c.req.param('id'));

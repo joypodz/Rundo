@@ -115,6 +115,18 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
   }
+  sessionTree(who:Principal,id:string){
+    const root=this.sessionNode(who,id);
+    if(!root)return undefined;
+    return this.#db.prepare(`WITH RECURSIVE branch(id,remaining) AS (
+      SELECT ?,2
+      UNION ALL
+      SELECT n.task_id,b.remaining-1 FROM branch b JOIN runtime_session_nodes n ON n.parent_id=b.id
+        WHERE b.remaining>0 AND n.root_id=? AND n.workspace=?
+    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state
+      FROM branch b JOIN runtime_session_nodes n ON b.id=n.task_id JOIN runtime_tasks t ON b.id=t.id
+      WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`).all(id,root.rootId,root.workspace,who.tenant,who.actor) as unknown as Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState}>;
+  }
   spawnSession(who:Principal,parentId:string,requestId:string,prompt:string){
     if(!runtimeUuid.test(requestId)||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw error();
     return this.#tx(()=>{
