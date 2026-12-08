@@ -140,3 +140,67 @@ test('relocated driver fixtures are not exported or transitively imported by the
   }
   assert.match(violation(drivers,resolve(drivers.dir,'src/fake.ts'),'../../../tests/helpers/agent-drivers/http-mock.ts',all)!,/relative path/);
 });
+
+function runtimeImports(file:string,body:string){
+  const source=ts.createSourceFile(file,body,ts.ScriptTarget.Latest,true);
+  const found:string[]=[];
+  const add=(node:ts.Node|undefined)=>{
+    assert.ok(node&&ts.isStringLiteralLike(node),'production imports must point to literal modules');
+    found.push(node.text);
+  };
+  function visit(node:ts.Node){
+    if(ts.isImportDeclaration(node)){
+      const clause=node.importClause;
+      if(clause?.isTypeOnly)return;
+      const names=clause?.namedBindings;
+      if(!clause?.name&&names&&ts.isNamedImports(names)&&names.elements.length&&names.elements.every(name=>name.isTypeOnly))return;
+      add(node.moduleSpecifier);
+    }else if(ts.isExportDeclaration(node)){
+      if(node.isTypeOnly)return;
+      const names=node.exportClause;
+      if(names&&ts.isNamedExports(names)&&names.elements.length&&names.elements.every(name=>name.isTypeOnly))return;
+      if(node.moduleSpecifier)add(node.moduleSpecifier);
+    }else if(ts.isImportEqualsDeclaration(node)&&ts.isExternalModuleReference(node.moduleReference)){
+      if(!node.isTypeOnly)add(node.moduleReference.expression);
+    }else if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression)&&node.expression.text==='require')))add(node.arguments[0]);
+    ts.forEachChild(node,visit);
+  }
+  visit(source);
+  return found;
+}
+
+test('opt-in production HTTP listener imports no preview fixtures or mandatory Redis/Postgres clients',async()=>{
+  const all=await workspaces(),server=all.get('@rundo/server')!;
+  const visited=new Set<string>();
+  const wanted=['@agentclientprotocol/sdk/experimental/v2','hono','hono/body-limit','@hono/node-server','zod'];
+  async function walk(file:string){
+    if(visited.has(file))return;
+    const local=relative(root,file).split(sep).join('/');
+    assert.match(local,/^(apps|packages)\//);
+    assert.doesNotMatch(local,/(?:mock|fixture|preview|synthetic)/i);
+    visited.add(file);
+    for(const specifier of runtimeImports(file,await readFile(file,'utf8'))){
+      if(specifier.startsWith('.')){
+        await walk(resolve(dirname(file),specifier));
+        continue;
+      }
+      if(specifier.startsWith('node:'))continue;
+      const names=specifier.split('/');
+      const dependency=all.get(names.splice(0,specifier.startsWith('@')?2:1).join('/'));
+      if(!dependency){
+        assert.ok(wanted.includes(specifier),`Unexpected production dependency: ${specifier}`);
+        continue;
+      }
+      const target=dependency.exports?.[names.length?'./'+names.join('/') : '.'];
+      assert.ok(target);
+      await walk(resolve(dependency.dir,target));
+    }
+  }
+  // Traverse the real JS edges only: type references cannot activate preview code at runtime.
+  await walk(resolve(server.dir,'src/runtime-loopback.ts'));
+  assert.ok(!visited.has(resolve(root,'packages/db/src/runtime-ledger.ts')));
+  await walk(resolve(server.dir,'src/runtime-app.ts'));
+  assert.ok(visited.has(resolve(root,'packages/db/src/runtime-ledger.ts')));
+  assert.ok(visited.has(resolve(root,'packages/protocol/src/execution.ts')));
+});

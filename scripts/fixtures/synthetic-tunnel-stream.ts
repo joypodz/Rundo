@@ -1,7 +1,7 @@
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {SyntheticTunnelReplay,type TunnelScope} from '../../packages/core/src/index.ts';
+import {SyntheticTunnelReplay,type TunnelScope} from '../../tests/helpers/tunnel/synthetic-tunnel-replay.ts';
 
 const scope:TunnelScope={tenant:'synthetic-tenant',actor:'fixture-owner',nodeId:'fixture-node',leaseId:'fixture-lease'};
 const ttl=180_000,maxClients=2,maxBody=192;

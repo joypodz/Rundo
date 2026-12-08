@@ -3,7 +3,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import test from 'node:test';
-import {SyntheticTunnelReplay,type TunnelScope} from '../packages/core/src/index.ts';
+import {SyntheticTunnelReplay,type TunnelScope} from '../tests/helpers/tunnel/synthetic-tunnel-replay.ts';
 
 const scope:TunnelScope={tenant:'synthetic-tenant',actor:'owner',nodeId:'fixture-node',leaseId:'fixture-lease'};
 

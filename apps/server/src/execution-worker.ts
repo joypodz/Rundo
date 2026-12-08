@@ -1,5 +1,6 @@
 import {z} from 'zod';
-import {RemoteStatus,type Principal} from '@rundo/protocol';
+import {RemoteStatus} from '@rundo/protocol/execution';
+import type {Principal} from '@rundo/protocol';
 import type {ExecutionRepository} from '@rundo/db';
 import {decideExecutionTick} from '@rundo/core';
 import type {Driver} from '@rundo/agent-drivers';

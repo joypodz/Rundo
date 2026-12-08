@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import {RemoteStatus} from './execution.ts';
+export {RemoteStatus} from './execution.ts';
 
 const Id=z.string().trim().min(1).max(128);
 const Text=z.string().trim().min(1).max(12_000);
@@ -21,13 +23,6 @@ export const Runner=z.strictObject({
 });
 export const RunState=z.enum(['queued','submitting','running','cancel_requested','succeeded','failed','cancelled']);
 export type RunState=z.infer<typeof RunState>;
-export const RemoteStatus=z.discriminatedUnion('state',[
-  z.strictObject({state:z.literal('running')}),
-  z.strictObject({state:z.literal('succeeded'),summary:Text}),
-  z.strictObject({state:z.literal('failed'),summary:Text}),
-  z.strictObject({state:z.literal('cancelled')})
-]);
-export type RemoteStatus=z.infer<typeof RemoteStatus>;
 export const MockTransportAck=z.strictObject({externalId:z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/)});
 export const MockTransportEvent=z.strictObject({
   externalId:MockTransportAck.shape.externalId,seq:z.number().int().positive(),
