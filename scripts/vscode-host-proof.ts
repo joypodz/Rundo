@@ -9,16 +9,44 @@ import {isAbsolute,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
-const usage='Usage: node scripts/vscode-host-proof.ts --editor-executable /absolute/code --isolated-runner';
+import {displayIpc} from './vscode-display-ipc.ts';
+
+const usage='Usage: node scripts/vscode-host-proof.ts --editor-executable /absolute/code --isolated-runner\n       node scripts/vscode-host-proof.ts --preflight --isolated-runner [--editor-executable /absolute/code]';
 const fromRepo=(path:string)=>fileURLToPath(new URL('../'+path,import.meta.url));
 async function readJson<T>(response:Response):Promise<T>{
   try{return await response.json() as T;}catch{throw Error('Invalid response from the isolated Mock preview');}
 }
+function canonicalArg(candidate:string|undefined):candidate is string{
+  return candidate!==undefined&&isAbsolute(candidate)&&!/[\x00-\x1f\x7f]/.test(candidate);
+}
 function settings(args:readonly string[]){
-  if(args.length===1&&args[0]==='--help')return {help:true} as const;
-  if(args.length!==3||args[0]!=='--editor-executable'||args[2]!=='--isolated-runner'||
-    !isAbsolute(args[1]!)||/[\x00-\x1f\x7f]/.test(args[1]!))throw Error(usage);
-  return {help:false,editor:args[1]!} as const;
+  if(args.length===1&&args[0]==='--help')return {mode:'help'} as const;
+  if(args[0]==='--preflight'&&args[1]==='--isolated-runner'){
+    if(args.length===2)return {mode:'preflight',editor:undefined} as const;
+    if(args.length===4&&args[2]==='--editor-executable'&&canonicalArg(args[3]))
+      return {mode:'preflight',editor:args[3]} as const;
+  }
+  if(args.length===3&&args[0]==='--editor-executable'&&args[2]==='--isolated-runner'&&canonicalArg(args[1]))
+    return {mode:'run',editor:args[1]} as const;
+  throw Error(usage);
+}
+async function canonicalExecutable(path:string){
+  try{
+    if(await realpath(path)!==path||!(await lstat(path)).isFile())return false;
+    await access(path,constants.X_OK);
+    return true;
+  }catch{return false;}
+}
+function hasDisplayMarker(){return Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY);}
+async function preflight(candidate?:string){
+  const linux=process.platform==='linux',nonRoot=linux&&(process.getuid?.()??0)>0;
+  const [ipc,accepted]=await Promise.all([displayIpc(),candidate===undefined?false:canonicalExecutable(candidate)]);
+  const displayMarker=hasDisplayMarker()?'set':'missing';
+  const executable=candidate===undefined?'not-supplied':accepted?'canonical-file':'unavailable';
+  const readyForOperatorCheck=linux&&nonRoot&&displayMarker==='set'&&accepted&&ipc==='private-unix-available';
+  console.log(JSON.stringify({linux,nonRoot,displayMarker,executable,ipc,readyForOperatorCheck,
+    isolatedDisplayVerified:false,editorProvenanceVerified:false,liveEditorValidation:false}));
+  if(!readyForOperatorCheck)process.exitCode=2;
 }
 async function loopbackPort(){
   const reserved=createServer();
@@ -44,12 +72,13 @@ async function shutdown(job:Launched|undefined){
 }
 async function main(){
   const option=settings(process.argv.slice(2));
-  if(option.help){console.log(usage);return;}
+  if(option.mode==='help'){console.log(usage);return;}
+  if(option.mode==='preflight'){await preflight(option.editor);return;}
   if(process.platform!=='linux')throw Error('Use an authorized isolated Linux test runner');
-  if(!process.env.DISPLAY&&!process.env.WAYLAND_DISPLAY)throw Error('The isolated runner needs its own display');
-  const binary=await realpath(option.editor);
-  if(binary!==option.editor||!(await lstat(binary)).isFile())throw Error('Choose the canonical installed editor executable');
-  await access(binary,constants.X_OK);
+  if(!hasDisplayMarker())throw Error('The isolated runner needs its own display');
+  if((process.getuid?.()??0)===0)throw Error('The isolated runner must not run the editor as root');
+  const binary=option.editor;
+  if(!await canonicalExecutable(binary))throw Error('Choose the canonical installed editor executable');
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-editor-proof-')));
   const fixture=join(root,'fixture.json'),evidence=join(root,'evidence.json'),data=join(root,'rundo-data');
   const home=join(root,'home'),toolTmp=join(root,'tmp'),editorData=join(root,'editor'),workspace=join(root,'workspace');

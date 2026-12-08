@@ -41,7 +41,9 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 
 入口不下载编辑器、不安装扩展，也不会关闭沙盒。它启动临时本机 Mock，在使用隔离配置的空编辑器窗口尝试验证实际宿主激活、命令注册、扩展读取器经回环加载任务树和跟随状态。先用 `--help` 查看参数。此自动检查**不代替**真实界面中的令牌导入、SecretStorage 或视觉确认；没有合适的独立测试机时，只能运行带合成宿主的单元测试。
 
-在 Linux 上计划自行启动 X 或 Wayland 私有显示服务时，可再运行 `node scripts/staging-readiness.ts --require editor-display-ipc`。它只尝试绑定一个临时私有 Unix 套接字，不启动显示，也不证明 Electron 已运行。本次云端的私有文件系统套接字和独立抽象套接字均返回权限拒绝，且没有既有显示和 VS Code，因此未下载编辑器，也没有改用 TCP 显示。真实编辑器宿主验收仍待具备私有显示的云运行机。
+正式执行前，先跑 `node scripts/vscode-host-proof.ts --preflight --isolated-runner --editor-executable /absolute/canonical/path/to/code`。找不到候选时可以省略 `--editor-executable`，仍能收集固定类别的诊断。预检不会启动程序、Mock 服务或显示服务，只检查非 root Linux、显示环境标志、临时私有 Unix 套接字绑定和给定路径的可执行普通文件。输出不包含显示值、候选路径或错误原文。即使 `readyForOperatorCheck` 为真，也要在运行前另行核实显示确实独立、编辑器来自可信安装；预检不验证这些，也不是实际宿主结果。Linux 无头环境可参照 [VS Code 官方 CI 指南](https://code.visualstudio.com/api/working-with-extensions/continuous-integration)使用专用测试显示。
+
+本次云端为非 root；无测试显示、无已验证的编辑器候选，Node 私有临时套接字绑定被拒绝，独立原生 AF_UNIX 检查也返回权限拒绝。没有启动真实宿主、改用 TCP 显示或降低沙箱。实际宿主仍待具备独立显示和私有 IPC 的云运行机。
 
 3. 在实际宿主验证任务树、实时跟随及断开后续读；执行「忘记令牌」后核对不再读取任务，再退出并清理两个临时环境。记录 Git 树、编辑器版本及通过的动作，不记录令牌或任务正文。没有实际启动证据时，只标为 Mock 编辑器验收。
 

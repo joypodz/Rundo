@@ -1,11 +1,11 @@
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
 import {access,lstat,mkdtemp,rm} from 'node:fs/promises';
-import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe,type DisplayIpcProbe} from './staging-contract.ts';
+import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe} from './staging-contract.ts';
+import {displayIpc} from './vscode-display-ipc.ts';
 import {doctorOffline} from '../apps/cli/src/commands/doctor.ts';
 
 const run=promisify(execFile);
@@ -24,20 +24,6 @@ async function linuxIsolation():Promise<IsolationProbe>{
     return 'no-op-passed';
   }catch{return 'blocked';}
   finally{await rm(home,{recursive:true,force:true});}
-}
-async function displayIpc():Promise<DisplayIpcProbe>{
-  if(process.platform!=='linux')return 'not-linux';
-  const directory=await mkdtemp(join(tmpdir(),'rundo-display-'));
-  try{
-    // Independent primitive only: no access to actual DISPLAY, window server, or user data.
-    return await new Promise<DisplayIpcProbe>(resolve=>{
-      const probe=createServer();
-      probe.once('error',()=>resolve('private-unix-blocked'));
-      probe.listen(join(directory,'probe.sock'),()=>probe.close(error=>
-        resolve(error?'private-unix-blocked':'private-unix-available')));
-    });
-  }catch{return 'private-unix-blocked';}
-  finally{await rm(directory,{recursive:true,force:true});}
 }
 async function desktopPresent(candidate?:string){
   if(candidate){
