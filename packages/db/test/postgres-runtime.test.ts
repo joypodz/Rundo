@@ -534,3 +534,27 @@ test('PostgreSQL production app forwards an owner-bound SSE command and acknowle
     assert.equal((await commands.next()).done,true);
   }finally{stop.abort();await commands.return?.();}
 });
+
+test('PostgreSQL stop intent checks authenticated Feishu scope before changing a running task',async t=>{
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(pg,()=>1000);
+  const source={channel:'feishu',installation:'feishu-live-fixture',thread:'oc_fixture:om_root',messageId:'feishu-one',text:'synthetic input'} as const;
+  const {task}=await store.receive(owner,source,'local-acp');
+  const {task:web}=await store.receive(owner,first,'local-acp');
+  const intent={installation:source.installation,thread:source.thread};
+  const review=task.approval;
+  await store.decideApproval(owner,task.id,{approvalId:review.id,actionDigest:review.actionDigest,decision:'approve'});
+  assert.equal(await store.begin(owner,task.id),true);
+  await store.attach(owner,task.id,'external-fixture');
+  assert.equal(await store.flagCancel(other,task.id,intent),undefined);
+  assert.equal(await store.flagCancel(owner,task.id,{...intent,installation:'feishu-live-other'}),undefined);
+  assert.equal(await store.flagCancel(owner,task.id,{...intent,thread:'oc_fixture:om_other'}),undefined);
+  assert.equal(await store.flagCancel(owner,web.id,intent),undefined);
+  assert.equal((await store.get(owner,web.id))?.state,'queued');
+  assert.equal((await store.get(owner,task.id))?.state,'running');
+  for(let i=0;i<2;i++)assert.equal((await store.flagCancel(owner,task.id,intent))?.state,'cancel_requested');
+  await store.finish(owner,task.id,'external-fixture',{state:'cancelled'});
+  assert.equal((await store.flagCancel(owner,task.id,intent))?.state,'cancelled');
+});

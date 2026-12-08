@@ -48,9 +48,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,async(who,event)=>{
+  const intake=runtimeChannelIntake(options,owner,async(who,event,stopId)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
     return ledger.receive(who,event,driverId);
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);

@@ -65,9 +65,10 @@ export function createRuntimeApp(options:Options){
   }
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,async(who,event)=>{
+  const intake=runtimeChannelIntake(options,owner,async(who,event,stopId)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
     return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);

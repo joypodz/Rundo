@@ -607,9 +607,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(childId);
     }
   }
-  flagCancel(who:Principal,id:string){
+  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
     return this.#tx(()=>{
       const task=this.get(who,id);
+      // Check immutable source inside the same transaction that applies the stop intent.
+      if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
       const next:RunState=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));

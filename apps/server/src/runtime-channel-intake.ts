@@ -16,7 +16,7 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  directApproval:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  threadStop:z.boolean().optional(),directApproval:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 });
 export const RuntimeTelegramRegistration=z.strictObject({
   installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
@@ -29,7 +29,7 @@ export type RuntimeChannelRegistration=Readonly<{
   feishu?:z.infer<typeof RuntimeFeishuRegistration>;
   telegram?:z.infer<typeof RuntimeTelegramRegistration>;
 }>;
-type Intake=(owner:Principal,event:Inbound)=>unknown|Promise<unknown>;
+type Intake=(owner:Principal,event:Inbound,stopId?:string)=>unknown|Promise<unknown>;
 
 export function acceptedRuntimeSource(task:{channel:string;installation:string},sources:RuntimeExternalSources={}){
   if(task.channel==='web')return task.installation==='runtime';
@@ -66,7 +66,16 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
         const accepted=await feishuApproval(config,installation,directApprovals.ledger,directApprovals.store,event);
         return c.json({toast:{type:accepted?'success':'warning',content:accepted?'审批决定已记录':'审批未确认，请打开工作台核对。'}});
       }
-      if(event.kind==='accepted')try{await receive(event.actor,event.event);}catch{return c.json({error:'事件未确认'},503);}
+      if(event.kind==='accepted')try{
+        const text=event.event.text;
+        if(/^\/stop(?:\s|$)/i.test(text)){
+          // Reserve the command even when disabled or malformed; it must never become an Agent prompt.
+          const match=/^\/stop[ \t]+([0-9a-f-]{36})$/i.exec(text);
+          if(config.threadStop&&match&&z.uuid().safeParse(match[1]).success)
+            await receive(event.actor,event.event,match[1].toLowerCase());
+          // Use the same response for success and rejection; don't expose task existence through Feishu.
+        }else await receive(event.actor,event.event);
+      }catch{return c.json({error:'事件未确认'},503);}
       return c.json({ok:true});
     });
   }

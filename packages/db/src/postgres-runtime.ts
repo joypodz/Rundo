@@ -467,9 +467,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       AND external_id=$4 AND state IN ('running','cancel_requested')`,
     [...key(who,id),externalId,result.state,result.state==='cancelled'?null:result.summary]);
   }
-  flagCancel(who:Principal,id:string){
+  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
     return this.#db.transaction(async tx=>{
       const task=await this.#get(tx,who,id,true);
+      // Check immutable source inside the same transaction that applies the stop intent.
+      if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
       const state=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       await tx.query('UPDATE rundo_runtime_tasks SET cancel_pending=true,state=$4 WHERE '+scope,[...key(who,id),state]);
