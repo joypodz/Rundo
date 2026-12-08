@@ -4,7 +4,7 @@ import type {Server} from 'node:http';
 import {createRequire} from 'node:module';
 import {MockDriver} from '../../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../../packages/db/src/index.ts';
-import {WebChannelSource} from '../../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../../packages/protocol/src/preview.ts';
 import {ControlPlane} from '../../tests/helpers/server/legacy-preview/control-plane.ts';
 import {isLocalPreviewRequest} from '../../apps/server/src/loopback.ts';
 

@@ -9,10 +9,10 @@ import {MockRiskReviews} from './mock-risk-reviews.ts';
 import {MockDiffReviews} from './mock-diff-review.ts';
 import {allMockWebSteps,mockWebStepBit,mockWebStepIds,MockWebPlans,type MockWebPlanStepId} from './mock-web-plans.ts';
 import { createHash,randomUUID } from 'node:crypto';
-import {WebMockAgentDeclaration} from '@rundo/protocol';
+import {WebMockAgentDeclaration} from '@rundo/protocol/preview';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
-import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol/preview';
+import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol/preview';
 
 export class Conflict extends Error {}
 import type {Approval,Task as RuntimeTask} from './runtime-types.ts';

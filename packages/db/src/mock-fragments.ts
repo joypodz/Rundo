@@ -1,7 +1,7 @@
 import {messageWindowDueAt} from '@rundo/core';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {MockFragmentPrefix,type Inbound,type Principal} from '@rundo/protocol';
+import {MockFragmentPrefix,type Inbound,type Principal} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 
 const maxParts=8,maxChars=12_000,maxBytes=16*1024;

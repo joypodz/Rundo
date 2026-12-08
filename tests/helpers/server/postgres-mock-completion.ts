@@ -1,6 +1,6 @@
 import {Conflict} from '../../../packages/db/src/index.ts';
 import type {Queryable} from '../../../packages/db/src/postgres-outbox.ts';
-import type {MockTransportEvent,Principal} from '../../../packages/protocol/src/index.ts';
+import type {MockTransportEvent,Principal} from '../../../packages/protocol/src/preview.ts';
 
 export function readPostgresCompletionSecret(steering:boolean,token:string,channelSecret?:string,env=process.env){
   const secret=env.RUNDO_MOCK_PG_COMPLETION_SECRET;

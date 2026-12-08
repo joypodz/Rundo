@@ -9,7 +9,7 @@ import {inspectCodexHandshake} from '../packages/agent-drivers/src/codex-probe.t
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {Ledger,type Task} from '../packages/db/src/index.ts';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 
 const owner={tenant:'fixture',actor:'owner'},driverId='codex-mock-proof';
 const providerPrivate='fixture-secret-not-for-web';

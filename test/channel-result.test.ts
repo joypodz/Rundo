@@ -8,7 +8,7 @@ import {mockResultCard} from '../packages/channels/src/result-card.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
-import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
+import {ProtocolFixtureSources} from '../packages/protocol/src/preview.ts';
 
 test('Mock card spills Unicode text over 4000 characters without truncating it',()=>{
   assert.equal(mockResultCard('😀'.repeat(4_000)).kind,'inline');

@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {MockScheduleInstallation,type MockScheduleRequest,type Principal,type Inbound} from '@rundo/protocol';
+import {MockScheduleInstallation,type MockScheduleRequest,type Principal,type Inbound} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 
 export const mockScheduleMigration=`

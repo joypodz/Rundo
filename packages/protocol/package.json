@@ -12,7 +12,8 @@
     "./agent-catalog": "./src/agent-catalog.ts",
     "./agent": "./src/agent.ts",
     "./ingress-contract": "./src/ingress-contract.ts",
-    "./execution": "./src/execution.ts"
+    "./execution": "./src/execution.ts",
+    "./preview": "./src/preview.ts"
   },
   "dependencies": {
     "zod": "^4.1.13"

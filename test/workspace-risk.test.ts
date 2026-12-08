@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {assessMockWorkspaceRisk} from '../packages/protocol/src/index.ts';
+import {assessMockWorkspaceRisk} from '../packages/protocol/src/preview.ts';
 
 test('Mock workspace risk never allows a command, rejects protected paths and only returns static reasons',()=>{
   const cases=[

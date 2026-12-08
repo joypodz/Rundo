@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {ExternalScope,Inbound,Principal,ProtocolFixtureSources,type RunState} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal,ProtocolFixtureSources,type RunState} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 import {mockGitHubSource,requireMockGitHub,requireMockGitHubApproval,requireMockGitHubStop} from './mock-github.ts';
 import {PostgresExecutionRepository,postgresExecutionMigration} from './postgres-execution.ts';

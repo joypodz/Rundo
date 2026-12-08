@@ -1,4 +1,4 @@
-import {MockTransportEvent} from '../../../packages/protocol/src/index.ts';
+import {MockTransportEvent} from '../../../packages/protocol/src/preview.ts';
 
 const maxBytes=64*1024,maxPending=16*1024,maxEvents=64;
 const bad=()=>new Error('模拟执行状态流格式无效');

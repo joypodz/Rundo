@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {MockArtifact,type Principal} from '@rundo/protocol';
+import {MockArtifact,type Principal} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 import type {Queryable} from './postgres-outbox.ts';
 

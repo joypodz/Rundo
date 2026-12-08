@@ -6,7 +6,7 @@ import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
-import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
+import {ProtocolFixtureSources} from '../packages/protocol/src/preview.ts';
 
 const owner={tenant:'test',actor:'owner'},thread='CDEMO:1700000000.000001';
 test('Mock review is read-only, restricted to the original actor and thread, and never returns transport data',async t=>{

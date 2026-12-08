@@ -1,3 +1,4 @@
+import {protectedWorkspaceSegment} from './protected-workspace.ts';
 import {z} from 'zod';
 
 const action=z.enum(['inspect','read','write','remove']);
@@ -8,12 +9,6 @@ export const MockWorkspaceRiskRequest=z.discriminatedUnion('kind',[
     args:z.array(z.string().max(300)).max(20)}),
   z.strictObject({kind:z.literal('shell'),command:z.string().min(1).max(1024)}),
 ]);
-const sealedNames=new Set(['.git','.ssh','.aws','.gnupg','.config','.kube','.codex','.agents','.netrc','.npmrc','.pypirc']);
-export function protectedWorkspaceSegment(name:string){
-  const lower=name.normalize('NFKC').toLowerCase();
-  return sealedNames.has(lower)||lower==='.env'||lower.startsWith('.env.')||lower.startsWith('.rundo')||
-    /^[.](?:bashrc|bash_profile|zprofile|zshrc|zshenv|profile|gitconfig)$/.test(lower);
-}
 const closed=(reason:string)=>({decision:'blocked' as const,risk:'high' as const,reason,requiresReview:true});
 const disabled=(reason:string)=>({decision:'blocked' as const,risk:'review' as const,reason,requiresReview:true});
 

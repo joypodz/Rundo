@@ -1,4 +1,4 @@
-import {MockScheduleInstallation,type Principal} from '@rundo/protocol';
+import {MockScheduleInstallation,type Principal} from '@rundo/protocol/preview';
 import {Conflict,type Ledger} from './index.ts';
 import type {Queryable} from './postgres-outbox.ts';
 

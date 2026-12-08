@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { MockDeviceOfferRequest, MockDeviceRequest, Principal } from '@rundo/protocol';
+import type { MockDeviceOfferRequest, MockDeviceRequest, Principal } from '@rundo/protocol/preview';
 
 const leaseMs=180_000,maxDevices=16,maxEvents=64;
 type Row={leaseId:string;requestId:string;expiresAt:number;lastSeq:number};

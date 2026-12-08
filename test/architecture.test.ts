@@ -222,3 +222,14 @@ test('Legacy server rehearsals live outside production workspaces',async()=>{
     await readFile(resolve(helper,path),'utf8');
   }
 });
+
+test('The default protocol API does not expose rehearsal contracts',async()=>{
+  const live=await import('../packages/protocol/src/index.ts');
+  const preview=await import('../packages/protocol/src/preview.ts');
+  assert.ok(!Object.keys(live).some(name=>/^(Mock|Preview|ProtocolFixture|WebMock)/.test(name)));
+  assert.equal(Object.hasOwn(live,'WebChannelSource'),false);
+  assert.equal(typeof preview.assessMockWorkspaceRisk,'function');
+  assert.equal(preview.Principal,live.Principal);
+  const exports=imports('index.ts',await readFile(resolve(root,'packages/protocol/src/index.ts'),'utf8'));
+  assert.ok(!exports.some(name=>/(?:mock-|preview-|workspace-risk[.]ts)/.test(name)));
+});

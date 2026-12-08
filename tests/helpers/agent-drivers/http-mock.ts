@@ -1,4 +1,4 @@
-import {MockTransportAck,RemoteStatus} from '../../../packages/protocol/src/index.ts';
+import {MockTransportAck,RemoteStatus} from '../../../packages/protocol/src/preview.ts';
 import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 import {readMockEvents} from './mock-sse.ts';
 

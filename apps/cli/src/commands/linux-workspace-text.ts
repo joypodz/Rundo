@@ -1,7 +1,7 @@
 import {constants} from 'node:fs';
 import {open,readFile,realpath,type FileHandle} from 'node:fs/promises';
 import {join} from 'node:path';
-import {assessMockWorkspaceRisk} from '@rundo/protocol';
+import {assessMockWorkspaceRisk} from '@rundo/protocol/preview';
 
 const maxBytes=16*1024;
 const refuse=()=>new Error('不能安全读取该工作区文本。');

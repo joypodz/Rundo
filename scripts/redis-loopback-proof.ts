@@ -9,7 +9,7 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';

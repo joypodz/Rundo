@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {watchMockDevice} from '../apps/cli/src/commands/mock-device-worker.ts';
-import type {MockDeviceRequest} from '../packages/protocol/src/index.ts';
+import type {MockDeviceRequest} from '../packages/protocol/src/preview.ts';
 
 for(const withdrawn of [false,true])test('finite Mock device worker '+(withdrawn?'observes withdrawal':'resumes the same checkpoint after loss'),async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-mock-worker-')),file=join(dir,'fixture.sqlite');

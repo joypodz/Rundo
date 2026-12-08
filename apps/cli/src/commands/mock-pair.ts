@@ -1,5 +1,5 @@
 import {addAbortSignal} from 'node:stream';
-import {MockDeviceGrantReply,MockPairReply,MockPairRequest} from '@rundo/protocol';
+import {MockDeviceGrantReply,MockPairReply,MockPairRequest} from '@rundo/protocol/preview';
 import {readLoopbackJson} from '../loopback-json.ts';
 
 const usage='用法：pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock grant <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin';

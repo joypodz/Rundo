@@ -1,4 +1,4 @@
-import {PreviewCapabilities} from '@rundo/protocol';
+import {PreviewCapabilities} from '@rundo/protocol/preview';
 import {readLoopbackJson} from '../loopback-json.ts';
 import {constants} from 'node:fs';
 import {access,stat} from 'node:fs/promises';

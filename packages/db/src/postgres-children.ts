@@ -1,6 +1,6 @@
 import {ChildLeaseMs,ChildLifetimeMs} from '@rundo/core';
 import {createHash,randomUUID} from 'node:crypto';
-import type {MockChildRequest,Principal} from '@rundo/protocol';
+import type {MockChildRequest,Principal} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 import type {Queryable} from './postgres-outbox.ts';
 

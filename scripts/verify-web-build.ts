@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 import {makeWebScript,webCss,webHtml,webPage} from '../apps/web/src/workspace.ts';
 
 // The Vite output and the Mock server must agree before using built assets.

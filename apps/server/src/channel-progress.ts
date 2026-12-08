@@ -1,4 +1,4 @@
-import type {Principal,PreviewReceiptScope} from '@rundo/protocol';
+import type {Principal,PreviewReceiptScope} from '@rundo/protocol/preview';
 import type {Task} from '@rundo/db/preview';
 import {makeTaskEvents,type EventClock} from './task-events.ts';
 

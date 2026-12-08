@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {MockWebPlanConfirm,MockWebPlanCreate,MockWebPlanEdit,Principal} from '@rundo/protocol';
+import type {MockWebPlanConfirm,MockWebPlanCreate,MockWebPlanEdit,Principal} from '@rundo/protocol/preview';
 
 const labels={inspect:'检查任务输入',prepare:'生成模拟结果',check:'复核模拟结果'} as const;
 export const mockWebStepIds=['inspect','prepare','check'] as const;

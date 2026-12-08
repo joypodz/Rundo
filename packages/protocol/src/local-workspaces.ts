@@ -2,7 +2,7 @@ import {constants} from 'node:fs';
 import {access,lstat,open,opendir,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {isAbsolute,join,normalize,parse,relative,sep} from 'node:path';
-import {protectedWorkspaceSegment} from './workspace-risk.ts';
+import {protectedWorkspaceSegment} from './protected-workspace.ts';
 export {protectedWorkspaceSegment as sealedWorkspaceSegment};
 
 export function withinWorkspace(root:string,path:string){

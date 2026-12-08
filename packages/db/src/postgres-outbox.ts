@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {DeliveryClaim,DeliverySettlement,Outbox} from '@rundo/channels';
-import type {ExternalScope,PreviewReceiptScope,Principal} from '@rundo/protocol';
+import type {ExternalScope,PreviewReceiptScope,Principal} from '@rundo/protocol/preview';
 
 /** Compatible with an injected PostgreSQL client, without a driver dependency in the local preview. */
 export interface Queryable {

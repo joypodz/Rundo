@@ -1,5 +1,5 @@
-import type {ApprovalDecision,PreviewReceiptScope,Principal,RemoteStatus} from '@rundo/protocol';
-import {MockScheduleInstallation,WebChannelSource} from '@rundo/protocol';
+import type {ApprovalDecision,PreviewReceiptScope,Principal,RemoteStatus} from '@rundo/protocol/preview';
+import {MockScheduleInstallation,WebChannelSource} from '@rundo/protocol/preview';
 import {Conflict,type Approval,type Task} from './index.ts';
 import type {PostgresMockSteering} from './postgres-mock-steering.ts';
 import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';

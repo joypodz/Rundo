@@ -5,7 +5,7 @@ import {PassThrough} from 'node:stream';
 import {setImmediate as tick} from 'node:timers/promises';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 import test from 'node:test';
 import {AcpMockDriver} from '../tests/helpers/agent-drivers/acp-mock-driver.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';

@@ -1,4 +1,4 @@
-import {MockScheduleReply,MockScheduleRequest} from '@rundo/protocol';
+import {MockScheduleReply,MockScheduleRequest} from '@rundo/protocol/preview';
 import {readLoopbackJson} from '../loopback-json.ts';
 
 const usage='用法：schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <间隔秒> <次数> -- <任务>';

@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {mockDeviceTlsPort,readMockTlsPem} from '@rundo/protocol/local-preview';
-import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '@rundo/protocol';
+import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '@rundo/protocol/preview';
 import {watchMockDevice} from './mock-device-worker.ts';
 
 type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};

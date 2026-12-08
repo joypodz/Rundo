@@ -27,7 +27,7 @@ import {makeWebScript} from '../apps/web/src/workspace.ts';
 import type {InboxSection} from '../apps/web/src/web-inbox-view.ts';
 import type {PlanStepView,PlanEdit} from '../apps/web/src/web-plan-view.ts';
 import type {ArtifactChoice,SettingsChoice,TaskBranch} from '../apps/web/src/web-workspace-views.ts';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 
 for(const reactInbox of [false,true])
 test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inbox adapter':'source inbox'),async t=>{

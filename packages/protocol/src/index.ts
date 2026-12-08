@@ -17,16 +17,6 @@ export const Runner=z.strictObject({
 });
 export const RunState=z.enum(['queued','submitting','running','cancel_requested','succeeded','failed','cancelled']);
 export type RunState=z.infer<typeof RunState>;
-export const MockTransportAck=z.strictObject({externalId:z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/)});
-export const MockTransportEvent=z.strictObject({
-  externalId:MockTransportAck.shape.externalId,seq:z.number().int().positive(),
-  state:z.enum(['running','succeeded','failed','cancelled']),
-});
-export type MockTransportEvent=z.infer<typeof MockTransportEvent>;
-export const MockCompletionIntent=z.strictObject({
-  externalId:MockTransportAck.shape.externalId,seq:MockTransportEvent.shape.seq,operation:z.literal('request-completion'),
-});
-
 const envelope={v:z.literal(1),seq:z.number().int().nonnegative(),runId:Id};
 export const TunnelPacket=z.discriminatedUnion('type',[
   z.strictObject({...envelope,type:z.literal('dispatch'),agentId:Id,workspaceId:Id,prompt:Text}),
@@ -37,9 +27,6 @@ export const TunnelPacket=z.discriminatedUnion('type',[
 ]);
 export const ArtifactReferences=z.array(z.string().regex(/^artifact:\/\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))
   .max(8).refine(refs=>new Set(refs).size===refs.length);
-export const MockChildRequest=z.strictObject({requestId:Id,prompt:Text,artifactRefs:ArtifactReferences.optional()});
-export type MockChildRequest=z.infer<typeof MockChildRequest>;
-
 export const SessionOperation=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('spawn'),parentRunId:Id,workspaceId:Id,agentId:Id,prompt:Text}),
   z.strictObject({op:z.literal('send'),runId:Id,text:Text}),
@@ -48,27 +35,8 @@ export const SessionOperation=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('close'),runId:Id})
 ]);
 
-export const MockChannelSource=Object.freeze({channel:'slack',installation:'rundo-mock'} as const);
-export const ProtocolFixtureSources=Object.freeze({
-  github:Object.freeze({channel:'github',installation:'github-fixture'} as const),
-  slack:Object.freeze({channel:'slack',installation:'slack-fixture'} as const),
-  feishu:Object.freeze({channel:'feishu',installation:'feishu-fixture'} as const),
-  telegram:Object.freeze({channel:'telegram',installation:'telegram-fixture'} as const),
-});
-export type PreviewReceiptScope=typeof MockChannelSource|typeof ProtocolFixtureSources[keyof typeof ProtocolFixtureSources];
-import {TerminalRunState} from './execution.ts';
 export {TerminalRunState} from './execution.ts';
 
-export { AgentManifest, AgentName, WebMockAgentDeclaration } from './agent.ts';
-export { MockDeviceRequest, MockDeviceReply, MockDeviceOfferRequest, MockDeviceBatchMax } from './mock-device.ts';
-export { MockPairRequest, MockPairReply, MockDeviceGrantReply } from './mock-pair.ts';
-export { MockArtifact } from './mock-artifact.ts';
-export {MockScheduleInstallation,MockScheduleReply,MockScheduleRequest} from './mock-schedule.ts';
+export { AgentManifest, AgentName } from './agent.ts';
 export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
-export {PreviewCapabilities} from './preview-capabilities.ts';
-export const MockFragmentPrefix='rundo:fragment:';
-
-export const WebChannelSource=Object.freeze({channel:'web',installation:'preview',thread:'web-console'} as const);
-export { MockWorkspaceRiskRequest, assessMockWorkspaceRisk, protectedWorkspaceSegment } from './workspace-risk.ts';
-export {MockWebDirectPrefix,MockWebDirectRequest,MockWebPlanPrefix,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm} from './mock-web-plan.ts';
-export {MockWebProjectPrefix,MockWebProjectId,MockWebProjectTask,MockWebReferencedPrefix,MockWebReferencedTask,MockWebAgentName} from './mock-web-project.ts';
+export {protectedWorkspaceSegment} from './protected-workspace.ts';

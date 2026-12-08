@@ -8,7 +8,7 @@ import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {Ledger,type Task} from '../packages/db/src/index.ts';
-import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 import {listenFixtureWeb} from './fixtures/loopback-web.ts';
 
 const owner={tenant:'fixture',actor:'owner'},driverId='acp-mock-proof';

@@ -1,6 +1,6 @@
 import {createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import type {MockPairRequest,Principal} from '@rundo/protocol';
+import type {MockPairRequest,Principal} from '@rundo/protocol/preview';
 import {ensureMockDeviceTables} from './mock-device.ts';
 import {MockDeviceGrants} from './mock-device-grants.ts';
 

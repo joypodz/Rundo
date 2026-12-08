@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
+import {ProtocolFixtureSources} from '../packages/protocol/src/preview.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';

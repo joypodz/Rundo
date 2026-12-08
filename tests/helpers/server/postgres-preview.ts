@@ -13,7 +13,7 @@ import {PostgresIntake,postgresIntakeMigration} from '../../../packages/db/src/p
 import {PostgresOutbox} from '../../../packages/db/src/postgres-outbox.ts';
 import {makeProtocolFixture} from './legacy-preview/protocol-fixture.ts';
 import {protocolFixtureRoutes} from './legacy-preview/protocol-fixture-routes.ts';
-import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '../../../packages/protocol/src/index.ts';
+import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '../../../packages/protocol/src/preview.ts';
 import {PostgresMockDriver,postgresMockExecutionMigration,postgresMockSteeringAcknowledgementMigration} from './postgres-mock-driver.ts';
 import {mockTaskProvenanceRoutes} from './legacy-preview/mock-task-provenance.ts';
 import {mockChildLogRoutes} from './legacy-preview/mock-child-log.ts';

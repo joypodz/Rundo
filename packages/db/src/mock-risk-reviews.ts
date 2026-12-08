@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {assessMockWorkspaceRisk,MockWorkspaceRiskRequest,type Principal} from '@rundo/protocol';
+import {assessMockWorkspaceRisk,MockWorkspaceRiskRequest,type Principal} from '@rundo/protocol/preview';
 
 type Review={id:string;taskId:string;digest:string;reason:string;state:'pending'|'acknowledged'|'rejected'|'expired';expiresAt:number};
 const columns='id,task_id AS taskId,digest,reason,state,expires_at AS expiresAt';

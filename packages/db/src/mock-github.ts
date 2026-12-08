@@ -1,4 +1,4 @@
-import {ProtocolFixtureSources,type Inbound} from '@rundo/protocol';
+import {ProtocolFixtureSources,type Inbound} from '@rundo/protocol/preview';
 import {Conflict} from './index.ts';
 
 export const mockGitHubSource=(event:Inbound)=>event.channel==='github'&&event.installation===ProtocolFixtureSources.github.installation;
