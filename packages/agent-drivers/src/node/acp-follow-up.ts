@@ -26,6 +26,7 @@ export async function runApprovedAcpFollowUp(
   const later=Object.freeze({key:next.key,text:next.text,mode:next.mode});
   if(agent.cwd!==root||!id(taskId)||!validatePrompt(original)||!validatePrompt(later)||
     original.key===later.key||!['steer','queue'].includes(later.mode))throw deny();
+  // Each approval covers the exact prompt text and its owner, workspace, and task.
   const approved=(prompt:Prompt)=>!signal?.aborted&&authorize(Object.freeze({
     owner,workspace,taskId,key:prompt.key,digest:createHash('sha256').update(prompt.text).digest('hex'),
   }))===true;
@@ -50,6 +51,7 @@ export async function runApprovedAcpFollowUp(
         if(gate.offer({key:later.key,text:later.text,mode:later.mode})!=='queued')throw deny();
       }else if(!gate.inserted({...scope,messageId:receipt.messageId,seq:++sequence,receiptKey:entry.key}))throw deny();
       const decision=gate;
+      // Wait for this prompt's receipt and running state before accepting an idle update.
       let seen=false,running=false,notified=false;
       let bytes=0;
       for(let i=0;i<256;i++){

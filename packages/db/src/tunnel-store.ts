@@ -44,6 +44,7 @@ export class SqliteTunnelStore{
   #clock(){
     const now=this.#now();
     if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(now+windowMs))throw failure();
+    // Persist the high-water mark so a clock rollback cannot revive an expired lease after restart.
     this.#db.prepare('UPDATE tunnel_clock SET watermark=MAX(watermark,?) WHERE key=1').run(now);
     return Number(this.#db.prepare('SELECT watermark FROM tunnel_clock WHERE key=1').get()?.watermark);
   }
@@ -124,10 +125,12 @@ export class SqliteTunnelStore{
       const key=this.#scope(scope);
       const end=Number(this.#db.prepare('SELECT COALESCE(MAX(seq),0) AS last FROM tunnel_events WHERE node=? AND lease=?').get(...key)?.last);
       const first=batch[0].seq,last=batch.at(-1)!.seq;
+      // A lost ACK can be retried, but only for a batch identical to the committed events.
       if(last<=end){
         const found=this.#db.prepare('SELECT seq,kind,task AS taskId FROM tunnel_events WHERE node=? AND lease=? AND seq BETWEEN ? AND ? ORDER BY seq').all(...key,first,last);
         return JSON.stringify(found)===JSON.stringify(batch)?last:undefined;
       }
+      // Reject a partial replay or gap instead of acknowledging a batch we never committed as a unit.
       if(first!==end+1||last>256)return undefined;
       const dispatched=this.#db.prepare('SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? LIMIT 1');
       if(!batch.every(item=>Boolean(dispatched.get(...key,item.taskId))))return undefined;

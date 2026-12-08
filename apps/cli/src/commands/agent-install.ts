@@ -31,6 +31,7 @@ export async function installBuiltIn(name:string,manager:string,port:InstallPort
   const args=Object.freeze([...choice.argv]);
   const selected=Object.freeze({agent:plan.name,manager,executable:executable.path,args});
   if(await port.confirm(selected)!==true)return {status:'declined' as const,name:plan.name};
+  // The executable may change while the confirmation is open; recheck before running it.
   const current=await port.locate(manager);
   if(!current||current.path!==executable.path||current.fingerprint!==executable.fingerprint||
     current.platform!==executable.platform)throw Error('确认后包管理器发生变化，未安装');

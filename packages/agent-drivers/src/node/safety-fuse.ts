@@ -24,6 +24,7 @@ async function exactIdentity(path:string,kind:'directory'|'file'){
 export async function workspaceSafetyFuse(grant:WorkspaceGrant,active:()=>boolean){
   const {owner,workspace,root}=grant;
   if(!token(owner)||!token(workspace)||!active())throw denied();
+  // Pin the directory identity, not just its name: the same path can point to a replacement later.
   const rootIdentity=await exactIdentity(root,'directory').catch(()=>{throw denied();});
   const assertRoot=async()=>{
     try{if(!active()||!same(await exactIdentity(root,'directory'),rootIdentity)||!active())throw denied();}

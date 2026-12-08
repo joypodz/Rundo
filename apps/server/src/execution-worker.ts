@@ -18,6 +18,7 @@ export class ExecutionWorker {
     this.store=store;this.driver=driver;this.driverId=driverId;this.onRunning=onRunning;
   }
   tick(who:Principal,id:string){
+    // Coalesce concurrent polls within this worker; cross-process claims belong to the repository.
     const key=JSON.stringify([who.tenant,who.actor,id]);
     const previous=this.active.get(key);
     if(previous)return previous;
@@ -31,6 +32,7 @@ export class ExecutionWorker {
     const key=id+':start';
     const decision=decideExecutionTick({state:task.state,pendingApproval:task.approval?.state==='pending',
       externalId:task.externalId,recoveryLookup:Boolean(this.driver.capabilities.recoveryLookup&&this.driver.lookup)});
+    // Claim the recovery probe in storage so two workers cannot both reconcile the same attempt.
     if(decision.claimRecovery&&!await this.store.claimRecoveryProbe(who,id))return this.store.get(who,id);
     if(decision.kind==='expire-approval'){
       await this.store.expireApproval(who,id);
