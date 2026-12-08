@@ -19,7 +19,8 @@
     "./postgres-workbook-notes": "./src/postgres-workbook-notes.ts",
     "./core-mock-import": "./src/core-mock-import.ts",
     "./core-schema": "./src/core-schema.ts",
-    "./tunnel-store": "./src/tunnel-store.ts"
+    "./tunnel-store": "./src/tunnel-store.ts",
+    "./runtime-ledger": "./src/runtime-ledger.ts"
   },
   "dependencies": {
     "@rundo/channels": "workspace:*",

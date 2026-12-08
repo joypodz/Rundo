@@ -1,0 +1,68 @@
+import {createHash,timingSafeEqual} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
+import {Hono} from 'hono';
+import type {Principal} from '@rundo/protocol';
+import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
+import type {SqliteTunnelStore} from '@rundo/db/tunnel-store';
+import {createLocalAcpWorker} from './local-acp-worker.ts';
+import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
+import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
+
+type Hooks=Parameters<typeof createLocalAcpWorker>[2];
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
+  tunnel?:SqliteTunnelStore;clock?:()=>number}>;
+const ownerHeaderPrefix='Bearer rundo-owner-';
+const hex=/^[a-f0-9]{64}$/;
+const digest=(value:string)=>createHash('sha256').update(value).digest();
+
+/** Production composition root; the host owns the DB, listener and wake schedule. */
+export function createRuntimeApp(options:Options){
+  const {ownerToken,driverId,db,hooks,tunnel,clock}=options;
+  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant)throw Error('运行端授权配置无效');
+  const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
+  const expected=digest(ownerToken);
+  const ledger=new SqliteRuntimeLedger(db,clock);
+  const app=new Hono();
+  let closed=false;
+  let pumping:Promise<number>|undefined;
+  app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
+  app.use('*',async(c,next)=>{
+    if(closed)return c.json({error:'Rundo 运行端已关闭'},503);
+    return next();
+  });
+  app.get('/healthz',c=>c.json({ok:true}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,async authenticate(request){
+    // Owner requests and device leases use distinct credential formats and cannot be confused.
+    const header=request.headers.get('authorization')??'';
+    const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
+    if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
+    return owner;
+  }}));
+  if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
+  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,hooks);
+  function pump(){
+    if(closed)return Promise.resolve(0);
+    pumping??=(async()=>{
+      let processed=0;
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun())){
+        if(closed)break;
+        // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
+        if(starts&&!acceptsNewRun())continue;
+        await worker.tick({tenant,actor},id);
+        ++processed;
+      }
+      return processed;
+    })().finally(()=>{pumping=undefined;});
+    return pumping;
+  }
+  let cleanup:Promise<void>|undefined;
+  function close(){
+    if(cleanup)return cleanup;
+    // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
+    closed=true;
+    return cleanup=(async()=>{
+      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);}
+    })();
+  }
+  return Object.freeze({app,pump,close});
+}

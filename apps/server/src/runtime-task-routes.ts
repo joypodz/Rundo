@@ -1,0 +1,77 @@
+import {Hono} from 'hono';
+import {bodyLimit} from 'hono/body-limit';
+import {z} from 'zod';
+import type {Task} from '@rundo/db';
+import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
+import type {Principal} from '@rundo/protocol';
+
+type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger}>;
+const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000)});
+const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  decision:z.enum(['approve','reject'])});
+const principal=z.strictObject({tenant:z.string().min(1).max(128),actor:z.string().min(1).max(128)});
+const id=z.uuid();
+function detail(t:Task){
+  // Provider handles, paths, full prompt and environment never appear here.
+  return {id:t.id,driverId:t.driverId,state:t.state,cancellationRequested:Boolean(t.cancelPending),
+    ...(t.approval?{approval:{id:t.approval.id,state:t.approval.state,actionDigest:t.approval.actionDigest,
+      expiresAt:t.approval.expiresAt}}:{})};
+}
+
+/** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
+export function makeRuntimeTaskRoutes(config:Config){
+  const {driverId,ledger,authenticate}=config;
+  if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
+  const app=new Hono<{Variables:{actor:Principal}}>();
+  app.use('/v1/runtime/tasks*',async(c,next)=>{
+    let raw:Principal|undefined;
+    try{raw=await authenticate(c.req.raw);}catch{/* Authentication errors fail closed. */}
+    const actor=principal.safeParse(raw);
+    if(!actor.success)return c.json({error:'未授权'},401);
+    c.set('actor',Object.freeze(actor.data));
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    return next();
+  });
+  app.use('/v1/runtime/tasks*',bodyLimit({maxSize:32*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  const owned=(who:Principal,value:string)=>{
+    const parsed=id.safeParse(value);
+    if(!parsed.success)return;
+    const task=ledger.get(who,parsed.data);
+    return task?.driverId===driverId&&task.channel==='web'&&task.installation==='runtime'?task:undefined;
+  };
+  app.post('/v1/runtime/tasks',async c=>{
+    const parsed=create.safeParse(await c.req.json().catch(()=>null));
+    if(!parsed.success||Buffer.byteLength(parsed.data.text)>12_000)return c.json({error:'任务格式无效'},400);
+    try{
+      // Namespace and identity come from the authenticated endpoint, never from caller fields.
+      const receipt=ledger.receive(c.get('actor'),{channel:'web',installation:'runtime',thread:'direct',
+        messageId:parsed.data.messageId,text:parsed.data.text},driverId,900_000);
+      return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
+    }catch{return c.json({error:'任务提交未确认'},409);}
+  });
+  app.get('/v1/runtime/tasks/:id',c=>{
+    const task=owned(c.get('actor'),c.req.param('id'));
+    return task?c.json({task:detail(task)}):c.json({error:'任务不存在'},404);
+  });
+  app.post('/v1/runtime/tasks/:id/approval',async c=>{
+    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    const action=approval.safeParse(await c.req.json().catch(()=>null));
+    if(!action.success)return c.json({error:'审批格式无效'},400);
+    try{
+      const updated=ledger.decideApproval(who,task.id,action.data);
+      return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
+    }catch{return c.json({error:'审批状态未确认'},409);}
+  });
+  app.post('/v1/runtime/tasks/:id/cancel',c=>{
+    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    try{
+      const updated=ledger.flagCancel(who,task.id);
+      return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
+    }catch{return c.json({error:'取消未确认'},409);}
+  });
+  return app;
+}

@@ -39,5 +39,5 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
     reconcileResult:hooks.reconcileResult,
   });
   const worker=new ExecutionWorker(store,driver,driverId);
-  return Object.freeze({worker,close:()=>driver.close()});
+  return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,close:()=>driver.close()});
 }

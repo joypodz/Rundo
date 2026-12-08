@@ -1,0 +1,157 @@
+import {createHash,randomUUID} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
+import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
+import type {Approval,Task} from './index.ts';
+import type {ExecutionRepository} from './execution-port.ts';
+
+const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
+const error=()=>Error('任务状态未确认');
+const recoverMs=2000;
+const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS messageId,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
+const ownerFilter='tenant=? AND actor=? AND id=?';
+const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
+
+/** Isolated SQLite production ledger. It does not create the legacy preview schema. */
+export class SqliteRuntimeLedger implements ExecutionRepository{
+  readonly #db:DatabaseSync;
+  readonly #clock:()=>number;
+  constructor(db:DatabaseSync,clock=Date.now){
+    this.#db=db;this.#clock=clock;
+    db.exec(`CREATE TABLE IF NOT EXISTS runtime_tasks(
+      id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,
+      installation TEXT NOT NULL,thread TEXT NOT NULL,message_id TEXT NOT NULL,text TEXT NOT NULL,
+      driver_id TEXT NOT NULL,state TEXT NOT NULL,external_id TEXT,cancel_pending INTEGER NOT NULL DEFAULT 0,
+      summary TEXT,retry_at INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(tenant,channel,installation,thread,message_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_approvals(
+      id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_clock(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO runtime_clock VALUES(1,0);`);
+  }
+  #tx<T>(work:()=>T){
+    this.#db.exec('BEGIN IMMEDIATE');
+    try{const out=work();this.#db.exec('COMMIT');return out;}
+    catch(e){this.#db.exec('ROLLBACK');throw e;}
+  }
+  #now(){
+    const now=this.#clock();
+    if(!Number.isSafeInteger(now)||now<0||now>Number.MAX_SAFE_INTEGER-86_400_000)throw error();
+    // A clock adjustment must not extend a deadline the ledger has already observed expire.
+    const row=this.#db.prepare('UPDATE runtime_clock SET watermark=MAX(watermark,?) WHERE singleton=1 RETURNING watermark').get(now);
+    if(!row)throw error();
+    return Number(row.watermark);
+  }
+  get(who:Principal,id:string){
+    const row=this.#db.prepare('SELECT '+phaseFields+' FROM runtime_tasks WHERE '+ownerFilter).get(...whoKey(who,id));
+    if(!row)return undefined;
+    const gate=this.#db.prepare("SELECT id,'start' AS action,action_digest AS actionDigest,expires_at AS expiresAt,state FROM runtime_approvals WHERE task_id=?").get(id);
+    return {...row,approval:gate as unknown as Approval|undefined} as unknown as Task;
+  }
+  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000){
+    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
+    return this.#tx(()=>{
+      const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
+        WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
+        .get(who.tenant,event.channel,event.installation,event.thread,event.messageId);
+      // An idempotency key cannot be reused to change the owner, text, or driver.
+      if(old){
+        if(old.actor!==who.actor||old.text!==event.text||old.driverId!==driverId)throw error();
+        return {task:this.get(who,String(old.id))!,duplicate:true};
+      }
+      const id=randomUUID(),holdId=randomUUID();
+      this.#db.prepare(`INSERT INTO runtime_tasks
+        (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
+          event.messageId,event.text,driverId);
+      const digest=hash(['start',who.tenant,who.actor,id,driverId,event.text,holdId]);
+      this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,this.#now()+ttl);
+      return {task:this.get(who,id)!,duplicate:false};
+    });
+  }
+  decideApproval(who:Principal,id:string,decision:ApprovalDecision){
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task)return undefined;
+      const gate=task.approval;
+      if(!gate||gate.id!==decision.approvalId||gate.actionDigest!==decision.actionDigest||
+        !['approve','reject'].includes(decision.decision))throw error();
+      const target=decision.decision==='approve'?'approved':'rejected';
+      if(gate.state===target)return task;
+      if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
+      this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
+      if(target==='rejected')this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+      return this.get(who,id);
+    });
+  }
+  expireApproval(who:Principal,id:string){
+    return this.#tx(()=>{
+      const row=this.get(who,id);
+      if(row?.state!=='queued'||row.approval?.state!=='pending'||row.approval.expiresAt>this.#now())return false;
+      this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
+      this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+      return true;
+    });
+  }
+  begin(who:Principal,id:string){
+    return this.#tx(()=>{
+      const now=this.#now(),task=this.get(who,id);
+      if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
+      // A recorded approval is not enough if it expires before the worker claims the task.
+      if(task.approval.expiresAt<=now){
+        this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
+        this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+        return false;
+      }
+      return this.#db.prepare("UPDATE runtime_tasks SET state='submitting' WHERE "+ownerFilter).run(...whoKey(who,id)).changes===1;
+    });
+  }
+  attach(who:Principal,id:string,externalId:string){
+    this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
+      state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
+      WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL`).run(externalId,...whoKey(who,id));
+  }
+  due(driverId:string,limit=16,acceptsNewRun=true){
+    if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();
+    const now=this.#now();
+    // Select only claimable work. Pending approvals stay out of the pump until their deadline.
+    return this.#db.prepare(`SELECT t.id,t.tenant,t.actor,
+        (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
+      JOIN runtime_approvals a ON a.task_id=t.id
+      WHERE t.driver_id=? AND (
+        (t.state='queued' AND ((a.state='approved' AND (?=1 OR a.expires_at<=?)) OR
+          (a.state='pending' AND a.expires_at<=?))) OR
+        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=?)
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+  }
+  claimRecoveryProbe(who:Principal,id:string){
+    const now=this.#now();
+    return this.#db.prepare(`UPDATE runtime_tasks SET retry_at=? WHERE ${ownerFilter} AND retry_at<=?
+      AND state IN ('submitting','running','cancel_requested')`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
+  }
+  deferRecovery(who:Principal,id:string){
+    this.#db.prepare('UPDATE runtime_tasks SET retry_at=? WHERE '+ownerFilter).run(this.#now()+recoverMs,...whoKey(who,id));
+  }
+  clearRecovery(who:Principal,id:string){
+    this.#db.prepare('UPDATE runtime_tasks SET retry_at=0 WHERE '+ownerFilter).run(...whoKey(who,id));
+  }
+  finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    if(!['succeeded','failed','cancelled'].includes(status.state))throw error();
+    this.#db.prepare(`UPDATE runtime_tasks SET state=?,summary=?,retry_at=0 WHERE ${ownerFilter}
+      AND external_id=? AND state IN ('running','cancel_requested')`)
+      .run(status.state,status.state==='cancelled'?null:status.summary,...whoKey(who,id),externalId);
+  }
+  flagCancel(who:Principal,id:string){
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!['queued','submitting','running'].includes(task.state))return task;
+      const next:RunState=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
+      this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));
+      if(next==='cancelled')this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(id);
+      return this.get(who,id);
+    });
+  }
+}

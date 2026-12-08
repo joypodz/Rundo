@@ -40,6 +40,8 @@ export class AcpLocalAgentDriver implements Driver {
   readonly #hooks:Hooks;
   constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
 
+  get acceptsNewRun(){return !this.#stopped&&this.#attempts.size<256&&this.#running.size<8;}
+
   async start(request:StartRequest,principal?:Principal){
     if(this.#stopped||!valid(request.runId)||request.idempotencyKey!==request.runId+':start'||
       typeof request.prompt!=='string'||!request.prompt.trim()||Buffer.byteLength(request.prompt)>12_000)throw denied();
@@ -49,7 +51,7 @@ export class AcpLocalAgentDriver implements Driver {
         prior.principal?.tenant!==principal?.tenant||prior.principal?.actor!==principal?.actor)throw denied();
       return prior.receipt;
     }
-    if(this.#attempts.size>=256||this.#running.size>=8)throw denied();
+    if(!this.acceptsNewRun)throw denied();
     const id=randomUUID(),controller=new AbortController();
     const start=Promise.withResolvers<{externalId:string}>();
     const entry:Entry={request:Object.freeze({...request}),principal:principal?Object.freeze({...principal}):undefined,
