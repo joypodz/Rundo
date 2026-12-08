@@ -47,7 +47,7 @@ export class AcpMockDriver implements Driver{
       const {wire,flags}=await this.connectEntry(entry);
       const session=new AcpV2PreviewSession(this.cwd,flags);entry.session=session;
       const open=session.requestSession();
-      session.acceptSession(await wire.rpc.invoke(open.method,open.params,500));
+      await wire.rpc.invoke(open.method,open.params,500,value=>session.acceptSession(value));
       if(this.closed||!wire.connected())throw unknown();
       const prompt=session.requestPrompt(input.idempotencyKey,input.prompt);
       const reply=await wire.rpc.invoke(prompt.method,prompt.params,500);
@@ -71,14 +71,18 @@ export class AcpMockDriver implements Driver{
     try{
       const {wire,flags}=await this.connectEntry(entry);
       const request=session.requestResume(flags);requested=true;
-      const reply=await wire.rpc.invoke(request.method,request.params,500);
+      await wire.rpc.invoke(request.method,request.params,500,value=>session.acceptResume(value));
       if(this.closed||!wire.connected())throw unknown();
-      session.acceptResume(reply);
       return {session,wire};
     }catch{
       if(requested)session.failResume();
       this.drop(entry);throw unknown();
     }
+  }
+  /** The synthetic transport's current options only; never starts or resumes a session to preview them. */
+  getSessionModelOptions(handle:string){
+    const entry=this.handles.get(handle);
+    return !this.closed&&entry?.accepted&&entry.wire?.connected()?entry.session?.modelCatalog():undefined;
   }
   async getStatus(handle:string):Promise<RemoteStatus>{
     const entry=this.handles.get(handle);

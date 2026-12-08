@@ -12,10 +12,12 @@ import {listenFixtureWeb} from './fixtures/loopback-web.ts';
 
 const owner={tenant:'fixture',actor:'owner'},driverId='acp-mock-proof';
 const providerPrivate='fixture-agent-private-data';
-function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
+const modelOption=(currentValue:string)=>({configId:'fixture_model',category:'model',name:'模型',type:'select',currentValue,
+  options:[{value:'initial',name:'Initial'}, {value:'changed',name:'Changed'}],private:providerPrivate});
+function fixture(options:{needsAuth?:boolean;losePrompt?:boolean;modelSetup?:boolean}={}){
   const calls:string[]=[];
   const sessionId='fixture_'+randomUUID(),messageId='private_'+randomUUID();
-  type Connection={close():void;state(value:string,stopReason?:string,id?:string):void};
+  type Connection={close():void;state(value:string,stopReason?:string,id?:string):void;catalog(value:unknown,id?:string):void};
   const connections:Connection[]=[];
   let denyResume=false;
   const driver=new AcpMockDriver('/fixture/acp',observe=>{
@@ -27,7 +29,15 @@ function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
       send({method:'session/update',params:{sessionId:id,
         update:{sessionUpdate:'state_update',state:value,stopReason,data:providerPrivate}}});
     };
-    const connection={close(){connected=false;rpc.close();},state};
+    const catalogFrame=(value:unknown,id=sessionId)=>({method:'session/update',params:{sessionId:id,
+      update:{sessionUpdate:'config_option_update',configOptions:value}}});
+    const connection={close(){connected=false;rpc.close();},state,
+      catalog(value:unknown,id?:string){const frame=catalogFrame(value,id);observe(frame.method,frame.params);}};
+    const sendSetup=(id:number|undefined)=>{
+      // The first frame may share a chunk with a state change that happened after setup.
+      const frames=[{id,result:{sessionId,configOptions:[modelOption('initial')]}},catalogFrame([modelOption('changed')])];
+      clientInput.write(frames.map(frame=>JSON.stringify({jsonrpc:'2.0',...frame})).join('\n')+'\n');
+    };
     connections.push(connection);
     clientOutput.on('data',chunk=>{
       const {id,method,params}=JSON.parse(String(chunk)) as {id?:number;method:string;params:Record<string,unknown>};
@@ -40,7 +50,7 @@ function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
           break;
         case 'session/new':
           assert.deepEqual(params,{cwd:'/fixture/acp',mcpServers:[]});
-          reply({sessionId});
+          if(options.modelSetup)sendSetup(id);else reply({sessionId});
           break;
         case 'session/prompt':
           assert.equal(params.sessionId,sessionId);
@@ -53,7 +63,7 @@ function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
           assert.deepEqual(params,{sessionId,cwd:'/fixture/acp',mcpServers:[]});
           // A foreign-session message cannot satisfy the resume proof.
           state('running',undefined,denyResume?'unrelated-session':sessionId);
-          reply({sessionId});
+          if(options.modelSetup)sendSetup(id);else reply({sessionId});
           break;
         case 'session/cancel':
           assert.equal(id,undefined);
@@ -66,7 +76,8 @@ function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
   });
   return {driver,calls,sessionId,messageId,disconnect(){connections.at(-1)!.close();},
     note(value:string,reason?:string,id?:string){connections.at(-1)?.state(value,reason,id);},
-    setDenyResume(value:boolean){denyResume=value;}};
+    setDenyResume(value:boolean){denyResume=value;},
+    optionChange(wire:number,value:unknown,id?:string){connections[wire]?.catalog(value,id);}};
 }
 
 test('ACP synthetic Web driver resumes only its original session and never infers a task result from session idle',async t=>{
@@ -119,4 +130,27 @@ test('ACP fixture stops before session creation when auth is advertised and neve
     await assert.rejects(probe.driver.start(input),/未得到可归属的确认/);
     assert.deepEqual(probe.calls,expected);
   }
+});
+
+test('ACP connection fences model metadata by wire epoch and commits setup before same-chunk updates', async t=>{
+  const probe=fixture({modelSetup:true});
+  t.after(()=>probe.driver.close());
+  const runId=randomUUID(),handle=(await probe.driver.start({runId,idempotencyKey:runId+':start',prompt:'synthetic'})).externalId;
+  const catalog=()=>probe.driver.getSessionModelOptions(handle);
+  assert.equal(catalog()?.options[0].currentValue,'changed');
+  assert.doesNotMatch(JSON.stringify(catalog()),/private-data|fixture_session/);
+  assert.equal(probe.driver.getSessionModelOptions(randomUUID()),undefined);
+  probe.optionChange(0,[modelOption('initial')],'other-session');
+  assert.equal(catalog()?.options[0].currentValue,'changed');
+  probe.disconnect();
+  assert.equal(catalog(),undefined);
+  assert.deepEqual(await probe.driver.getStatus(handle),{state:'running'});
+  assert.equal(catalog()?.options[0].currentValue,'changed');
+  probe.optionChange(0,[modelOption('initial')]); // A late notification on the closed transport.
+  assert.equal(catalog()?.options[0].currentValue,'changed');
+  probe.optionChange(1,[modelOption('unknown')]);
+  assert.deepEqual(catalog(),{source:'acp-v2-session',status:'unavailable',options:[]});
+  probe.optionChange(1,[]);
+  assert.deepEqual(catalog(),{source:'acp-v2-session',status:'empty',options:[]});
+  assert.deepEqual(probe.calls,['initialize','session/new','session/prompt','initialize','session/resume']);
 });

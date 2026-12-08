@@ -129,3 +129,40 @@ test('ACP v2 resume expects current-state update before RPC reply and never send
     assert.equal(session.snapshot().messageId,'known');
   }finally{rpc.close();}
 });
+
+test('ACP v2 model and reasoning config are independent projections of the current advertised values',()=>{
+  const session=new AcpV2PreviewSession(directory,features);
+  const model={configId:'provider_model',name:'模型',category:'model',type:'select',currentValue:'vendor/model',
+    options:[{groupId:'catalog',name:'目录',options:[{value:'vendor/model',name:'模型甲',description:'private detail'}]}]};
+  const reasoning={configId:'reasoning',name:'推理档位',category:'thought_level',type:'select',currentValue:'slow',
+    options:[{value:'fast',name:'快速'}, {value:'slow',name:'深入'}]};
+  const publish=(configOptions:unknown)=>session.observe('session/update',{sessionId:'fixture',
+    update:{sessionUpdate:'config_option_update',configOptions}});
+  session.requestSession();
+  session.acceptSession({sessionId:'fixture',configOptions:[model,reasoning,
+    {configId:'unknown',category:'speed',type:'boolean',currentValue:true}]});
+  const catalog=session.modelCatalog();
+  assert.equal(catalog.status,'available');
+  assert.deepEqual(catalog.options.map(option=>option.category),['model','thought_level']);
+  assert.doesNotMatch(JSON.stringify(catalog),/private detail|speed/);
+  catalog.options.splice(0,2);
+  assert.equal(session.modelCatalog().options.length,2);
+  assert.equal(publish([reasoning]),true);
+  assert.equal(session.modelCatalog().options.length,1); // Replacement, never merge.
+  for(const invalid of [
+    null,[{...model,id:'v1',configId:undefined}], [model,model], [{...reasoning,currentValue:'not-offered'}],
+    [{...reasoning,options:[]}],[{...reasoning,options:[reasoning.options[0],reasoning.options[0]]}],
+    [{...model,options:[model.options[0],{...model.options[0],groupId:'duplicate-choice'}]}],
+    [{...model,options:[model.options[0],reasoning.options[0]]}],
+  ]){
+    publish(invalid);
+    assert.deepEqual(session.modelCatalog(),{source:'acp-v2-session',status:'unavailable',options:[]});
+  }
+  publish([model]);
+  session.requestResume(features);
+  assert.equal(session.modelCatalog().status,'unavailable');
+  assert.equal(publish([reasoning]),false);
+  assert.equal(session.observe('session/update',{sessionId:'fixture',update:{sessionUpdate:'state_update',state:'idle'}}),true);
+  session.acceptResume({});
+  assert.deepEqual(session.modelCatalog(),{source:'acp-v2-session',status:'empty',options:[]});
+});

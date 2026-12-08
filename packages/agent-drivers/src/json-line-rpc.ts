@@ -1,7 +1,7 @@
 import type {Readable,Writable} from 'node:stream';
 
 const maxFrame=64*1024,maxInflight=16;
-type Pending={resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
+type Pending={resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>;onResponse?:((value:unknown)=>void)};
 const record=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
 
 /** Retains a protocol error code without echoing the remote message or data. */
@@ -65,9 +65,13 @@ export class JsonLineRpc {
     const pending=this.pending.get(id);
     if(!pending)return; // A late response after timeout cannot settle a newer request.
     this.pending.delete(id);clearTimeout(pending.timer);
-    if(success)pending.resolve(value.result);else pending.reject(new JsonLineRpcRemoteError((remote as {code:number}).code));
+    if(success){
+      // Commit ordered state at frame receipt, before dispatching the next notification in this chunk.
+      try{pending.onResponse?.(value.result);pending.resolve(value.result);}
+      catch{pending.reject(Error('模拟 RPC 响应未通过会话校验'));}
+    }else pending.reject(new JsonLineRpcRemoteError((remote as {code:number}).code));
   }
-  invoke(method:string,params:Record<string,unknown>,timeoutMs=5000):Promise<unknown>{
+  invoke(method:string,params:Record<string,unknown>,timeoutMs=5000,onResponse?:((value:unknown)=>void)):Promise<unknown>{
     if(this.closed)return Promise.reject(Error('模拟 RPC 已关闭'));
     if(this.pending.size>=maxInflight||this.output.writableNeedDrain)return Promise.reject(Error('模拟 RPC 队列已满'));
     if(!/^[a-z][A-Za-z0-9_./-]{0,95}$/.test(method)||!record(params)||
@@ -82,7 +86,7 @@ export class JsonLineRpc {
       const timer=setTimeout(()=>{
         this.pending.delete(id);reject(Error('模拟 RPC 等待超时'));
       },timeoutMs);
-      this.pending.set(id,{resolve,reject,timer});
+      this.pending.set(id,{resolve,reject,timer,onResponse});
       try{this.output.write(bytes,error=>{if(error)this.close();});}catch{this.close();}
     });
   }

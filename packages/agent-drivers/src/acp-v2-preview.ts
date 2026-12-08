@@ -1,5 +1,6 @@
 import {isAbsolute,normalize,parse} from 'node:path';
 import type {JsonLineRpc} from './json-line-rpc.ts';
+import {projectAcpV2ModelOptions,unavailableAcpModelOptions} from './acp-v2-options.ts';
 
 const record=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const failure=()=>new Error('ACP v2 预览拒绝当前操作');
@@ -29,6 +30,7 @@ export class AcpV2PreviewSession {
   private readonly cwd:string;
   private phase:'ready'|'opening'|'open'|'pending'|'accepted'='ready';
   private sessionId:string|undefined;
+  private modelOptions=unavailableAcpModelOptions();
   private messageId:string|undefined;
   private action:Foreground='idle';
   private stop:string|undefined;
@@ -49,6 +51,7 @@ export class AcpV2PreviewSession {
   acceptSession(value:unknown){
     if(this.phase!=='opening'||!record(value)||!wireId(value.sessionId))throw failure();
     this.sessionId=value.sessionId;this.phase='open';
+    this.modelOptions=projectAcpV2ModelOptions(value.configOptions,true);
   }
   requestPrompt(key:string,text:string):Request{
     if(this.resume!=='none'||this.phase!=='open'||this.action!=='idle'||!this.sessionId||!wireId(key)||
@@ -65,11 +68,16 @@ export class AcpV2PreviewSession {
   }
   observe(method:string,params:unknown){
     if(method!=='session/update'||!this.sessionId||!record(params)||params.sessionId!==this.sessionId||
-      !record(params.update)||params.update.sessionUpdate!=='state_update')return false;
+      !record(params.update)||this.resume==='failed')return false;
     const update=params.update;
+    if(update.sessionUpdate==='config_option_update'){
+      if(this.resume!=='none')return false; // The setup reply supplies the replacement list.
+      this.modelOptions=projectAcpV2ModelOptions(update.configOptions,false);
+      return true;
+    }
+    if(update.sessionUpdate!=='state_update')return false;
     const next=states.find(item=>item===update.state);
     if(!next)return false;
-    if(this.resume==='failed')return false;
     this.action=next;
     if(this.resume!=='none'){
       this.resume='observed';
@@ -86,12 +94,14 @@ export class AcpV2PreviewSession {
       throw failure();
     if(this.phase==='pending')this.unansweredAtDisconnect=true;
     this.resume='waiting';this.action='unknown';this.stop=undefined;
+    this.modelOptions=unavailableAcpModelOptions();
     // Restore the original session only. Never grant tools or replay prompts/history.
     return {method:'session/resume',params:{sessionId:this.sessionId,cwd:this.cwd,mcpServers:[]}};
   }
   acceptResume(value:unknown){
     if(this.resume!=='observed'||!record(value)||
       (value.sessionId!==undefined&&value.sessionId!==this.sessionId))throw failure();
+    this.modelOptions=projectAcpV2ModelOptions(value.configOptions,true);
     this.resume='none';
     // Resume does not show whether an unanswered prompt was inserted or its key survived.
     // The original pending/accepted phase and message ID are left unchanged.
@@ -99,6 +109,7 @@ export class AcpV2PreviewSession {
   failResume(){
     if(this.resume==='none')throw failure();
     this.resume='failed';this.action='unknown';this.stop=undefined;
+    this.modelOptions=unavailableAcpModelOptions();
   }
   requestCancel():Request{
     if(this.resume!=='none'||!this.sessionId||!['pending','accepted'].includes(this.phase)||
@@ -106,6 +117,7 @@ export class AcpV2PreviewSession {
     this.cancellationRequested=true;
     return {method:'session/cancel',params:{sessionId:this.sessionId}};
   }
+  modelCatalog(){return structuredClone(this.modelOptions);}
   snapshot(){
     return {phase:this.phase,sessionId:this.sessionId,messageId:this.messageId,foreground:this.action,
       sessionStopReason:this.stop,cancellationRequested:this.cancellationRequested};

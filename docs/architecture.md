@@ -170,6 +170,8 @@ SQLite 的独立 Mock 执行账本标识文件格式，不接管其他 SQLite �
 
 Codex App Server 的只读执行契约按已安装 CLI 生成的类型核对线程、轮次和中断帧。只有临时线程、只读无出网沙箱和不授予反向审批的正确响应才进入下一步。响应丢失不会重复开始；中断只有匹配原线程与原轮次的终态通知才算确认。联调仅在合成子进程中发送这些帧，不启动真实 Codex 线程或调用模型。
 
+[ACP v2 会话设置](https://agentclientprotocol.com/protocol/v2/session-config-options)的合成驱动只读投影使用同一会话 `configOptions` 正式声明的 `model` 和 `thought_level`。初始和恢复响应替换列表，连接内更新按收到的顺序替换；V1、缺失和无效选项不编造选择器。不发送 `session/set_config_option`，未连接真实 Qoder。
+
 ACP v1 离线初始化之外，单独验证了 [ACP v2 Preview 初始化](https://agentclientprotocol.com/protocol/v2/initialization) 与 [会话前台生命周期](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle)。v2 采用独立握手，不静默回落到 v1，不登录、不注入 MCP 或文件／终端权限；合成会话中，插入确认只记录消息标识，不能当作任务完成。取消是通知，前台停止原因另行观察；空闲或未知都不推定某条消息执行成功。未启用真实 ACP Agent 或进程隔离；也不自动重投结果不明的提示。
 
 ## 可选本地 Mock 定时任务
