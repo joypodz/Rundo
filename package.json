@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.ts\"",
     "check": "pnpm typecheck && pnpm test",
+    "build:web": "pnpm --filter @rundo/web build",
+    "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts",
     "dev": "node apps/server/src/main.ts",
     "smoke": "node scripts/smoke.ts",
     "demo:web": "node scripts/web-demo.ts",

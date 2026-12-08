@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {agentCommand} from '../apps/cli/src/commands/agent.ts';
 import {sampleWorkbook} from './sample-workbook.ts';
 
-const usage='用法：pnpm demo:web [--project-sample]（仅本机 Mock，退出后清理临时数据）';
+const usage='用法：pnpm demo:web [--project-sample] [--built-web]（仅本机 Mock，退出后清理临时数据）';
 async function seedChannel(origin:string,tokenFile:string,secret:string){
   const token=(await readFile(tokenFile,'utf8')).trim();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
@@ -78,8 +78,9 @@ async function seedProject(origin:string,tokenFile:string){
 }
 async function main(){
   if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);return;}
-  const projectSample=process.argv.length===3&&process.argv[2]==='--project-sample';
-  if(process.argv.length!==2&&!projectSample)throw Error(usage);
+  const options=process.argv.slice(2);
+  if(new Set(options).size!==options.length||options.some(option=>!['--project-sample','--built-web'].includes(option)))throw Error(usage);
+  const projectSample=options.includes('--project-sample'),builtWeb=options.includes('--built-web');
   const root=await mkdtemp(join(tmpdir(),'rundo-web-demo-')),data=join(root,'data');
   let child:ChildProcess|undefined,ended:Promise<number|null>|undefined,stopping=false;
   const interrupted=Promise.withResolvers<void>();
@@ -96,6 +97,7 @@ async function main(){
     // Do not inherit database URLs, API keys, Node hooks, preview tokens or user workspaces.
     child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,stdio:'ignore',env:{
       PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,PORT:String(port),RUNDO_DATA_DIR:data,RUNDO_STORAGE_BACKEND:'sqlite',
+      RUNDO_WEB_ASSETS:builtWeb?'built':'source',
       RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',
       RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_HOSTED_CREDENTIALS:'1',
     }});

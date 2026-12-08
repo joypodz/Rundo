@@ -1,5 +1,3 @@
-export const webPulseHtml=`<p id="web-pulse" aria-label="本机预览连接状态" role="status">未连接本机预览。</p>`;
-
 export const webPulseScript=String.raw`
 const pulseOutput=by('web-pulse');
 let pulseController,pulseTimer;

@@ -3,7 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "vite build --ssr src/workspace.ts"
+  },
   "exports": {
-    "./assets": "./src/workspace.ts"
+    "./assets": "./src/workspace.ts",
+    "./built-assets": "./dist/workspace.js"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "vite": "^8.4.1"
   }
 }

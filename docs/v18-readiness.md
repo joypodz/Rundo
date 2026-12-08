@@ -9,7 +9,7 @@
 | 1. 基建与协议 | pnpm／Turborepo 工作区，公共 Zod 契约，SQLite 接单、审批和状态迁移；PostgreSQL 为另行配置的后端。 | 目前是显式 SQL，不是 Drizzle ORM。多 Rundo 实例、Redis 协调、生产迁移和故障切换未验收。 |
 | 2. 驱动与本机守护 | 本机启动、初始化、Agent 声明和配对；SQLite Mock WSS 续传、令牌范围及撤销；设备状态支持显式 50 毫秒有限微批，批次仅认原租约的完整回执；合成 ACP、HTTP/SSE 和 Webhook 契约；Linux 单文件只读检查。 | 已登记的 Agent 不会因此获得运行权限。真实 CLI 登录态、Agent 执行、通用插件沙盒、真实端侧性能和公网隧道未验收。 |
 | 3. 服务与渠道 | Hono 回环服务、幂等接单、任务树、Mock MCP、暂停恢复、级联取消与 Mock 操作者待发送指令优先；签名的 Mock 完成申请在操作者指令未确认时暂缓结算；合成渠道的验签、原线程回执和 SQLite 只读巡检；Mock 托管租约和合成凭据。 | 真实机器人、E2B、预算计费、正在发送的指令抢占和真实驱动结算前门禁、跨服务实例投递协调未验收。模拟租约不是实际云资源。 |
-| 4. Web 与编辑器 | 独立 Web 源码、同源交付、三栏、连接后自动读取注意力收件箱（含待接管／待交还的模拟卡）、分派草案、支持键盘切换的三标签任务画布、四分区设置与模拟已配对节点清单；已登记 Agent 的认证类型和字段类别仅供预览，不展示命令、地址、字段名或凭据；VS Code 扩展用 Mock 宿主和回环 API 验证。 | React／Vite 等前端工具链尚未迁移。未验证真实浏览器视觉、实际编辑器宿主、原始终端直播、真实成本和远程浏览器接管。 |
+| 4. Web 与编辑器 | 页面抬头和导航由 React 生成；Vite 构建产物可由同一个 Web Channel 同源交付。三栏、收件箱、分派草案、任务画布、设置和模拟设备清单继续走现有 Mock 路径。VS Code 扩展用 Mock 宿主和回环 API 验证。 | 任务流交互还没有迁移到 React，Tailwind／shadcn 未接入。未验证真实浏览器视觉、实际编辑器宿主、原始终端直播、真实成本和远程浏览器接管。 |
 
 ## Web 验收清单
 
@@ -30,7 +30,7 @@ SQLite 和可选 PostgreSQL 预览共用同一个无账本的本机入口。仅�
 ## 先验收什么
 
 1. 用 `pnpm demo:web --project-sample` 体验 Web；使用当次临时令牌和合成项目，停用后清理数据。不需要 PostgreSQL、机器人、模型账号或真实文件。
-2. 开发验收用 `pnpm check` 和 `pnpm smoke`，另可用 `node scripts/mock-device-tls-proof.ts` 验证本机 Mock WSS。运行日志应能区分「使用已有依赖」和「干净目录全新冻结安装」。不能用前者替代后者。
+2. 开发验收用 `pnpm check` 和 `pnpm smoke`。用 `pnpm verify:web-build` 构建并比较 Vite 产物与源码；用 `pnpm demo:web --project-sample --built-web` 让同源服务使用构建产物。干净目录验证脚本会分别跑源码和构建产物的回环冒烟，可另加 `--mock-transports` 验证 WSS。
 3. 真正对外联调前，先检查[隔离环境与授权条件](staging-validation.md)。有独立隔离环境后，可先验收真实编辑器和一次无副作用的 Agent 流程，再考虑外部渠道及付费沙盒；不要将回环预览暴露到公网，也不要把测试凭据写进仓库。
 
 目录与入口见[项目结构](project-layout.md)，技术边界见[功能现状](feature-status.md)。

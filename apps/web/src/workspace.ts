@@ -9,7 +9,8 @@ import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
 import {webTaskTreeHtml,webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
 import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
 import {webApprovalSettingsScript} from './web-approval-settings.ts';
-import {webPulseHtml,webPulseScript} from './web-pulse.ts';
+import {webPulseScript} from './web-pulse.ts';
+import {workspaceHeader,workspaceNavigation} from './workspace-shell.ts';
 import {webTaskFollowScript} from './web-task-follow.ts';
 import {webTaskScheduleHtml,webTaskScheduleScript} from './web-task-schedule.ts';
 import {webTaskRoutingHtml,webTaskRoutingScript} from './web-task-routing.ts';
@@ -24,7 +25,7 @@ export const webHtml=`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rundo Web Channel</title><link rel="stylesheet" href="/web.css">
 <main>
-<header><p class="eyebrow">RUNDO / 本机预览</p><h1>Web Channel</h1><p>在一个页面完成任务提交、审批、取消和结果查看。只执行 Mock 任务。</p>${webPulseHtml}</header>
+${workspaceHeader}
 <section aria-labelledby="credential-heading"><h2 id="credential-heading">本机连接</h2>
 <form id="unlock-form" autocomplete="off"><label for="web-token">预览令牌</label>
 <input id="web-token" type="password" required maxlength="256" autocomplete="off">
@@ -32,8 +33,7 @@ export const webHtml=`<!doctype html>
 <button type="button" id="inspect-runtime" disabled>查看本机功能</button>
 <button type="button" id="settings-open" disabled>打开本机设置</button>
 <pre id="runtime-output" aria-label="本机预览功能"></pre></section>
-<nav class="workspace-nav" aria-label="工作台导航">
-<a href="#inbox-heading">收件箱</a><a href="#submit-heading">任务与决策</a><a href="#canvas-heading">工作台</a></nav>
+${workspaceNavigation}
 <div class="workspace-grid">
 <aside class="workspace-pane" aria-label="注意力与记录">
 <section aria-labelledby="inbox-heading"><h2 id="inbox-heading">注意力收件箱</h2>

@@ -54,7 +54,9 @@ set -- install --frozen-lockfile
 ((offline==0)) || set -- "$@" --offline
 pinned_pnpm "$@"
 pinned_pnpm check
+pinned_pnpm verify:web-build
 pinned_pnpm smoke
+pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts
 if ((mock_transports)); then
   # OpenSSL creates a temporary local CA/fixture cert; no external endpoint or user token is used.
   pinned_pnpm exec node scripts/mock-device-tls-proof.ts

@@ -2,8 +2,13 @@ import {Hono,type Context,type Env} from 'hono';
 import {WebChannelSource,type Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import type {MockHandoffAttention} from './cloud-runner/mock-leases.ts';
-import {makeWebScript,webHtml,webCss} from '@rundo/web/assets';
-
+const webAssetsMode=process.env.RUNDO_WEB_ASSETS??'source';
+if(webAssetsMode!=='source'&&webAssetsMode!=='built')throw Error('RUNDO_WEB_ASSETS 必须为 source 或 built');
+const builtAssets='@rundo/web/built-assets';
+// The explicit build mode never falls back to serving a different asset set.
+const {makeWebScript,webHtml,webCss}=webAssetsMode==='built'
+  ? await import(builtAssets) as typeof import('@rundo/web/assets')
+  : await import('@rundo/web/assets');
 const webScript=makeWebScript(WebChannelSource);
 
 export function webChannel(){

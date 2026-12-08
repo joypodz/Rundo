@@ -16,7 +16,8 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   const fixtureToken='old-fixture-must-not-be-inherited-0123456789';
   const child=spawn(process.execPath,[entry,'--project-sample'],{
     env:{PATH:'/usr/bin:/bin',HOME:directory,RUNDO_DATA_DIR:existing,RUNDO_PREVIEW_TOKEN:fixtureToken,
-      RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture',RUNDO_MOCK_CHANNEL_SECRET:'ignored secret'},stdio:['ignore','pipe','pipe'],
+      RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_URL:'never used fixture',RUNDO_MOCK_CHANNEL_SECRET:'ignored secret',
+      RUNDO_WEB_ASSETS:'invalid inherited setting'},stdio:['ignore','pipe','pipe'],
   });
   const exited=once(child,'exit');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}});
