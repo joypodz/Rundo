@@ -1,7 +1,7 @@
 import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
-const mode=process.argv[2],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
+const mode=process.argv[2], approvedKey=process.argv[3],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
 const sessionId='fixture-session',messageId='fixture-user';
 const send=frame=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...frame})+'\n');
 const update=(update,id=sessionId)=>send({method:'session/update',params:{sessionId:id,update}});
@@ -16,7 +16,7 @@ for await(const line of lines){
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    params.prompt?.[0]?.text==='synthetic approved text'&&['fixture-turn','fixture-task:start'].includes(params.idempotencyKey)){
+    params.prompt?.[0]?.text==='synthetic approved text'&&['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)){
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){

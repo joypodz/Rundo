@@ -1,4 +1,4 @@
-import type { RemoteStatus } from '@rundo/protocol';
+import type { Principal, RemoteStatus } from '@rundo/protocol';
 
 export interface DriverCapabilities {
   protocolVersion: 1;
@@ -10,7 +10,7 @@ export interface DriverCapabilities {
 export interface StartRequest { runId:string; idempotencyKey:string; prompt:string }
 export interface Driver {
   readonly capabilities: DriverCapabilities;
-  start(request:StartRequest):Promise<{externalId:string}>;
+  start(request:StartRequest,principal?:Principal):Promise<{externalId:string}>;
   /** This method never starts work. Unknown is not permission to resubmit. */
   lookup?(idempotencyKey:string):Promise<{externalId:string}|undefined>;
   getStatus(externalId:string):Promise<RemoteStatus>;

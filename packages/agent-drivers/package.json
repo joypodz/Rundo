@@ -14,7 +14,8 @@
     "./node": "./src/node/index.ts"
   },
   "dependencies": {
-    "@rundo/protocol": "workspace:*",
-    "@agentclientprotocol/sdk": "2.12.1"
+    "@agentclientprotocol/sdk": "2.12.1",
+    "@rundo/core": "workspace:*",
+    "@rundo/protocol": "workspace:*"
   }
 }

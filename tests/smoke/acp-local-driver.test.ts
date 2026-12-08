@@ -64,10 +64,10 @@ it.each(['cancel','foreign-cancel','background-cancel'])('does not report cancel
     expect(await driver.getStatus(externalId)).toEqual({state:'running'});
     if(mode==='cancel'){
       await vi.waitFor(async()=>expect(await driver.getStatus(externalId)).toEqual({state:'cancelled'}));
-      expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'cancelled'});
+      expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'cancelled'},undefined);
     }else{
       await vi.waitFor(async()=>await expect(driver.getStatus(externalId)).rejects.toThrow());
-      if(mode==='background-cancel')expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'unknown'});
+      if(mode==='background-cancel')expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'unknown'},undefined);
       else expect(hooks.reconcileResult).not.toHaveBeenCalled();
     }
   }finally{

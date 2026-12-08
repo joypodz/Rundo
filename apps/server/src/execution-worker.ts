@@ -36,7 +36,7 @@ export class ExecutionWorker {
     // Record the attempt before calling the provider. A lost response is ambiguous, not permission to retry.
     if(decision.kind==='try-start' && await this.store.begin(who,id)){
       try{
-        const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
+        const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text},who);
         await this.store.attach(who,id,RemoteId.parse(run.externalId));
       }catch{
         // A lost acknowledgement backs off reconciliation, never schedules another start.

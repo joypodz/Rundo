@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {RemoteStatus} from '@rundo/protocol';
+import {RemoteStatus,type Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
 import {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
 import type {LocalAgent} from './acp-stdio.ts';
@@ -9,12 +9,12 @@ type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Autho
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 type Hooks=Readonly<{
-  resolve(request:Readonly<StartRequest>):Promise<ResolvedRun|undefined>;
+  resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
   text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
-  reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence):Promise<FinalResult|undefined>;
+  reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
 }>;
-type Entry={request:Readonly<StartRequest>;id:string;controller:AbortController;
+type Entry={request:Readonly<StartRequest>;principal?:Readonly<Principal>;id:string;controller:AbortController;
   receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean;
   cancelForeground?:()=>Promise<void>;cancelDelivery?:Promise<void>};
 const denied=()=>Error('ACP 执行尚未确认；不自动重试');
@@ -40,22 +40,24 @@ export class AcpLocalAgentDriver implements Driver {
   readonly #hooks:Hooks;
   constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
 
-  async start(request:StartRequest){
+  async start(request:StartRequest,principal?:Principal){
     if(this.#stopped||!valid(request.runId)||request.idempotencyKey!==request.runId+':start'||
       typeof request.prompt!=='string'||!request.prompt.trim()||Buffer.byteLength(request.prompt)>12_000)throw denied();
     const prior=this.#attempts.get(request.idempotencyKey);
     if(prior){
-      if(prior.request.runId!==request.runId||prior.request.prompt!==request.prompt||prior.ambiguous)throw denied();
+      if(prior.request.runId!==request.runId||prior.request.prompt!==request.prompt||prior.ambiguous||
+        prior.principal?.tenant!==principal?.tenant||prior.principal?.actor!==principal?.actor)throw denied();
       return prior.receipt;
     }
     if(this.#attempts.size>=256||this.#running.size>=8)throw denied();
     const id=randomUUID(),controller=new AbortController();
     const start=Promise.withResolvers<{externalId:string}>();
-    const entry:Entry={request:Object.freeze({...request}),id,controller,receipt:start.promise,observed:false,ambiguous:false};
+    const entry:Entry={request:Object.freeze({...request}),principal:principal?Object.freeze({...principal}):undefined,
+      id,controller,receipt:start.promise,observed:false,ambiguous:false};
     this.#attempts.set(request.idempotencyKey,entry);
     const work=(async()=>{
       try{
-        const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request));
+        const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request,entry.principal));
         if(!binding||controller.signal.aborted)throw denied();
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
           {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt},binding.authorize,
@@ -64,7 +66,7 @@ export class AcpLocalAgentDriver implements Driver {
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
           }, cancel=>{entry.cancelForeground=cancel;});
         const reconcile=this.#hooks.reconcileResult;
-        const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome)):undefined);
+        const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
           (entry.cancelDelivery!==undefined&&outcome.stopReason==='cancelled'))){
           if(final.data.state==='cancelled')await entry.cancelDelivery;
