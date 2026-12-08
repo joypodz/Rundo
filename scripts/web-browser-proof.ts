@@ -339,6 +339,14 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     }
     step='终态与明文输出';
     await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='已成功',null,{timeout:6500});
+    step='折叠的真实任务时间线';
+    await page.waitForFunction(()=>{
+      const entries=[...document.querySelectorAll<HTMLDetailsElement>('#timeline-list details')];
+      return entries.every(entry=>!entry.open)&&entries.at(-1)?.querySelector('summary')?.textContent==='任务成功'&&
+        entries.some(entry=>entry.querySelector('summary')?.textContent==='终端已开始输出');
+    },null,{timeout:6500});
+    await loc('#timeline-list summary:has-text("终端已开始输出")').click();
+    await page.waitForFunction(()=>document.querySelector('#timeline-list details[open] a')?.getAttribute('href')==='#output',null);
     const isolated=await page.evaluate(()=>{
       const token=document.querySelector<HTMLInputElement>('#token');
       const approval=document.querySelector<HTMLElement>('#read-actions');
@@ -347,7 +355,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,collapsedTimeline:true,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

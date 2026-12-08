@@ -21,6 +21,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="plan-save" type="button">保存计划</button>
 <button id="plan-confirm" type="button">确认选中步骤</button>
 </div></section>
+<section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div></section>
 <h3>会话树</h3><div id="tree"></div>
 <form id="followup" hidden><label>后续消息<textarea id="followup-text" maxlength="3000" rows="3" required></textarea></label>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
@@ -75,6 +76,7 @@ function clearNotes(){
   notes=[];noteSelection=noteDraft=null;
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
+let timelineItems=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
 function clearDiff(){
   ++diffCycle;diffPatch=diffDraft=null;diffBusy=false;
@@ -91,7 +93,7 @@ async function call(path,body,method='POST'){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
-  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();
+  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];
   render();watch();
 }
 function button(label,callback){
@@ -285,12 +287,43 @@ async function reviewDiff(accept){
 }
 find('diff-preview-button').addEventListener('click',()=>reviewDiff(false));
 find('diff-accept').addEventListener('click',()=>reviewDiff(true));
+const timelineLabels={
+  'task.queued':'任务已接收','task.submitting':'已提交给 Agent','task.running':'Agent 已确认执行',
+  'task.cancel_requested':'等待 Agent 确认取消','task.succeeded':'任务成功','task.failed':'任务失败','task.cancelled':'任务已取消',
+  'approval.pending':'等待人工审批','approval.approved':'人工审批已通过','approval.rejected':'人工审批已拒绝',
+  'approval.expired':'人工审批已过期','approval.withdrawn':'审批已撤回','cancel.requested':'已记录取消请求',
+  'output.available':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤',
+};
+function renderTimeline(){
+  const panel=find('timeline-panel'),list=find('timeline-list');panel.hidden=!features.timeline;
+  if(panel.hidden)return;
+  const key=JSON.stringify([taskId,timelineItems]);
+  if(key===timelineKey)return;
+  const opened=new Set(timelineTask===taskId?
+    [...list.querySelectorAll('details[open]')].map(item=>item.dataset.seq):[]);
+  timelineTask=taskId;timelineKey=key;list.replaceChildren();
+  for(const item of timelineItems){
+    const label=timelineLabels[item.kind+'.'+item.state];
+    if(!label)continue;
+    const card=document.createElement('details'),title=document.createElement('summary'),when=document.createElement('time');
+    card.dataset.seq=String(item.seq);card.open=opened.has(card.dataset.seq);
+    title.textContent=label;
+    const observed=new Date(item.at);when.dateTime=observed.toISOString();when.textContent=observed.toLocaleString();
+    card.append(title,when);
+    if(item.kind==='output'){
+      const link=document.createElement('a');link.href='#output';link.textContent='查看终端输出';
+      card.append(document.createTextNode(' · '),link);
+    }
+    list.append(card);
+  }
+  if(!list.childElementCount)list.textContent='还没有可确认的时间线记录。';
+}
 function render(){
   taskSection.hidden=!task;
   if(!task)return;
   phase.textContent=states[task.state]??'状态未确认';
   approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
-  renderPlan();renderArtifacts();
+  renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
@@ -329,13 +362,13 @@ function watch(){
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
-      const [next,chunks,read,treeResult,updates,planResult,artifactResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
+      const [next,chunks,read,treeResult,updates,planResult,artifactResult,timelineResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
         call(route+'/read-approval').catch(error=>{if(error.message==='404')return undefined;throw error;}),
         call(route+'/tree'),features.followups?call(route+'/followups'):undefined,
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
-        features.artifacts?call(route+'/artifacts'):undefined]);
+        features.artifacts?call(route+'/artifacts'):undefined,features.timeline?call(route+'/timeline'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];
+      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -376,7 +409,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}

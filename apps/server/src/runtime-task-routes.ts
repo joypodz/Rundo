@@ -14,7 +14,7 @@ import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:Pick<SqliteRuntimeLedger,'timeline'>;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
@@ -29,7 +29,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -73,7 +73,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
-  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts)}));
+  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline)}));
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
@@ -82,6 +82,10 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.get('/v1/runtime/tasks/:id',async c=>{
     const task=await owned(c.get('actor'),c.req.param('id'));
     return task?c.json({task:detail(task)}):c.json({error:'任务不存在'},404);
+  });
+  if(timeline)app.get('/v1/runtime/tasks/:id/timeline',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    return task?c.json({items:timeline.timeline(who,task.id)}):c.json({error:'任务不存在'},404);
   });
   app.get('/v1/runtime/tasks/:id/output',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

@@ -17,6 +17,7 @@ const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
+type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
 type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
 function planSteps(input:readonly PlanStep[]){
@@ -74,7 +75,36 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_final_receipts(
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_timeline(
+      task_id TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,
+      at INTEGER NOT NULL,PRIMARY KEY(task_id,seq),
+      UNIQUE(task_id,kind,state),FOREIGN KEY(task_id) REFERENCES runtime_tasks(id) ON DELETE CASCADE
     ) WITHOUT ROWID;`);
+    // Record only durable transitions, atomically with the update that established the evidence.
+    // Existing rows are not backfilled with invented timestamps.
+    for(const [name,action,table,key,kind,state,condition] of [
+      ['task_begin','INSERT','runtime_tasks','NEW.id','task','NEW.state',''],
+      ['task_state','UPDATE OF state','runtime_tasks','NEW.id','task','NEW.state','WHEN OLD.state<>NEW.state'],
+      ['task_cancel','UPDATE OF cancel_pending','runtime_tasks','NEW.id','cancel',"'requested'",'WHEN OLD.cancel_pending=0 AND NEW.cancel_pending=1'],
+      ['approval_open','INSERT','runtime_approvals','NEW.task_id','approval','NEW.state',''],
+      ['approval_change','UPDATE OF state','runtime_approvals','NEW.task_id','approval','NEW.state','WHEN OLD.state<>NEW.state'],
+      ['output_first','INSERT','runtime_output','NEW.task_id','output',"'available'",'WHEN NEW.seq=1'],
+      ['plan_confirmed','UPDATE OF state','runtime_plan_drafts','NEW.task_id','plan','NEW.state',"WHEN OLD.state<>NEW.state AND NEW.state='confirmed'"],
+    ]){
+      db.exec(`CREATE TRIGGER IF NOT EXISTS runtime_timeline_${name} AFTER ${action} ON ${table} ${condition}
+        BEGIN
+          INSERT OR IGNORE INTO runtime_timeline VALUES(${key},
+            1+COALESCE((SELECT MAX(seq) FROM runtime_timeline WHERE task_id=${key}),0),'${kind}',${state},
+            CAST(unixepoch('subsec')*1000 AS INTEGER));
+        END;`);
+    }
+  }
+  timeline(who:Principal,id:string){
+    return this.#db.prepare(`SELECT e.seq,e.kind,e.state,e.at FROM runtime_timeline e
+      JOIN runtime_tasks t ON t.id=e.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? ORDER BY e.seq LIMIT 64`)
+      .all(...whoKey(who,id)) as unknown as TimelineItem[];
   }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
