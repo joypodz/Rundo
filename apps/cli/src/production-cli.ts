@@ -3,7 +3,7 @@ import {pluginCommand} from './commands/plugin.ts';
 import {daemonCommand} from './daemon/command.ts';
 
 const usage=[
-  'rundo init',
+  'rundo init [--interactive]',
   'rundo plugin run <私有配置绝对路径> --trusted-local （从标准输入读取，只有可信插件）',
   'rundo daemon tunnel <私有配置文件>',
   'rundo daemon task-submit <请求 ID> （从标准输入读取任务）',
@@ -18,7 +18,12 @@ try{
   else if(command==='agent')console.log(JSON.stringify(await agentCommand(args)));
   else if(command==='plugin')console.log(JSON.stringify(await pluginCommand(args)));
   else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args)));
-  else if(command==='init'&&args.length===0)console.log(JSON.stringify(await daemonCommand(['init'])));
+  else if(command==='init'&&(args.length===0||args.length===1&&args[0]==='--interactive')){
+    if(args.length||process.stdin.isTTY&&process.stdout.isTTY){
+      const {interactiveInit}=await import('./commands/guided-init.ts');
+      console.log(JSON.stringify(await interactiveInit()));
+    }else console.log(JSON.stringify(await daemonCommand(['init'])));
+  }
   else if(command==='up'&&args.length===1&&args[0]==='--local')
     console.log(JSON.stringify(await daemonCommand(['serve'])));
   else{
