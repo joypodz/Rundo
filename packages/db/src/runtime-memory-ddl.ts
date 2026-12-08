@@ -1,4 +1,4 @@
-// Both backends reserve the same scoped columns; SQLite Web consumption is separately opt-in.
+// Both backends reserve the same scoped columns; Web consumption is separately opt-in.
 const fields=`
   tenant TEXT NOT NULL CHECK(length(tenant) BETWEEN 1 AND 128),
   actor TEXT NOT NULL CHECK(length(actor) BETWEEN 1 AND 128),

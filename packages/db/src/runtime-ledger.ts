@@ -246,7 +246,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE tenant=? AND actor=? AND workspace=? ORDER BY created_at,id LIMIT 4`)
       .all(who.tenant,who.actor,workspace) as unknown as Array<{id:string;body:string}>;
   }
-  addMemoryRule(who:Principal,workspace:string,body:string){
+  addMemoryRule(who:Principal,workspace:string,body:string):{id:string;body:string}|undefined{
     if(!workspaceName.test(workspace)||typeof body!=='string'||body!==body.trim()||!body||
        Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw error();
     const id=randomUUID();

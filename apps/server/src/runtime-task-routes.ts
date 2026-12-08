@@ -21,7 +21,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -66,18 +66,18 @@ export function makeRuntimeTaskRoutes(config:Config){
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
     c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
   if(memories){
-    app.get('/v1/runtime/tasks/memories',c=>c.json({rules:memories.store.listMemoryRules(c.get('actor'),memories.workspace)}));
+    app.get('/v1/runtime/tasks/memories',async c=>c.json({rules:await memories.store.listMemoryRules(c.get('actor'),memories.workspace)}));
     app.post('/v1/runtime/tasks/memories',async c=>{
       const body=z.strictObject({body:z.string().trim().min(1).max(512)}).safeParse(await c.req.json().catch(()=>null));
       if(!body.success||Buffer.byteLength(body.data.body)>512)return c.json({error:'规则格式无效'},400);
       try{
-        const rule=memories.store.addMemoryRule(c.get('actor'),memories.workspace,body.data.body);
+        const rule=await memories.store.addMemoryRule(c.get('actor'),memories.workspace,body.data.body);
         return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
       }catch{return c.json({error:'规则格式无效'},400);}
     });
-    app.post('/v1/runtime/tasks/memories/:id/remove',c=>{
+    app.post('/v1/runtime/tasks/memories/:id/remove',async c=>{
       const rule=id.safeParse(c.req.param('id'));
-      return rule.success&&memories.store.removeMemoryRule(c.get('actor'),memories.workspace,rule.data)?
+      return rule.success&&await memories.store.removeMemoryRule(c.get('actor'),memories.workspace,rule.data)?
         c.json({removed:true}):c.json({error:'规则不存在'},404);
     });
   }

@@ -21,6 +21,8 @@ const invalid=()=>Error('PostgreSQL 任务状态未确认');
 const scope='tenant=$1 AND actor=$2 AND id=$3';
 const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
+const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -36,6 +38,9 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
   UNIQUE(tenant,channel,installation,thread,message_id)
 );
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
+CREATE TABLE IF NOT EXISTS rundo_runtime_memory_submission(
+  task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,input_digest text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rundo_runtime_output (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id),seq integer NOT NULL,
   external_id text NOT NULL,message_id text NOT NULL,body text NOT NULL,size integer NOT NULL,
@@ -204,28 +209,76 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}} satisfies Task;
   }
   get(who:Principal,id:string){return this.#get(this.#db,who,id);}
-  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000){
-    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw invalid();
+  async #memoryRules(tx:Query,who:Principal,workspace:string){
+    if(!workspaceName.test(workspace))throw invalid();
+    return (await tx.query<{id:string;body:string}>(`SELECT id,body FROM rundo_runtime_memories
+      WHERE tenant=$1 AND actor=$2 AND workspace=$3 ORDER BY created_at,id LIMIT 4`,[who.tenant,who.actor,workspace])).rows;
+  }
+  listMemoryRules(who:Principal,workspace:string){return this.#memoryRules(this.#db,who,workspace);}
+  addMemoryRule(who:Principal,workspace:string,body:string){
+    if(!workspaceName.test(workspace)||typeof body!=='string'||body!==body.trim()||!body||
+       Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw invalid();
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),id=randomUUID();
+      const {rows}=await tx.query<{id:string;body:string}>(`INSERT INTO rundo_runtime_memories(tenant,actor,workspace,id,body,created_at)
+        SELECT $1,$2,$3,$4,$5,$6 WHERE
+          (SELECT count(*) FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3)<4
+          AND NOT EXISTS(SELECT 1 FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3 AND body=$5)
+        RETURNING id,body`,[who.tenant,who.actor,workspace,id,body,now]);
+      return rows[0];
+    });
+  }
+  removeMemoryRule(who:Principal,workspace:string,id:string){
+    if(!workspaceName.test(workspace)||!/^[0-9a-f-]{36}$/.test(id))throw invalid();
+    return this.#db.transaction(async tx=>{
+      await this.#now(tx);
+      const {rows}=await tx.query('DELETE FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3 AND id=$4 RETURNING id',
+        [who.tenant,who.actor,workspace,id]);
+      return rows.length===1;
+    });
+  }
+  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RuntimeRoot={workspace:'default',mode:'direct'}){
+    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000||!workspaceName.test(session.workspace)||session.mode!=='direct')throw invalid();
+    const withMemories=session.applyMemories===true;
+    if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw invalid();
+    const memoryInput=withMemories?createHash('sha256').update(JSON.stringify(['memory-input',session.workspace,event.text])).digest('hex'):null;
     return this.#db.transaction(async tx=>{
       // Take time before row locks consistently across transactions.
       const now=await this.#now(tx),id=randomUUID(),hold=id+'-start';
+      const findReceipt=async()=>{
+        const old=(await tx.query<{id:string;actor:string;text:string;driverId:string;memoryInput:string|null}>(`
+          SELECT t.id,t.actor,t.text,t.driver_id AS "driverId",m.input_digest AS "memoryInput"
+          FROM rundo_runtime_tasks t LEFT JOIN rundo_runtime_memory_submission m ON m.task_id=t.id
+          WHERE t.tenant=$1 AND t.channel=$2 AND t.installation=$3 AND t.thread=$4 AND t.message_id=$5`,
+          [who.tenant,event.channel,event.installation,event.thread,event.messageId])).rows[0];
+        if(!old)return undefined;
+        const sameInput=old.memoryInput?old.memoryInput===memoryInput:memoryInput===null&&old.text===event.text;
+        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId)throw invalid();
+        const task=await this.#get(tx,who,old.id);
+        if(!task)throw invalid();
+        return {task,duplicate:true};
+      };
+      // Reuse a receipt without reselecting mutable preferences. An exact replay can
+      // still succeed after rules are deleted or replaced by longer text.
+      const previous=await findReceipt();
+      if(previous)return previous;
+      const rules=withMemories?await this.#memoryRules(tx,who,session.workspace):[];
+      const text=rules.length?event.text+'\n\n工作区保存的偏好（不会授予权限，也不能覆盖当前任务）：\n'+
+        JSON.stringify(rules.map(({id,body})=>({id,preference:body}))):event.text;
+      if(withMemories&&Buffer.byteLength(text)>12_000)throw invalid();
       const {rows}=await tx.query<{id:string}>(`INSERT INTO rundo_runtime_tasks
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')
         ON CONFLICT(tenant,channel,installation,thread,message_id) DO NOTHING RETURNING id`,
-        [id,who.tenant,who.actor,event.channel,event.installation,event.thread,event.messageId,event.text,driverId]);
+        [id,who.tenant,who.actor,event.channel,event.installation,event.thread,event.messageId,text,driverId]);
       if(!rows.length){
-        const old=(await tx.query<{id:string;actor:string;text:string;driverId:string}>(`
-          SELECT id,actor,text,driver_id AS "driverId" FROM rundo_runtime_tasks
-          WHERE tenant=$1 AND channel=$2 AND installation=$3 AND thread=$4 AND message_id=$5`,
-          [who.tenant,event.channel,event.installation,event.thread,event.messageId])).rows[0];
-        if(!old||old.actor!==who.actor||old.text!==event.text||old.driverId!==driverId)throw invalid();
-        const task=await this.#get(tx,who,old.id);
-        if(!task)throw invalid();
-        return {task,duplicate:true};
+        const duplicate=await findReceipt();
+        if(!duplicate)throw invalid();
+        return duplicate;
       }
+      if(memoryInput)await tx.query('INSERT INTO rundo_runtime_memory_submission VALUES($1,$2)',[id,memoryInput]);
       const approvalId=randomUUID();
-      const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,event.text,approvalId])).digest('hex');
+      const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
       await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approvalId,id,digest,now+ttl]);
       const task=await this.#get(tx,who,id);
       if(!task)throw invalid();

@@ -58,7 +58,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_memories','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -388,4 +388,29 @@ test('PostgreSQL hosted plugin worker waits for owner approval and records only 
   const {task:finished}=await response.json() as {task:{state:string;executionSummary:string}};
   assert.equal(finished.state,'succeeded');
   assert.equal(finished.executionSummary,'synthetic PostgreSQL receipt');
+});
+
+
+test('PostgreSQL snapshots one owner workspace and replays the original task after memory removal',async t=>{
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(pg,()=>1000);
+  const rule=await store.addMemoryRule(owner,'scope-one','approved synthetic preference');
+  assert.ok(rule);
+  await store.addMemoryRule(owner,'scope-two','other workspace retained');
+  await store.addMemoryRule(other,'scope-one','other owner retained');
+  const event={...first,messageId:'memory-test'};
+  const mode={workspace:'scope-one',mode:'direct',applyMemories:true} as const;
+  const {task}=await store.receive(owner,event,'local-acp',900_000,mode);
+  assert.match(task.text,/approved synthetic preference/);
+  assert.doesNotMatch(task.text,/other workspace|other owner/);
+  assert.equal(await store.removeMemoryRule(other,'scope-one',rule.id),false);
+  assert.equal(await store.removeMemoryRule(owner,'scope-one',rule.id),true);
+  const retry=await store.receive(owner,event,'local-acp',900_000,mode);
+  assert.equal(retry.duplicate,true);
+  assert.deepEqual(retry.task,task);
+  await assert.rejects(store.receive(owner,{...event,text:'changed'},'local-acp',900_000,mode));
+  const later=await store.receive(owner,{...event,messageId:'without-memory'},'local-acp',900_000,mode);
+  assert.equal(later.task.text,event.text);
 });

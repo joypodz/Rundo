@@ -34,8 +34,8 @@ async function run(path:string,hosted:boolean){
     {type:'local' as const,runtime:await enrollLocalRuntime(local),plugins:await loadRundoPlugins()};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
-  if(enrolled?.orchestration||enrolled?.deviceTunnel||enrolled?.memoryWorkspace)
-    throw Error('此 PostgreSQL 入口不支持编排、设备隧道或记忆规则');
+  if(enrolled?.orchestration||enrolled?.deviceTunnel)
+    throw Error('此 PostgreSQL 入口不支持编排或设备隧道');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -66,7 +66,7 @@ async function run(path:string,hosted:boolean){
     };
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime}):
       createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,driverId:'local-acp',
-        readArtifact:selection.runtime.readArtifact,enableReadReview:selection.runtime.allowRead,slack:selection.runtime.slack,
+        readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;
