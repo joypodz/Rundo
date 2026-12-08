@@ -22,3 +22,5 @@ export function decideExecutionTick(facts:ExecutionTickFacts):ExecutionTickDecis
     default:return {kind:'noop',claimRecovery:false};
   }
 }
+
+export {SyntheticTunnelReplay,type TunnelScope} from './synthetic-tunnel-replay.ts';
