@@ -1,3 +1,4 @@
+import type {RundoPluginRegistry} from '@rundo/sdk';
 import {lstat,open} from 'node:fs/promises';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -20,11 +21,11 @@ async function openPrivateDb(dir:string){
 }
 
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
-export async function startLocalRuntime(config:LocalRuntimeConfig){
+export async function startLocalRuntime(config:LocalRuntimeConfig,plugins?:RundoPluginRegistry){
   const enrolled=await enrollLocalRuntime(config);
   const db=await openPrivateDb(enrolled.directory);
   try{
-    const runtime=createRuntimeApp({db,ownerToken:enrolled.ownerToken,owner:enrolled.owner,driverId:'local-acp',
+    const runtime=createRuntimeApp({db,plugins,ownerToken:enrolled.ownerToken,owner:enrolled.owner,driverId:'local-acp',
       enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);

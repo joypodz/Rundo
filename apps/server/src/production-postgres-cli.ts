@@ -1,3 +1,4 @@
+import {loadRundoPlugins} from '@rundo/sdk/node';
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
 import {postgresStatusDeliveryMigration} from '@rundo/db/runtime-status-delivery';
@@ -30,6 +31,7 @@ async function run(path:string){
   const enrolled=await enrollLocalRuntime(local);
   // Explicitly reject rather than silently downgrading features in this adapter.
   if(enrolled.orchestration||enrolled.deviceTunnel)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
+  const plugins=await loadRundoPlugins();
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -58,7 +60,7 @@ async function run(path:string){
         }finally{connection.release(!healthy);}
       },
     };
-    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,
+    const runtime=createPostgresRuntimeApp({store,plugins,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);

@@ -1,3 +1,4 @@
+import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Hono} from 'hono';
@@ -19,7 +20,7 @@ import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;hooks:Hooks;
   tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -59,7 +60,7 @@ export function createRuntimeApp(options:Options){
     ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

@@ -656,7 +656,9 @@ function showPreferences(){
   const info=features.operatorSettings;
   const names={slack:'Slack',feishu:'飞书',telegram:'Telegram'};
   const channels=(info?.channels??[]).map(channel=>names[channel]).filter(Boolean);
-  find('settings-agent-status').textContent=info?.driver?'当前运行驱动：'+info.driver+'。不在此处切换。':'未收到运行端配置。';
+  const pluginNames=info?.plugins??[];
+  find('settings-agent-status').textContent=info?.driver?'当前运行驱动：'+info.driver+'。'+
+    (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'，尚未用于任务。':'未装入扩展。'):'未收到运行端配置。';
   find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
     '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
   find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';

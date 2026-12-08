@@ -1,3 +1,4 @@
+import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {Hono} from 'hono';
 import type {Principal} from '@rundo/protocol';
@@ -19,7 +20,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;driverId:string;hooks:Hooks;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;driverId:string;hooks:Hooks;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }>){
   const {ownerToken,driverId,clock,hooks}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor)throw Error('运行端授权配置无效');
@@ -39,7 +40,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;

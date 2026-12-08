@@ -163,7 +163,13 @@ function runtimeImports(file:string,body:string){
     }else if(ts.isImportEqualsDeclaration(node)&&ts.isExternalModuleReference(node.moduleReference)){
       if(!node.isTypeOnly)add(node.moduleReference.expression);
     }else if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword ||
-      (ts.isIdentifier(node.expression)&&node.expression.text==='require')))add(node.arguments[0]);
+      (ts.isIdentifier(node.expression)&&node.expression.text==='require'))){
+      // Allow only the opt-in loader's checked physical file URL. Other computed imports
+      // still fail the production traversal rather than escaping the dependency check.
+      if(file===resolve(root,'packages/sdk/src/load-directory.ts')&&node.expression.kind===ts.SyntaxKind.ImportKeyword&&
+        node.arguments[0]?.getText(source)==='pathToFileURL(path).href')return;
+      add(node.arguments[0]);
+    }
     ts.forEachChild(node,visit);
   }
   visit(source);

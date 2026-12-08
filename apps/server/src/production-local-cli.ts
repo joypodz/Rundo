@@ -1,3 +1,4 @@
+import {loadRundoPlugins} from '@rundo/sdk/node';
 import {startLocalRuntime} from './runtime-local.ts';
 import {readConfig} from './runtime-config-file.ts';
 
@@ -21,7 +22,9 @@ if(option!=='--config'||!path||rest.length){
 }else{
   const stop=termination();
   try{
-    const handle=await startLocalRuntime(await readConfig(path));
+    const config=await readConfig(path);
+    const plugins=await loadRundoPlugins();
+    const handle=await startLocalRuntime(config,plugins);
     try{
       // The address locates the service; the credential and registered paths never leave the host.
       console.log(JSON.stringify({ready:true,url:handle.url}));
