@@ -1,6 +1,7 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Hono} from 'hono';
+import {runtimeHtml,runtimeCss,runtimeJs} from '@rundo/web/runtime-assets';
 import type {Principal} from '@rundo/protocol';
 import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {SqliteTunnelStore} from '@rundo/db/tunnel-store';
@@ -33,6 +34,17 @@ export function createRuntimeApp(options:Options){
     return next();
   });
   app.get('/healthz',c=>c.json({ok:true}));
+  app.use('/runtime/*',async(c,next)=>{
+    c.header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'");
+    c.header('Referrer-Policy','no-referrer');
+    c.header('X-Content-Type-Options','nosniff');
+    c.header('Cache-Control','no-store');
+    return next();
+  });
+  app.get('/runtime',c=>c.redirect('/runtime/'));
+  app.get('/runtime/',c=>c.html(runtimeHtml));
+  app.get('/runtime/runtime.css',c=>c.body(runtimeCss,200,{'Content-Type':'text/css; charset=utf-8'}));
+  app.get('/runtime/runtime.js',c=>c.body(runtimeJs,200,{'Content-Type':'text/javascript; charset=utf-8'}));
   app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,async authenticate(request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';

@@ -9,6 +9,7 @@
   },
   "exports": {
     "./assets": "./src/workspace.ts",
+    "./runtime-assets": "./src/runtime-assets.ts",
     "./built-assets": "./dist/workspace.js",
     "./built-inbox": "./dist/web-inbox.js",
     "./built-theme": "./dist/web-theme.css"

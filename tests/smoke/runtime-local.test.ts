@@ -26,6 +26,14 @@ it.skipIf(process.platform==='win32')('serves an explicitly enrolled local works
     const handle=await startLocalRuntime(config);close=handle.close;
     expect((await lstat(db)).mode&0o777).toBe(0o600);
     expect(await (await fetch(handle.url+'/healthz')).json()).toEqual({ok:true});
+    const console=await fetch(handle.url+'/runtime/');
+    expect(console.status).toBe(200);
+    expect(console.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(console.headers.get('cache-control')).toBe('no-store');
+    expect(await console.text()).toContain('本机任务');
+    const script=await (await fetch(handle.url+'/runtime/runtime.js')).text();
+    expect(script).toContain('output.textContent');
+    expect(script).not.toMatch(/(?:localStorage|sessionStorage|innerHTML)/);
     const token=await readLocalToken(directory);
     const denied=await fetch(handle.url+'/v1/runtime/tasks/not-a-task',{headers:{authorization:'Bearer '+token}});
     expect(denied.status).toBe(401);

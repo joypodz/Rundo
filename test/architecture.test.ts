@@ -45,7 +45,7 @@ function violation(workspace:Workspace,file:string,name:string,all:Map<string,Wo
   const packageName=segments.splice(0,name.startsWith('@')?2:1).join('/');
   const dep=all.get(packageName);
   // The HTTP server hosts the public browser assets, not any Web app entry point or internals.
-  const hostedWebAssets=workspace.name==='@rundo/server'&&name==='@rundo/web/assets';
+  const hostedWebAssets=workspace.name==='@rundo/server'&&['@rundo/web/assets','@rundo/web/runtime-assets'].includes(name);
   if(dep?.group==='apps' && dep!==workspace&&!hostedWebAssets)return 'an app is an entry point, not a shared library';
   if(dep && !Object.hasOwn(dep.exports??{},segments.length?'./'+segments.join('/') : '.'))return 'workspace subpath is not public';
   if(dep!==workspace && !Object.hasOwn(workspace.dependencies??{},packageName))return 'declare the runtime dependency in the consuming workspace manifest';
