@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtemp,realpath,rm} from 'node:fs/promises';
+import {mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -53,5 +53,50 @@ it('separates owner credentials from device leases and pumps only approved work'
     await runtime.close();
     expect(await runtime.pump()).toBe(0);
     expect((await request('/healthz')).status).toBe(503);
+  }finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('does not grant an ACP read until the owner approves that exact live ticket',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-owner-read-')));
+  const file=join(root,'approval.txt');
+  await writeFile(file,'synthetic');
+  const owner={tenant:'fixture',actor:'owner'},token='ab'.repeat(32);
+  const executable=await realpath(process.execPath),peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',enableReadReview:true,
+    hooks:{
+      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,'permission',task.id+':start']},
+        grant:{owner:owner.actor,workspace:'runtime-fixture',root},current:()=>true};},
+      onText(){},
+      async reconcileResult(_task,evidence){
+        if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'fixture read granted'};
+      },
+    }});
+  const source='/v1/runtime/tasks';
+  const request=(url:string,body?:object,authorization='Bearer rundo-owner-'+token)=>runtime.app.request(url,{
+    method:body?'POST':'GET',headers:{authorization,'content-type':'application/json'},body:body?JSON.stringify(body):undefined,
+  });
+  try{
+    const response=await request(source,{messageId:randomUUID(),text:'synthetic approved text'});
+    const {task}=await response.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
+    const route=source+'/'+task.id;
+    const endpoint=route+'/read-approval';
+    expect((await request(endpoint)).status).toBe(404);
+    await request(route+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+    await runtime.pump();
+    const ticket=await vi.waitFor(async()=>{
+      const pending=await request(endpoint);
+      expect(pending.status).toBe(200);
+      return (await pending.json() as {ticket:{id:string;kind:string;path:string}}).ticket;
+    });
+    expect(ticket).toMatchObject({kind:'read',path:file});
+    expect((await request(endpoint,{id:ticket.id,decision:'approve'},'Bearer '+token)).status).toBe(401);
+    expect((await request(endpoint,{id:randomUUID(),decision:'approve'})).status).toBe(409);
+    expect((await request(endpoint,{id:ticket.id,decision:'approve'})).status).toBe(200);
+    expect((await request(endpoint,{id:ticket.id,decision:'approve'})).status).not.toBe(200);
+    await vi.waitFor(async()=>{
+      await runtime.pump();
+      expect(await (await request(route)).json()).toMatchObject({task:{state:'succeeded'}});
+    });
   }finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
 });

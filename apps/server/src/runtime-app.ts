@@ -7,10 +7,11 @@ import type {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
+import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;clock?:()=>number}>;
+  tunnel?:SqliteTunnelStore;clock?:()=>number;enableReadReview?:boolean}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -22,6 +23,7 @@ export function createRuntimeApp(options:Options){
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
   const ledger=new SqliteRuntimeLedger(db,clock);
+  const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const app=new Hono();
   let closed=false;
   let pumping:Promise<number>|undefined;
@@ -31,7 +33,7 @@ export function createRuntimeApp(options:Options){
     return next();
   });
   app.get('/healthz',c=>c.json({ok:true}));
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,async authenticate(request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
@@ -39,7 +41,9 @@ export function createRuntimeApp(options:Options){
     return owner;
   }}));
   if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
-  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,onText(event){
+  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
+    reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
+    onText(event){
     ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
     hooks.onText(event);
   },finalReceipt(run,externalId,status,actor){
@@ -67,6 +71,7 @@ export function createRuntimeApp(options:Options){
     if(cleanup)return cleanup;
     // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
     closed=true;
+    readApprovals?.close();
     return cleanup=(async()=>{
       try{await closeWorker();}finally{await pumping?.catch(()=>undefined);}
     })();

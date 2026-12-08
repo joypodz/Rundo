@@ -4,9 +4,10 @@ import {z} from 'zod';
 import type {Task} from '@rundo/db';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
+import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
 type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'>;
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000)});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
@@ -21,7 +22,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate}=config;
+  const {driverId,ledger,authenticate,readApprovals}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -63,6 +64,23 @@ export function makeRuntimeTaskRoutes(config:Config){
     const chunks=ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
+  if(readApprovals){
+    app.get('/v1/runtime/tasks/:id/read-approval',c=>{
+      const task=owned(c.get('actor'),c.req.param('id'));
+      const ticket=task?.state==='running'&&task.cancelPending===0?readApprovals.view(task.id):undefined;
+      return ticket?c.json({ticket}):c.json({error:'没有待审批的文件读取'},404);
+    });
+    const choice=z.strictObject({id:z.uuid(),decision:z.enum(['approve','reject'])});
+    app.post('/v1/runtime/tasks/:id/read-approval',async c=>{
+      const decision=choice.safeParse(await c.req.json().catch(()=>null));
+      if(!decision.success)return c.json({error:'审批格式无效'},400);
+      // Read the live task after parsing the body: a simultaneous cancel fences approval.
+      const task=owned(c.get('actor'),c.req.param('id'));
+      if(task?.state!=='running'||task.cancelPending!==0)return c.json({error:'没有待审批的文件读取'},404);
+      return readApprovals.decide(task.id,decision.data.id,decision.data.decision==='approve')?
+        c.json({accepted:true}):c.json({error:'读取审批已变更'},409);
+    });
+  }
   app.post('/v1/runtime/tasks/:id/approval',async c=>{
     const who=c.get('actor'),task=owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
