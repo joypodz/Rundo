@@ -1,3 +1,4 @@
+import {permitsSessionTool,type SessionNode} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
@@ -11,6 +12,11 @@ const recoverMs=2000;
 const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const outputBytes=32_000;
 const outputFrames=128;
+const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
+type ChildSpec=Readonly<{parent:SessionNode}>;
+type SessionSpec=RootSpec|ChildSpec;
 const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS messageId,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 const ownerFilter='tenant=? AND actor=? AND id=?';
 const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
@@ -40,6 +46,13 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       message_id TEXT NOT NULL,body TEXT NOT NULL,size INTEGER NOT NULL,
       PRIMARY KEY(task_id,seq)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_session_nodes(
+      task_id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,workspace TEXT NOT NULL,
+      mode TEXT NOT NULL,depth INTEGER NOT NULL CHECK(depth BETWEEN 0 AND 2),
+      CHECK((depth=0 AND parent_id IS NULL AND root_id=task_id) OR
+            (depth>0 AND parent_id IS NOT NULL AND root_id<>task_id))
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS runtime_session_parent ON runtime_session_nodes(parent_id);
     CREATE TABLE IF NOT EXISTS runtime_final_receipts(
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
@@ -64,15 +77,24 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const gate=this.#db.prepare("SELECT id,'start' AS action,action_digest AS actionDigest,expires_at AS expiresAt,state FROM runtime_approvals WHERE task_id=?").get(id);
     return {...row,approval:gate as unknown as Approval|undefined} as unknown as Task;
   }
-  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000){
+  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RootSpec={workspace:'default',mode:'direct'}){
     if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
-    return this.#tx(()=>{
+    if(!workspaceName.test(session.workspace)||!['direct','orchestrate'].includes(session.mode))throw error();
+    return this.#tx(()=>this.#createTask(who,event,driverId,ttl,session));
+  }
+  #createTask(who:Principal,event:Inbound,driverId:string,ttl:number,session:SessionSpec){
+      const parent='parent' in session?session.parent:undefined;
+      const workspace='parent' in session?session.parent.workspace:session.workspace;
+      const mode='parent' in session?'orchestrate':session.mode;
       const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
         WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
         .get(who.tenant,event.channel,event.installation,event.thread,event.messageId);
       // An idempotency key cannot be reused to change the owner, text, or driver.
       if(old){
-        if(old.actor!==who.actor||old.text!==event.text||old.driverId!==driverId)throw error();
+        const node=this.sessionNode(who,String(old.id));
+        if(old.actor!==who.actor||old.text!==event.text||old.driverId!==driverId||
+          (node?(node.workspace!==workspace||node.mode!==mode||node.parentId!==(parent?.id??null)):
+            (parent||workspace!=='default'||mode!=='direct')))throw error();
         return {task:this.get(who,String(old.id))!,duplicate:true};
       }
       const id=randomUUID(),holdId=randomUUID();
@@ -80,9 +102,31 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
         VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
           event.messageId,event.text,driverId);
-      const digest=hash(['start',who.tenant,who.actor,id,driverId,event.text,holdId]);
+      this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
+      const digest=hash(['start',who.tenant,who.actor,id,driverId,event.text,holdId,workspace,mode,parent?.id??null]);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,this.#now()+ttl);
       return {task:this.get(who,id)!,duplicate:false};
+  }
+  sessionNode(who:Principal,id:string){
+    const row=this.#db.prepare(`SELECT t.id,t.tenant,t.actor AS owner,
+      (t.state='running' AND t.cancel_pending=0) AS active,n.root_id AS rootId,
+      n.parent_id AS parentId,n.workspace,n.mode,n.depth
+      FROM runtime_tasks t JOIN runtime_session_nodes n ON t.id=n.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
+    return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
+  }
+  spawnSession(who:Principal,parentId:string,requestId:string,prompt:string){
+    if(!runtimeUuid.test(requestId)||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw error();
+    return this.#tx(()=>{
+      const parent=this.sessionNode(who,parentId),task=this.get(who,parentId);
+      if(!task||!parent||!permitsSessionTool(parent,{tool:'session_spawn',parentId},id=>this.sessionNode(who,id)))return undefined;
+      // Record child scope and its own approval atomically; a parent approval cannot launch a child.
+      const children=Number(this.#db.prepare('SELECT COUNT(*) AS amount FROM runtime_session_nodes WHERE parent_id=?').get(parentId)?.amount);
+      const old=this.#db.prepare("SELECT 1 FROM runtime_tasks WHERE tenant=? AND actor=? AND channel='web' AND installation='runtime' AND thread=? AND message_id=?")
+        .get(who.tenant,who.actor,parentId,requestId);
+      if(!old&&children>=8)return undefined;
+      return this.#createTask(who,{channel:'web',installation:'runtime',thread:parentId,messageId:requestId,text:prompt},
+        task.driverId,900_000,{parent});
     });
   }
   decideApproval(who:Principal,id:string,decision:ApprovalDecision){
@@ -175,7 +219,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(typeof row?.status!=='string')return false;
       const status=RemoteStatus.parse(JSON.parse(row.status));
       if(status.state==='running'||(status.state==='cancelled'&&task.cancelPending!==1))throw error();
-      this.finish(who,id,task.externalId,status);
+      this.#finish(who,id,task.externalId,status);
       return true;
     });
   }
@@ -204,10 +248,32 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     this.#db.prepare('UPDATE runtime_tasks SET retry_at=0 WHERE '+ownerFilter).run(...whoKey(who,id));
   }
   finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    this.#tx(()=>this.#finish(who,id,externalId,status));
+  }
+  #finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
     if(!['succeeded','failed','cancelled'].includes(status.state))throw error();
-    this.#db.prepare(`UPDATE runtime_tasks SET state=?,summary=?,retry_at=0 WHERE ${ownerFilter}
+    const changed=this.#db.prepare(`UPDATE runtime_tasks SET state=?,summary=?,retry_at=0 WHERE ${ownerFilter}
       AND external_id=? AND state IN ('running','cancel_requested')`)
-      .run(status.state,status.state==='cancelled'?null:status.summary,...whoKey(who,id),externalId);
+      .run(status.state,status.state==='cancelled'?null:status.summary,...whoKey(who,id),externalId).changes===1;
+    if(changed)this.#cancelDescendants(who,id);
+  }
+  #cancelDescendants(who:Principal,id:string){
+    // Descendants lose permission at the same committed transition as their parent; active
+    // executions still require their own provider acknowledgement before becoming terminal.
+    const children=this.#db.prepare(`WITH RECURSIVE descendants(id,depth) AS (
+      SELECT n.task_id,1 FROM runtime_session_nodes n JOIN runtime_tasks t ON t.id=n.task_id
+        WHERE n.parent_id=? AND t.tenant=? AND t.actor=?
+      UNION ALL
+      SELECT n.task_id,d.depth+1 FROM descendants d JOIN runtime_session_nodes n ON n.parent_id=d.id
+        JOIN runtime_tasks t ON t.id=n.task_id WHERE d.depth<2 AND t.tenant=? AND t.actor=?
+    ) SELECT id FROM descendants`).all(id,who.tenant,who.actor,who.tenant,who.actor);
+    for(const child of children){
+      const childId=String(child.id);
+      this.#db.prepare(`UPDATE runtime_tasks SET cancel_pending=1,
+        state=CASE state WHEN 'queued' THEN 'cancelled' WHEN 'running' THEN 'cancel_requested' ELSE state END
+        WHERE ${ownerFilter} AND state IN ('queued','submitting','running')`).run(...whoKey(who,childId));
+      this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(childId);
+    }
   }
   flagCancel(who:Principal,id:string){
     return this.#tx(()=>{
@@ -216,6 +282,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const next:RunState=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));
       if(next==='cancelled')this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(id);
+      this.#cancelDescendants(who,id);
       return this.get(who,id);
     });
   }

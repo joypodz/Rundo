@@ -97,3 +97,42 @@ it('reconciles only the attached terminal receipt after a restart',async()=>{
     expect(ledger.applyFinal(who,task.id)).toBe(false);
   }finally{db.close();await rm(dir,{recursive:true,force:true});}
 });
+
+it('creates independently approved workspace-scoped children and fences depth',()=>{
+  const db=new DatabaseSync(':memory:');
+  const ledger=new SqliteRuntimeLedger(db,()=>1000);
+  const request='d1608942-6d97-47ba-b252-0687076d5101';
+  const launch=(task:ReturnType<SqliteRuntimeLedger['receive']>['task'],handle:string)=>{
+    const gate=task.approval!;
+    ledger.decideApproval(who,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.begin(who,task.id)).toBe(true);
+    ledger.attach(who,task.id,handle);
+  };
+  try{
+    const direct=ledger.receive(who,input,'local-acp').task;
+    launch(direct,'direct-handle');
+    expect(ledger.spawnSession(who,direct.id,request,'blocked')).toBeUndefined();
+    const root=ledger.receive(who,{...input,messageId:'orchestrate'},'local-acp',900_000,
+      {workspace:'registered',mode:'orchestrate'}).task;
+    launch(root,'root-handle');
+    expect(ledger.spawnSession({...who,actor:'other'},root.id,request,'blocked')).toBeUndefined();
+    const child=ledger.spawnSession(who,root.id,request,'synthetic child')!.task;
+    expect(ledger.spawnSession(who,root.id,request,'synthetic child')).toMatchObject({task:{id:child.id},duplicate:true});
+    expect(()=>ledger.spawnSession(who,root.id,request,'changed')).toThrow();
+    expect(ledger.begin(who,child.id)).toBe(false);
+    expect(ledger.sessionNode(who,child.id)).toMatchObject({rootId:root.id,parentId:root.id,workspace:'registered',depth:1,active:false});
+    launch(child,'child-handle');
+    const grandchild=ledger.spawnSession(who,child.id,request,'synthetic grandchild')!.task;
+    expect(ledger.sessionNode(who,grandchild.id)).toMatchObject({rootId:root.id,parentId:child.id,depth:2});
+    launch(grandchild,'grandchild-handle');
+    expect(ledger.spawnSession(who,grandchild.id,request,'blocked')).toBeUndefined();
+    const waiting=ledger.spawnSession(who,child.id,'b81423f9-2e11-4abd-91b0-99053e6e867c','queued')!.task;
+    ledger.finish(who,root.id,'foreign-handle',{state:'succeeded',summary:'irrelevant'});
+    expect(ledger.get(who,child.id)?.state).toBe('running');
+    ledger.finish(who,root.id,'root-handle',{state:'succeeded',summary:'confirmed'});
+    expect(ledger.get(who,child.id)?.state).toBe('cancel_requested');
+    expect(ledger.get(who,grandchild.id)?.state).toBe('cancel_requested');
+    expect(ledger.get(who,waiting.id)).toMatchObject({state:'cancelled',approval:{state:'withdrawn'}});
+    expect(ledger.get(who,direct.id)?.state).toBe('running');
+  }finally{db.close();}
+});
