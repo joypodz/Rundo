@@ -25,6 +25,7 @@ export const runtimeHtml=`<!doctype html>
 <div id="im-pause-list"></div></div>
 <div id="device-management" hidden><h3>设备租约</h3>
 <ul id="device-leases" aria-label="当前设备租约"></ul>
+<p id="device-task-feedback" role="status" aria-live="polite"></p>
 <form id="device-lease-form"><label>设备标识<input id="device-node-id" required maxlength="96" autocomplete="off"></label>
 <button id="device-issue" type="submit">签发短期租约</button></form>
 <section id="device-grant" hidden aria-label="仅显示一次的设备租约">
@@ -144,7 +145,7 @@ function clearNotes(){
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
 let spendConfig=null,spendBusy=false,spendEpoch=0;
-let deviceEpoch=0,deviceRead=0,deviceBusy=false;
+let deviceEpoch=0,deviceRead=0,deviceTaskRead=0,deviceBusy=false;
 let liveControls,controlBusy=false,controlOp=0;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
@@ -166,7 +167,7 @@ async function call(path,body,method='POST'){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
-  closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
@@ -790,14 +791,35 @@ function clearDeviceGrant(){
   find('device-grant-value').textContent='';
   find('device-grant').hidden=true;
 }
+function clearDeviceTaskStatus(){
+  ++deviceTaskRead;find('device-task-feedback').textContent='';
+}
 function clearDevices(){
-  ++deviceEpoch;deviceBusy=false;clearDeviceGrant();
+  ++deviceEpoch;deviceBusy=false;clearDeviceGrant();clearDeviceTaskStatus();
   find('device-leases').replaceChildren();find('device-feedback').textContent='';
   find('device-node-id').value='';find('device-issue').disabled=false;
 }
 function deviceOpen(epoch){
   return epoch===deviceEpoch&&Boolean(features.operatorSettings?.deviceTunnel)&&
     find('preferences-dialog').open&&find('settings-connections').open;
+}
+async function readDeviceTaskStatus(epoch,lease){
+  if(!deviceOpen(epoch))return;
+  const id=taskId,request=++deviceTaskRead,field=find('device-task-feedback');
+  if(!id||task?.id!==id){field.textContent='请先在工作台打开要查询的任务。';return;}
+  const receiptLabels={accepted:'已接单',refused:'已拒绝'},phaseLabels={running:'执行中',succeeded:'成功',failed:'失败',cancelled:'已取消'};
+  const same=()=>deviceOpen(epoch)&&request===deviceTaskRead&&id===taskId;
+  field.textContent=lease.nodeId+'：正在查询当前任务…';
+  try{
+    const path=deviceEndpoint+'/'+encodeURIComponent(lease.nodeId)+'/'+encodeURIComponent(lease.leaseId)+'/tasks/'+encodeURIComponent(id);
+    const report=await call(path);
+    if(!same())return;
+    const receipt=Object.hasOwn(receiptLabels,report.lastReceipt)?receiptLabels[report.lastReceipt]:'未收到';
+    const phase=Object.hasOwn(phaseLabels,report.lastReportedState)?phaseLabels[report.lastReportedState]:'未知';
+    const lastSeen=Number.isSafeInteger(report.lastSeen)&&report.lastSeen>=0&&report.lastSeen<=8640000000000000
+      ?'；设备上次联系 '+new Date(report.lastSeen).toLocaleTimeString():'';
+    field.textContent=lease.nodeId+'：命令回执 '+receipt+'；最后报告 '+phase+lastSeen+'。不代表设备仍在线。';
+  }catch{if(same())field.textContent=lease.nodeId+'：未能读取当前任务，或该设备没有关联此任务。';}
 }
 async function loadDeviceLeases(epoch){
   if(!deviceOpen(epoch))return;
@@ -814,7 +836,7 @@ async function loadDeviceLeases(epoch){
         if(!deviceOpen(epoch)||deviceBusy)return;
         const confirm=button('确认撤销',async()=>{
           if(!deviceOpen(epoch)||deviceBusy)return;
-          deviceBusy=true;confirm.disabled=true;clearDeviceGrant();
+          deviceBusy=true;confirm.disabled=true;clearDeviceGrant();clearDeviceTaskStatus();
           try{
             await call(deviceEndpoint+'/revoke',{nodeId:lease.nodeId,leaseId:lease.leaseId});
             if(deviceOpen(epoch))find('device-feedback').textContent='已撤销设备租约。';
@@ -824,7 +846,8 @@ async function loadDeviceLeases(epoch){
         revoke.replaceWith(confirm);
         confirm.focus();
       });
-      row.append(revoke);list.append(row);
+      const observe=button('查看 '+lease.nodeId+' 的当前任务状态',()=>void readDeviceTaskStatus(epoch,lease));
+      row.append(observe,' ',revoke);list.append(row);
     }
     if(!list.childElementCount)list.textContent='没有有效租约。';
   }catch{if(deviceOpen(epoch)&&read===deviceRead)find('device-feedback').textContent='暂时无法读取设备租约。';}

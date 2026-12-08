@@ -56,6 +56,11 @@ set -- install --frozen-lockfile
 ((offline==0)) || set -- "$@" --offline
 pinned_pnpm "$@"
 pinned_pnpm check
+# In a dedicated process, require the production PostgreSQL app to exercise a clean graph.
+# The SQL boundary is PGlite; this never opens a real PostgreSQL connection.
+pinned_pnpm exec env RUNDO_PROOF_POSTGRES_IMPORTS=1 node --test \
+  --test-name-pattern='the optional production PostgreSQL app runs the direct task API' \
+  packages/db/test/postgres-runtime.test.ts
 pinned_pnpm verify:web-build
 pinned_pnpm verify:cli-build
 if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGWIN* ]]; then

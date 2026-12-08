@@ -81,7 +81,9 @@ it.skipIf(process.platform==='win32')('rejects an invalid optional PostgreSQL co
     await writeFile(config,JSON.stringify({local:{directory:root},
       postgres:{url:'invalid://'+credential+'@example.test',schema:'rundo_runtime'}}),{mode:0o600});
     const command=fileURLToPath(new URL('../../apps/server/src/production-postgres-cli.ts',import.meta.url));
-    const child=spawn(process.execPath,[command,'--config',config],{
+    const guard=fileURLToPath(new URL('../../scripts/guard-production-imports.mjs',import.meta.url));
+    // Exercise the actual CLI's resolved startup imports before it rejects the synthetic config.
+    const child=spawn(process.execPath,['--import',guard,command,'--config',config],{
       cwd:root,env:{PATH:'',LANG:'C.UTF-8'},stdio:['ignore','pipe','pipe'],
     });
     let diagnostics='';
@@ -89,6 +91,7 @@ it.skipIf(process.platform==='win32')('rejects an invalid optional PostgreSQL co
     const [code]=await once(child,'close');
     expect(code).toBe(1);
     expect(diagnostics).toContain('未退回 SQLite');
+    expect(diagnostics).not.toContain('RUNDO_PRODUCTION_IMPORT_GUARD');
     expect(diagnostics).not.toContain(credential);
     await expect(lstat(join(root,'runtime.sqlite'))).rejects.toThrow();
   }finally{await rm(root,{recursive:true,force:true});}

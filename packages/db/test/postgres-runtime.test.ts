@@ -87,6 +87,9 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
 });
 
 test('the optional production PostgreSQL app runs the direct task API against a synthetic ACP process',async t=>{
+  // The clean gate also runs this case alone with the verification hook, before importing the app.
+  if(process.env.RUNDO_PROOF_POSTGRES_IMPORTS==='1')
+    await import(new URL('../../../scripts/guard-production-imports.mjs',import.meta.url).href);
   const {mkdtemp,realpath,rm}=await import('node:fs/promises');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');

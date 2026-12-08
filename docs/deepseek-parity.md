@@ -22,4 +22,4 @@
 
 设备部署者可为已固定本机审批的绑定显式开启 `observe: true`。所有者的只读查询分别返回最近命令回执和设备最后报告的运行或终态，不能用回执代替完成，也不修改云端任务。设备不转发任务文本、日志或凭据。没有观察时状态为空；最后联系时间不是在线证明。已撤销或到期的租约不可查询。
 
-[云端回归](../tests/smoke/runtime-device-owner.test.ts)在真实运行端与合成 ACP 会话之间验证先观察运行、再释放终态并收到成功；[数据库回归](../packages/db/test/postgres-runtime.test.ts)验证失败状态、幂等重投和跨所有者隔离。Web 界面集成、复连后恢复观察与真实跨网络验收仍未完成。
+[云端回归](../tests/smoke/runtime-device-owner.test.ts)在真实运行端与合成 ACP 会话之间验证先观察运行、再释放终态并收到成功；[数据库回归](../packages/db/test/postgres-runtime.test.ts)验证失败状态、幂等重投和跨所有者隔离。Web 工作台可从「端云设备与 IM」手动查询当前任务的设备回执和最后报告状态；[浏览器验收](../scripts/proof-device-status-browser.ts)验证回执不等于结果，并验证撤销后无法读取。自动刷新、复连后恢复观察与真实跨网络验收仍未完成。
