@@ -1,3 +1,4 @@
+const utf8Size=(text:string)=>new TextEncoder().encode(text).byteLength;
 const validKey=(value:unknown):value is string=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$/.test(value);
 const maxPending=8,maxSeen=128,maxItemBytes=3000,maxBatchBytes=10_000;
 const validSeq=(seq:number)=>Number.isSafeInteger(seq)&&seq>=0;
@@ -8,7 +9,7 @@ type Phase='awaiting-running'|'running'|'cancel-requested'|'settled'|'waiting-in
 type Effect={kind:'cancel';sessionId:string;epoch:number}|{kind:'next-prompt';sessionId:string;epoch:number;receiptKey:string;items:Item[]};
 
 /**
- * Pure V1.9 pilot gate. The caller must own the sole input writer for the synthetic
+ * Pure decision gate. The caller must own the sole input writer for the
  * session and supply monotonic observations from that connection. Aggregate idle
  * is not enough if another writer or reconnect can make attribution ambiguous.
  * Effects are one-shot intentions, not dispatches. No process, wire, or filesystem access.
@@ -23,8 +24,8 @@ export class AcpV2FollowUpGate {
   readonly #seen=new Map<string,Item>();
   #pending:Item[]=[];
 
-  constructor(scope:Scope,insertion:Readonly<{messageId:string;seq:number}>,exclusiveSyntheticWriter:boolean){
-    if(exclusiveSyntheticWriter!==true||!validKey(scope.sessionId)||!validSeq(scope.epoch)||scope.epoch===0||
+  constructor(scope:Scope,insertion:Readonly<{messageId:string;seq:number}>,exclusiveWriter:boolean){
+    if(exclusiveWriter!==true||!validKey(scope.sessionId)||!validSeq(scope.epoch)||scope.epoch===0||
       !validKey(insertion.messageId)||!validSeq(insertion.seq))throw Error('ACP follow-up scope');
     this.#scope={sessionId:scope.sessionId,epoch:scope.epoch};
     this.#seq=insertion.seq;
@@ -33,7 +34,7 @@ export class AcpV2FollowUpGate {
 
   offer(item:Item):'queued'|'duplicate'|'conflict'|'invalid'|'full'|'review'{
     if(!validKey(item.key)||!['steer','queue'].includes(item.mode)||typeof item.text!=='string'||!item.text.trim()||
-      Buffer.byteLength(item.text)>maxItemBytes)return 'invalid';
+      utf8Size(item.text)>maxItemBytes)return 'invalid';
     const previous=this.#seen.get(item.key);
     if(previous)return previous.mode===item.mode&&previous.text===item.text?'duplicate':'conflict';
     if(this.#phase==='review')return 'review';
@@ -90,7 +91,7 @@ export class AcpV2FollowUpGate {
     }else{
       let size=0;
       for(const item of this.#pending){
-        const next=size+Buffer.byteLength(item.text)+(items.length?2:0);
+        const next=size+utf8Size(item.text)+(items.length?2:0);
         if(next>maxBatchBytes)break;
         items.push(item);size=next;
       }

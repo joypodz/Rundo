@@ -4,14 +4,16 @@ import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
-import {client,methods,ndJsonStream,PROTOCOL_VERSION} from '@agentclientprotocol/sdk/experimental/v2';
+import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse} from '@agentclientprotocol/sdk/experimental/v2';
 
-type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string}>;
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string}>;
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
 
-/** Handshake against an explicitly selected local executable; never discovers or runs credentials. */
-export async function inspectLocalAcpV2(option:LocalAgent,signal?:AbortSignal){
+/** Owns the child and connection for one bounded trusted adapter operation. */
+export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,signal:AbortSignal|undefined,
+  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>){
+  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
     throw invalid();
@@ -19,7 +21,7 @@ export async function inspectLocalAcpV2(option:LocalAgent,signal?:AbortSignal){
   if(await realpath(option.executable)!==option.executable||await realpath(option.cwd)!==option.cwd||
     !(await lstat(option.executable)).isFile()||!(await lstat(option.cwd)).isDirectory())throw invalid();
   await access(option.executable,constants.X_OK);
-  const deadline=AbortSignal.timeout(3000);
+  const deadline=AbortSignal.timeout(timeoutMs);
   const stop=signal?AbortSignal.any([signal,deadline]):deadline;
   stop.throwIfAborted();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,
@@ -38,7 +40,7 @@ export async function inspectLocalAcpV2(option:LocalAgent,signal?:AbortSignal){
       },{cancellationSignal:stop,stopWaitingOnCancel:true});
       stop.throwIfAborted();
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
-      return {protocolVersion:2 as const,authenticationChecked:false as const};
+      return op(ctx,response,stop);
     });
   }finally{
     stop.removeEventListener('abort',terminate);
@@ -46,4 +48,9 @@ export async function inspectLocalAcpV2(option:LocalAgent,signal?:AbortSignal){
     const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},500);
     try{await closed;}finally{clearTimeout(kill);}
   }
+}
+
+/** Handshake against an explicitly selected local executable; never discovers or runs credentials. */
+export function inspectLocalAcpV2(option:LocalAgent,signal?:AbortSignal){
+  return withLocalAcpV2(option,3000,signal,async()=>({protocolVersion:2 as const,authenticationChecked:false as const}));
 }

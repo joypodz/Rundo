@@ -1,0 +1,34 @@
+import {createInterface} from 'node:readline';
+
+// This fixture is synthetic and only implements a single allowlisted conversation.
+const mode=process.argv[2],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
+const sessionId='fixture-session',messageId='fixture-user';
+const send=frame=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...frame})+'\n');
+const update=(update,id=sessionId)=>send({method:'session/update',params:{sessionId:id,update}});
+let stage=0;
+for await(const line of lines){
+  if(line.length>16384){process.exitCode=1;break;}
+  const request=JSON.parse(line),{method,params,id}=request;
+  if(request.jsonrpc!=='2.0'){process.exitCode=1;break;}
+  if(stage===0&&method==='initialize'&&params.protocolVersion===2){
+    send({id,result:{protocolVersion:2,info:{name:'local-fixture',version:'0.0.1'},capabilities:{session:{}}}});
+  }else if(stage===1&&method==='session/new'&&params.cwd===process.cwd()&&
+    params.additionalDirectories.length===0&&params.mcpServers.length===0){
+    send({id,result:{sessionId}});
+  }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
+    params.prompt?.[0]?.text==='synthetic approved text'&&params.idempotencyKey==='fixture-turn'){
+    send({id,result:{messageId}});
+    update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+    if(mode==='unowned'){
+      update({sessionUpdate:'user_message',messageId},'other-session');
+      update({sessionUpdate:'state_update',state:'running'},'other-session');
+      update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'},'other-session');
+      continue;
+    }
+    update({sessionUpdate:'user_message',messageId});
+    update({sessionUpdate:'state_update',state:'running'});
+    update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
+    update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+  }else{process.exitCode=1;break;}
+  stage++;
+}

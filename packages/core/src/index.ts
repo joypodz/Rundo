@@ -24,3 +24,5 @@ export function decideExecutionTick(facts:ExecutionTickFacts):ExecutionTickDecis
 }
 
 export {SyntheticTunnelReplay,type TunnelScope} from './synthetic-tunnel-replay.ts';
+
+export {AcpV2FollowUpGate} from './acp-v2-follow-up-gate.ts';

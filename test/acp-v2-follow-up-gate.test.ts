@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {AcpV2FollowUpGate} from '../packages/agent-drivers/src/acp-v2-follow-up-gate.ts';
+import {AcpV2FollowUpGate} from '../packages/core/src/index.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 
 const scope={sessionId:'synthetic-session',epoch:12};

@@ -1,0 +1,59 @@
+import {createHash} from 'node:crypto';
+import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
+
+type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
+type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
+type Authorization=(admission:Admission)=>boolean;
+const stopUnsafe=()=>Error('ACP 任务未获得可归属的执行许可');
+const keyPattern=/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
+const streamLimit=32_000;
+
+/** Runs an approved text turn in a fresh session. This does not enable any reverse tools. */
+export async function runApprovedAcpTurn(
+  agent:LocalAgent,grant:WorkspaceGrant,intent:Intent,authorize:Authorization,
+  onText:(event:{text:string;messageId:string})=>void,signal?:AbortSignal,
+){
+  const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
+  if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
+    typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw stopUnsafe();
+  const admission=Object.freeze({owner,workspace,taskId,key,digest:createHash('sha256').update(prompt).digest('hex')});
+  const active=()=>authorize(admission)===true&&!signal?.aborted;
+  const guard=await workspaceSafetyFuse({owner,workspace,root},active);
+  await guard.assertRoot();
+  return withLocalAcpV2(agent,30_000,signal,async(ctx,init,stop)=>{
+    // Authentication is a separate workflow; never try methods, credentials, or fallback here.
+    if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
+    const options={cancellationSignal:stop,stopWaitingOnCancel:true};
+    await guard.assertRoot();
+    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);
+    try{
+      await guard.assertRoot();
+      const {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
+      if(!keyPattern.test(messageId))throw Error('ACP 提示确认无效');
+      // One real session, one approved writer. Do not infer completion from insertion or an old idle.
+      let echoed=false,running=false,streamed=0;
+      for(let i=0;i<256;i++){
+        const {notification,update}=await session.nextUpdate(stop);
+        if(!active()||notification.sessionId!==session.sessionId)throw stopUnsafe();
+        if(update.sessionUpdate==='user_message'){
+          if(update.messageId!==messageId||running)throw Error('ACP 提示归属无法确认');
+          echoed=true;
+        }else if(update.sessionUpdate==='state_update'&&echoed){
+          if(update.state==='running')running=true;
+          if(update.state==='idle'&&running)return {foregroundEnded:true as const,stopReason:
+            typeof update.stopReason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(update.stopReason)?update.stopReason:'unknown'};
+        }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
+          const block=update.content;
+          if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;
+          const text='text' in block?block.text:undefined;
+          if(typeof text!=='string'||typeof update.messageId!=='string'||!keyPattern.test(update.messageId))throw stopUnsafe();
+          streamed+=Buffer.byteLength(text);
+          if(streamed>streamLimit)throw Error('ACP 流超过限制');
+          onText({text,messageId:update.messageId});
+        }
+      }
+      throw Error('ACP 前台状态未确认');
+    }finally{session.dispose();}
+  });
+}
