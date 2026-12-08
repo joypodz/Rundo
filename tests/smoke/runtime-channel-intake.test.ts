@@ -16,13 +16,14 @@ it('keeps verified encrypted Feishu and secret-scoped Telegram ingress in the ow
     event_id:'ev_receive',event_type:'im.message.receive_v1'},
     event:{sender:{sender_type:'user',sender_id:{open_id:feishu.user}},
       message:{message_id:'om_event',chat_id:feishu.chat,chat_type:'p2p',message_type:'text',content:JSON.stringify({text:'fixture Feishu request'})}}};
-  const rawFeishu=(value:object,valid=true)=>{
+  const rawFeishu=(value:object,signatureMode:'valid'|'invalid'|'absent'|'partial'='valid')=>{
     const key=createHash('sha256').update(feishu.encryptKey).digest(),iv=Buffer.alloc(16,9);
     const cipher=createCipheriv('aes-256-cbc',key,iv);
     const encrypt=Buffer.concat([iv,cipher.update(JSON.stringify(value)),cipher.final()]).toString('base64');
     const body=JSON.stringify({encrypt}),signature=createHash('sha256').update(timestamp+nonce+feishu.encryptKey).update(body).digest('hex');
     return app.request('/v1/runtime/channels/feishu/events',{method:'POST',body,
-      headers:{'x-lark-request-timestamp':timestamp,'x-lark-request-nonce':nonce,'x-lark-signature':valid?signature:'0'.repeat(64)}});
+      headers:signatureMode==='absent'?{}:signatureMode==='partial'?{'x-lark-request-timestamp':timestamp}:
+        {'x-lark-request-timestamp':timestamp,'x-lark-request-nonce':nonce,'x-lark-signature':signatureMode==='valid'?signature:'0'.repeat(64)}});
   };
   const command='/rundo@fixturebot';
   const update={update_id:1234,message:{message_id:726,chat:{id:-1122,type:'supergroup'},from:{id:2345,is_bot:false},
@@ -30,9 +31,17 @@ it('keeps verified encrypted Feishu and secret-scoped Telegram ingress in the ow
   const rawTelegram=(value:object,secret=telegram.webhookSecret)=>app.request('/v1/runtime/channels/telegram/events',{
     method:'POST',body:JSON.stringify(value),headers:{'x-telegram-bot-api-secret-token':secret}});
   try{
-    expect((await rawFeishu(envelope,false)).status).toBe(401);
+    expect((await rawFeishu(envelope,'invalid')).status).toBe(401);
     expect((await rawTelegram(update,'wrong token')).status).toBe(401);
-    expect(await (await rawFeishu({type:'url_verification',token:feishu.verificationToken,challenge:'fixture'})).json()).toEqual({challenge:'fixture'});
+    const setup={type:'url_verification',token:feishu.verificationToken,challenge:'fixture'};
+    expect(await (await rawFeishu(setup,'absent')).json()).toEqual({challenge:'fixture'});
+    expect(await (await rawFeishu(setup)).json()).toEqual({challenge:'fixture'});
+    expect((await rawFeishu(setup,'partial')).status).toBe(401);
+    expect((await rawFeishu(setup,'invalid')).status).toBe(401);
+    expect((await rawFeishu({...setup,token:'wrong'},'absent')).status).toBe(401);
+    expect((await rawFeishu(envelope,'absent')).status).toBe(401);
+    expect((await rawFeishu({...setup,event:envelope},'absent')).status).toBe(401);
+    expect((await app.request('/v1/runtime/channels/feishu/events',{method:'POST',body:JSON.stringify(setup)})).status).toBe(401);
     expect((await rawTelegram({...update,message:{...update.message,message_thread_id:99}})).status).toBe(200);
     expect(await (await app.request(base,{headers})).json()).toEqual({items:[]});
     for(let i=0;i<2;i++){

@@ -31,3 +31,5 @@
 - 所有者可在工作台脉搏条打开「费用阈值」。留空表示没有阈值；设置通过修订号防止两个窗口互相覆盖。
 - SQLite 与 PostgreSQL 在领取任务的同一事务里按整数金额判断。只有当 UTC 当天已收到、且绑定到已确认运行的 USD 金额达到阈值，才暂停新启动。到期的审批仍会过期，运行中的任务不会被取消。
 - 供应商未上报、晚报、其他币种以及仍在运行的任务都可能不受此阈值约束。它不是预付预算、真实账单或全供应商硬限额。
+
+飞书 URL 验证仅接受小体积加密探针并校验专用令牌；它不会创建任务。普通事件仍须校验签名、时钟、应用、租户与用户绑定。依据：[飞书官方事件接收文档](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case)。

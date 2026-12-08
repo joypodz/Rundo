@@ -5,7 +5,7 @@ import {ExternalScope,Inbound,Principal} from '@rundo/protocol/ingress-contract'
 const Identifier=z.string().regex(/^[A-Za-z0-9_-]{2,100}$/);
 const OptionalId=z.union([Identifier,z.literal('')]).transform(id=>id||undefined).optional();
 const Outer=z.strictObject({encrypt:z.string().min(44).max(65_536)});
-const Verify=z.object({type:z.literal('url_verification'),token:z.string().max(256),challenge:z.string().min(1).max(256)});
+const Verify=z.strictObject({type:z.literal('url_verification'),token:z.string().max(256),challenge:z.string().min(1).max(256)});
 const Callback=z.object({schema:z.literal('2.0'),header:z.object({
   event_id:Identifier,event_type:z.string().max(128),app_id:Identifier,tenant_key:Identifier,token:z.string().max(256),
 }),event:z.unknown()});
@@ -44,25 +44,34 @@ export function feishuIngress(config:FeishuIngressConfig,clock=Date.now){
   const key=createHash('sha256').update(config.encryptKey,'utf8').digest();
   const token=Buffer.from(config.verificationToken);
   const encryptKey=config.encryptKey;
-  return (raw:Uint8Array,timestamp:string,nonce:string,signature:string):FeishuIngress=>{
+  return (raw:Uint8Array,timestamp?:string,nonce?:string,signature?:string):FeishuIngress=>{
     if(raw.byteLength===0||raw.byteLength>65_536)return {kind:'invalid'};
-    if(!/^[1-9][0-9]{9,12}$/.test(timestamp)||Math.abs(clock()-Number(timestamp)*1000)>300_000||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(nonce)||!(/^[a-f0-9]{64}$/).test(signature))
-      return {kind:'unauthenticated'};
-    const expected=createHash('sha256').update(timestamp+nonce+encryptKey,'utf8').update(raw).digest();
-    if(!timingSafeEqual(expected,Buffer.from(signature,'hex')))return {kind:'unauthenticated'};
+    // The platform's encrypted URL setup probe is not an ordinary signed event.
+    // Only a completely headerless, small, token-verified challenge can take this branch.
+    const challengeOnly=timestamp===undefined&&nonce===undefined&&signature===undefined;
+    if(challengeOnly){
+      if(raw.byteLength>2048)return {kind:'unauthenticated'};
+    }else{
+      if(!timestamp||!nonce||!signature||!/^[1-9][0-9]{9,12}$/.test(timestamp)||Math.abs(clock()-Number(timestamp)*1000)>300_000||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(nonce)||!(/^[a-f0-9]{64}$/).test(signature))
+        return {kind:'unauthenticated'};
+      const expected=createHash('sha256').update(timestamp+nonce+encryptKey,'utf8').update(raw).digest();
+      if(!timingSafeEqual(expected,Buffer.from(signature,'hex')))return {kind:'unauthenticated'};
+    }
+    const invalidFrame:FeishuIngress={kind:challengeOnly?'unauthenticated':'invalid'};
     let body:unknown;
     try{
       const {encrypt}=Outer.parse(JSON.parse(utf8.decode(raw)));
       const frame=Buffer.from(encrypt,'base64');
-      if(frame.length<32||frame.length%16!==0||frame.toString('base64')!==encrypt)return {kind:'invalid'};
+      if(frame.length<32||frame.length%16!==0||frame.toString('base64')!==encrypt)return invalidFrame;
       // The authenticated envelope carries the initial AES block followed by ciphertext.
       const cipher=createDecipheriv('aes-256-cbc',key,frame.subarray(0,16));
       body=JSON.parse(utf8.decode(Buffer.concat([cipher.update(frame.subarray(16)),cipher.final()])));
-    }catch{return {kind:'invalid'};}
+    }catch{return invalidFrame;}
     const verification=Verify.safeParse(body);
     if(verification.success)return matches(verification.data.token,token)?
       {kind:'challenge',challenge:verification.data.challenge}:{kind:'unauthenticated'};
+    if(challengeOnly)return {kind:'unauthenticated'};
     const callback=Callback.safeParse(body);
     if(!callback.success)return {kind:'invalid'};
     const {header,event}=callback.data;

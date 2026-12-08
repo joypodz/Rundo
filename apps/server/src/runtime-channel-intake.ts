@@ -53,8 +53,8 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
     app.use(route,bodyLimit({maxSize:65_536,onError:c=>c.json({error:'请求过大'},413)}));
     app.post(route,async c=>{
       c.header('Cache-Control','no-store');c.header('X-Content-Type-Options','nosniff');
-      const event=parse(new Uint8Array(await c.req.raw.arrayBuffer()),c.req.header('x-lark-request-timestamp')??'',
-        c.req.header('x-lark-request-nonce')??'',c.req.header('x-lark-signature')??'');
+      const event=parse(new Uint8Array(await c.req.raw.arrayBuffer()),c.req.header('x-lark-request-timestamp'),
+        c.req.header('x-lark-request-nonce'),c.req.header('x-lark-signature'));
       if(event.kind==='unauthenticated')return c.json({error:'未授权'},401);
       if(event.kind==='invalid')return c.json({error:'事件格式无效'},400);
       if(event.kind==='challenge')return c.json({challenge:event.challenge});
