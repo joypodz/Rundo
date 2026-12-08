@@ -2,6 +2,7 @@ import {request} from 'node:http';
 
 const phases=['queued','submitting','running','cancel_requested','succeeded','failed','cancelled'] as const;
 type Phase=typeof phases[number];
+export type LocalTaskOperation='status'|'cancel';
 export type LocalTaskStatus=Readonly<{id:string;state:Phase;cancellationRequested:boolean}>;
 export const localTaskId=(value:unknown):value is string=>typeof value==='string'&&
   /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -13,13 +14,13 @@ export function readLocalTaskStatus(value:unknown,id:string):LocalTaskStatus|und
   return Object.freeze({id,state:value.state as Phase,cancellationRequested:value.cancellationRequested});
 }
 
-/** A fixed read-only bridge; the request cannot supply a host, path, headers, or method. */
+/** A fixed local task bridge; clients cannot supply arbitrary hosts, methods, or paths. */
 export function daemonRuntimeStatus(port:string|undefined,token:string){
   if(port===undefined)return undefined;
   if(!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535)throw Error('本机运行端端口无效');
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机运行端令牌无效');
-  return async(id:string):Promise<LocalTaskStatus|undefined>=>{
-    if(!localTaskId(id))return undefined;
+  return async(id:string,operation:LocalTaskOperation='status'):Promise<LocalTaskStatus|undefined>=>{
+    if(!localTaskId(id)||!(['status','cancel'] as const).includes(operation))return undefined;
     return new Promise(resolve=>{
       let timer:ReturnType<typeof setTimeout>|undefined;
       const done=(status?:LocalTaskStatus)=>{
@@ -27,8 +28,9 @@ export function daemonRuntimeStatus(port:string|undefined,token:string){
         resolve(status);
       };
       // Direct IPv4 loopback transport ignores HTTP proxy settings and never follows redirects.
-      const call=request({host:'127.0.0.1',port:Number(port),agent:false,path:'/v1/runtime/tasks/'+id,
-        method:'GET',headers:{authorization:'Bearer rundo-owner-'+token}},response=>{
+      const cancel=operation==='cancel';
+      const call=request({host:'127.0.0.1',port:Number(port),agent:false,path:'/v1/runtime/tasks/'+id+(cancel?'/cancel':''),
+        method:cancel?'POST':'GET',headers:{authorization:'Bearer rundo-owner-'+token}},response=>{
         if(response.statusCode!==200){response.destroy();done();return;}
         let size=0;const chunks:Buffer[]=[];
         response.on('error',()=>done());

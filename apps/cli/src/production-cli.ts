@@ -3,7 +3,7 @@ import {daemonCommand} from './daemon/command.ts';
 
 const usage=[
   'rundo init',
-  'rundo up --local | daemon status | daemon task-status <任务 ID>',
+  'rundo up --local | daemon status | daemon task-status <任务 ID> | daemon task-cancel <任务 ID>',
   'rundo agent catalog | plan <name> | add --builtin <name>',
   'rundo agent install <name> <manager> | list',
 ].join('\n');

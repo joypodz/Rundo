@@ -2,11 +2,11 @@ import {timingSafeEqual} from 'node:crypto';
 import {chmod,lstat,realpath} from 'node:fs/promises';
 import {createServer,type Socket} from 'node:net';
 import {isAbsolute,join,parse} from 'node:path';
-import {localTaskId,type LocalTaskStatus} from './runtime-bridge.ts';
+import {localTaskId,type LocalTaskStatus,type LocalTaskOperation} from './runtime-bridge.ts';
 
 const fail=()=>Error('本机 Daemon 套接字配置无效');
 const validToken=(token:string)=>typeof token==='string'&&/^[a-f0-9]{64}$/.test(token);
-type Frame={op:'ping'}|{op:'task-status';id:string};
+type Frame={op:'ping'}|{op:'task-status'|'task-cancel';id:string};
 export function daemonFrame(body:Uint8Array,expected:Uint8Array):Frame|undefined{
   if(body.length>1024||expected.length!==64)return undefined;
   try{
@@ -17,15 +17,15 @@ export function daemonFrame(body:Uint8Array,expected:Uint8Array):Frame|undefined
       !timingSafeEqual(expected,Buffer.from(request.token,'ascii')))return;
     const count=Object.keys(request).length;
     if(count===2&&request.op==='ping')return {op:'ping'};
-    if(count===3&&request.op==='task-status'&&localTaskId(request.id))return {op:'task-status',id:request.id};
+    if(count===3&&(request.op==='task-status'||request.op==='task-cancel')&&localTaskId(request.id))return {op:request.op,id:request.id};
   }catch{return undefined;}
 }
 export function isDaemonHealthFrame(body:Uint8Array,expected:Uint8Array){
   return daemonFrame(body,expected)?.op==='ping';
 }
-type Options=Readonly<{directory:string;token:string;taskStatus?:(id:string)=>Promise<LocalTaskStatus|undefined>}>;
+type Options=Readonly<{directory:string;token:string;taskStatus?:(id:string,operation:LocalTaskOperation)=>Promise<LocalTaskStatus|undefined>}>;
 
-/** Local Unix control socket; the optional bridge accepts only scoped task status lookups. */
+/** Local Unix control socket; the optional bridge is restricted to known, authenticated task operations. */
 export async function listenUnixDaemonHealth(options:Options){
   const owner=process.getuid?.();
   if(process.platform==='win32'||owner===undefined)throw Error('当前平台需要专用的本机套接字后端');
@@ -52,9 +52,9 @@ export async function listenUnixDaemonHealth(options:Options){
       handled=true;
       const frame=daemonFrame(body,expected);
       if(frame?.op==='ping'){socket.end('{"ok":true,"transport":"unix"}\n');return;}
-      if(frame?.op!=='task-status'||!options.taskStatus){socket.end('{"ok":false}\n');return;}
+      if(!frame||!options.taskStatus){socket.end('{"ok":false}\n');return;}
       // Exactly one request in flight per socket; unauthenticated input never reaches the bridge.
-      void Promise.resolve().then(()=>options.taskStatus?.(frame.id)).then(task=>{
+      void Promise.resolve().then(()=>options.taskStatus?.(frame.id,frame.op==='task-cancel'?'cancel':'status')).then(task=>{
         if(!socket.destroyed)socket.end(JSON.stringify(task?{ok:true,task}:{ok:false})+'\n');
       },()=>{if(!socket.destroyed)socket.end('{"ok":false}\n');});
     });
