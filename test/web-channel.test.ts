@@ -1,3 +1,4 @@
+import type {ComposerPreferenceProps} from '../apps/web/src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {sampleWorkbook} from '../scripts/sample-workbook.ts';
@@ -114,7 +115,17 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountTaskApproval(){
+  const rundoInboxView={mountComposerPreference(){
+    return {render(view:ComposerPreferenceProps){
+      const select=element('composer-default-mode'),read=element('composer-default-read'),save=element('composer-default-save');
+      select.value=view.mode;select.disabled=!view.choiceEnabled;
+      read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('composer-default-plan-option').disabled=!view.planAllowed;
+      element('composer-default-current').textContent=view.feedback;
+      select.addEventListener('change',()=>view.change(select.value));
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountTaskApproval(){
     return {clear(){for(const id of ['approve','reject'])element(id).disabled=true;},
       render(enabled:boolean,decide:(kind:'approve'|'reject')=>unknown){
         for(const kind of ['approve','reject'] as const){

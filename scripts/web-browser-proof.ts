@@ -309,6 +309,20 @@ async function proof(){
     await until(()=>document.activeElement?.id==='mention-close',null);
     await loc('#mention-close').press('Escape');
     await until(()=>document.activeElement?.id==='web-prompt'&&Boolean(document.querySelector('#mention-picker')?.hasAttribute('hidden')),null);
+    step='键盘选择新草稿默认分派，保留正在编辑的草稿';
+    await loc('#web-prompt').fill('synthetic draft to preserve');
+    await loc('#settings-open').click();await loc('#settings-show-orchestration').click();
+    await enabled('#composer-default-read');await loc('#composer-default-read').click();
+    await contains('#composer-default-current','已保存：普通 Mock');
+    await loc('#composer-default-mode').press('ArrowDown');
+    await until(()=>document.querySelector<HTMLSelectElement>('#composer-default-mode')?.value==='direct',null);
+    await enabled('#composer-default-save');await loc('#composer-default-save').click();
+    await contains('#composer-default-current','已保存：直连 Mock');
+    await contains('#settings-feedback','当前草稿未改动');
+    await loc('#settings-close').click();
+    await until(()=>document.querySelector<HTMLTextAreaElement>('#web-prompt')?.value==='synthetic draft to preserve'&&
+      document.querySelector<HTMLSelectElement>('#web-mode')?.value==='manual',null);
+    await loc('#web-prompt').fill('');
     step='待确认计划及 Mock 审批';
     await contains('#web-inbox','查看待确认计划');
     // Target by the action label, not the first arbitrary inbox card.
@@ -392,12 +406,13 @@ async function proof(){
       document.querySelector('#web-timeline')?.children.length===0&&
       document.querySelector('#child-log-records')?.textContent===''&&
       document.querySelector('#task-provenance-source')?.textContent===''&&
+      document.querySelector('#composer-default-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

@@ -1,3 +1,4 @@
+import {ComposerPreferenceView} from '../src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createElement} from 'react';
@@ -73,4 +74,17 @@ test('React timeline exposes only inert status labels using native keyboard-togg
   assert.equal(html,'<details id="timeline-steps-8"><summary>执行 · &lt;img onerror=x&gt;（2 条）</summary>'+
     '<ol><li>#8 正在执行</li><li>#9 &lt;img onerror=x&gt;</li></ol></details>');
   assert.doesNotMatch(html,/<img|tabindex|open=/);
+});
+
+test('React composer defaults keep the native controls and inert reserved feedback',()=>{
+  const untouched=()=>assert.fail('rendering must not alter preferences');
+  const html=renderToStaticMarkup(createElement(ComposerPreferenceView,{mode:'direct',readEnabled:true,
+    choiceEnabled:true,planAllowed:false,saveEnabled:false,feedback:'<fixture> 当前草稿未改动',
+    read:untouched,change:untouched,save:untouched}));
+  assert.match(html,/<label for="composer-default-mode">/);
+  assert.match(html,/<option value="direct" selected="">直连 Mock<\/option>/);
+  assert.match(html,/<option value="plan" id="composer-default-plan-option" disabled="">/);
+  assert.match(html,/<button id="composer-default-save" type="button" disabled="">/);
+  assert.match(html,/<p id="composer-default-current" aria-live="polite">&lt;fixture&gt; 当前草稿未改动<\/p>/);
+  assert.doesNotMatch(html,/<fixture>/);
 });
