@@ -362,7 +362,23 @@ async function proof(){
     await enabled('#web-policy-save');await loc('#web-policy-save').click();
     await contains('#web-policy-current','每个新任务都要审批');
     await contains('#settings-feedback','只影响以后提交');
+    step='保存新任务动作配额与错误保护';
+    await loc('#action-limit-read').click();
+    await contains('#action-limit-current','最多 30 个');
+    await loc('#action-limit-value').fill('31');
+    await until(()=>document.querySelector<HTMLButtonElement>('#action-limit-save')?.disabled===true,null);
+    await loc('#action-limit-value').fill('2.5');
+    await until(()=>document.querySelector<HTMLButtonElement>('#action-limit-save')?.disabled===true,null);
+    await loc('#action-limit-value').fill('2');
+    await enabled('#action-limit-save');await loc('#action-limit-save').click();
+    await contains('#action-limit-current','最多 2 个');
+    await loc('#watchdog-read').click();await contains('#watchdog-current','当前未开启');
+    await loc('#watchdog-value').press('Space');
+    await enabled('#watchdog-save');await loc('#watchdog-save').click();
+    await contains('#watchdog-current','当前已开启 Mock 连续错误保护');
     await loc('#settings-close').click();
+    await loc('#refresh').click();await contains('#web-status','已读取状态。');
+    await contains('#web-task-context','/ 30');
     await contains('#web-output','pending');await enabled('#approve');
     await loc('#approve').click();
     await contains('#web-output','approved');
@@ -441,12 +457,14 @@ async function proof(){
       document.querySelector('#web-policy-current')?.textContent===''&&
       document.querySelector('#depth-current')?.textContent===''&&
       document.querySelector('#step-pool-current')?.textContent===''&&
+      document.querySelector('#action-limit-current')?.textContent===''&&
+      document.querySelector('#watchdog-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

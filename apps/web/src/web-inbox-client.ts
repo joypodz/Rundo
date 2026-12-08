@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {ActionLimitView,WatchdogView,type ActionLimitViewProps,type WatchdogViewProps} from './web-run-guard-views.ts';
 import {DepthPreferenceView,TemplatePreferenceView,type DepthPreferenceProps,type TemplatePreferenceProps} from './web-plan-preference-views.ts';
 import {ApprovalPreferenceView,type ApprovalPreferenceProps} from './web-approval-preference-view.ts';
 import {ComposerPreferenceView,type ComposerPreferenceProps} from './web-composer-preference-view.ts';
@@ -22,6 +23,14 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountActionLimit(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:ActionLimitViewProps){flushSync(()=>root.render(h(ActionLimitView,view)));}});
+  },
+  mountWatchdog(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:WatchdogViewProps){flushSync(()=>root.render(h(WatchdogView,view)));}});
   },
   mountDepthPreference(element:Element){
     const root=createRoot(element);

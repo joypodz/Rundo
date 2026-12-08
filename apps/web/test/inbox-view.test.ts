@@ -1,3 +1,4 @@
+import {ActionLimitView,WatchdogView} from '../src/web-run-guard-views.ts';
 import {DepthPreferenceView,TemplatePreferenceView} from '../src/web-plan-preference-views.ts';
 import {ApprovalPreferenceView} from '../src/web-approval-preference-view.ts';
 import {ComposerPreferenceView} from '../src/web-composer-preference-view.ts';
@@ -114,4 +115,16 @@ test('React plan and depth preferences render bounded known settings without inv
   assert.match(pool,/id="step-pool-save" type="button" disabled=""/);
   assert.doesNotMatch(pool,/unknown|<fixture>/);
   assert.match(depth,/&lt;fixture&gt;/);
+});
+
+test('React Mock guard views render bounded inputs and feedback without changing the runtime',()=>{
+  const call=()=>assert.fail('rendering cannot change a guard setting');
+  const props={readEnabled:true,choiceEnabled:true,saveEnabled:false,feedback:'<fixture>',read:call,change:call,save:call};
+  const action=renderToStaticMarkup(createElement(ActionLimitView,{...props,value:'31'}));
+  const watchdog=renderToStaticMarkup(createElement(WatchdogView,{...props,value:false}));
+  assert.match(action,/id="action-limit-value" type="number" min="1" max="30" step="1" value="31"/);
+  assert.match(action,/action-limit-save" type="button" disabled=""/);
+  assert.match(watchdog,/id="watchdog-value" type="checkbox"/);
+  assert.doesNotMatch(watchdog,/checked=""/);
+  assert.match(watchdog,/&lt;fixture&gt;/);
 });

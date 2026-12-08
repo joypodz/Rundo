@@ -29,6 +29,8 @@ assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTimeline',sa
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountComposerPreference',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountApprovalPreference',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountDepthPreference',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountActionLimit',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountWatchdog',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTemplatePreference',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountPlan',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTree',sandbox),'function');

@@ -1,3 +1,4 @@
+import type {ActionLimitViewProps,WatchdogViewProps} from '../apps/web/src/web-run-guard-views.ts';
 import type {DepthPreferenceProps,TemplatePreferenceProps} from '../apps/web/src/web-plan-preference-views.ts';
 import type {ApprovalPreferenceProps} from '../apps/web/src/web-approval-preference-view.ts';
 import type {ComposerPreferenceProps} from '../apps/web/src/web-composer-preference-view.ts';
@@ -117,7 +118,23 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountDepthPreference(){
+  const rundoInboxView={mountActionLimit(){
+    return {render(view:ActionLimitViewProps){
+      const value=element('action-limit-value'),read=element('action-limit-read'),save=element('action-limit-save');
+      value.value=view.value;value.disabled=!view.choiceEnabled;read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('action-limit-current').textContent=view.feedback;
+      value.addEventListener('input',()=>view.change(value.value));
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountWatchdog(){
+    return {render(view:WatchdogViewProps){
+      const value=element('watchdog-value'),read=element('watchdog-read'),save=element('watchdog-save');
+      value.checked=view.value;value.disabled=!view.choiceEnabled;read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('watchdog-current').textContent=view.feedback;
+      value.addEventListener('change',()=>view.change(value.checked));
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountDepthPreference(){
     return {render(view:DepthPreferenceProps){
       const select=element('depth-value'),read=element('depth-read'),save=element('depth-save');
       select.value=view.value;select.disabled=!view.choiceEnabled;
@@ -1330,6 +1347,13 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('watchdog-value','change');
   await fire('watchdog-save');
   assert.match(element('watchdog-current').textContent,/当前已开启/);
+  db.setWebMockWatchdogSetting(who,false,db.webMockWatchdogSetting(who).revision);
+  element('watchdog-value').checked=false;await fire('watchdog-value','change');await fire('watchdog-save');
+  assert.match(element('watchdog-current').textContent,/设置已变化.*重新读取/);
+  assert.equal(element('watchdog-save').disabled,true);
+  await fire('watchdog-read');
+  element('watchdog-value').checked=true;await fire('watchdog-value','change');await fire('watchdog-save');
+
   assert.match(element('settings-feedback').textContent,/只影响新任务树/);
   assert.equal(element('settings-action-budget').hidden,false);
   await fire('action-limit-read');
@@ -1342,6 +1366,13 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('action-limit-save').disabled,false);
   await fire('action-limit-save');
   assert.match(element('action-limit-current').textContent,/最多 2 个/);
+  db.setWebMockActionSetting(who,30,db.webMockActionSetting(who).revision);
+  element('action-limit-value').value='3';await fire('action-limit-value','input');await fire('action-limit-save');
+  assert.match(element('action-limit-current').textContent,/配额已变化.*重新读取/);
+  assert.equal(element('action-limit-save').disabled,true);
+  await fire('action-limit-read');
+  element('action-limit-value').value='2';await fire('action-limit-value','input');await fire('action-limit-save');
+
   assert.match(element('settings-feedback').textContent,/只影响新任务树/);
   await fire('web-policy-read');
   assert.equal(element('web-policy-mode').value,'inherit');
@@ -1365,6 +1396,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('web-policy-current').textContent,'');
   assert.equal(element('depth-current').textContent,'');
   assert.equal(element('step-pool-current').textContent,'');
+  assert.equal(element('action-limit-current').textContent,'');
+  assert.equal(element('watchdog-current').textContent,'');
   assert.equal(element('web-project').value,'');
   assert.equal(element('project-history-id').value,'');
   assert.equal(element('web-mode').value,'manual');
