@@ -8,7 +8,7 @@ export const runtimeHtml=`<!doctype html>
 <p id="status" role="status" aria-live="polite">未连接</p>
 <button type="button" id="preferences-open" hidden>工作台设置</button>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
-<p>运行端配置只读；可以修改工作台默认值和费用阈值，不会跳过审批。</p>
+<p>Agent 与 IM 安装配置只读。可管理已启用的设备租约、工作台默认值和费用阈值。</p>
 <details id="settings-agent"><summary>Agent 接入</summary><p id="settings-agent-status"></p></details>
 <details id="settings-session" open><summary>主会话编排</summary>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
@@ -18,7 +18,15 @@ export const runtimeHtml=`<!doctype html>
 <ul id="memory-rules"></ul><label>新规则<textarea id="memory-text" maxlength="512" rows="2"></textarea></label>
 <button id="memory-add" type="button">添加规则</button><p id="memory-feedback" role="status"></p></div>
 </details>
-<details id="settings-connections"><summary>端云设备与 IM</summary><p id="settings-connection-status"></p></details>
+<details id="settings-connections"><summary>端云设备与 IM</summary><p id="settings-connection-status"></p>
+<div id="device-management" hidden><h3>设备租约</h3>
+<ul id="device-leases" aria-label="当前设备租约"></ul>
+<form id="device-lease-form"><label>设备标识<input id="device-node-id" required maxlength="96" autocomplete="off"></label>
+<button id="device-issue" type="submit">签发短期租约</button></form>
+<section id="device-grant" hidden aria-label="仅显示一次的设备租约">
+<p>只交给要连接的设备。关闭此区域后不再显示令牌；不要发送到群聊。</p>
+<pre id="device-grant-value" tabindex="0"></pre><button id="device-grant-clear" type="button">清除显示</button></section>
+<p id="device-feedback" role="status"></p></div></details>
 <details id="settings-safety"><summary>安全护栏</summary>
 <p id="settings-read-status"></p><button type="button" id="preferences-spend">设置 Agent 上报费用阈值</button></details>
 <p id="preferences-status" role="status" aria-live="polite"></p><form method="dialog"><button>关闭</button></form></dialog>
@@ -126,6 +134,7 @@ function clearNotes(){
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
 let spendConfig=null,spendBusy=false,spendEpoch=0;
+let deviceEpoch=0,deviceRead=0,deviceBusy=false;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
@@ -683,9 +692,78 @@ function showPreferences(){
     (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'。':'未装入扩展。'):'未收到运行端配置。';
   find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
     '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
+  find('device-management').hidden=!info?.deviceTunnel;
   find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';
   return dialog;
 }
+const deviceEndpoint='/v1/runtime/devices/leases';
+function clearDeviceGrant(){
+  find('device-grant-value').textContent='';
+  find('device-grant').hidden=true;
+}
+function clearDevices(){
+  ++deviceEpoch;deviceBusy=false;clearDeviceGrant();
+  find('device-leases').replaceChildren();find('device-feedback').textContent='';
+  find('device-node-id').value='';find('device-issue').disabled=false;
+}
+function deviceOpen(epoch){
+  return epoch===deviceEpoch&&Boolean(features.operatorSettings?.deviceTunnel)&&
+    find('preferences-dialog').open&&find('settings-connections').open;
+}
+async function loadDeviceLeases(epoch){
+  if(!deviceOpen(epoch))return;
+  const read=++deviceRead;
+  try{
+    const {devices}=await call(deviceEndpoint);
+    if(!deviceOpen(epoch)||read!==deviceRead)return;
+    const list=find('device-leases');list.replaceChildren();
+    for(const lease of devices){
+      const row=document.createElement('li');
+      row.textContent=lease.nodeId+' · '+(lease.lastSeen===null?'尚未观察到连接':'曾连接')+
+        ' · 到期 '+new Date(lease.expiresAt).toLocaleTimeString()+' ';
+      const revoke=button('撤销 '+lease.nodeId,()=>{
+        if(!deviceOpen(epoch)||deviceBusy)return;
+        const confirm=button('确认撤销',async()=>{
+          if(!deviceOpen(epoch)||deviceBusy)return;
+          deviceBusy=true;confirm.disabled=true;clearDeviceGrant();
+          try{
+            await call(deviceEndpoint+'/revoke',{nodeId:lease.nodeId,leaseId:lease.leaseId});
+            if(deviceOpen(epoch))find('device-feedback').textContent='已撤销设备租约。';
+          }catch{if(deviceOpen(epoch))find('device-feedback').textContent='撤销未确认，已重新读取租约。';}
+          finally{if(deviceOpen(epoch)){deviceBusy=false;await loadDeviceLeases(epoch);}}
+        });
+        revoke.replaceWith(confirm);
+        confirm.focus();
+      });
+      row.append(revoke);list.append(row);
+    }
+    if(!list.childElementCount)list.textContent='没有有效租约。';
+  }catch{if(deviceOpen(epoch)&&read===deviceRead)find('device-feedback').textContent='暂时无法读取设备租约。';}
+}
+find('device-grant-clear').addEventListener('click',clearDeviceGrant);
+find('settings-connections').addEventListener('toggle',()=>{
+  if(find('settings-connections').open)void loadDeviceLeases(deviceEpoch);
+  else clearDevices();
+});
+find('preferences-dialog').addEventListener('close',clearDevices);
+find('device-lease-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const epoch=deviceEpoch,field=find('device-feedback'),control=find('device-issue');
+  if(!deviceOpen(epoch)||deviceBusy)return;
+  const nodeId=find('device-node-id').value.trim();
+  if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(nodeId)){field.textContent='请输入有效设备标识。';return;}
+  deviceBusy=true;control.disabled=true;clearDeviceGrant();
+  try{
+    const grant=await call(deviceEndpoint,{nodeId});
+    if(!deviceOpen(epoch))return;
+    if(grant.nodeId!==nodeId||!/^[a-f0-9-]{36}$/.test(grant.leaseId)||!/^[a-f0-9]{64}$/.test(grant.token))
+      throw Error('invalid device lease');
+    // One-time view only; never saved in browser storage or copied automatically.
+    find('device-grant-value').textContent=JSON.stringify({nodeId,leaseId:grant.leaseId,token:grant.token},null,2);
+    find('device-grant').hidden=false;field.textContent='已签发短期租约。';
+  }catch{if(deviceOpen(epoch))field.textContent='签发未确认，请先核对租约列表，不要重复签发。';}
+  finally{if(deviceOpen(epoch)){deviceBusy=false;control.disabled=false;await loadDeviceLeases(epoch);}}
+});
 async function loadSpendSettings(epoch){
   const result=await call('/v1/runtime/tasks/spend-limit').catch(()=>null);
   if(epoch!==spendEpoch)return;
@@ -753,7 +831,7 @@ find('memory-add').addEventListener('click',async()=>{
 });
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
-  find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();
+  find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();void loadDeviceLeases(deviceEpoch);
   find('memory-settings').hidden=!features.memories;
   if(features.memories)void loadMemoryRules(preferencesEpoch);
 });
@@ -783,7 +861,7 @@ find('connect').addEventListener('submit',async event=>{
   event.preventDefault();
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
-  ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;
+  ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;clearDevices();
   find('memory-settings').hidden=true;find('memory-text').value='';find('memory-feedback').textContent='';
   find('memory-rules').replaceChildren();find('memory-add').disabled=false;
   const prefs=find('preferences-dialog');if(prefs.open)prefs.close();
