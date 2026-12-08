@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import {execFile,spawn,type ChildProcess} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {createServer} from 'node:https';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {promisify} from 'node:util';
+import {runDeviceRelay} from '../apps/cli/src/daemon/device-relay-command.ts';
+import {serveHttp} from '../apps/server/src/listen-http.ts';
+import {createRuntimeApp} from '../apps/server/src/runtime-app.ts';
+
+if(process.argv[2]==='--fixture-relay'){
+  const config=process.argv[3],ownerToken=process.env.RUNDO_PROOF_LOCAL_OWNER;
+  assert.ok(config&&ownerToken&&process.argv.length===4);
+  console.log(JSON.stringify(await runDeviceRelay(config,ownerToken)));
+}else{
+  assert.equal(process.argv.length,2);
+  await proof();
+}
+
+async function proof(){
+  const base=await realpath(await mkdtemp(join(tmpdir(),'rundo-device-sse-')));
+  const localHome=join(base,'home');
+  const cert=join(base,'fixture.pem'),key=join(base,'fixture.key');
+  const owner={tenant:'fixture',actor:'owner'},localOwnerToken=randomBytes(32).toString('hex'),
+    relayOwnerToken=randomBytes(32).toString('hex');
+  const relayDb=new DatabaseSync(':memory:'),localDb=new DatabaseSync(':memory:');
+  const hooks={async bind(){return undefined;},onText(){}};
+  const relay=createRuntimeApp({db:relayDb,owner,ownerToken:relayOwnerToken,driverId:'local-acp',enableTunnel:true,hooks});
+  const local=createRuntimeApp({db:localDb,owner,ownerToken:localOwnerToken,driverId:'local-acp',hooks});
+  let child:ChildProcess|undefined;
+  const closers:Array<()=>Promise<void>>=[];
+  try{
+    await mkdir(localHome,{mode:0o700});
+    await promisify(execFile)('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1',
+      '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-out',cert,'-keyout',key],{timeout:5000});
+    const termination=AbortSignal.timeout(12_000);
+    const tls=serveHttp({hostname:'127.0.0.1',port:0,fetch:relay.app.fetch,createServer,
+      serverOptions:{cert:await readFile(cert),key:await readFile(key)}});
+    const daemon=serveHttp({hostname:'127.0.0.1',port:0,fetch:local.app.fetch});
+    for(const server of [tls,daemon])closers.push(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+    await Promise.all([tls,daemon].map(server=>server.listening?undefined:once(server,'listening',{signal:termination})));
+    const port=(server:typeof tls|typeof daemon)=>{
+      const address=server.address();
+      assert.ok(address&&typeof address!=='string');
+      return address.port;
+    };
+    const origin='https://127.0.0.1:'+port(tls);
+    const endpoint='/v1/runtime/devices/leases';
+    const ownerRequest=(app:typeof local.app,token:string,path:string,body?:object)=>app.request(path,{
+      method:body?'POST':'GET',
+      headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},
+      body:body?JSON.stringify(body):undefined,
+    });
+    const newTask=async(app:typeof local.app,token:string)=>{
+      const response=await ownerRequest(app,token,'/v1/runtime/tasks',{messageId:randomUUID(),text:'synthetic device proof'});
+      assert.equal(response.status,201);
+      return (await response.json() as {task:{id:string}}).task.id;
+    };
+    const localTask=await newTask(local.app,localOwnerToken),remoteTask=await newTask(relay.app,relayOwnerToken);
+    const lease=await ownerRequest(relay.app,relayOwnerToken,endpoint,{nodeId:'tls-fixture'});
+    assert.equal(lease.status,201);
+    const {nodeId,leaseId,token}=await lease.json() as {nodeId:string;leaseId:string;token:string};
+    const config=join(base,'relay.json');
+    await writeFile(config,JSON.stringify({origin,nodeId,leaseId,token,port:port(daemon),lastCommand:0,lastEvent:0,
+      bindings:[{remoteTaskId:remoteTask,localTaskId:localTask,allowCancel:true}]}),{mode:0o600,flag:'wx'});
+    const requested=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',
+      {nodeId,leaseId,requestId:randomUUID(),taskId:remoteTask,kind:'TASK_CANCEL'});
+    assert.deepEqual(await requested.json(),{seq:1});
+    const address=fileURLToPath(import.meta.url);
+    // Only this synthetic child trusts the ephemeral CA. Never disable certificate verification.
+    child=spawn(process.execPath,[address,'--fixture-relay',config],{env:{PATH:process.env.PATH,HOME:localHome,
+      NODE_EXTRA_CA_CERTS:cert,RUNDO_PROOF_LOCAL_OWNER:localOwnerToken},stdio:['ignore','pipe','pipe']});
+    let stdout='';
+    child.stdout?.on('data',chunk=>{stdout+=String(chunk);});
+    child.stderr?.resume();
+    const closed=once(child,'close');
+    void closed.catch(()=>{});
+    while(!relayDb.prepare('SELECT 1 FROM tunnel_events WHERE node=? AND lease=? AND seq=1 AND kind=? AND task=?')
+      .get(nodeId,leaseId,'accepted',remoteTask)){
+      if(child.exitCode!==null)throw Error('Synthetic device process exited before receipt');
+      await delay(40,undefined,{signal:termination});
+    }
+    assert.equal((await (await ownerRequest(local.app,localOwnerToken,'/v1/runtime/tasks/'+localTask)).json() as
+      {task:{state:string}}).task.state,'cancelled');
+    assert.equal((await (await ownerRequest(relay.app,relayOwnerToken,'/v1/runtime/tasks/'+remoteTask)).json() as
+      {task:{state:string}}).task.state,'queued');
+    child.kill('SIGTERM');
+    assert.deepEqual(await closed,[0,null]);
+    assert.deepEqual(JSON.parse(stdout),{stopped:true,lastCommand:1});
+    const revoked=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/revoke',{nodeId,leaseId});
+    assert.deepEqual(await revoked.json(),{revoked:true});
+    console.log('生产设备 SSE/POST 已通过双进程 TLS 回环验收：独立凭证、绑定取消和回执；未使用外部网络。');
+  }finally{
+    if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+    await Promise.allSettled(closers.map(close=>close()));
+    await Promise.all([relay.close(),local.close()]);
+    relayDb.close();localDb.close();
+    await rm(base,{recursive:true,force:true});
+  }
+}

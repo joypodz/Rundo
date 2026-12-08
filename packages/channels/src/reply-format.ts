@@ -37,3 +37,23 @@ export function formatStatusReply(intent:Intent){
   }
   throw Error('该渠道没有状态回执格式');
 }
+
+/** Decorates the same bound receipt, never changing the destination or delivery identity. */
+export function formatStatusCard(intent:Intent,workspaceUrl?:string){
+  const reply=formatStatusReply(intent);
+  if(!workspaceUrl)return reply;
+  // Caller validates an administrator-chosen workspace address. It must carry no approval or access grant.
+  const button='打开 Rundo 工作台';
+  const text='Rundo 任务 '+intent.taskId+'：'+labels[intent.taskState]+'。';
+  if(reply.provider==='slack')return {...reply,body:{...reply.body,blocks:[
+    {type:'section',text:{type:'plain_text',text}},
+    {type:'actions',elements:[{type:'button',text:{type:'plain_text',text:button},
+      action_id:'rundo_open_workspace',url:workspaceUrl}]},
+  ]}};
+  if(reply.provider==='feishu')return {...reply,body:{...reply.body,msg_type:'interactive',content:JSON.stringify({
+    schema:'2.0',header:{title:{tag:'plain_text',content:text}},
+    body:{elements:[{tag:'button',text:{tag:'plain_text',content:button},type:'default',
+      behaviors:[{type:'open_url',default_url:workspaceUrl}]}]},
+  })}};
+  return {...reply,body:{...reply.body,reply_markup:{inline_keyboard:[[{text:button,url:workspaceUrl}]]}}};
+}

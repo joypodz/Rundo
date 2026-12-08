@@ -1,6 +1,10 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
+import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {tunnelClient} from '../../apps/cli/src/daemon/sse-post-client.ts';
+import {tunnelRelay} from '../../apps/cli/src/daemon/tunnel-relay.ts';
+import {parseRelayConfig,scopedDeviceAction} from '../../apps/cli/src/daemon/device-relay-command.ts';
 import {deviceOwnerRoutes} from '../../apps/server/src/runtime-device-owner.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
 import {SqliteTunnelStore} from '../../packages/db/src/tunnel-store.ts';
@@ -52,3 +56,58 @@ it('issues and revokes an owner-bound lease, keeping command retries scoped and 
     expect(store.authenticate('Bearer '+token)).toBeUndefined();
   }finally{db.close();}
 });
+
+it('carries a bound device command through production SSE and POST, reconciling a lost receipt without reapplying',async()=>{
+  const db=new DatabaseSync(':memory:'),store=new SqliteTunnelStore(db),ledger=new SqliteRuntimeLedger(db);
+  const ownerToken='da'.repeat(32);
+  const runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',tunnel:store,hooks:{async bind(){return undefined;},onText(){}}});
+  const {app}=runtime;
+  const origin='https://fixture.invalid',stop=new AbortController();
+  const ownerPost=(suffix:string,body:object)=>app.request(endpoint+suffix,{method:'POST',
+    headers:{authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'},body:JSON.stringify(body)});
+  const batches:string[]=[];
+  // The server really consumes the first batch; only its response is lost at the transport seam.
+  const request:typeof fetch=async(input,options)=>{
+    const req=new Request(input,options);
+    expect(new URL(req.url).origin).toBe(origin);
+    if(req.method!=='POST')return app.fetch(req);
+    batches.push(await req.clone().text());
+    const response=await app.fetch(req);
+    if(batches.length===1){
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      throw Error('fixture lost response');
+    }
+    return response;
+  };
+  try{
+    const created=await ownerPost('',{nodeId:'relay-fixture'});
+    expect(created.status).toBe(201);
+    const {nodeId,leaseId,token}=await created.json() as {nodeId:string;leaseId:string;token:string};
+    const scope={nodeId,leaseId};
+    const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',
+      messageId:randomUUID(),text:'remote fixture must not be sent to device'},'local-acp');
+    const localTaskId=randomUUID();
+    const command={...scope,requestId:randomUUID(),taskId:task.id,kind:'TASK_CANCEL'};
+    expect(await (await ownerPost('/commands',command)).json()).toEqual({seq:1});
+    expect(await (await ownerPost('/commands',command)).json()).toEqual({seq:1});
+    const local=vi.fn(async(id:string)=>({id,state:'cancel_requested' as const,cancellationRequested:true}));
+    const config=parseRelayConfig({origin,...scope,token,port:8765,lastCommand:0,lastEvent:0,
+      bindings:[{remoteTaskId:task.id,localTaskId,allowCancel:true}]});
+    const client=tunnelClient(origin,scope,token,request);
+    const relay=tunnelRelay({...client,async post(events,signal){
+      const ack=await client.post(events,signal);
+      stop.abort();
+      return ack;
+    }},{lastCommand:0,lastEvent:0,apply:scopedDeviceAction(config,local)});
+    const timeout=setTimeout(()=>stop.abort(),2500);
+    try{await relay.run(stop.signal);}finally{clearTimeout(timeout);}
+    expect(relay.lastCommand).toBe(1);
+    expect(local).toHaveBeenCalledExactlyOnceWith(localTaskId,'cancel');
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toBe(batches[1]);
+    expect(JSON.parse(batches[0])).toEqual({v:1,...scope,events:[{kind:'accepted',taskId:task.id,seq:1}]});
+    expect((await ownerPost('/revoke',scope)).status).toBe(200);
+    expect((await app.request('/api/tunnel/stream',{headers:{authorization:'Bearer '+token}})).status).toBe(401);
+  }finally{stop.abort();await runtime.close();db.close();}
+},8000);

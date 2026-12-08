@@ -4,9 +4,19 @@ V2.2 是当前实施基线；[V2.1 验收矩阵](v21-validation.md) 仍记录已
 
 | 路线 | 第一批落地 | 尚需完成 |
 | --- | --- | --- |
-| 1：去 Mock 与 Open Core | `@rundo/sdk` 版本化契约、Driver / Channel / SandboxProvider / AuthProvider 注册表；显式可信目录加载、独立检查与生产运行端的只读扩展清单 | SQLite 和 PostgreSQL 的独立入口可选一个固定版本的托管 Driver，其余注册类型尚未接线；继续收敛显式 preview 路径；原生 IPC 和真实 Agent 验收独立于合成测试 |
+| 1：去 Mock 与 Open Core | `@rundo/sdk` 版本化契约、Driver / Channel / SandboxProvider / AuthProvider 注册表；显式可信目录加载、独立检查与生产运行端的只读扩展清单 | SQLite 和 PostgreSQL 的独立入口可选一个固定版本的托管 Driver，其余注册类型尚未接线；继续收敛显式 preview 路径；原生 IPC、设备跨网络中继和真实 Agent 验收独立于合成测试 |
 | 2：Web 工作台与逐步设置 | 沿用既有审批工作台；四个渐进设置分区可核对当前接入，并修改默认模式、视图和费用阈值 | Agent、设备和 IM 的可编辑配置以及浏览器接管 |
-| 3：开放接入和执行 | 已有 SQLite 默认、PostgreSQL 可选、合成 IM 与沙盒边界；SQLite / PostgreSQL 均预留按租户、用户、工作区隔离的记忆表；两种数据库的 Web 根任务均支持可选规则注入，A2A 仅预留清单类型 | 真实 IM 卡片、Docker/E2B 生产调度、跨渠道的记忆注入、A2A 外部接入 |
+| 3：开放接入和执行 | 已有 SQLite 默认、PostgreSQL 可选、合成 IM 与沙盒边界；SQLite / PostgreSQL 均预留按租户、用户、工作区隔离的记忆表；两种数据库的 Web 根任务均支持可选规则注入，A2A 仅预留清单类型 | IM 审批卡片与账号联调、跨渠道的记忆注入；A2A 本轮只验收预留契约 |
+
+本轮不实施或验收 Docker/E2B 生产调度。Rundo 的默认执行路径仍是本地 ACP；保留通用 `SandboxProvider` 契约与现有未接线的实现。部署者可以自行决定是否用容器运行 Rundo。
+
+## IM 状态回执卡片
+
+在某个渠道的私有配置中设置 `statusCardUrl`（如 `https://rundo.example.org/`）并配置该渠道的 `statusToken`，即可将所有者手动发送的终态回执呈现为 Slack Block Kit、飞书卡片或 Telegram 带按钮消息。未配置 URL 时仍发送纯文本。链接只打开统一 Web 工作台，不携带任务参数、令牌或审批权；工作台仍要求原有认证。发送仍限制在签名入站绑定的原会话，不包含指令、输出或工作区信息，也不会在回执未确认时自动重发。它不是渠道内审批；自动通知、互动审批与真实账号联调尚未验收。
+
+## 设备中继验收
+
+`node scripts/device-sse-post-tls-proof.ts` 在云端回环启动独立的控制端与本机工作端，用一次性证书运行实际 SSE/POST 中继。它证明工作端只作用于明确绑定的本机任务、不会把所有者凭证交给中继远端，并可正确回执和撤销租约。另有生产路由冒烟测试模拟服务端已收但 POST 回执丢失，验证只重试同一事件批次、不重复执行本机操作。两项均使用合成凭据；不等同于跨网络、Windows Named Pipe 或真实 Agent 验收。
 
 ## 管理员检查扩展
 

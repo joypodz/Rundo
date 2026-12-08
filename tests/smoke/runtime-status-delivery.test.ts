@@ -5,16 +5,18 @@ import {setupServer} from 'msw/node';
 import {afterAll,beforeAll,expect,it,vi} from 'vitest';
 import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
 import {channelStatusSender} from '../../apps/server/src/runtime-channel-status.ts';
+import {RuntimeStatusCardUrl} from '../../apps/server/src/runtime-status-card-url.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
 
 const server=setupServer();
 beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
 afterAll(()=>server.close());
 
-it('sends only a single, explicitly requested status to the signed original topic and fences uncertain delivery',async()=>{
+const workspaceUrl='https://rundo.example.test/';
+it.each([false,true])('sends only an owner-requested Telegram status to the original topic (card=%s)',async(card)=>{
   const owner={tenant:'fixture',actor:'owner'},token='af'.repeat(32),db=new DatabaseSync(':memory:');
   const telegram={installation:'operator-binding',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',
-    webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live'};
+    webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live',...(card?{statusCardUrl:workspaceUrl}:{})};
   const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',telegram,hooks:{async bind(){return undefined;},onText(){}}});
   const ledger=new SqliteRuntimeLedger(db),base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
   const observed=vi.fn(),command='/rundo@samplebot';
@@ -53,6 +55,7 @@ it('sends only a single, explicitly requested status to the signed original topi
     expect(observed).toHaveBeenCalledExactlyOnceWith({
       chat_id:-200022,message_thread_id:40,reply_parameters:{message_id:327,allow_sending_without_reply:false},
       text:'Rundo 任务 '+first.id+'：已完成。',
+      ...(card?{reply_markup:{inline_keyboard:[[{text:'打开 Rundo 工作台',url:workspaceUrl}]]}}:{}),
     });
     expect((await (await runtime.app.request(base+'/'+first.id,{headers})).json())).toMatchObject({statusDelivery:'sent'});
     const second=await receive(1235);finish(second);wrongThread=true;
@@ -62,13 +65,13 @@ it('sends only a single, explicitly requested status to the signed original topi
   }finally{await runtime.close();db.close();}
 },20_000);
 
-it('keeps Slack and Feishu status requests minimal and refuses a receipt for a different thread',async()=>{
-  const slackToken='xoxb-fixture-not-a-real-token-0000',feishuToken='fixture_feishu_status_not_a_real_token';
+it.each([false,true])('keeps Slack and Feishu status private and refuses a receipt for another thread (card=%s)',async(card)=>{
+  const slackToken='xoxb-fixture'+'NotARealToken'.repeat(2),feishuToken='fixture_feishu_status_not_a_real_token';
   const slackThread='1700000000.000003',messageId='om_fixture_root';
   const chosen=channelStatusSender({
-    slack:{app:'A123',team:'T123',bot:'U123',user:'U222',channel:'C123',signingSecret:'SyntheticSigningOnly00',statusToken:slackToken},
+    slack:{app:'A123',team:'T123',bot:'U123',user:'U222',channel:'C123',signingSecret:'SyntheticSigningOnly00',statusToken:slackToken,...(card?{statusCardUrl:workspaceUrl}:{})},
     feishu:{installation:'fixture',app:'cli_fixture',tenant:'tenant_fixture',user:'ou_sender',bot:'ou_bot',chat:'oc_fixture',
-      encryptKey:'fixture-encrypt-key',verificationToken:'fixture-verify-key',statusToken:feishuToken},
+      encryptKey:'fixture-encrypt-key',verificationToken:'fixture-verify-key',statusToken:feishuToken,...(card?{statusCardUrl:workspaceUrl}:{})},
   });
   const identity={tenant:'fixture',actor:'owner'},db=new DatabaseSync(':memory:');
   const ledger=new SqliteRuntimeLedger(db);
@@ -91,13 +94,29 @@ it('keeps Slack and Feishu status requests minimal and refuses a receipt for a d
     await chosen!.send(feishu);
     expect(slackBody).toHaveBeenCalledExactlyOnceWith('Bearer '+slackToken,{
       channel:'C123',thread_ts:slackThread,text:'Rundo 任务 '+slack.id+'：未完成。',mrkdwn:false,unfurl_links:false,unfurl_media:false,
+      ...(card?{blocks:[{type:'section',text:{type:'plain_text',text:'Rundo 任务 '+slack.id+'：未完成。'}},
+        {type:'actions',elements:[{type:'button',action_id:'rundo_open_workspace',
+          text:{type:'plain_text',text:'打开 Rundo 工作台'},url:workspaceUrl}]}]}:{}),
     });
     expect(feishuBody).toHaveBeenCalledExactlyOnceWith('Bearer '+feishuToken,{
-      msg_type:'text',reply_in_thread:true,content:JSON.stringify({text:'Rundo 任务 '+feishu.id+'：未完成。'}),
+      msg_type:card?'interactive':'text',reply_in_thread:true,content:expect.any(String),
       uuid:expect.stringMatching(/^[a-f0-9-]{36}$/),
     });
+    expect(JSON.parse(feishuBody.mock.calls[0][1].content)).toEqual(card?{
+      schema:'2.0',header:{title:{tag:'plain_text',content:'Rundo 任务 '+feishu.id+'：未完成。'}},
+      body:{elements:[{tag:'button',type:'default',text:{tag:'plain_text',content:'打开 Rundo 工作台'},
+        behaviors:[{type:'open_url',default_url:workspaceUrl}]}]},
+    }:{text:'Rundo 任务 '+feishu.id+'：未完成。'});
+    expect(JSON.stringify([...slackBody.mock.calls,...feishuBody.mock.calls])).not.toMatch(/never-send-(prompt|summary)/);
     matching=false;
     await expect(chosen!.send(slack)).rejects.toThrow('渠道状态发送未确认');
     await expect(chosen!.send(feishu)).rejects.toThrow('渠道状态发送未确认');
   }finally{db.close();}
+});
+
+it('only accepts a fixed HTTPS workspace address, with no credentials or task parameters',()=>{
+  for(const input of ['http://example.test','https://user:pass@example.test/','https://example.test/?token=fixture',
+    'https://example.test/#task','https://example.test/?','https://example.test/%3F','https://example.test/a/../b',
+    'https://example.test/\\other','https://EXAMPLE.test/'])expect(RuntimeStatusCardUrl.safeParse(input).success,input).toBe(false);
+  expect(RuntimeStatusCardUrl.parse('https://rundo.example.test/workspace')).toBe('https://rundo.example.test/workspace');
 });

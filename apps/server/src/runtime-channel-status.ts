@@ -1,8 +1,9 @@
 import {z} from 'zod';
-import {formatStatusReply} from '@rundo/channels/reply-format';
+import {formatStatusCard} from '@rundo/channels/reply-format';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
+import {RuntimeStatusCardUrl} from './runtime-status-card-url.ts';
 import {TerminalRunState} from '@rundo/protocol/execution';
 
 const rejected=()=>Error('渠道状态发送未确认');
@@ -31,14 +32,19 @@ async function post(url:string,headers:Record<string,string>,body:object){
 
 /** Send only a status sentence to the previously signed thread, after an explicit owner action. */
 export function channelStatusSender(config:RuntimeChannelRegistration){
+  const cardUrls={
+    slack:RuntimeStatusCardUrl.optional().parse(config.slack?.statusCardUrl),
+    feishu:RuntimeStatusCardUrl.optional().parse(config.feishu?.statusCardUrl),
+    telegram:RuntimeStatusCardUrl.optional().parse(config.telegram?.statusCardUrl),
+  };
   const tokens={slack:config.slack?.statusToken,feishu:config.feishu?.statusToken,telegram:config.telegram?.statusToken};
   const available=(channel:string)=>channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
   if(!Object.values(tokens).some(Boolean))return undefined;
   return Object.freeze({available,async send(task:Task){
     // Do not send prompt, summary, project files, or credentials embedded in text.
     const state=TerminalRunState.parse(task.state);
-    const intent=formatStatusReply({id:task.id+':terminal',taskId:task.id,tenant:task.tenant,
-      channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread,taskState:state});
+    const intent=formatStatusCard({id:task.id+':terminal',taskId:task.id,tenant:task.tenant,
+      channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread,taskState:state},cardUrls[task.channel as keyof typeof cardUrls]);
     const token=tokens[intent.provider];
     if(!token)throw rejected();
     if(intent.provider==='slack'){
