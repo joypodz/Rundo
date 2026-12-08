@@ -203,4 +203,5 @@ test('opt-in production HTTP listener imports no preview fixtures or mandatory R
   await walk(resolve(server.dir,'src/runtime-app.ts'));
   assert.ok(visited.has(resolve(root,'packages/db/src/runtime-ledger.ts')));
   assert.ok(visited.has(resolve(root,'packages/protocol/src/execution.ts')));
+  await walk(resolve(server.dir,'src/production-local-cli.ts'));
 });
