@@ -1,4 +1,5 @@
 import {createHmac} from 'node:crypto';
+import {mockGitHubIngress} from '@rundo/channels/github-ingress';
 import {slackIngress} from '@rundo/channels/slack-ingress';
 import {telegramIngress} from '@rundo/channels/telegram-ingress';
 import {feishuIngress} from '@rundo/channels/feishu-ingress';
@@ -7,15 +8,26 @@ import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} f
 
 type Admission={task:{id:string};duplicate:boolean}|
   {fragment:{groupId:string;dueAt:number;taskId:string|null;duplicate:boolean}}|undefined;
+type Admitted={task:{id:string};duplicate:boolean}|undefined;
+type GithubAdmit=(scope:ExternalScope,who:Principal,event:Inbound,delivery:string)=>Admitted|Promise<Admitted>;
 type Stopped={taskId:string;state:string;duplicate:boolean}|undefined;
 type Stop=(who:Principal,event:Inbound,id:string)=>Stopped|Promise<Stopped>;
 export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,event:Inbound)=>Admission|Promise<Admission>,
-  secret:string,stop?:Stop){
+  secret:string,stop?:Stop,admitGithub?:GithubAdmit){
   if(!/^[0-9a-f]{64}$/.test(secret))throw Error('RUNDO_MOCK_CHANNEL_SECRET 必须是 64 位小写十六进制');
   const key=Buffer.from(secret,'hex');
   const derive=(name:string)=>createHmac('sha256',key).update('rundo/fixture/'+name+'/v1').digest('hex');
   const signingSecret=derive('slack'),encryptKey=derive('feishu'),verificationToken=derive('feishu-token'),telegramSecret=derive('telegram');
-  return async(provider:'slack'|'feishu'|'telegram',owner:Principal,body:Uint8Array,header:(key:string)=>string)=>{
+  const githubSecret=derive('github');
+  const receive=async(provider:keyof typeof ProtocolFixtureSources,owner:Principal,body:Uint8Array,header:(key:string)=>string)=>{
+    if(provider==='github'){
+      if(!admitGithub)return {kind:'ignored'} as const;
+      const decoded=mockGitHubIngress(owner,{tenant:owner.tenant,...ProtocolFixtureSources.github},githubSecret)(
+        body,header('x-github-event'),header('x-github-delivery'),header('x-hub-signature-256'));
+      if(decoded.kind!=='accepted')return decoded;
+      const result=await admitGithub(decoded.scope,decoded.actor,decoded.event,decoded.delivery);
+      return result?{kind:'queued' as const,id:result.task.id,duplicate:result.duplicate}:{kind:'ignored'} as const;
+    }
     // Fixed synthetic provider identities, never provisioned apps, tenants, chats or users.
     const decoded=provider==='slack'?
       slackIngress({signingSecret,scope:{tenant:owner.tenant,...ProtocolFixtureSources.slack},
@@ -47,4 +59,5 @@ export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,eve
     if('fragment' in result)return {kind:'buffered' as const,...result.fragment};
     return {kind:'queued' as const,id:result.task.id,duplicate:result.duplicate};
   };
+  return Object.assign(receive,{githubEnabled:Boolean(admitGithub)});
 }

@@ -92,7 +92,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),...(webAgentDeclarations?{webAgentDeclarations:true}:{}),...(workspaceAliases&&c.get('principal').tenant==='preview'&&c.get('principal').actor==='owner'?{workspaceAliases:true}:{}),...(api.driverId==='preview-mock'?{workbookNotes:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
+      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),...(webAgentDeclarations?{webAgentDeclarations:true}:{}),...(workspaceAliases&&c.get('principal').tenant==='preview'&&c.get('principal').actor==='owner'?{workspaceAliases:true}:{}),...(api.driverId==='preview-mock'?{workbookNotes:true}:{}),channelFixture:Boolean(protocolFixture),...(protocolFixture?.githubEnabled?{githubFixture:true}:{}),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
     realProviders:false,
   }));
   if(schedulePreview){

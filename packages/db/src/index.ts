@@ -9,7 +9,7 @@ import {allMockWebSteps,mockWebStepBit,mockWebStepIds,MockWebPlans,type MockWebP
 import { createHash,randomUUID } from 'node:crypto';
 import {WebMockAgentDeclaration} from '@rundo/protocol';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
+import {ProtocolFixtureSources,WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -100,6 +100,12 @@ export class Ledger implements Outbox {
       PRIMARY KEY(tenant,channel,installation,message_id)
     ) WITHOUT ROWID;`);
     this.db.exec('CREATE INDEX IF NOT EXISTS mock_channel_controls_task ON mock_channel_controls(task_id)');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS mock_github_deliveries(
+      tenant TEXT NOT NULL,delivery TEXT NOT NULL,actor TEXT NOT NULL,thread TEXT NOT NULL,comment_id TEXT NOT NULL,
+      task_id TEXT NOT NULL REFERENCES tasks(id),PRIMARY KEY(tenant,delivery)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS mock_github_delivery_task ON mock_github_deliveries(task_id);
+    CREATE INDEX IF NOT EXISTS mock_github_delivery_comment ON mock_github_deliveries(tenant,comment_id);`);
   }
   close(){this.db.close();}
   // Hold the writer lock over dedupe and state changes so concurrent intake cannot both win.
@@ -542,6 +548,31 @@ export class Ledger implements Outbox {
   }
   receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number,external=false){
     return this.tx(()=>this.receiveInTransaction(who,event,driverId,approvalTtlMs,external));
+  }
+  receiveMockGitHub(who:Principal,event:Inbound,delivery:string,approvalTtlMs:number){
+    if(event.channel!=='github'||event.installation!==ProtocolFixtureSources.github.installation||
+      !/^github-71001:(41|42)$/.test(event.thread)||!/^comment-[1-9][0-9]{0,15}$/.test(event.messageId)||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(delivery)||
+      !Number.isSafeInteger(approvalTtlMs)||approvalTtlMs<1||approvalTtlMs>900_000)
+      throw new Conflict('GitHub 模拟接单范围无效');
+    return this.tx(()=>{
+      const source=this.db.prepare(`SELECT actor,thread,comment_id AS commentId FROM mock_github_deliveries
+        WHERE tenant=? AND delivery=?`).get(who.tenant,delivery);
+      if(source&&(source.actor!==who.actor||source.thread!==event.thread||source.commentId!==event.messageId))
+        throw new Conflict('GitHub 模拟投递已绑定其他评论');
+      const comment=this.db.prepare(`SELECT actor,thread FROM mock_github_deliveries WHERE tenant=? AND comment_id=? LIMIT 1`)
+        .get(who.tenant,event.messageId);
+      if(comment&&(comment.actor!==who.actor||comment.thread!==event.thread))
+        throw new Conflict('GitHub 模拟评论已绑定其他议题或操作者');
+      const result=this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,true);
+      if(!source){
+        const count=this.db.prepare('SELECT count(*) AS n FROM mock_github_deliveries WHERE task_id=?').get(result.task.id);
+        if(Number(count?.n)>=8)throw new Conflict('GitHub 模拟投递关联达到上限');
+        this.db.prepare('INSERT INTO mock_github_deliveries VALUES(?,?,?,?,?,?)')
+          .run(who.tenant,delivery,who.actor,event.thread,event.messageId,result.task.id);
+      }
+      return result;
+    });
   }
   receiveWebDirect(who:Principal,requestId:string,prompt:string,approvalPolicy?:(who:Principal,event:Inbound)=>number|undefined){
     const event={...WebChannelSource,messageId:MockWebDirectPrefix+requestId,text:prompt};

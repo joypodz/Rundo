@@ -10,7 +10,7 @@ export const ChannelCardAction=z.strictObject({
   decision:z.enum(['approve','reject']),
 });
 export const ChannelApprovalCard=z.strictObject({
-  kind:z.literal('approval_card'),provider:z.enum(['slack','feishu','telegram']),title:z.string().max(100),
+  kind:z.literal('approval_card'),provider:z.enum(['slack','feishu','telegram','github']),title:z.string().max(100),
   taskId:ChannelApprovalCardInput.shape.taskId,expiresAt:ChannelApprovalCardInput.shape.expiresAt,
   actions:z.array(z.strictObject({label:z.string().max(12),payload:ChannelCardAction})).length(2),
 });

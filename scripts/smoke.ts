@@ -156,6 +156,23 @@ try{
   assert.equal(telegramResult.status,201);
   const telegramId=(await telegramResult.json() as {id:string}).id;
   assert.deepEqual(await (await post(telegramPath,telegram,telegramHeaders)).json(),{id:telegramId,duplicate:true});
+  const fixtureGitHubActor={id:72001,login:'rundo-fixture-operator',type:'User'};
+  const github={action:'created',installation:{id:73001},repository:{id:71001,full_name:'rundo-fixture/example-repo',private:true},
+    sender:fixtureGitHubActor,issue:{id:74041,number:41,state:'open'},
+    comment:{id:75001,body:'/rundo synthetic private GitHub task',user:fixtureGitHubActor}};
+  const githubHeaders={'x-github-event':'issue_comment','x-github-delivery':randomUUID(),'x-hub-signature-256':'sha256='+
+    createHmac('sha256',derive('github')).update(JSON.stringify(github)).digest('hex')};
+  const githubPath='/v1/mock/channels/github';
+  const githubResponse=await post(githubPath,github,githubHeaders);
+  assert.equal(githubResponse.status,201);
+  const {id:githubId}=await githubResponse.json() as {id:string};
+  assert.deepEqual(await (await post(githubPath,github,{...githubHeaders,'x-github-delivery':randomUUID()})).json(),
+    {id:githubId,duplicate:true});
+  const githubPreview=await get(githubPath+'/preview?thread=github-71001:41');
+  assert.equal(githubPreview.status,200);
+  const githubCard=await githubPreview.text();
+  assert.doesNotMatch(githubCard,/synthetic private GitHub task|rundo-fixture-operator/);
+  assert.deepEqual((JSON.parse(githubCard) as {pending:Array<{taskId:string}>}).pending.map(x=>x.taskId),[githubId]);
   const base={v:1,nodeId:'smoke-device'};
   const register={...base,op:'register',requestId:randomUUID()};
   assert.equal((await post(device,register)).status,403);
@@ -483,7 +500,7 @@ try{
     const final=await (await get('/v1/tasks/'+callbackId)).json() as {task:{state:string}};
     assert.equal(final.task.state,'succeeded');
   }
-  console.log('Rundo 回环验收通过：托管模拟预约、只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
+  console.log('Rundo 回环验收通过：托管模拟预约、只读模拟定时任务、模拟配对、HTTP 与 WebSocket 重启续传、Slack／飞书／Telegram 合成接单和回执、GitHub 合成接单和待审批、签名接单、原线程回执、只读任务树、模拟转向、文本产物、状态续流、MCP 工具桥和控制台。仅使用 Mock。');
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 回环验收失败');
   process.exitCode=1;

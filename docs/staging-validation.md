@@ -83,3 +83,8 @@ node scripts/postgres-preview-proof.ts --isolated-synthetic
 ```
 
 脚本核对版本、回环和测试角色，使用新随机 schema，验证同 schema 排他、连接失败不回退，以及合成 XLSX 的并发批注幂等、重启后原文件可重读且更改文件不能重用批注。进程内预览 ID 不跨重启，文件字节不写库。用完销毁测试集群。本次在云端临时 PostgreSQL 17.12 上验证了上述回环服务；同时用独立双连接验证批注上限和并发幂等。仍不等于真实供应商、生产部署、运行时 Drizzle 切换或跨主机验收。
+
+
+### GitHub 模拟议题入口
+
+独立 SQLite 演练配置模拟渠道密钥后，`/v1/mock/channels/github` 只验收固定合成安装、私有仓库、操作者及议题，且只接受新建评论中的单行 `/rundo`。除本机令牌外，要用专用夹具密钥按 [GitHub 签名契约](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)生成原始请求签名。正文中的评论身份是主要去重键；投递头从来不能单独授权或产生新任务。任务需人工审批，原议题只有本机元数据回执；无 HTTP 外发、GitHub 应用注册或真实评论写入。可选 PostgreSQL 模式暂不提供此模拟入口。

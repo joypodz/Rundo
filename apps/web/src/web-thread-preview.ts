@@ -3,7 +3,7 @@ export const webThreadPreviewHtml=`
 <p>按模拟渠道与原线程查看待审批、待领取和待核对的回执。只读，不会发送或确认任何消息。</p>
 <form id="thread-preview-form" autocomplete="off">
 <label for="thread-preview-provider">模拟渠道</label>
-<select id="thread-preview-provider"><option value="slack">Slack</option><option value="feishu">飞书</option><option value="telegram">Telegram</option></select>
+<select id="thread-preview-provider"><option value="slack">Slack</option><option value="feishu">飞书</option><option value="telegram">Telegram</option><option value="github">GitHub（模拟）</option></select>
 <label for="thread-preview-id">原线程标识</label>
 <input id="thread-preview-id" maxlength="128" required spellcheck="false">
 <button id="thread-preview-submit" disabled type="submit">查询本机原线程</button></form>
@@ -17,7 +17,7 @@ export const webThreadPreviewHtml=`
 
 export const webThreadPreviewScript=String.raw`
 const threadProvider=by('thread-preview-provider'),threadInput=by('thread-preview-id'),threadOutput=by('thread-preview-output');
-const threadProviders=new Set(['slack','feishu','telegram']);
+const threadProviders=new Set(['slack','feishu','telegram','github']);
 function threadPreviewQuery(){
   const provider=threadProvider.value,id=threadInput.value.trim();
   return threadProviders.has(provider)&&/^[A-Za-z0-9_.:-]{1,128}$/.test(id)?{provider,id}:null;
@@ -26,7 +26,7 @@ const resultTask=by('thread-result-task'),resultOutput=by('thread-result-output'
 let threadAttachment,threadResultEpoch=0;
 function resultQuery(){
   const target=threadPreviewQuery(),taskId=resultTask.value.trim();
-  return target&&target.provider!=='telegram'&&uuid.test(taskId)?{...target,taskId}:null;
+  return target&&['slack','feishu'].includes(target.provider)&&uuid.test(taskId)?{...target,taskId}:null;
 }
 const resultKey=target=>JSON.stringify([target?.provider,target?.id,target?.taskId]);
 const resultPath=target=>'/v1/mock/channels/'+target.provider+'/tasks/'+target.taskId+'/result';
@@ -51,6 +51,8 @@ by('thread-preview-form').addEventListener('submit',event=>{
     const cap=await request(run,'/v1/mock/capabilities');
     if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.local?.channelFixture!==true)
       return '当前预览未开启模拟渠道。';
+    if(target.provider==='github'&&cap.local.githubFixture!==true)
+      return '当前预览未开启 GitHub 模拟渠道。';
     const result=await request(run,'/v1/mock/channels/'+target.provider+'/preview?thread='+encodeURIComponent(target.id));
     if(result?.v!==1||result.mockOnly!==true||result.provider!==target.provider||result.thread!==target.id)throw Error('thread preview');
     if(threadPreviewQuery()?.id!==target.id||threadPreviewQuery()?.provider!==target.provider)return '线程已更改，请重新查询。';

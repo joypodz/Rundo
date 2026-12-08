@@ -24,14 +24,17 @@ type Approvals=ChannelProgressStore&{
     Maybe<{state:'succeeded'|'failed';summary:string}|undefined>;
 };
 const selection=ChannelCardAction;
-const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>Object.hasOwn(ProtocolFixtureSources,name);
+const supportedProvider=(name:string,githubEnabled:boolean):name is keyof typeof ProtocolFixtureSources=>
+  Object.hasOwn(ProtocolFixtureSources,name)&&(name!=='github'||githubEnabled);
 const thread=(name:string,value:unknown):value is string=>typeof value==='string'&&
-  (name==='telegram'?Boolean(parseTelegramThread(value)):/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/.test(value));
+  (name==='telegram'?Boolean(parseTelegramThread(value)):
+    name==='github'?/^github-71001:(41|42)$/.test(value):/^[A-Za-z0-9_-]{1,62}:[A-Za-z0-9_.-]{1,65}$/.test(value));
 const acknowledgement=z.strictObject({thread:z.string().max(128),id:z.string().regex(/^[0-9a-f-]{36}:terminal$/)});
 
 export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>Principal,
   fixture:ReturnType<typeof makeProtocolFixture>,receipts:Receipts,approvals:Approvals,fragmentFixture?:ReturnType<typeof makeProtocolFixture>){
   const app=new Hono<E>();
+  const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>supportedProvider(name,fixture.githubEnabled);
   const progress=scopedChannelProgress(approvals);
   app.get('/v1/mock/channels/:provider/tasks/:id/events',async c=>{
     const name=c.req.param('provider'),sourceThread=c.req.query('thread'),id=z.uuid().safeParse(c.req.param('id'));
@@ -75,7 +78,7 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
 
   const intake=(handler:ReturnType<typeof makeProtocolFixture>)=>async(c:Context<E>)=>{
     const name=c.req.param('provider')??'';
-    if(!provider(name))return c.json({error:'模拟渠道不存在'},404);
+    if(!supportedProvider(name,handler.githubEnabled))return c.json({error:'模拟渠道不存在'},404);
     try{
       const result=await handler(name,principal(c),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
       if(result.kind==='unauthenticated')return c.json({error:'模拟渠道认证无效'},401);

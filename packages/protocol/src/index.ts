@@ -61,6 +61,7 @@ export const SessionOperation=z.discriminatedUnion('op',[
 
 export const MockChannelSource=Object.freeze({channel:'slack',installation:'rundo-mock'} as const);
 export const ProtocolFixtureSources=Object.freeze({
+  github:Object.freeze({channel:'github',installation:'github-fixture'} as const),
   slack:Object.freeze({channel:'slack',installation:'slack-fixture'} as const),
   feishu:Object.freeze({channel:'feishu',installation:'feishu-fixture'} as const),
   telegram:Object.freeze({channel:'telegram',installation:'telegram-fixture'} as const),

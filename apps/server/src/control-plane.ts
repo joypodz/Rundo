@@ -1,4 +1,4 @@
-import { ApprovalDecision,ExternalScope,Inbound,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '@rundo/protocol';
+import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '@rundo/protocol';
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
@@ -26,9 +26,17 @@ export class ControlPlane {
   // Called only by adapters after authenticating delivery and mapping the external actor.
   receiveExternal(scope:ExternalScope,who:Principal,event:unknown,authorize:(who:Principal,event:Inbound)=>boolean){
     const source=ExternalScope.parse(scope),actor=Object.freeze(Principal.parse(who)),input=Object.freeze(Inbound.parse(event));
+    if(scope.channel==='github'&&scope.installation===ProtocolFixtureSources.github.installation)
+      throw new Conflict('GitHub 模拟安装需要专用签名接单');
     if(input.messageId.startsWith(MockFragmentPrefix))throw new Conflict('此消息标识仅用于内部片段聚合');
     if(source.tenant!==actor.tenant||source.channel!==input.channel||source.installation!==input.installation||!authorize(actor,input))return undefined;
     return this.accept(actor,input,true);
+  }
+  receiveMockGitHub(who:Principal,event:unknown,delivery:string){
+    if(this.driverId!=='preview-mock')throw new Conflict('GitHub 模拟接单不能执行真实 Agent');
+    const actor=Principal.parse(who),input=Inbound.parse(event);
+    const ttl=this.approvalPolicy?.(actor,input)??900_000;
+    return this.ledger.receiveMockGitHub(actor,input,delivery,Math.min(ttl,900_000));
   }
   private accept(actor:Principal,input:Inbound,external:boolean){
     const ttl=this.approvalPolicy?.(actor,input);
