@@ -8,7 +8,7 @@ export const PreviewCapabilities=z.strictObject({
   }),
   local:z.strictObject({
     children:z.boolean(),devices:z.boolean(),deviceWebSocket:z.boolean(),deviceOffers:z.boolean(),pairing:z.boolean(),
-    pairedDevicesRequired:z.boolean(),schedules:z.boolean(),artifacts:z.boolean(),agentCatalog:z.boolean().optional(),webAgentDeclarations:z.boolean().optional(),workbookNotes:z.boolean().optional(),channelFixture:z.boolean(),imFragments:z.boolean(),fastText:z.boolean(),hostedReservations:z.boolean(),hostedCredentialRehearsal:z.boolean().optional(),workspaceAliases:z.boolean().optional(),agentCallbacks:z.boolean(),
-  }),
+    pairedDevicesRequired:z.boolean(),schedules:z.boolean(),artifacts:z.boolean(),agentCatalog:z.boolean().optional(),webAgentDeclarations:z.boolean().optional(),workbookNotes:z.boolean().optional(),channelFixture:z.boolean(),githubFixture:z.literal(true).optional(),imFragments:z.boolean(),fastText:z.boolean(),hostedReservations:z.boolean(),hostedCredentialRehearsal:z.boolean().optional(),workspaceAliases:z.boolean().optional(),agentCallbacks:z.boolean(),
+  }).refine(local=>!local.githubFixture||local.channelFixture),
   realProviders:z.literal(false),
 });

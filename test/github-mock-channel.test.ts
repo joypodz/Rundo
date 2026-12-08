@@ -4,6 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {PreviewCapabilities} from '../packages/protocol/src/preview-capabilities.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
@@ -33,6 +34,7 @@ test('signed GitHub Mock admission requires approval and persists scoped comment
   let http=await listenFixtureWeb(make(),true);
   t.after(async()=>{await http.close();ledger.close();await rm(temp,{recursive:true,force:true});});
   const endpoint='/v1/mock/channels/github';
+  assert.equal(PreviewCapabilities.parse(await (await http.request('/v1/mock/capabilities')).json()).local.githubFixture,true);
   const sign=(raw:string|Buffer)=>'sha256='+createHmac('sha256',childKey).update(raw).digest('hex');
   const send=(body:object|string|Buffer,opts:{delivery?:string;event?:string;authorization?:string;signature?:string}={})=>{
     const raw=typeof body==='string'||Buffer.isBuffer(body)?body:JSON.stringify(body);

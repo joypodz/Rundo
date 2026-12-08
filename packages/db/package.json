@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts",
+    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts test/postgres-github-intake.test.ts",
     "proof:core-mock": "node --test test/core-mock-import.test.ts"
   },
   "exports": {

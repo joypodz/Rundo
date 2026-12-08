@@ -68,7 +68,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture((scope,who,event)=>{
     const admit=()=>inbox.receive(who,event,driverId,approvalTtl,true);
     return redisIngress?redisIngress.run(scope,event,admit):admit();
-  },mockChannelSecret,(who,event,id)=>inbox.stopFromMockThread(who,event,id));
+  },mockChannelSecret,(who,event,id)=>inbox.stopFromMockThread(who,event,id),(scope,who,event,delivery)=>{
+    const admit=()=>inbox.receiveMockGitHub(who,event,delivery,approvalTtl??900_000,()=>pool.connect());
+    return redisIngress?redisIngress.run(scope,event,admit):admit();
+  });
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
@@ -111,7 +114,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),...(protocolFixture?.githubEnabled?{githubFixture:true}:{}),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');

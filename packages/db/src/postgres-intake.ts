@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {ExternalScope,Inbound,Principal,ProtocolFixtureSources,type RunState} from '@rundo/protocol';
 import {Conflict} from './index.ts';
+import {requireMockGitHub} from './mock-github.ts';
 import {PostgresExecutionRepository,postgresExecutionMigration} from './postgres-execution.ts';
 import type {Queryable} from './postgres-outbox.ts';
 
@@ -13,6 +14,13 @@ export const postgresIntakeMigration=postgresExecutionMigration+`
   );
   CREATE UNIQUE INDEX IF NOT EXISTS rundo_inbox_telegram_update ON rundo_inbox(tenant,channel,installation,message_id)
     WHERE channel='telegram' AND external_source;
+  CREATE TABLE IF NOT EXISTS rundo_mock_github_deliveries(
+    tenant text NOT NULL,delivery text NOT NULL,actor text NOT NULL,thread text NOT NULL,comment_id text NOT NULL,
+    task_id text NOT NULL REFERENCES rundo_tasks(id),PRIMARY KEY(tenant,delivery)
+  );
+  CREATE INDEX IF NOT EXISTS rundo_mock_github_task ON rundo_mock_github_deliveries(task_id);
+  CREATE INDEX IF NOT EXISTS rundo_mock_github_comment ON rundo_mock_github_deliveries(tenant,comment_id);
+
   CREATE TABLE IF NOT EXISTS rundo_mock_channel_controls(
     tenant text NOT NULL,channel text NOT NULL,installation text NOT NULL,message_id text NOT NULL,
     actor text NOT NULL, thread text NOT NULL, task_id text NOT NULL REFERENCES rundo_tasks(id),
@@ -88,6 +96,11 @@ export class PostgresIntake {
     this.database=database;this.execution=new PostgresExecutionRepository(database,now);this.now=now;
   }
   async receive(who:Principal,message:Inbound,driverId:string,approvalTtlMs?:number,external=false){
+    if(message.channel==='github'&&message.installation===ProtocolFixtureSources.github.installation)
+      throw new Conflict('GitHub 模拟安装需要专用签名接单');
+    return this.receiveInbound(who,message,driverId,approvalTtlMs,external);
+  }
+  private async receiveInbound(who:Principal,message:Inbound,driverId:string,approvalTtlMs?:number,external=false){
     const actor=Principal.parse(who),input=Inbound.parse(message);
     const scope=ExternalScope.safeParse({tenant:actor.tenant,channel:input.channel,installation:input.installation});
     if(scope.success!==external)throw new Conflict('入站渠道与接单方式不匹配');
@@ -134,6 +147,47 @@ export class PostgresIntake {
     const task=await this.execution.get(actor,taskId);
     if(!task)throw Error('无法读取接单结果');
     return {task,duplicate};
+  }
+  async receiveMockGitHub(
+    who:Principal,event:Inbound,delivery:string,approvalTtlMs:number,
+    connect:()=>Promise<Queryable&{release(destroy?:boolean):void}>,
+  ){
+    const owner=Principal.parse(who),input=Inbound.parse(event);
+    requireMockGitHub(input,delivery,approvalTtlMs);
+    const connection=await connect();
+    let destroy=false;
+    try{
+      await connection.query('BEGIN ISOLATION LEVEL READ COMMITTED',[]);
+      // Two disjoint lock namespaces in one fixed order. At READ COMMITTED,
+      // subsequent reads see the winner after waiting, even for a competing alias.
+      await connection.query('SELECT pg_advisory_xact_lock(25141001,hashtext(jsonb_build_array($1::text,$2::text)::text))',
+        [owner.tenant,delivery]);
+      await connection.query('SELECT pg_advisory_xact_lock(25141002,hashtext(jsonb_build_array($1::text,$2::text)::text))',
+        [owner.tenant,input.messageId]);
+      const alias=(await connection.query<{actor:string;thread:string;commentId:string}>(`
+        SELECT actor,thread,comment_id AS "commentId" FROM rundo_mock_github_deliveries WHERE tenant=$1 AND delivery=$2
+      `,[owner.tenant,delivery])).rows[0];
+      if(alias&&(alias.actor!==owner.actor||alias.thread!==input.thread||alias.commentId!==input.messageId))
+        throw new Conflict('GitHub 模拟投递已绑定其他评论');
+      const comment=(await connection.query<{actor:string;thread:string}>(`
+        SELECT actor,thread FROM rundo_mock_github_deliveries WHERE tenant=$1 AND comment_id=$2 LIMIT 1
+      `,[owner.tenant,input.messageId])).rows[0];
+      if(comment&&(comment.actor!==owner.actor||comment.thread!==input.thread))
+        throw new Conflict('GitHub 模拟评论已绑定其他议题或操作者');
+      const saved=await new PostgresIntake(connection,this.now).receiveInbound(owner,input,'preview-mock',approvalTtlMs,true);
+      if(!alias){
+        const count=await connection.query<{n:number}>(`SELECT count(*)::integer AS n FROM rundo_mock_github_deliveries WHERE task_id=$1`,
+          [saved.task.id]);
+        if((count.rows[0]?.n??8)>=8)throw new Conflict('GitHub 模拟投递关联达到上限');
+        await connection.query(`INSERT INTO rundo_mock_github_deliveries VALUES($1,$2,$3,$4,$5,$6)`,
+          [owner.tenant,delivery,owner.actor,input.thread,input.messageId,saved.task.id]);
+      }
+      await connection.query('COMMIT',[]);
+      return saved;
+    }catch(error){
+      try{await connection.query('ROLLBACK',[]);}catch{destroy=true;}
+      throw error;
+    }finally{connection.release(destroy);}
   }
   async stopFromMockThread(who:Principal,event:Inbound,id:string){
     const person=Principal.parse(who),message=Inbound.parse(event);

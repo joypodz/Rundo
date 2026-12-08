@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
+import {requireMockGitHub} from './mock-github.ts';
 import {recoveryWatchdog} from './execution-port.ts';
 import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
@@ -9,7 +10,7 @@ import {allMockWebSteps,mockWebStepBit,mockWebStepIds,MockWebPlans,type MockWebP
 import { createHash,randomUUID } from 'node:crypto';
 import {WebMockAgentDeclaration} from '@rundo/protocol';
 import type { DeliveryClaim,DeliverySettlement,Outbox } from "@rundo/channels";
-import {ProtocolFixtureSources,WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
+import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstallation,MockScheduleRequest,MockWebDirectPrefix,MockWebProjectPrefix,type MockWebProjectTask,MockWebReferencedPrefix,type MockWebReferencedTask,MockWebPlanPrefix,type MockWebPlanCreate,type MockWebPlanEdit,type MockWebPlanConfirm,type PreviewReceiptScope} from '@rundo/protocol';
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
@@ -550,11 +551,7 @@ export class Ledger implements Outbox {
     return this.tx(()=>this.receiveInTransaction(who,event,driverId,approvalTtlMs,external));
   }
   receiveMockGitHub(who:Principal,event:Inbound,delivery:string,approvalTtlMs:number){
-    if(event.channel!=='github'||event.installation!==ProtocolFixtureSources.github.installation||
-      !/^github-71001:(41|42)$/.test(event.thread)||!/^comment-[1-9][0-9]{0,15}$/.test(event.messageId)||
-      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(delivery)||
-      !Number.isSafeInteger(approvalTtlMs)||approvalTtlMs<1||approvalTtlMs>900_000)
-      throw new Conflict('GitHub 模拟接单范围无效');
+    requireMockGitHub(event,delivery,approvalTtlMs);
     return this.tx(()=>{
       const source=this.db.prepare(`SELECT actor,thread,comment_id AS commentId FROM mock_github_deliveries
         WHERE tenant=? AND delivery=?`).get(who.tenant,delivery);

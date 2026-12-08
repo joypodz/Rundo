@@ -87,9 +87,9 @@ try{
   });
   assert.equal((await call('/v1/mock/capabilities',undefined,false)).status,401);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
-  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean;workbookNotes?:boolean};realProviders:boolean};
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean};realProviders:boolean};
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
-  assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
+  assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.githubFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
   assert.deepEqual(await fast.json(),{v:1,lane:'mock-text-only',sandboxAllocated:false,modelCalled:false,
     result:{codePoints:5,lines:1,bytes:5}});
@@ -299,6 +299,23 @@ try{
   assert.equal((await sendSlack(controlId,fixtureThread,'already used')).status,409);
   const stoppedRecord=(await (await call('/v1/tasks/'+stopTask)).json() as {task:{approval:{state:string}}}).task;
   assert.equal(stoppedRecord.approval.state,'withdrawn');
+  const gitActor={id:72001,login:'rundo-fixture-operator',type:'User'};
+  const gitEvent={action:'created',installation:{id:73001},repository:{id:71001,full_name:'rundo-fixture/example-repo',private:true},
+    sender:gitActor,issue:{id:74041,number:41,state:'open'},comment:{id:75001,body:'/rundo private fixture',user:gitActor}};
+  const gitKey=createHmac('sha256',Buffer.from(fixtureSecret,'hex')).update('rundo/fixture/github/v1').digest('hex');
+  const gitHeader={'x-github-event':'issue_comment','x-github-delivery':randomUUID(),'x-hub-signature-256':'sha256='+
+    createHmac('sha256',gitKey).update(JSON.stringify(gitEvent)).digest('hex')};
+  const gitPath='/v1/mock/channels/github';
+  const gitResponse=await call(gitPath,gitEvent,true,gitHeader);
+  assert.equal(gitResponse.status,201);
+  const {id:gitId}=await gitResponse.json() as {id:string};
+  assert.deepEqual(await (await call(gitPath,gitEvent,true,{...gitHeader,'x-github-delivery':randomUUID()})).json(),
+    {id:gitId,duplicate:true});
+  const gitCards=await call(gitPath+'/approvals?format=card&thread=github-71001:41');
+  assert.equal(gitCards.status,200);
+  const cardText=await gitCards.text();
+  assert.match(cardText,new RegExp(gitId));
+  assert.doesNotMatch(cardText,/private fixture|rundo-fixture-operator/);
   const webInput={channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden Web fixture'};
   const webMutation=await call('/v1/tasks',webInput);
   assert.equal(webMutation.status,201);
@@ -308,7 +325,7 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
-  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执和签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
+  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论和签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

@@ -87,4 +87,4 @@ node scripts/postgres-preview-proof.ts --isolated-synthetic
 
 ### GitHub 模拟议题入口
 
-独立 SQLite 演练配置模拟渠道密钥后，`/v1/mock/channels/github` 只验收固定合成安装、私有仓库、操作者及议题，且只接受新建评论中的单行 `/rundo`。除本机令牌外，要用专用夹具密钥按 [GitHub 签名契约](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)生成原始请求签名。正文中的评论身份是主要去重键；投递头从来不能单独授权或产生新任务。任务需人工审批，原议题只有本机元数据回执；无 HTTP 外发、GitHub 应用注册或真实评论写入。可选 PostgreSQL 模式暂不提供此模拟入口。
+默认 SQLite 或可选 PostgreSQL 演练配置模拟渠道密钥后，`/v1/mock/channels/github` 只验收固定合成安装、私有仓库、操作者及议题，且只接受新建评论中的单行 `/rundo`。除本机令牌外，要用专用夹具密钥按 [GitHub 签名契约](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)生成原始请求签名。正文中的评论身份是主要去重键；投递头从来不能单独授权或产生新任务。任务需人工审批，原议题只有本机元数据回执；无 HTTP 外发、GitHub 应用注册或真实评论写入。两种存储都把任务、审批与投递关联写入同一个事务；不意味着可用于真实 GitHub。

@@ -269,7 +269,26 @@ try{
   assert.equal(cap.filter(result=>result.status==='fulfilled').length,31);
   assert.ok(cap.filter(result=>result.status==='rejected').every(result=>/达到上限/.test(String(result.reason))));
   assert.equal((await aa.trace(owner,target,0)).filter(row=>row.state==='cancelled').length,1);
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争和停止重放。');
+  const gitOwner={tenant:'github-fixture-proof',actor:'operator'};
+  const comment={channel:'github',installation:'github-fixture',thread:'github-71001:41',
+    messageId:'comment-76001',text:'synthetic GitHub concurrency'} as const;
+  const borrow=(client:PgClient)=>async()=>({query:client.query.bind(client),release(){}});
+  const from=[borrow(first),borrow(second)];
+  const delivery=randomUUID(),otherDelivery=randomUUID();
+  const results=await Promise.all([a,b].map((intake,index)=>intake.receiveMockGitHub(gitOwner,comment,
+    index?otherDelivery:delivery,200_000,from[index])));
+  assert.equal(results[0].task.id,results[1].task.id);
+  assert.equal(results.filter(result=>!result.duplicate).length,1);
+  assert.ok(results.every(result=>result.task.approval?.state==='pending'));
+  await assert.rejects(b.receiveMockGitHub(gitOwner,{...comment,thread:'github-71001:42'},randomUUID(),200_000,from[1]),/其他议题/);
+  const shared=randomUUID();
+  const collisionResults=await Promise.allSettled([a,b].map((intake,index)=>intake.receiveMockGitHub(gitOwner,
+    {...comment,messageId:index?'comment-76002':'comment-76003'},shared,200_000,from[index])));
+  assert.equal(collisionResults.filter(result=>result.status==='fulfilled').length,1);
+  assert.ok(collisionResults.filter(result=>result.status==='rejected').every(result=>/其他评论/.test(String(result.reason))));
+  assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_tasks WHERE tenant=$1',[gitOwner.tenant])).rows[0].n,2);
+  assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_mock_github_deliveries WHERE tenant=$1',[gitOwner.tenant])).rows[0].n,3);
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争、停止重放与 GitHub 合成投递并发去重。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);
