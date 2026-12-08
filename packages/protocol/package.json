@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./local-preview": "./src/local-preview.ts",
     "./local-workspaces": "./src/local-workspaces.ts",
-    "./sandbox": "./src/sandbox.ts"
+    "./sandbox": "./src/sandbox.ts",
+    "./agent-catalog": "./src/agent-catalog.ts"
   },
   "dependencies": {
     "zod": "^4.1.13"

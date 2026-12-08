@@ -17,6 +17,14 @@ const AuthDeclaration=z.discriminatedUnion('authType',[
   z.strictObject({authType:z.literal('oauth'),fields:authFields}),
   z.strictObject({authType:z.literal('bearer-header'),fields:authFields}),
 ]);
+// Installation is structured metadata, not an executable command string.
+export const AgentInstallRecipe=z.discriminatedUnion('manager',[
+  z.strictObject({manager:z.literal('brew'),packageName:z.string().max(128).regex(/^[a-z0-9][a-z0-9-]*$/)}),
+  z.strictObject({manager:z.enum(['npm','pnpm']),packageName:z.string().max(128)
+    .regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)}),
+]);
+export type AgentInstallRecipe=z.infer<typeof AgentInstallRecipe>;
+
 const Profile = {
   name: AgentName,
   displayName: z.string().trim().min(1).max(128),
@@ -39,6 +47,7 @@ const Endpoint = z.url({ protocol: /^https$/ }).refine((value) => {
 export const AgentManifest = z.discriminatedUnion('driver', [
   z.strictObject({
     ...Profile, driver: z.literal('acp'), runtime: z.literal('local'),
+    installRecipes:z.array(AgentInstallRecipe).max(8).optional(),
     entry: z.string().trim().min(1).max(1024).regex(/^[^\r\n\x00]+$/),
   }),
   z.strictObject({ ...Profile, driver: z.literal('http-sse'), runtime: z.literal('cloud'), entry: Endpoint }),
@@ -46,6 +55,11 @@ export const AgentManifest = z.discriminatedUnion('driver', [
 ]).superRefine((manifest, ctx) => {
   if (new Set(manifest.capabilities.tags).size !== manifest.capabilities.tags.length) {
     ctx.addIssue({ code: 'custom', path: ['capabilities', 'tags'], message: 'Duplicate tag' });
+  }
+  if(manifest.driver==='acp'&&manifest.installRecipes){
+    const unique=new Set(manifest.installRecipes.map(({manager,packageName})=>manager+':'+packageName));
+    if(unique.size!==manifest.installRecipes.length)
+      ctx.addIssue({code:'custom',path:['installRecipes'],message:'Duplicate installer recipe'});
   }
   const auth=manifest.authSchema;
   if(auth){

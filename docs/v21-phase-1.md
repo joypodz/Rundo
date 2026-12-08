@@ -13,3 +13,5 @@ Node 驱动目录已引入 ACP SDK 的显式 v2 入口，合成 stdio Smoke 验�
 内存执行替身、合成 ACP 驱动和合成模型面板只由测试组合加载。默认 Server 应用不会注册该模型面板或返回它的标志；原 Web 模型面板测试与回环行为保留。其他内置演练入口仍需继续拆出。
 
 Node 子入口可在调用方确认授权后建立一次新的 ACP 会话。它只显示归属该会话的文本，在同一插入消息得到回显并观察到前台运行后才接受空闲通知；返回前台停止原因，不把它冒充任务最终结果。工作区保险丝检查规范物理路径、属主上下文、撤销与绑定变化，但不是 OS 沙盒，不替本地工具授权。测试仍使用固定仿真进程；完整的权限审批、持续补充和 Server 调度接线尚未完成。
+
+CLI 的 `agent catalog` 列出内置 ACP 适配器；`agent plan <name>` 仅探测固定可执行文件名并显示明确的安装计划。`agent add --builtin <name>` 只在检测到适配器后登记本地清单；未安装时只显示计划，未检查登录态，也不会运行安装命令。配方参考 [Qoder CLI 安装](https://docs.qoder.com/cli/installation)、[Codex ACP](https://github.com/agentclientprotocol/codex-acp)、[Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp)。列入目录不代表已验证厂商支持 ACP v2。

@@ -2,9 +2,12 @@ import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { previewDataDir,listRegisteredAgents,readManifest,checkHome,publicFields,errorCode,maxBytes } from '@rundo/protocol/local-preview';
 import { AgentManifest, AgentName } from '@rundo/protocol';
+import {builtinAgent} from '@rundo/protocol/agent-catalog';
+
+import {builtInPlan,builtinCatalog} from './agent-plan.ts';
 
 const filename = 'rundo-agent.json';
-const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent list';
+const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name>';
 
 async function addManifest(home:string,manifest:AgentManifest){
   await mkdir(home,{recursive:true,mode:0o700});
@@ -25,6 +28,14 @@ async function addManifest(home:string,manifest:AgentManifest){
 
 export async function agentCommand(args: string[], cwd = process.cwd(), env = process.env) {
   const [command, value, ...extra] = args;
+  if(command==='add'&&value==='--builtin'&&extra.length===1){
+    const candidate=builtinAgent(extra[0]);
+    if(!candidate)throw Error('未知内置 Agent');
+    const plan=await builtInPlan(extra[0],env);
+    if(!plan.available)return {registered:false,plan};
+    await addManifest(previewDataDir(env),candidate.manifest);
+    return {registered:candidate.manifest.name,authStatus:plan.authStatus};
+  }
   if (extra.length > 0) throw new Error(usage);
   if (command === 'create') {
     const name = AgentName.parse(value);
@@ -46,6 +57,8 @@ export async function agentCommand(args: string[], cwd = process.cwd(), env = pr
     await addManifest(previewDataDir(env),manifest);
     return {registered:manifest.name};
   }
+  if(command==='catalog'&&value===undefined)return {agents:builtinCatalog()};
+  if(command==='plan'&&value)return builtInPlan(value,env);
   if(command==='list'&&value===undefined)return {agents:await listRegisteredAgents(previewDataDir(env))};
   throw new Error(usage);
 }
