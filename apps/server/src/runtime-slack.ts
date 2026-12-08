@@ -3,18 +3,20 @@ import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import {RuntimeStatusCardUrl} from './runtime-status-card-url.ts';
 import {slackIngress} from '@rundo/channels/slack-ingress';
+import {slackApprovalHandler} from './runtime-slack-approval.ts';
 import type {Inbound,Principal} from '@rundo/protocol';
 
 const id=z.string().regex(/^[A-Z0-9]{2,32}$/);
 export const RuntimeSlackRegistration=z.strictObject({
   team:id,app:id,user:id,bot:id,channel:id,signingSecret:z.string().regex(/^[A-Za-z0-9]{16,128}$/),
-  statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
+  directApproval:z.boolean().optional(),statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
 });
 export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 
-/** An explicitly registered installation can introduce pending tasks but never approve or notify on Slack. */
+/** An explicitly registered installation may introduce tasks and, if enabled, receive signed owner approvals. */
 export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principal,
-  receive:(owner:Principal,event:Inbound)=>unknown|Promise<unknown>){
+  receive:(owner:Principal,event:Inbound)=>unknown|Promise<unknown>,
+  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number}){
   const config=RuntimeSlackRegistration.parse(input),installation='slack-live-'+config.team+'-'+config.app;
   const parse=slackIngress({
     scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
@@ -36,5 +38,19 @@ export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principa
     }
     return c.text('ok');
   });
+  if(config.directApproval&&config.statusToken&&config.statusCardUrl&&approval){
+    const callback='/v1/runtime/channels/slack/actions';
+    const decide=slackApprovalHandler(config,installation,owner,approval.ledger,approval.store,approval.clock);
+    app.use(callback,bodyLimit({maxSize:65_536,onError:c=>c.text('',413)}));
+    app.post(callback,async c=>{
+      c.header('Cache-Control','no-store');
+      if(c.req.header('content-type')?.split(';')[0].trim()!=='application/x-www-form-urlencoded')return c.text('',415);
+      try{
+        const result=await decide(new Uint8Array(await c.req.raw.arrayBuffer()),c.req.header('x-slack-request-timestamp')??'',
+          c.req.header('x-slack-signature')??'');
+        return c.text('',result);
+      }catch{return c.text('',503);}
+    });
+  }
   return Object.freeze({app,installation});
 }

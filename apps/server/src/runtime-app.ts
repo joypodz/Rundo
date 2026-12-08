@@ -62,10 +62,11 @@ export function createRuntimeApp(options:Options){
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
   }
-  const intake=runtimeChannelIntake(options,owner,(who,event)=>
-    ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
-  app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
+  const intake=runtimeChannelIntake(options,owner,(who,event)=>
+    ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}),
+    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
+  app.route('/',intake.app);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   app.route('/',makeRuntimeTaskRoutes({driverId,clock,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){

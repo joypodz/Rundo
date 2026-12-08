@@ -3,6 +3,7 @@ import {formatApprovalReviewCard,formatStatusCard} from '@rundo/channels/reply-f
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
+import {slackApprovalButtons} from './runtime-slack-approval.ts';
 import {RuntimeStatusCardUrl} from './runtime-status-card-url.ts';
 import {TerminalRunState} from '@rundo/protocol/execution';
 
@@ -46,7 +47,7 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
   // Do not send task instructions, approval IDs, digests, or authentication material.
-  async function deliver(task:Task,intent:ReturnType<typeof formatStatusCard>){
+  async function deliver(task:Task,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
     const token=tokens[intent.provider];
     if(!token)throw rejected();
     if(intent.provider==='slack'){
@@ -73,7 +74,7 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
     sendReview(task:Task){
       const url=cardUrls[task.channel as keyof typeof cardUrls];
       if(!url||task.state!=='queued'||task.approval?.state!=='pending')throw rejected();
-      return deliver(task,formatApprovalReviewCard(scoped(task,'approval'),url));
+      return deliver(task,formatApprovalReviewCard(scoped(task,'approval'),url,slackApprovalButtons(config.slack,task)));
     },
   });
 }

@@ -42,9 +42,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
   mountRuntimeAssets(app);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
-  const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId));
-  app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
+  const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId),
+    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
+  app.route('/',intake.app);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   app.route('/',makeRuntimeTaskRoutes({driverId,clock,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';

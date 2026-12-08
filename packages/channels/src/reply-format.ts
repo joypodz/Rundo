@@ -47,9 +47,23 @@ export function formatStatusCard(intent:Intent,workspaceUrl?:string){
   return workspaceUrl?card(reply,statusText(intent.taskId,intent.taskState),workspaceUrl):reply;
 }
 
-export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string){
+export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string,decision?:{approve:string;reject:string}){
   const text='Rundo 任务 '+intent.taskId+'：请打开工作台查看审批状态。';
-  return card(formatThreadReply(intent,text),text,workspaceUrl);
+  const reply=formatThreadReply(intent,text);
+  if(decision&&reply.provider==='slack'){
+    const action=(choice:'approve'|'reject',label:string)=>({type:'button',action_id:'rundo_'+choice+'_start',
+      text:{type:'plain_text',text:label},value:decision[choice],
+      confirm:{title:{type:'plain_text',text:'确认任务决定'},text:{type:'plain_text',
+        text:'请先在 Rundo 工作台核对当前审批内容。此操作只提交这一项任务的审批决定。'},
+        confirm:{type:'plain_text',text:label},deny:{type:'plain_text',text:'返回'}}});
+    return {...reply,body:{...reply.body,blocks:[
+      {type:'section',text:{type:'plain_text',text}},
+      {type:'actions',block_id:'rundo_start_review_v1',elements:[{type:'button',action_id:'rundo_open_workspace',
+        text:{type:'plain_text',text:'打开 Rundo 工作台'},url:workspaceUrl},
+        action('approve','批准执行'),action('reject','拒绝执行')]},
+    ]}};
+  }
+  return card(reply,text,workspaceUrl);
 }
 
 function card(reply:ReturnType<typeof formatThreadReply>,text:string,workspaceUrl:string){
