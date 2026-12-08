@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
+    "@redis/client": "^6.4.0",
     "@rundo/agent-drivers": "workspace:*",
     "@rundo/channels": "workspace:*",
     "@rundo/db": "workspace:*",

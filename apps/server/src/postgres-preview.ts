@@ -28,6 +28,7 @@ import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
 import type {StorageConfig} from './storage.ts';
+import type {RedisIngress} from './redis-ingress.ts';
 
 type Connection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
 type Pool=Queryable&{connect():Promise<Connection>;end():Promise<void>;on(event:'error',callback:()=>void):void};
@@ -35,7 +36,7 @@ const require=createRequire(import.meta.url);
 const owner={tenant:'preview',actor:'owner'},driverId='preview-mock';
 const lockNamespace=2_015_127_887;
 
-export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string){
+export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
@@ -60,8 +61,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   const db=new PostgresExecutionRepository(pool),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
   const mock=new PostgresMockDriver(pool);
   const approvalTtl=process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined;
-  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(
-    (_scope,who,event)=>inbox.receive(who,event,driverId,approvalTtl,true),mockChannelSecret);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture((scope,who,event)=>{
+    const admit=()=>inbox.receive(who,event,driverId,approvalTtl,true);
+    return redisIngress?redisIngress.run(scope,event,admit):admit();
+  },mockChannelSecret);
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
@@ -173,7 +176,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   },200);
   const stop=()=>{
     if(closing)return;
-    closing=true;clearInterval(timer);
+    closing=true;clearInterval(timer);redisIngress?.close();
     server.close(async()=>{
       await active;
       lock?.release(true);

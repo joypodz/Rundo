@@ -3,16 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test:core": "node --test test/core-schema.test.ts"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./postgres-outbox": "./src/postgres-outbox.ts",
     "./postgres-execution": "./src/postgres-execution.ts",
     "./postgres-intake": "./src/postgres-intake.ts",
     "./postgres-artifacts": "./src/postgres-artifacts.ts",
-    "./postgres-children": "./src/postgres-children.ts"
+    "./postgres-children": "./src/postgres-children.ts",
+    "./core-schema": "./src/core-schema.ts"
   },
   "dependencies": {
+    "@rundo/channels": "workspace:*",
     "@rundo/protocol": "workspace:*",
-    "@rundo/channels": "workspace:*"
+    "drizzle-orm": "^0.45.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
   }
 }

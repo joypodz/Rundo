@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.ts\"",
-    "check": "pnpm typecheck && pnpm test",
+    "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
     "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts && pnpm --filter @rundo/web test",
     "dev": "node apps/server/src/main.ts",

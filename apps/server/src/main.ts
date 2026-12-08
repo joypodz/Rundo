@@ -17,8 +17,10 @@ import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import { attachMockDeviceSocket } from './mock-device-socket.ts';
 import {listenMockDeviceTls,mockDeviceTlsServer} from './mock-device-tls.ts';
+import {createRedisIngress} from './redis-ingress.ts';
 
 const storage=readStorageConfig();
+const redisIngress=createRedisIngress(process.env);
 process.umask(0o077);
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
@@ -36,7 +38,7 @@ if(credentialOptIn==='1'&&(storage.kind!=='sqlite'||process.env.RUNDO_MOCK_HOSTE
 const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
-  await startPostgresPreview(storage,port,secret);
+  await startPostgresPreview(storage,port,secret,redisIngress);
 }else{
   const path=previewDataDir();
   await mkdir(path,{recursive:true,mode:0o700});
@@ -64,12 +66,14 @@ if(storage.kind==='postgres'){
     throw Error('模拟执行回调必须使用独立密钥');
   if(mockChannelSecret===secret)throw new Error('模拟渠道密钥不能与本地预览令牌相同');
   const mockIngress=mockChannelSecret===undefined?undefined:makeMockIngress(plane,mockChannelSecret);
-  const admit=(scope:ExternalScope,who:Principal,event:Inbound)=>plane.receiveExternal(scope,who,event,()=>true);
+  const coordinate=<T>(scope:ExternalScope,event:Inbound,work:()=>T)=>redisIngress?redisIngress.run(scope,event,work):work();
+  const admit=(scope:ExternalScope,who:Principal,event:Inbound)=>
+    coordinate(scope,event,()=>plane.receiveExternal(scope,who,event,()=>true));
   const stopThread=(who:Principal,event:Inbound,id:string)=>db.stopFromMockThread(who,event,id);
   const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret,stopThread);
   const fragmentFixture=mockChannelSecret===undefined||process.env.RUNDO_MOCK_IM_FRAGMENTS!=='1'?undefined:
     makeProtocolFixture((scope,who,event)=>(event.channel==='telegram'||event.text.startsWith('/'))?
-      admit(scope,who,event):{fragment:db.bufferMockFragment(who,event)},mockChannelSecret,stopThread);
+      admit(scope,who,event):coordinate(scope,event,()=>({fragment:db.bufferMockFragment(who,event)})),mockChannelSecret,stopThread);
   const authenticate=(authorization:string|undefined)=>{
     const got=Buffer.from(authorization||'');
     return got.length===expected.length && timingSafeEqual(got,expected)?{tenant:'preview',actor:'owner'}:undefined;
@@ -114,7 +118,7 @@ if(storage.kind==='postgres'){
   },200);
   const stop=()=>{
     if(closing)return;
-    closing=true;clearInterval(timer);stopDeviceSocket?.();
+    closing=true;clearInterval(timer);stopDeviceSocket?.();redisIngress?.close();
     secureDevice?.server.close();
     secureDevice?.server.closeAllConnections();
     server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedProof?.close();hostedDatabase?.close();db.close();});

@@ -7,6 +7,7 @@ import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalD
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
 import {parseEventCursor} from './task-events.ts';
+import {RedisIngressUnavailable} from './redis-ingress.ts';
 
 type Maybe<T>=T|Promise<T>;
 type Receipts={
@@ -63,6 +64,10 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
       return c.json({id:result.id,duplicate:result.duplicate},result.duplicate?200:201);
     }catch(error){
       if(error instanceof Conflict)return c.json({error:error.message},409);
+      if(error instanceof RedisIngressUnavailable){
+        c.header('Retry-After','1');
+        return c.json({error:'模拟渠道接单暂不可用，请重试同一消息'},503);
+      }
       return c.json({error:'暂时无法接收模拟渠道事件'},503);
     }
   };
