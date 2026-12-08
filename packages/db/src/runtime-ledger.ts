@@ -17,6 +17,20 @@ const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
+type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
+type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
+function planSteps(input:readonly PlanStep[]){
+  if(!Array.isArray(input)||input.length<1||input.length>8)throw error();
+  const numbers=new Set<string>();
+  let bytes=0;
+  return input.map(step=>{
+    if(!step||!runtimeUuid.test(step.id)||numbers.has(step.id)||typeof step.enabled!=='boolean'||
+      typeof step.text!=='string'||!step.text.trim()||Buffer.byteLength(step.text)>3000)throw error();
+    numbers.add(step.id);bytes+=Buffer.byteLength(step.text);
+    if(bytes>12_000)throw error();
+    return {id:step.id,text:step.text,enabled:step.enabled};
+  });
+}
 const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS messageId,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 const ownerFilter='tenant=? AND actor=? AND id=?';
 const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
@@ -53,6 +67,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
             (depth>0 AND parent_id IS NOT NULL AND root_id<>task_id))
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS runtime_session_parent ON runtime_session_nodes(parent_id);
+    CREATE TABLE IF NOT EXISTS runtime_plan_drafts(
+      task_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=1 AND revision<=128),
+      digest TEXT NOT NULL,steps TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed'))
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_final_receipts(
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
@@ -137,6 +155,46 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       FROM branch b JOIN runtime_session_nodes n ON b.id=n.task_id JOIN runtime_tasks t ON b.id=t.id
       WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`).all(id,root.rootId,root.workspace,who.tenant,who.actor) as unknown as Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState}>;
   }
+  plan(who:Principal,id:string):PlanDraft|undefined{
+    const task=this.get(who,id);
+    if(!task)return undefined;
+    const row=this.#db.prepare('SELECT revision,digest,steps,state FROM runtime_plan_drafts WHERE task_id=?').get(id);
+    if(!row||typeof row.steps!=='string'||typeof row.digest!=='string'||
+      (row.state!=='pending'&&row.state!=='confirmed'))return undefined;
+    const revision=Number(row.revision);
+    if(!Number.isSafeInteger(revision)||revision<1||revision>128)throw error();
+    return {taskId:id,revision,digest:row.digest,state:row.state,steps:planSteps(JSON.parse(row.steps))};
+  }
+  savePlan(who:Principal,id:string,revision:number,input:readonly PlanStep[]){
+    const steps=planSteps(input);
+    return this.#tx(()=>{
+      const task=this.get(who,id),node=this.sessionNode(who,id);
+      if(task?.state!=='queued'||task.cancelPending!==0||node?.mode!=='orchestrate'||node.depth!==0)return undefined;
+      const before=this.plan(who,id);
+      if((before?.revision??0)!==revision||before?.state==='confirmed'||revision>=128)throw error();
+      const next=revision+1,digest=hash(['plan',who.tenant,who.actor,id,node.workspace,next,steps]);
+      this.#db.prepare(`INSERT INTO runtime_plan_drafts VALUES(?,?,?,?,'pending')
+        ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest,steps=excluded.steps`)
+        .run(id,next,digest,JSON.stringify(steps));
+      return this.plan(who,id);
+    });
+  }
+  confirmPlan(who:Principal,id:string,revision:number,digest:string){
+    return this.#tx(()=>{
+      const task=this.get(who,id),parent=this.sessionNode(who,id),plan=this.plan(who,id);
+      if(!task||!parent||!plan||parent.mode!=='orchestrate'||parent.depth!==0)return undefined;
+      if(plan.revision!==revision||plan.digest!==digest)throw error();
+      if(plan.state==='confirmed')return plan;
+      if(task.state!=='queued'||task.cancelPending!==0||!plan.steps.some(step=>step.enabled))throw error();
+      // Confirming a plan commits only its selected children; each launch still has its own approval.
+      for(const step of plan.steps)if(step.enabled){
+        this.#createTask(who,{channel:'web',installation:'runtime',thread:id,messageId:step.id,text:step.text},
+          task.driverId,900_000,{parent});
+      }
+      this.#db.prepare("UPDATE runtime_plan_drafts SET state='confirmed' WHERE task_id=?").run(id);
+      return this.plan(who,id);
+    });
+  }
   spawnSession(who:Principal,parentId:string,requestId:string,prompt:string){
     if(!runtimeUuid.test(requestId)||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw error();
     return this.#tx(()=>{
@@ -162,7 +220,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(gate.state===target)return task;
       if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
       this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
-      if(target==='rejected')this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+      if(target==='rejected'){
+        this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+        this.#cancelDescendants(who,id);
+      }
       return this.get(who,id);
     });
   }
@@ -172,6 +233,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(row?.state!=='queued'||row.approval?.state!=='pending'||row.approval.expiresAt>this.#now())return false;
       this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
       this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+      this.#cancelDescendants(who,id);
       return true;
     });
   }
@@ -179,10 +241,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id);
       if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
+      const node=this.sessionNode(who,id);
+      if(node?.parentId&&!this.sessionNode(who,node.parentId)?.active)return false;
+      if(this.plan(who,id)?.state==='pending')return false;
       // A recorded approval is not enough if it expires before the worker claims the task.
       if(task.approval.expiresAt<=now){
         this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
         this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+        this.#cancelDescendants(who,id);
         return false;
       }
       return this.#db.prepare("UPDATE runtime_tasks SET state='submitting' WHERE "+ownerFilter).run(...whoKey(who,id)).changes===1;

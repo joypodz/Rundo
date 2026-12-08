@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup | --production-plan]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -207,7 +207,7 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
   }
 }
 
-async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false){
+async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false){
   const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
   const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
   const owner={tenant:'proof',actor:'owner'},ownerToken=randomBytes(32).toString('hex');
@@ -218,7 +218,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await writeFile(join(root,'approval.txt'),'synthetic proof',{flag:'wx',mode:0o600});
     const executable=await realpath(process.execPath);
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
-    runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,hooks:{
+    runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,hooks:{
       async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
       onText(){},
@@ -245,11 +245,31 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await loc('#token').fill(ownerToken);
     await loc('#connect button').click();
     await loc('#prompt').fill(followup?'first':'synthetic approved text');
+    if(planMode)await loc('#task-mode').press('ArrowDown');
     await loc('#submit-button').click();
     step='任务审批';
     await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='等待审批',null,{timeout:6500});
     await page.waitForFunction(()=>document.querySelector('#inbox [data-lane="attention"] button')?.textContent?.includes('任务审批')===true,
       null,{timeout:6500});
+    if(planMode){
+      step='计划编辑与非全部步骤确认';
+      await loc('#plan-add').click();
+      await loc('#plan-steps textarea[aria-label="步骤 1 内容"]').fill('synthetic selected step');
+      await loc('#plan-add').click();
+      await loc('#plan-steps textarea[aria-label="步骤 2 内容"]').fill('synthetic omitted step');
+      await loc('#plan-steps > div:nth-child(2) input').click();
+      await loc('#plan-save').click();
+      await loc('#plan-confirm').click();
+      await page.waitForFunction(()=>{
+        const state=document.querySelector('#plan-state')?.textContent??'';
+        const children=document.querySelectorAll('#tree button');
+        return state.includes('已确认')&&children.length===1&&children[0]?.textContent?.includes('等待审批');
+      },null,{timeout:6500});
+      if(blocked)throw Error();
+      console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
+        productionWeb:true,attentionInbox:true,planCard:true,selectedChildrenOnly:true,childApprovalPending:true,realAgent:false}));
+      return;
+    }
     await loc('#start').click();
     if(followup){
       step='同会话转向审批';
@@ -288,7 +308,8 @@ async function proof(){
   const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
   const productionFollowup=argv.length===6&&argv[5]==='--production-followup';
-  const production=productionFollowup||argv.length===6&&argv[5]==='--production-runtime';
+  const productionPlan=argv.length===6&&argv[5]==='--production-plan';
+  const production=productionFollowup||productionPlan||argv.length===6&&argv[5]==='--production-runtime';
   if((argv.length!==5&&!synthetic&&!overlap&&!production)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
@@ -317,7 +338,7 @@ async function proof(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
   if(synthetic||overlap||production){
-    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
+    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup,productionPlan);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }

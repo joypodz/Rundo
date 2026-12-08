@@ -15,6 +15,12 @@ export const runtimeHtml=`<!doctype html>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
 <p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
+<section id="plan" hidden><h3>计划确认卡</h3><p id="plan-state"></p>
+<div id="plan-steps"></div><div id="plan-actions" class="actions">
+<button id="plan-add" type="button">添加步骤</button>
+<button id="plan-save" type="button">保存计划</button>
+<button id="plan-confirm" type="button">确认选中步骤</button>
+</div></section>
 <h3>会话树</h3><div id="tree"></div>
 <form id="followup" hidden><label>后续消息<textarea id="followup-text" maxlength="3000" rows="3" required></textarea></label>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
@@ -27,7 +33,7 @@ export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f
 main{max-width:1100px;margin:auto;padding:32px 20px}#pulse{min-height:32px;padding:4px 10px;border-radius:8px;background:#edf2f6}
 .layout{display:grid;grid-template-columns:minmax(175px,27%) minmax(0,1fr);gap:20px;align-items:start}
 .layout:has(#inbox[hidden]){grid-template-columns:1fr}.workspace{min-width:0}aside{margin-top:16px;background:white;border:1px solid #dde3ea;border-radius:12px;padding:16px}
-aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
+aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}section#plan label{overflow-wrap:anywhere}#plan-steps input{width:auto;display:inline;margin:0 8px 0 0}section#plan{background:#f7faff}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
 @media(max-width:680px){.layout{grid-template-columns:1fr}aside{margin-bottom:0}}h1,h2,h3,p{margin:0 0 12px}.brand{letter-spacing:.15em;color:#435569;font-size:.85rem;font-weight:700}
 section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3ea;border-radius:12px}label{display:block}
 input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
@@ -45,16 +51,18 @@ const followForm=find('followup'),followList=find('followup-list'),tree=find('tr
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
 let inboxConnection=0,inboxTimer,inboxRevision='';
+let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
-async function call(path,body){
+async function call(path,body,method='POST'){
   const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
-    ...(body&&{method:'POST',body:JSON.stringify(body)})});
+    ...(body&&{method,body:JSON.stringify(body)})});
   if(!response.ok)throw new Error(String(response.status));
   return response.json();
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  plan=null;planSteps=[];planDirty=false;planKey='';
   render();watch();
 }
 function button(label,callback){
@@ -103,11 +111,47 @@ function startInbox(){
   }
   void update();
 }
+function markPlan(){planDirty=true;find('plan-confirm').disabled=true;find('plan-save').disabled=!planSteps.length;}
+function renderPlan(){
+  const canEdit=features.plans&&nodes[0]?.mode==='orchestrate'&&nodes[0]?.depth===0&&task.state==='queued';
+  const visible=Boolean(features.plans&&nodes[0]?.mode==='orchestrate'&&nodes[0]?.depth===0&&(canEdit||plan));
+  const section=find('plan');
+  section.hidden=!visible;
+  if(!visible)return;
+  const confirmed=plan?.state==='confirmed',editable=canEdit&&!confirmed&&!planBusy;
+  find('plan-state').textContent=confirmed?'已确认，选中的子任务还需各自批准。':
+    planDirty?'有未保存的改动。':plan?'已保存，确认后生成子任务。':'可手动拆分步骤，确认前不会派生子任务。';
+  find('plan-actions').hidden=!canEdit||confirmed;
+  find('plan-add').disabled=!editable||planSteps.length>=8;
+  find('plan-save').disabled=!editable||!planSteps.length||!planDirty;
+  find('plan-confirm').disabled=!editable||!plan||planDirty||!planSteps.some(step=>step.enabled);
+  const root=find('plan-steps');
+  const signature=JSON.stringify([taskId,editable,confirmed,planSteps.map(step=>step.id)]);
+  if(planKey===signature)return;
+  planKey=signature;root.replaceChildren();
+  for(const [index,step] of planSteps.entries()){
+    const row=document.createElement('div'),label=document.createElement('label');
+    const checkbox=document.createElement('input');
+    checkbox.type='checkbox';checkbox.checked=step.enabled;checkbox.disabled=!editable;
+    checkbox.addEventListener('change',()=>{step.enabled=checkbox.checked;markPlan();});
+    label.append(checkbox,document.createTextNode('包含步骤 '+(index+1)));
+    const field=document.createElement('textarea');
+    field.rows=2;field.maxLength=3000;field.value=step.text;field.disabled=!editable;
+    field.setAttribute('aria-label','步骤 '+(index+1)+' 内容');
+    field.addEventListener('input',()=>{step.text=field.value;markPlan();});
+    row.append(label,field);
+    if(editable)row.append(button('移除步骤 '+(index+1),()=>{
+      planSteps=planSteps.filter(current=>current.id!==step.id);markPlan();renderPlan();
+    }));
+    root.append(row);
+  }
+}
 function render(){
   taskSection.hidden=!task;
   if(!task)return;
   phase.textContent=states[task.state]??'状态未确认';
-  approve.disabled=task.approval?.state!=='pending';
+  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
+  renderPlan();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
@@ -146,11 +190,15 @@ function watch(){
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
-      const [next,chunks,read,treeResult,updates]=await Promise.all([call(route),call(route+'/output?after='+cursor),
+      const [next,chunks,read,treeResult,updates,planResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
         call(route+'/read-approval').catch(error=>{if(error.message==='404')return undefined;throw error;}),
-        call(route+'/tree'),features.followups?call(route+'/followups'):undefined]);
+        call(route+'/tree'),features.followups?call(route+'/followups'):undefined,
+        features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined]);
       if(cycle!==ownCycle)return;
       task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];
+      if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
+        plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
+      }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
       for(const chunk of chunks.chunks)output.textContent+=chunk.text;
       cursor=chunks.nextAfter;
       render();
@@ -188,11 +236,31 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';prompt.value='';output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
 });
+find('plan-add').addEventListener('click',()=>{
+  if(planBusy||planSteps.length>=8)return;
+  planSteps.push({id:crypto.randomUUID(),text:'',enabled:true});markPlan();renderPlan();
+});
+async function changePlan(confirm){
+  if(planBusy||!taskId||(confirm&&(!plan||planDirty)))return;
+  const own=taskId;
+  planBusy=true;renderPlan();
+  try{
+    const data=confirm?await call('/v1/runtime/tasks/'+own+'/plan/confirm',{revision:plan.revision,digest:plan.digest}):
+      await call('/v1/runtime/tasks/'+own+'/plan',{revision:plan?.revision??0,steps:planSteps},'PUT');
+    if(own!==taskId)return;
+    plan=data.plan;planSteps=plan.steps.map(step=>({...step}));planDirty=false;planKey='';
+    status.textContent=confirm?'已确认计划；子任务等待单独审批。':'计划已保存。';
+    render();watch();
+  }catch{if(own===taskId)status.textContent='计划没有确认，请检查步骤或重新读取。';}
+  finally{planBusy=false;if(task)renderPlan();}
+}
+find('plan-save').addEventListener('click',()=>changePlan(false));
+find('plan-confirm').addEventListener('click',()=>changePlan(true));
 followForm.addEventListener('submit',async event=>{
   event.preventDefault();
   if(followSubmitting||!taskId)return;

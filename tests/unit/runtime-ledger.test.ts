@@ -136,3 +136,37 @@ it('creates independently approved workspace-scoped children and fences depth',(
     expect(ledger.get(who,direct.id)?.state).toBe('running');
   }finally{db.close();}
 });
+
+it('pins a plan revision, creates only selected children, and prevents them from starting early',()=>{
+  const db=new DatabaseSync(':memory:'),ledger=new SqliteRuntimeLedger(db,()=>1000);
+  try{
+    const ownerTask=ledger.receive(who,input,'local-acp',900_000,{mode:'orchestrate',workspace:'project'}).task;
+    const step1={id:'77dd7ace-cf00-4d7d-92a8-f065a9dd141d',text:'synthetic first',enabled:true};
+    const step2={id:'ac378cae-5a12-479d-85be-c832afaa925f',text:'synthetic omitted',enabled:false};
+    const first=ledger.savePlan(who,ownerTask.id,0,[step1,step2])!;
+    assertPlan(first,1,'pending');
+    expect(ledger.plan({...who,actor:'other'},ownerTask.id)).toBeUndefined();
+    const revision=ledger.savePlan(who,ownerTask.id,1,[{...step1,text:'modified'},step2])!;
+    assertPlan(revision,2,'pending');
+    expect(()=>ledger.confirmPlan(who,ownerTask.id,1,first.digest)).toThrow();
+    expect(ledger.sessionTree(who,ownerTask.id)).toHaveLength(1);
+    const approval=ownerTask.approval!;
+    ledger.decideApproval(who,ownerTask.id,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
+    expect(ledger.begin(who,ownerTask.id)).toBe(false);
+    expect(ledger.confirmPlan(who,ownerTask.id,2,revision.digest)?.state).toBe('confirmed');
+    expect(ledger.confirmPlan(who,ownerTask.id,2,revision.digest)?.state).toBe('confirmed');
+    const [root,child]=ledger.sessionTree(who,ownerTask.id)!;
+    expect(root.id).toBe(ownerTask.id);expect(child.depth).toBe(1);
+    expect(ledger.sessionTree(who,ownerTask.id)).toHaveLength(2);
+    const childApproval=ledger.get(who,child.id)!.approval!;
+    expect(childApproval.state).toBe('pending');
+    ledger.decideApproval(who,child.id,{approvalId:childApproval.id,actionDigest:childApproval.actionDigest,decision:'approve'});
+    expect(ledger.begin(who,child.id)).toBe(false);
+    expect(ledger.begin(who,ownerTask.id)).toBe(true);
+    ledger.attach(who,ownerTask.id,'root-proof');
+    expect(ledger.begin(who,child.id)).toBe(true);
+  }finally{db.close();}
+  function assertPlan(value:unknown,revision:number,state:string){
+    expect(value).toMatchObject({revision,state,digest:expect.stringMatching(/^[0-9a-f]{64}$/)});
+  }
+});

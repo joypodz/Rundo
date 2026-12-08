@@ -10,7 +10,7 @@ import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
@@ -25,7 +25,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration,followups}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -69,7 +69,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
-  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups)}));
+  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration)}));
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
@@ -87,6 +87,38 @@ export function makeRuntimeTaskRoutes(config:Config){
     const chunks=await ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
+  if(plans&&orchestration){
+    const revise=z.strictObject({revision:z.number().int().min(0).max(128),steps:z.array(z.strictObject({
+      id:z.uuid(),enabled:z.boolean(),text:z.string().trim().min(1).max(3000),
+    })).min(1).max(8)});
+    const exact=z.strictObject({revision:z.number().int().min(1).max(128),digest:z.string().regex(/^[a-f0-9]{64}$/)});
+    app.get('/v1/runtime/tasks/:id/plan',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const plan=plans.plan(who,task.id);
+      return plan?c.json({plan}):c.json({error:'尚无计划草稿'},404);
+    });
+    app.put('/v1/runtime/tasks/:id/plan',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const plan=revise.safeParse(await c.req.json().catch(()=>null));
+      if(!plan.success)return c.json({error:'计划内容格式无效'},400);
+      try{
+        const saved=plans.savePlan(who,task.id,plan.data.revision,plan.data.steps);
+        return saved?c.json({plan:saved}):c.json({error:'目前不能编辑计划'},409);
+      }catch{return c.json({error:'计划版本已变更或内容超限'},409);}
+    });
+    app.post('/v1/runtime/tasks/:id/plan/confirm',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const choice=exact.safeParse(await c.req.json().catch(()=>null));
+      if(!choice.success)return c.json({error:'计划批准格式无效'},400);
+      try{
+        const confirmed=plans.confirmPlan(who,task.id,choice.data.revision,choice.data.digest);
+        return confirmed?c.json({plan:confirmed}):c.json({error:'目前不能批准该计划'},409);
+      }catch{return c.json({error:'未确认计划：请重新查看并选定任务'},409);}
+    });
+  }
   if(followups){
     const follow=z.strictObject({requestId:z.uuid(),text:z.string().trim().min(1).max(3000),mode:z.enum(['steer','queue'])});
     const decision=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['approve','reject'])});
