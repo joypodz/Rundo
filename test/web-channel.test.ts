@@ -1,3 +1,4 @@
+import type {DepthPreferenceProps,TemplatePreferenceProps} from '../apps/web/src/web-plan-preference-views.ts';
 import type {ApprovalPreferenceProps} from '../apps/web/src/web-approval-preference-view.ts';
 import type {ComposerPreferenceProps} from '../apps/web/src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
@@ -116,7 +117,27 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountApprovalPreference(){
+  const rundoInboxView={mountDepthPreference(){
+    return {render(view:DepthPreferenceProps){
+      const select=element('depth-value'),read=element('depth-read'),save=element('depth-save');
+      select.value=view.value;select.disabled=!view.choiceEnabled;
+      read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('depth-current').textContent=view.feedback;
+      select.addEventListener('change',()=>view.change(select.value));
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountTemplatePreference(){
+    return {render(view:TemplatePreferenceProps){
+      const read=element('step-pool-read'),save=element('step-pool-save');
+      read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('step-pool-current').textContent=view.feedback;
+      for(const id of ['inspect','prepare','check']){
+        const input=element('step-pool-'+id);input.checked=view.selected.includes(id);input.disabled=!view.choiceEnabled;
+        input.addEventListener('change',()=>view.change(id,input.checked));
+      }
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountApprovalPreference(){
     return {render(view:ApprovalPreferenceProps){
       const select=element('web-policy-mode'),read=element('web-policy-read'),save=element('web-policy-save');
       select.value=view.mode;select.disabled=!view.choiceEnabled;
@@ -1253,6 +1274,13 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('depth-save');
   assert.match(element('settings-feedback').textContent,/只影响新建/);
   assert.match(element('depth-current').textContent,/最多 1 层/);
+  db.setWebDepthSetting(who,2,db.webDepthSetting(who).revision);
+  element('depth-value').value='2';await fire('depth-value','change');await fire('depth-save');
+  assert.match(element('depth-current').textContent,/设置已变化.*重新读取/);
+  assert.equal(element('depth-save').disabled,true);
+  await fire('depth-read');assert.equal(element('depth-value').value,'2');
+  element('depth-value').value='1';await fire('depth-value','change');await fire('depth-save');
+
   assert.equal(element('settings-steps').hidden,false);
   await fire('step-pool-read');
   assert.equal(element('step-pool-check').checked,true);
@@ -1260,9 +1288,21 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('step-pool-inspect','change');
   element('step-pool-check').checked=false;
   await fire('step-pool-check','change');
+  element('step-pool-prepare').checked=false;await fire('step-pool-prepare','change');
+  assert.equal(element('step-pool-save').disabled,true);
+  await fire('step-pool-save');
+  element('step-pool-prepare').checked=true;await fire('step-pool-prepare','change');
   await fire('step-pool-save');
   assert.match(element('step-pool-current').textContent,/1 个 Mock 模板/);
   assert.match(element('settings-feedback').textContent,/只影响新建草案/);
+  db.setWebMockStepSetting(who,['inspect'],db.webMockStepSetting(who).revision);
+  element('step-pool-check').checked=true;await fire('step-pool-check','change');await fire('step-pool-save');
+  assert.match(element('step-pool-current').textContent,/设置已变化.*重新读取/);
+  assert.equal(element('step-pool-save').disabled,true);
+  await fire('step-pool-read');
+  assert.equal(element('step-pool-inspect').checked,true);
+  element('step-pool-inspect').checked=false;await fire('step-pool-inspect','change');
+  element('step-pool-prepare').checked=true;await fire('step-pool-prepare','change');await fire('step-pool-save');
   await fire('composer-default-read');
   element('composer-default-mode').value='plan';
   await fire('composer-default-mode','change');
@@ -1323,6 +1363,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(settingsDialog.open,false);
   assert.equal(element('settings-feedback').textContent,'');
   assert.equal(element('web-policy-current').textContent,'');
+  assert.equal(element('depth-current').textContent,'');
+  assert.equal(element('step-pool-current').textContent,'');
   assert.equal(element('web-project').value,'');
   assert.equal(element('project-history-id').value,'');
   assert.equal(element('web-mode').value,'manual');

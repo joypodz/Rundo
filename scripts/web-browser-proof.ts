@@ -319,6 +319,21 @@ async function proof(){
     await enabled('#composer-default-save');await loc('#composer-default-save').click();
     await contains('#composer-default-current','已保存：直连 Mock');
     await contains('#settings-feedback','当前草稿未改动');
+    step='读取后明确保存新任务树深度';
+    await loc('#depth-read').click();
+    await contains('#depth-current','最多 2 层');
+    await enabled('#depth-value');
+    await loc('#depth-value').press('ArrowDown');
+    await enabled('#depth-save');await loc('#depth-save').click();
+    await contains('#depth-current','最多 1 层');
+    step='核对模板池非空后保存新草案模板';
+    await loc('#step-pool-read').click();
+    await contains('#step-pool-current','3 个 Mock 模板');
+    for(const choice of ['inspect','check','prepare'])await loc('#step-pool-'+choice).press('Space');
+    await until(()=>document.querySelector<HTMLButtonElement>('#step-pool-save')?.disabled===true,null);
+    await loc('#step-pool-prepare').press('Space');
+    await enabled('#step-pool-save');await loc('#step-pool-save').click();
+    await contains('#step-pool-current','1 个 Mock 模板');
     await loc('#settings-close').click();
     await until(()=>document.querySelector<HTMLTextAreaElement>('#web-prompt')?.value==='synthetic draft to preserve'&&
       document.querySelector<HTMLSelectElement>('#web-mode')?.value==='manual',null);
@@ -328,6 +343,10 @@ async function proof(){
     // Target by the action label, not the first arbitrary inbox card.
     await loc('#web-inbox button:has-text("查看待确认计划")').first().click();
     await enabled('#plan-confirm');
+    await until(()=>{
+      const old=[...document.querySelectorAll<HTMLInputElement>('#plan-steps input[type=checkbox]')];
+      return old.length===3&&old.every(choice=>!choice.disabled);
+    },null);
     expectPlanConfirmation=true;
     await loc('#plan-confirm').click();
     await enabled('#plan-open-root');
@@ -420,12 +439,14 @@ async function proof(){
       document.querySelector('#task-provenance-source')?.textContent===''&&
       document.querySelector('#composer-default-current')?.textContent===''&&
       document.querySelector('#web-policy-current')?.textContent===''&&
+      document.querySelector('#depth-current')?.textContent===''&&
+      document.querySelector('#step-pool-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

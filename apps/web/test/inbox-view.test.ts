@@ -1,3 +1,4 @@
+import {DepthPreferenceView,TemplatePreferenceView} from '../src/web-plan-preference-views.ts';
 import {ApprovalPreferenceView} from '../src/web-approval-preference-view.ts';
 import {ComposerPreferenceView} from '../src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
@@ -100,4 +101,17 @@ test('React approval preference keeps native controls and cannot save without ve
   assert.match(html,/<button id="web-policy-save" type="button" disabled="">/);
   assert.match(html,/<p id="web-policy-current" aria-live="polite">&lt;fixture&gt; 请重新读取<\/p>/);
   assert.doesNotMatch(html,/<fixture>/);
+});
+
+test('React plan and depth preferences render bounded known settings without invoking any action',()=>{
+  const call=()=>assert.fail('rendering cannot save preferences');
+  const props={readEnabled:true,choiceEnabled:true,saveEnabled:false,feedback:'<fixture>',read:call,change:call,save:call};
+  const depth=renderToStaticMarkup(createElement(DepthPreferenceView,{...props,value:'1'}));
+  const pool=renderToStaticMarkup(createElement(TemplatePreferenceView,{...props,selected:['check','unknown']}));
+  assert.match(depth,/<option value="1" selected="">一级/);
+  assert.match(depth,/<label for="depth-value">/);
+  assert.match(pool,/id="step-pool-check" type="checkbox" checked=""/);
+  assert.match(pool,/id="step-pool-save" type="button" disabled=""/);
+  assert.doesNotMatch(pool,/unknown|<fixture>/);
+  assert.match(depth,/&lt;fixture&gt;/);
 });
