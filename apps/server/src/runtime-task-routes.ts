@@ -21,7 +21,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -119,7 +119,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
-    operatorSettings:{driver:driverId,plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
+    operatorSettings:{driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),
@@ -151,7 +151,9 @@ export function makeRuntimeTaskRoutes(config:Config){
     // It includes the exact snapshot bytes incorporated into the existing action digest.
     const review=task.channel==='web'&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
-    return c.json({task:{...detail(task),...review},...(eligible?{statusDelivery:receipt}:{})});
+    const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
+      {executionSummary:task.summary}:{};
+    return c.json({task:{...detail(task),...review,...receiptSummary},...(eligible?{statusDelivery:receipt}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

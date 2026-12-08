@@ -1,4 +1,5 @@
-import {lstat,opendir,realpath} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {lstat,opendir,readFile,realpath} from 'node:fs/promises';
 import {dirname,isAbsolute,join,parse,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {invalidPlugin,isPluginName,registerRundoPlugins,type PluginModule} from './index.ts';
@@ -29,9 +30,14 @@ const same=(a:Identity,b:Identity)=>a.dev===b.dev&&a.ino===b.ino&&a.mode===b.mod
   a.ctimeNs===b.ctimeNs&&a.mtimeNs===b.mtimeNs&&a.size===b.size;
 
 /** Trusted administrator code only. Dynamic import is not a sandbox or signature verification. */
-export async function loadRundoPlugins(env:PluginEnvironment=process.env){
+export type PluginEntryPin=Readonly<{pluginId:string;sha256:string}>;
+export async function loadRundoPlugins(env:PluginEnvironment=process.env,pin?:PluginEntryPin){
   const root=env.RUNDO_PLUGINS_DIR;
-  if(root===undefined)return registerRundoPlugins([]);
+  if(pin&&(!isPluginName(pin.pluginId)||!/^[0-9a-f]{64}$/.test(pin.sha256)))throw invalidPlugin();
+  if(root===undefined){
+    if(pin)throw invalidPlugin();
+    return registerRundoPlugins([]);
+  }
   const uid=process.getuid?.();
   if(uid===undefined||!root||root.length>4096||!isAbsolute(root)||resolve(root)!==root||
      parse(root).root===root||/[\x00-\x1f\x7f]/.test(root))throw invalidPlugin();
@@ -47,6 +53,15 @@ export async function loadRundoPlugins(env:PluginEnvironment=process.env){
       if(entries.length>=32||!isPluginName(id)||!entry.isFile())throw invalidPlugin();
       const path=join(root,entry.name);
       entries.push({id,path,identity:await inspect(path,uid,false)});
+    }
+    if(pin){
+      const selected=entries.find(entry=>entry.id===pin.pluginId);
+      if(!selected)throw invalidPlugin();
+      // Check the pinned trusted entry before any import. The checked directory is
+      // administrator-owned; this does not attest to transitive dependencies.
+      const bytes=await readFile(selected.path);
+      if(bytes.length!==Number(selected.identity.size)||createHash('sha256').update(bytes).digest('hex')!==pin.sha256||
+        !same(selected.identity,await inspect(selected.path,uid,false)))throw invalidPlugin();
     }
     const modules:PluginModule[]=[];
     for(const {id,path,identity} of entries.sort((a,b)=>a.id<b.id?-1:a.id===b.id?0:1)){

@@ -1,3 +1,4 @@
+import {startHostedPluginRuntime} from './runtime-hosted-plugin.ts';
 import {loadRundoPlugins} from '@rundo/sdk/node';
 import {startLocalRuntime} from './runtime-local.ts';
 import {readConfig} from './runtime-config-file.ts';
@@ -16,15 +17,15 @@ function termination(){
 }
 
 const [option,path,...rest]=process.argv.slice(2);
-if(option!=='--config'||!path||rest.length){
-  console.error('用法：node apps/server/src/production-local-cli.ts --config <私有配置的物理绝对路径>');
+if((option!=='--config'&&option!=='--plugin-config')||!path||rest.length){
+  console.error('用法：node apps/server/src/production-local-cli.ts < --config | --plugin-config > <私有配置的物理绝对路径>');
   process.exitCode=1;
 }else{
   const stop=termination();
   try{
     const config=await readConfig(path);
-    const plugins=await loadRundoPlugins();
-    const handle=await startLocalRuntime(config,plugins);
+    const handle=option==='--plugin-config'?await startHostedPluginRuntime(config):
+      await startLocalRuntime(config,await loadRundoPlugins());
     try{
       // The address locates the service; the credential and registered paths never leave the host.
       console.log(JSON.stringify({ready:true,url:handle.url}));

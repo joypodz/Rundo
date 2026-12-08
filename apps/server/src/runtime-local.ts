@@ -8,7 +8,7 @@ import {listenRuntimeLoopback} from './runtime-loopback.ts';
 
 const invalid=()=>Error('本机生产运行端配置无效');
 
-async function openPrivateDb(dir:string){
+export async function openPrivateRuntimeDb(dir:string){
   const file=join(dir,'runtime.sqlite');
   try{
     const placeholder=await open(file,'wx',0o600);await placeholder.close();
@@ -23,7 +23,7 @@ async function openPrivateDb(dir:string){
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
 export async function startLocalRuntime(config:LocalRuntimeConfig,plugins?:RundoPluginRegistry){
   const enrolled=await enrollLocalRuntime(config);
-  const db=await openPrivateDb(enrolled.directory);
+  const db=await openPrivateRuntimeDb(enrolled.directory);
   try{
     const runtime=createRuntimeApp({db,plugins,ownerToken:enrolled.ownerToken,owner:enrolled.owner,driverId:'local-acp',
       enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,

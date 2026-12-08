@@ -35,7 +35,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="external-request" hidden></pre>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
@@ -458,6 +458,9 @@ function render(){
   const reviewText=find('prompt-review-text');
   if(reviewText.textContent!==review)reviewText.textContent=review;
   find('prompt-review').hidden=!review;
+  const receiptSummary=find('execution-summary');
+  receiptSummary.textContent=task?.executionSummary??'';
+  receiptSummary.hidden=!receiptSummary.textContent;
   if(!task)return;
   phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':'已审批，等待启动'):(states[task.state]??'状态未确认');
@@ -658,7 +661,7 @@ function showPreferences(){
   const channels=(info?.channels??[]).map(channel=>names[channel]).filter(Boolean);
   const pluginNames=info?.plugins??[];
   find('settings-agent-status').textContent=info?.driver?'当前运行驱动：'+info.driver+'。'+
-    (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'，尚未用于任务。':'未装入扩展。'):'未收到运行端配置。';
+    (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'。':'未装入扩展。'):'未收到运行端配置。';
   find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
     '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
   find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';

@@ -1,3 +1,5 @@
+import type {Driver} from '@rundo/agent-drivers';
+import {createHostedPluginWorker} from './runtime-hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
@@ -20,16 +22,18 @@ import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}>;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;
+  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Production composition root; the host owns the DB, listener and wake schedule. */
 export function createRuntimeApp(options:Options){
-  const {ownerToken,driverId,db,hooks,clock}=options;
-  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant)throw Error('运行端授权配置无效');
+  const {ownerToken,driverId,db,clock}=options;
+  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
+    (options.hostedPlugin&&(options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+      options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
@@ -60,13 +64,16 @@ export function createRuntimeApp(options:Options){
     ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
   }
   if(sessions)app.route('/',sessions.app);
-  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
+  const backend=options.hostedPlugin?
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+  const {worker,acceptsNewRun,close:closeWorker}=backend;
+  function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{...hooks,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
@@ -89,7 +96,7 @@ export function createRuntimeApp(options:Options){
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
     hooks.finalReceipt?.(run,externalId,status,actor);
-  }});
+  }});}
   function pump(){
     if(closed)return Promise.resolve(0);
     pumping??=(async()=>{
