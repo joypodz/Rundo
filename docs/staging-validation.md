@@ -105,3 +105,5 @@ RUNDO_STORAGE_BACKEND=postgres PORT=8790 node scripts/postgres-observer.ts --loc
 ```
 
 浏览器访问回环 `/observer`，输入观察令牌和任务 ID。该进程使用默认事务只读的数据库连接，要求 schema 已存在；只查询当前本机预览所有者所选任务的状态、审批状态及有限事件元数据，不加载请求正文、凭据、产物或 Worker。拒绝写入、迁移、投递和执行，也不会把 PostgreSQL 失效回退成 SQLite。测试覆盖正常 writer 与独立 observer 并行以及第二 writer 被拒绝；这不是多写入实例、跨主机部署或故障转移。
+
+在**一次性 PostgreSQL 17 回环合成集群**中，可运行 `node scripts/postgres-preview-proof.ts --isolated-synthetic --abrupt-writer`。脚本只突然终止自己创建并核对的合成写入进程。独立观察服务保持在线，原锁释放之后才显式启动后继写入进程；验收核对原模拟执行标识、历史顺序和唯一原议题终态回执。不代表自动故障转移或真实 Agent 恢复。

@@ -10,7 +10,10 @@ const entry=fileURLToPath(new URL('../scripts/postgres-preview-proof.ts',import.
 const run=(args:string[],env:NodeJS.ProcessEnv={})=>promisify(execFile)(process.execPath,[entry,...args],{timeout:3000,env});
 
 test('PostgreSQL preview proof gates the real process behind explicit synthetic loopback opt-in',async()=>{
-  assert.match((await run(['--help'])).stdout,/--isolated-synthetic/);
+  assert.match((await run(['--help'])).stdout,/--isolated-synthetic.*--abrupt-writer/);
+  await assert.rejects(run(['--abrupt-writer']),/用法/);
+  await assert.rejects(run(['--isolated-synthetic','--abrupt-writer','extra']),/用法/);
+  await assert.rejects(run(['--isolated-synthetic','--abrupt-writer']),/合成密码/);
   await assert.rejects(run([], {RUNDO_PG_PROOF_PORT:'5432',RUNDO_PG_PROOF_PASSWORD:'a'.repeat(32)}),/用法/);
   await assert.rejects(run(['--isolated-synthetic']),/合成密码/);
   await assert.rejects(run(['--isolated-synthetic'], {RUNDO_PG_PROOF_PORT:'0',RUNDO_PG_PROOF_PASSWORD:'a'.repeat(32)}),/合成密码/);

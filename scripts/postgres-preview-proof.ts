@@ -12,9 +12,10 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {sampleWorkbook} from './sample-workbook.ts';
 
-const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic（固定回环主机和测试角色）';
+const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer]（固定回环主机和测试角色）';
 if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);process.exit(0);}
-if(process.argv.length!==3||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
+const abrupt=process.argv.length===4&&process.argv[3]==='--abrupt-writer';
+if((process.argv.length!==3&&!abrupt)||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
 if(!password||!(/^[A-Za-z0-9_-]{24,128}$/).test(password)||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)
   throw Error('请先启动独立回环测试库并提供一次性的合成密码。');
@@ -28,7 +29,9 @@ async function availablePort(){
 const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'scripts','rundo.ts');
 const requirePg=createRequire(join(root,'apps','server','package.json'));
 const {Client}=requirePg('pg') as {Client:new(options:Record<string,unknown>)=>{
-  connect():Promise<void>;query(sql:string,params?:unknown[]):Promise<{rows:Array<{version:number;host:string;role:string}>}>;end():Promise<void>;
+  connect():Promise<void>;
+  query<T extends Record<string,unknown>={version:number;host:string;role:string}>(sql:string,params?:unknown[]):Promise<{rows:T[]}>;
+  end():Promise<void>;
 }};
 const connectionString='postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres';
 const engine=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
@@ -380,6 +383,82 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
+  if(abrupt){
+    const abruptEvent={...gitEvent,issue:{id:74042,number:42,state:'open'},
+      comment:{...gitEvent.comment,id:75003,body:'/rundo synthetic crash proof'}};
+    const headers={'x-github-event':'issue_comment','x-github-delivery':randomUUID(),'x-hub-signature-256':'sha256='+
+      createHmac('sha256',gitKey).update(JSON.stringify(abruptEvent)).digest('hex')};
+    const admitted=await call(gitPath,abruptEvent,true,headers);
+    assert.equal(admitted.status,201);
+    const {id}=await admitted.json() as {id:string};
+    const statusPath='/v1/tasks/'+id,observedPath='/v1/observer/tasks/'+id;
+    const inspect=async()=>((await (await call(statusPath)).json()) as {
+      task:{id:string;state:string;externalId:string|null;approval:{id:string;actionDigest:string}};
+    }).task;
+    const queued=await inspect();
+    const gate={approvalId:queued.approval.id,actionDigest:queued.approval.actionDigest,decision:'approve'};
+    assert.equal((await call(statusPath+'/approval',gate)).status,200);
+    const fixtureDb=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:3000});
+    await fixtureDb.connect();
+    try{
+      await fixtureDb.query('SET search_path TO '+schema);
+      let running=await inspect();
+      for(let attempt=0;attempt<100&&running.state!=='running';attempt++){
+        await delay(20);running=await inspect();
+      }
+      assert.equal(running.state,'running');
+      assert.ok(running.externalId);
+      const executionKey=id+':start',executionId=running.externalId;
+      // Freeze only the synthetic Mock finish deadline to prevent load from deciding when it settles.
+      const {rows:frozen}=await fixtureDb.query<{id:string}>(`UPDATE rundo_mock_executions SET finish_at=$3
+        WHERE idempotency_key=$1 AND id=$2 AND state='running' RETURNING id`,[executionKey,executionId,Date.now()+90_000]);
+      assert.deepEqual(frozen,[{id:executionId}]);
+      const locked=async()=>Boolean((await fixtureDb.query<{held:boolean}>(`
+        SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
+          AND classid=2015127887::oid AND objid=(hashtext($1)::bigint & 4294967295)::oid) AS held
+      `,[schema])).rows[0]?.held);
+      assert.equal(await locked(),true);
+      await assert.rejects(exec(process.execPath,[entry,'up','--local'],{
+        env:{...env,PORT:String(await availablePort())},timeout:6000,
+      }),error=>/已有实例占用 schema/.test(String((error as {stderr?:unknown}).stderr)));
+
+      const old=child;
+      assert.ok(old.pid&&old.pid>1&&old.spawnfile===process.execPath&&old.exitCode===null&&old.signalCode===null);
+      assert.deepEqual(old.spawnargs.slice(1),[entry,'up','--local']);
+      assert.equal(old.kill('SIGKILL'),true);
+      assert.deepEqual(await exited,[null,'SIGKILL']);
+      for(let i=0;i<80&&await locked();i++)await delay(25);
+      assert.equal(await locked(),false);
+      await assert.rejects(call('/health'));
+      const heldView=await (await observe(observedPath)).json() as {task:{id:string;state:string};events:Array<{state:string}>};
+      assert.equal(heldView.task.id,id);assert.equal(heldView.task.state,'running');
+      assert.ok(!heldView.events.some(row=>['succeeded','cancelled','failed'].includes(row.state)));
+
+      child=start();exited=once(child,'exit');
+      await ready();
+      assert.equal(await locked(),true);
+      const resumed=await inspect();
+      assert.equal(resumed.externalId,executionId);
+      assert.equal(resumed.state,'running');
+      assert.deepEqual(await (await call(gitPath,abruptEvent,true,headers)).json(),{id,duplicate:true});
+      // Release the controlled Mock deadline. The restarted writer, not this statement, settles the task.
+      const {rows:released}=await fixtureDb.query<{id:string}>(`UPDATE rundo_mock_executions SET finish_at=$3
+        WHERE idempotency_key=$1 AND id=$2 AND state='running' RETURNING id`,[executionKey,executionId,Date.now()-1]);
+      assert.deepEqual(released,[{id:executionId}]);
+      let finished=await inspect();
+      for(let attempt=0;attempt<80&&finished.state!=='succeeded';attempt++){
+        await delay(40);finished=await inspect();
+      }
+      assert.equal(finished.state,'succeeded');assert.equal(finished.externalId,executionId);
+      const history=await (await observe(observedPath)).json() as {events:Array<{state:string}>};
+      assert.deepEqual(history.events.map(row=>row.state),['queued','pending','approved','submitting','running','succeeded']);
+      const {rows:executions}=await fixtureDb.query<{id:string}>('SELECT id FROM rundo_mock_executions WHERE idempotency_key=$1',[executionKey]);
+      assert.deepEqual(executions,[{id:executionId}]);
+      const receipts=(await (await call(gitPath+'/receipts?thread=github-71001:42')).json()) as {messages:unknown[]};
+      assert.deepEqual(receipts.messages,[{id:id+':terminal',taskId:id,state:'succeeded'}]);
+      console.log('PostgreSQL 独立写入异常退出验收通过：单写锁释放后手动接续；只读观察持续在线，原执行及原议题终态回执均只有一份。');
+    }finally{await fixtureDb.end();}
+  }
   console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 写入排他和只读观察并行、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{
