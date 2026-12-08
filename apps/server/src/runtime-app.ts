@@ -42,6 +42,9 @@ export function createRuntimeApp(options:Options){
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,onText(event){
     ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
     hooks.onText(event);
+  },finalReceipt(run,externalId,status,actor){
+    if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
+    hooks.finalReceipt?.(run,externalId,status,actor);
   }});
   function pump(){
     if(closed)return Promise.resolve(0);
@@ -51,7 +54,8 @@ export function createRuntimeApp(options:Options){
         if(closed)break;
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
         if(starts&&!acceptsNewRun())continue;
-        await worker.tick({tenant,actor},id);
+        const scope={tenant,actor};
+        if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
         ++processed;
       }
       return processed;

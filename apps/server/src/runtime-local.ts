@@ -60,6 +60,10 @@ export async function startLocalRuntime(config:LocalRuntimeConfig){
       // Neither HTTP input nor tool output can change the executable, arguments or physical workspace.
       async bind(who){return who.tenant===tenant&&who.actor===owner&&current()?{agent,grant,current}:undefined;},
       onText(){},
+      async reconcileResult(_request,evidence){
+        // The driver also requires a delivered cancel for this exact session before accepting it.
+        if(evidence.stopReason==='cancelled')return {state:'cancelled'};
+      },
     }});
     const listener=await listenRuntimeLoopback(runtime,port);
     let closing:Promise<void>|undefined;

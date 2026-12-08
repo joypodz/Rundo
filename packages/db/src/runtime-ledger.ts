@@ -1,6 +1,7 @@
+import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
+import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,Task} from './index.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
@@ -38,6 +39,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       task_id TEXT NOT NULL,seq INTEGER NOT NULL,external_id TEXT NOT NULL,
       message_id TEXT NOT NULL,body TEXT NOT NULL,size INTEGER NOT NULL,
       PRIMARY KEY(task_id,seq)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_final_receipts(
+      task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
+      PRIMARY KEY(task_id,external_id)
     ) WITHOUT ROWID;`);
   }
   #tx<T>(work:()=>T){
@@ -145,6 +150,34 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       FROM runtime_tasks t JOIN runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
       WHERE t.tenant=? AND t.actor=? AND t.id=? AND o.seq>? ORDER BY o.seq LIMIT 32`)
       .all(...whoKey(who,id),after) as unknown as Array<{seq:number;messageId:string;text:string}>;
+  }
+  recordFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
+    const parsed=RemoteStatus.safeParse(value);
+    if(!outputId.test(externalId)||!parsed.success||parsed.data.state==='running')return false;
+    const normalized=JSON.stringify(parsed.data);
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId))||
+        (parsed.data.state==='cancelled'&&task.cancelPending!==1))return false;
+      const old=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,externalId);
+      if(old)return old.status===normalized;
+      this.#db.prepare('INSERT INTO runtime_final_receipts VALUES(?,?,?)').run(id,externalId,normalized);
+      return true;
+    });
+  }
+  applyFinal(who:Principal,id:string){
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task?.externalId||!['running','cancel_requested'].includes(task.state))return false;
+      // Never infer a result from channel idle, timeout or missing receipts after restart.
+      const row=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,task.externalId);
+      if(typeof row?.status!=='string')return false;
+      const status=RemoteStatus.parse(JSON.parse(row.status));
+      if(status.state==='running'||(status.state==='cancelled'&&task.cancelPending!==1))throw error();
+      this.finish(who,id,task.externalId,status);
+      return true;
+    });
   }
   due(driverId:string,limit=16,acceptsNewRun=true){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();

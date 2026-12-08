@@ -14,6 +14,7 @@ type Hooks=Readonly<{
   text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
+  finalReceipt?(run:Readonly<StartRequest>,externalId:string,status:FinalResult,principal?:Readonly<Principal>):void;
 }>;
 type Entry={request:Readonly<StartRequest>;principal?:Readonly<Principal>;id:string;controller:AbortController;
   receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean;
@@ -73,6 +74,8 @@ export class AcpLocalAgentDriver implements Driver {
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
           (entry.cancelDelivery!==undefined&&outcome.stopReason==='cancelled'))){
           if(final.data.state==='cancelled')await entry.cancelDelivery;
+          // Publish only after terminal evidence and any requested cancellation have been confirmed.
+          this.#hooks.finalReceipt?.(entry.request,id,final.data,entry.principal);
           entry.result=final.data;
         }
         else entry.ambiguous=true;

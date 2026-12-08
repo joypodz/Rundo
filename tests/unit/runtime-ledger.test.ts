@@ -74,3 +74,26 @@ it('keeps unapproved work out of the pump and continues to expire it at capacity
     expect(ledger.get(who,approved.id)?.approval?.state).toBe('expired');
   }finally{db.close();}
 });
+
+it('reconciles only the attached terminal receipt after a restart',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-receipt-')),path=join(dir,'runtime.sqlite');
+  let db=new DatabaseSync(path),ledger=new SqliteRuntimeLedger(db,()=>1000);
+  try{
+    const {task}=ledger.receive(who,input,'local-acp');
+    const gate=task.approval!;
+    ledger.decideApproval(who,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.begin(who,task.id)).toBe(true);
+    expect(ledger.recordFinal(who,task.id,'original',{state:'cancelled'})).toBe(false);
+    const final={state:'succeeded' as const,summary:'verified result'};
+    expect(ledger.recordFinal(who,task.id,'original',final)).toBe(true);
+    expect(ledger.recordFinal(who,task.id,'original',final)).toBe(true);
+    expect(ledger.recordFinal(who,task.id,'original',{state:'failed',summary:'conflict'})).toBe(false);
+    expect(ledger.applyFinal(who,task.id)).toBe(false);
+    ledger.attach(who,task.id,'original');
+    db.close();db=new DatabaseSync(path);ledger=new SqliteRuntimeLedger(db,()=>1100);
+    expect(ledger.applyFinal({...who,actor:'other'},task.id)).toBe(false);
+    expect(ledger.applyFinal(who,task.id)).toBe(true);
+    expect(ledger.get(who,task.id)).toMatchObject({state:'succeeded',summary:'verified result'});
+    expect(ledger.applyFinal(who,task.id)).toBe(false);
+  }finally{db.close();await rm(dir,{recursive:true,force:true});}
+});

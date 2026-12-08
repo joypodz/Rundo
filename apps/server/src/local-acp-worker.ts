@@ -12,6 +12,7 @@ type Hooks=Readonly<{
   bind(who:Readonly<Principal>,task:Readonly<Task>):Promise<LocalBinding|undefined>;
   onText:NodeDriverOptions['text'];
   reconcileResult?:NodeDriverOptions['reconcileResult'];
+  finalReceipt?:NodeDriverOptions['finalReceipt'];
 }>;
 
 export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,hooks:Hooks){
@@ -37,6 +38,7 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
     },
     text:hooks.onText,
     reconcileResult:hooks.reconcileResult,
+    finalReceipt:hooks.finalReceipt,
   });
   const worker=new ExecutionWorker(store,driver,driverId);
   return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,close:()=>driver.close()});
