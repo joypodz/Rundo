@@ -11,6 +11,7 @@ for await(const line of lines){
   const request=JSON.parse(line),{method,params,id}=request;
   if(request.jsonrpc!=='2.0'){process.exitCode=1;break;}
   if(stage===0&&method==='initialize'&&params.protocolVersion===2){
+    if(['proved-terminal','busy-terminal'].includes(mode)&&process.env.PATH!==process.cwd()){process.exitCode=1;break;}
     send({id,result:{protocolVersion:2,info:{name:'local-fixture',version:'0.0.1'},capabilities:{session:{}}}});
   }else if(stage===1&&method==='session/new'&&params.cwd===process.cwd()&&
     params.additionalDirectories.length===0&&params.mcpServers.length===0){

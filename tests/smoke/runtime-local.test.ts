@@ -106,7 +106,7 @@ it.skipIf(process.platform==='win32')('only closes an enrolled production task a
       await initLocalToken(directory);
       const token=await readLocalToken(directory);
       const handle=await startLocalRuntime({directory,owner:'owner',tenant:'fixture',port:0,
-        agent:{workspace:'fixture',root:agentRoot,executable,args:[peer,mode]}});
+        agent:{workspace:'fixture',root:agentRoot,executable,args:[peer,mode],searchPath:[agentRoot]}});
       try{
         const base='/v1/runtime/tasks';
         const call=(path:string,body?:object)=>fetch(handle.url+path,{method:body?'POST':'GET',
@@ -130,3 +130,26 @@ it.skipIf(process.platform==='win32')('only closes an enrolled production task a
     }
   }finally{await rm(root,{recursive:true,force:true});}
 },7000);
+
+it.skipIf(process.platform==='win32')('enrols explicit tool paths and revokes an in-place executable change',async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-physical-entry-')));
+  const directory=join(root,'owner'),bin=join(root,'bin'),executable=join(root,'agent');
+  const {chmod,mkdir,lstat}=await import('node:fs/promises');
+  const {enrollLocalRuntime}=await import('../../apps/server/src/runtime-local-enrollment.ts');
+  try{
+    await initLocalToken(directory);
+    await mkdir(bin,{mode:0o700});await writeFile(executable,'fixture v1',{mode:0o700});
+    const config={directory,owner:'owner',tenant:'fixture',port:0,agent:{workspace:'fixture',root,executable,
+      args:[],searchPath:[bin]}};
+    const who={tenant:'fixture',actor:'owner'},enrolled=await enrollLocalRuntime(config);
+    expect((await enrolled.bind(who))?.agent.searchPath).toEqual([bin]);
+    const inode=(await lstat(executable)).ino;
+    await writeFile(executable,'fixture v2 changed');
+    expect((await lstat(executable)).ino).toBe(inode);
+    expect(await enrolled.bind(who)).toBeUndefined();
+    await chmod(bin,0o777);
+    await expect(enrollLocalRuntime(config)).rejects.toThrow();
+    await expect(enrollLocalRuntime({...config,agent:{...config.agent,searchPath:[bin+':malformed']}})).rejects.toThrow();
+    enrolled.close();
+  }finally{await rm(root,{recursive:true,force:true});}
+});

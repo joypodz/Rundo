@@ -1,6 +1,6 @@
 import {lstatSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
-import {isAbsolute,parse} from 'node:path';
+import {delimiter,isAbsolute,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import type {LocalAgent,WorkspaceGrant} from '@rundo/agent-drivers/node';
@@ -14,7 +14,8 @@ const identifier=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),
   agent:z.strictObject({workspace:identifier,root:localPath,executable:localPath,
-    args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24)}),
+    args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
+    searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -26,9 +27,17 @@ export async function enrollLocalRuntime(config:unknown){
   const [rootIdentity,agentIdentity]=await Promise.all([
     lstat(entry.root,{bigint:true}),lstat(entry.executable,{bigint:true}),
   ]);
-  if(!rootIdentity.isDirectory()||!agentIdentity.isFile())throw invalid();
+  if(!rootIdentity.isDirectory()||!agentIdentity.isFile()||(agentIdentity.mode&0o022n)!==0n)throw invalid();
+  const paths=entry.searchPath??[];
+  if(new Set(paths).size!==paths.length)throw invalid();
+  const approvedPaths=await Promise.all(paths.map(async path=>{
+    if(await realpath(path)!==path)throw invalid();
+    const stat=await lstat(path,{bigint:true});
+    if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
+    return {path,stat};
+  }));
   const identity=Object.freeze({tenant,actor:owner});
-  const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root});
+  const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,searchPath:Object.freeze([...paths])});
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const ownerToken=await readLocalToken(directory);
   let active=true;
@@ -37,7 +46,13 @@ export async function enrollLocalRuntime(config:unknown){
     try{
       const workspace=lstatSync(agent.cwd,{bigint:true}),executable=lstatSync(agent.executable,{bigint:true});
       return workspace.isDirectory()&&executable.isFile()&&workspace.dev===rootIdentity.dev&&workspace.ino===rootIdentity.ino&&
-        executable.dev===agentIdentity.dev&&executable.ino===agentIdentity.ino;
+        // In-place executable edits also revoke this enrolment, not only replacing its inode.
+        executable.dev===agentIdentity.dev&&executable.ino===agentIdentity.ino&&executable.mode===agentIdentity.mode&&
+        executable.mtimeNs===agentIdentity.mtimeNs&&executable.ctimeNs===agentIdentity.ctimeNs&&executable.size===agentIdentity.size&&
+        approvedPaths.every(({path,stat})=>{
+          const dir=lstatSync(path,{bigint:true});
+          return dir.isDirectory()&&dir.dev===stat.dev&&dir.ino===stat.ino&&dir.mode===stat.mode;
+        });
     }catch{return false;}
   }
   // Neither HTTP input nor tool output can change the executable, arguments or workspace.

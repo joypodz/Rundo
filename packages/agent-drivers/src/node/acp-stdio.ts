@@ -2,11 +2,11 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
-import {isAbsolute} from 'node:path';
+import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
 import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2';
 
-export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string}>;
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[]}>;
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
 
@@ -21,12 +21,20 @@ export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,sign
   const args=[...option.args];
   if(await realpath(option.executable)!==option.executable||await realpath(option.cwd)!==option.cwd||
     !(await lstat(option.executable)).isFile()||!(await lstat(option.cwd)).isDirectory())throw invalid();
+  const paths=option.searchPath===undefined?[]:option.searchPath;
+  if(!Array.isArray(paths)||paths.length>8||new Set(paths).size!==paths.length)throw invalid();
+  for(const path of paths){
+    if(typeof path!=='string'||!isAbsolute(path)||control.test(path)||path.includes(delimiter)||
+      await realpath(path)!==path)throw invalid();
+    const stat=await lstat(path,{bigint:true});
+    if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
+  }
   await access(option.executable,constants.X_OK);
   const deadline=AbortSignal.timeout(timeoutMs);
   const stop=signal?AbortSignal.any([signal,deadline]):deadline;
   stop.throwIfAborted();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,
-    stdio:['pipe','pipe','ignore'],env:{PATH:'',LANG:'C.UTF-8'}});
+    stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8'}});
   const closed=once(child,'close').catch(()=>[]);
   const terminate=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
   stop.addEventListener('abort',terminate,{once:true});
