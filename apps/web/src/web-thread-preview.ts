@@ -7,7 +7,7 @@ export const webThreadPreviewHtml=`
 <label for="thread-preview-id">原线程标识</label>
 <input id="thread-preview-id" maxlength="128" required spellcheck="false">
 <button id="thread-preview-submit" disabled type="submit">查询本机原线程</button></form>
-<pre id="thread-preview-output"></pre>
+<div id="thread-preview-receipts"><pre id="thread-preview-output" aria-live="polite"></pre></div>
 <form id="thread-result-form" autocomplete="off">
 <label for="thread-result-task">飞书或 Slack 已结束的 Mock 任务 ID</label>
 <input id="thread-result-task" maxlength="36" spellcheck="false" required>
@@ -16,7 +16,23 @@ export const webThreadPreviewHtml=`
 <pre id="thread-result-output" aria-live="polite"></pre></section>`;
 
 export const webThreadPreviewScript=String.raw`
-const threadProvider=by('thread-preview-provider'),threadInput=by('thread-preview-id'),threadOutput=by('thread-preview-output');
+const threadProvider=by('thread-preview-provider'),threadInput=by('thread-preview-id');
+const threadReceiptView=inboxView?globalThis.rundoInboxView.mountThreadReceipts?.(by('thread-preview-receipts')):null;
+let threadPreviewEpoch=0;
+function renderThreadPreview(value){
+  const taskState={succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
+  if(threadReceiptView){
+    const groups=value?[
+      {label:'待审批',rows:value.待审批.map(row=>row.taskId+' · 审批截止 '+new Date(row.expiresAt).toISOString())},
+      {label:'本机待领取',rows:value.本机待领取.map(row=>row.taskId+' · '+taskState[row.state])},
+      {label:'需人工核对',rows:value.需人工核对.map(row=>row.taskId+' · '+taskState[row.state]+' · 尝试 '+row.attempts+' 次')},
+    ]:[];
+    threadReceiptView.render({groups});return;
+  }
+  by('thread-preview-output').textContent=value?JSON.stringify(value,null,2):'';
+}
+function clearThreadPreview(){threadPreviewEpoch++;renderThreadPreview(undefined);}
+function threadPreviewPanelChange(name){if(name!=='nodes')clearThreadPreview();}
 const threadProviders=new Set(['slack','feishu','telegram','github']);
 function threadPreviewQuery(){
   const provider=threadProvider.value,id=threadInput.value.trim();
@@ -37,9 +53,9 @@ function threadPreviewControls(ready){
   by('thread-result-download').disabled=!(ready&&threadAttachment&&threadAttachment.key===resultKey(resultQuery()));
 }
 function clearThreadResult(){threadResultEpoch++;threadAttachment=undefined;resultOutput.textContent='';}
-function resetThreadPreview(){threadProvider.value='slack';threadInput.value=resultTask.value='';threadOutput.textContent='';clearThreadResult();}
+function resetThreadPreview(){threadProvider.value='slack';threadInput.value=resultTask.value='';clearThreadPreview();clearThreadResult();}
 for(const input of [threadProvider,threadInput,resultTask])input.addEventListener('input',()=>{
-  if(input!==resultTask)threadOutput.textContent='';
+  if(input!==resultTask)clearThreadPreview();
   clearThreadResult();controls();
 });
 by('thread-preview-form').addEventListener('submit',event=>{
@@ -47,15 +63,21 @@ by('thread-preview-form').addEventListener('submit',event=>{
   const target=threadPreviewQuery();
   if(!target)return;
   return act(async run=>{
-    threadOutput.textContent='';
-    const cap=await request(run,'/v1/mock/capabilities');
-    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.local?.channelFixture!==true)
-      return '当前预览未开启模拟渠道。';
-    if(target.provider==='github'&&cap.local.githubFixture!==true)
-      return '当前预览未开启 GitHub 模拟渠道。';
-    const result=await request(run,'/v1/mock/channels/'+target.provider+'/preview?thread='+encodeURIComponent(target.id));
+    clearThreadPreview();
+    const epoch=threadPreviewEpoch,active=()=>epoch===threadPreviewEpoch&&
+      threadPreviewQuery()?.id===target.id&&threadPreviewQuery()?.provider===target.provider;
+    let result;
+    try{
+      const cap=await request(run,'/v1/mock/capabilities');
+      if(!active())return '已离开原线程状态或更改查询。';
+      if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.local?.channelFixture!==true)
+        return '当前预览未开启模拟渠道。';
+      if(target.provider==='github'&&cap.local.githubFixture!==true)
+        return '当前预览未开启 GitHub 模拟渠道。';
+      result=await request(run,'/v1/mock/channels/'+target.provider+'/preview?thread='+encodeURIComponent(target.id));
+    }catch(error){if(!active())return '已离开原线程状态或更改查询。';throw error;}
+    if(!active())return '已离开原线程状态或更改查询。';
     if(result?.v!==1||result.mockOnly!==true||result.provider!==target.provider||result.thread!==target.id)throw Error('thread preview');
-    if(threadPreviewQuery()?.id!==target.id||threadPreviewQuery()?.provider!==target.provider)return '线程已更改，请重新查询。';
     const meta=(rows,limit,project)=>{
       if(!Array.isArray(rows)||rows.length>limit)throw Error('thread rows');
       return rows.map(row=>{
@@ -64,7 +86,7 @@ by('thread-preview-form').addEventListener('submit',event=>{
       });
     };
     const pending=meta(result.pending,25,row=>{
-      if(!Number.isSafeInteger(row.expiresAt)||row.expiresAt<1)throw Error('expiry');
+      if(!Number.isSafeInteger(row.expiresAt)||row.expiresAt<1||row.expiresAt>8_640_000_000_000_000)throw Error('expiry');
       return {expiresAt:row.expiresAt};
     });
     const ready=meta(result.ready,50,row=>{
@@ -76,7 +98,7 @@ by('thread-preview-form').addEventListener('submit',event=>{
         throw Error('review');
       return {state:row.taskState,attempts:row.attempts};
     });
-    threadOutput.textContent=JSON.stringify({待审批:pending,本机待领取:ready,需人工核对:review},null,2);
+    renderThreadPreview({待审批:pending,本机待领取:ready,需人工核对:review});
     return pending.length+ready.length+review.length?'已读取原线程 Mock 状态，没有发送消息。':'此原线程没有待处理的 Mock 状态。';
   });
 });

@@ -251,14 +251,15 @@ async function proof(){
   process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);
   const startup=setTimeout(interrupt,14_000);
   const lines=createInterface({input:service.stdout});
-  let web='',tokenFile='',step='Mock 服务启动';
+  let web='',tokenFile='',mockThread='',step='Mock 服务启动';
   try{
     const ready=Promise.withResolvers<void>();
     const read= (line:string)=>{
       if(line.length>4096){ready.reject(Error('无效本机演练输出'));return;}
       if(line.startsWith('Web 演练：'))web=line.slice('Web 演练：'.length);
       if(line.startsWith('本次预览令牌文件：'))tokenFile=line.slice('本次预览令牌文件：'.length);
-      if(web&&tokenFile)ready.resolve();
+      if(line.startsWith('可查的 Slack 合成线程：'))mockThread=line.slice('可查的 Slack 合成线程：'.length);
+      if(web&&tokenFile&&/^CFIXTURE:[0-9]+\.000001$/.test(mockThread))ready.resolve();
     };
     lines.on('line',read);
     await Promise.race([ready.promise,finished.then(()=>{throw Error('服务退出');}),
@@ -329,6 +330,20 @@ async function proof(){
     await loc('#settings-show-orchestration').press('Enter');await loc('#settings-show-nodes').press('Enter');
     await until(()=>document.querySelector('#settings-workspace-output')?.textContent==='',null);
     await loc('#settings-close').click();
+    step='只读模拟原线程只展示该线程回执，离开与锁定清除';
+    await loc('#settings-open').click();await loc('#settings-show-nodes').click();
+    await loc('#thread-preview-id').fill(mockThread);
+    await enabled('#thread-preview-submit');await loc('#thread-preview-submit').press('Enter');
+    await until(()=>document.querySelectorAll('#thread-preview-output section[aria-label="待审批"] li').length===1&&
+      !document.querySelector('#thread-preview-output a,#thread-preview-output button'),null);
+    await loc('#settings-show-safety').press('Enter');await loc('#settings-show-nodes').press('Enter');
+    await until(()=>document.querySelector('#thread-preview-output')?.textContent==='',null);
+    await enabled('#thread-preview-submit');await loc('#thread-preview-submit').press('Enter');
+    await contains('#thread-preview-output','待审批');
+    await loc('#settings-lock').click();
+    await until(()=>document.querySelector('#thread-preview-output')?.textContent==='',null);
+    await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
+    await contains('#web-pulse','本机 Mock 已连接');
     step='模拟配对节点清单只显示有限状态';
     await loc('#settings-open').click();await loc('#settings-show-nodes').click();
     await enabled('#pair-nodes-read');await loc('#pair-nodes-read').press('Enter');
@@ -529,7 +544,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

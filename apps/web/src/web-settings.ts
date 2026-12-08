@@ -139,6 +139,7 @@ function settingsTab(name){
   aliasControls(Boolean(token&&!operation));
   catalogPanelChange(name);
   pairInventoryPanelChange(name);
+  threadPreviewPanelChange(name);
   mockBudgetControls(Boolean(token&&!operation));
 }
 function resetSettings(){

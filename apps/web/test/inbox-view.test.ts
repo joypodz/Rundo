@@ -1,3 +1,4 @@
+import {ThreadReceiptView} from '../src/web-thread-receipt-view.ts';
 import {PairInventoryView} from '../src/web-pair-inventory-view.ts';
 import {CatalogView} from '../src/web-agent-catalog-view.ts';
 import {WorkspaceAliasView} from '../src/web-workspace-alias-view.ts';
@@ -180,4 +181,14 @@ test('React mock inventory renders a read-only status without pairing or credent
   assert.match(show(true),/<p id="pair-nodes-status" role="status">已配对 1 个模拟节点。<\/p>/);
   assert.match(show(true),/<li>fixture &lt;node&gt; · 未连接<\/li>/);
   assert.doesNotMatch(show(true),/<input|<form|<a |<node>|pair-issue|pair-redeem/);
+});
+
+
+test('React Mock receipts present read-only groups and inert text without actions',()=>{
+  const view=(groups:{label:string;rows:string[]}[])=>renderToStaticMarkup(createElement(ThreadReceiptView,{groups}));
+  const markup=view([{label:'待审批',rows:['test <not-html>']},{label:'需人工核对',rows:[]}]);
+  assert.match(markup,/<section aria-label="待审批"><h3>待审批<\/h3><ul><li>test &lt;not-html&gt;<\/li>/);
+  assert.match(markup,/<section aria-label="需人工核对"><h3>需人工核对<\/h3><p>暂无。<\/p>/);
+  assert.doesNotMatch(markup,/<a |<button|<form|<not-html>/);
+  assert.equal(view([]),'<div id="thread-preview-output" aria-live="polite"></div>');
 });
