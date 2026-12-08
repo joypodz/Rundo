@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {copyFile,lstat,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {execFile,spawnSync} from 'node:child_process';
+import {copyFile,lstat,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
@@ -35,6 +36,17 @@ try{
     assert.equal((await lstat(join(config,'local.token'))).mode&0o777,0o600);
     const second=JSON.parse((await cli('init')).stdout);
     assert.deepEqual(second,{ready:true,created:false});
+    const physical=await realpath(root),fixture=join(physical,'fixture-plugin.mjs'),approved=join(physical,'approved-plugin.json');
+    const plugin="process.on('message',({id,prompt})=>process.send({v:1,id,text:'echo '+prompt}));";
+    await writeFile(fixture,plugin,{flag:'wx',mode:0o600});
+    await writeFile(approved,JSON.stringify({root:physical,entry:fixture,sha256:createHash('sha256').update(plugin).digest('hex')}),
+      {flag:'wx',mode:0o600});
+    await assert.rejects(cli('plugin','run',approved),/可信插件配置/);
+    const result=spawnSync(process.execPath,[entry,'plugin','run',approved,'--trusted-local'],{
+      cwd:root,env:{HOME:root,PATH:'',NODE_PATH:''},input:'fixture input',encoding:'utf8',timeout:5000,
+    });
+    assert.equal(result.status,0);
+    assert.deepEqual(JSON.parse(result.stdout),{text:'echo fixture input'});
   }
   await assert.rejects(cli('agent','install','codex','npm'),/交互终端确认/);
   console.log(JSON.stringify({esm:true,productionGraph:true,bytes:info.size,externalInstall:false}));
