@@ -6,6 +6,8 @@ import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
+import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {mountRuntimeAssets} from './runtime-assets-routes.ts';
@@ -36,7 +38,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId));
   app.route('/',intake.app);
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;

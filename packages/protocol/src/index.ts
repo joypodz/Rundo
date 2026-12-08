@@ -56,8 +56,8 @@ export const ProtocolFixtureSources=Object.freeze({
   telegram:Object.freeze({channel:'telegram',installation:'telegram-fixture'} as const),
 });
 export type PreviewReceiptScope=typeof MockChannelSource|typeof ProtocolFixtureSources[keyof typeof ProtocolFixtureSources];
-export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
-export type TerminalRunState=z.infer<typeof TerminalRunState>;
+import {TerminalRunState} from './execution.ts';
+export {TerminalRunState} from './execution.ts';
 
 export { AgentManifest, AgentName, WebMockAgentDeclaration } from './agent.ts';
 export { MockDeviceRequest, MockDeviceReply, MockDeviceOfferRequest, MockDeviceBatchMax } from './mock-device.ts';

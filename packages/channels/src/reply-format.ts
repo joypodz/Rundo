@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {TerminalRunState} from '@rundo/protocol';
+import {TerminalRunState} from '@rundo/protocol/execution';
 import {parseTelegramThread} from './telegram-ingress.ts';
 import type {DeliveryClaim} from './index.ts';
 
@@ -35,5 +35,5 @@ export function formatStatusReply(intent:Intent){
       reply_parameters:{message_id:target.reply,allow_sending_without_reply:false}},
       deduplicationWindowMs:0} as const;
   }
-  throw Error('该渠道没有预览回执格式');
+  throw Error('该渠道没有状态回执格式');
 }

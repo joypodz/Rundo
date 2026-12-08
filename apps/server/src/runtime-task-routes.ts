@@ -9,6 +9,8 @@ import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
+import type {StatusDeliveryPort} from '@rundo/db/runtime-status-delivery';
+import type {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource} from './runtime-channel-intake.ts';
 import {streamRuntimeOutput} from './runtime-output-stream.ts';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
@@ -18,7 +20,8 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;
+  statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
@@ -38,7 +41,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,externalSources,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,ledger,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -123,8 +126,27 @@ export function makeRuntimeTaskRoutes(config:Config){
     return c.json({nodes:await ledger.sessionTree(who,task.id)??[]});
   });
   app.get('/v1/runtime/tasks/:id',async c=>{
-    const task=await owned(c.get('actor'),c.req.param('id'));
-    return task?c.json({task:detail(task)}):c.json({error:'任务不存在'},404);
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    const eligible=statusDelivery?.sender.available(task.channel)&&['succeeded','failed','cancelled'].includes(task.state);
+    const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;
+    return c.json({task:detail(task),...(eligible?{statusDelivery:receipt}:{})});
+  });
+  if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    if(!task||!statusDelivery.sender.available(task.channel))return c.json({error:'回执不可用'},404);
+    const request=z.strictObject({state:z.enum(['succeeded','failed','cancelled'])}).safeParse(await c.req.json().catch(()=>null));
+    if(!request.success||task.state!==request.data.state)return c.json({error:'任务终态未匹配'},409);
+    if(!await statusDelivery.store.reserve(who,task))
+      return c.json({statusDelivery:await statusDelivery.store.view(who,task.id)??'review'},409);
+    try{
+      await statusDelivery.sender.send(task);
+      await statusDelivery.store.settle(who,task.id,'sent');
+      return c.json({statusDelivery:'sent'});
+    }catch{
+      try{await statusDelivery.store.settle(who,task.id,'review');}catch{/* Reserved still fences a retry. */}
+      return c.json({statusDelivery:'review'},502);
+    }
   });
   if(timeline)app.get('/v1/runtime/tasks/:id/timeline',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

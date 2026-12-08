@@ -25,6 +25,7 @@ export const runtimeHtml=`<!doctype html>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
 <section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="external-request" hidden></pre>
+<button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
 <p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
@@ -93,6 +94,7 @@ const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
 const submit=find('submit'),taskSection=find('task'),approve=find('start'),cancel=find('cancel'),readActions=find('read-actions');
 const followForm=find('followup'),followList=find('followup-list'),tree=find('tree');
+let remoteReceipt,receiptBusy=false;
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
 let inboxConnection=0,inboxTimer,inboxRevision='';
@@ -121,7 +123,7 @@ async function call(path,body,method='POST'){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
-  closeCapsules();taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  closeCapsules();remoteReceipt=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
@@ -423,6 +425,11 @@ function render(){
   external.hidden=!source;
   const preview=external.hidden?'':'来自 '+source+' 的请求：\n'+task.externalRequest.text;
   if(external.textContent!==preview)external.textContent=preview;
+  const send=find('send-status'),receipt=find('send-status-receipt');
+  send.hidden=remoteReceipt!==null;send.disabled=receiptBusy;
+  receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
+  receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
+    remoteReceipt?'发送结果待核对，不会重复发送。':'';
   approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
@@ -459,6 +466,15 @@ function render(){
   }
   }
 }
+find('send-status').addEventListener('click',async()=>{
+  if(receiptBusy||remoteReceipt!==null||!task)return;
+  const own=taskId;receiptBusy=true;render();
+  try{
+    const result=await call('/v1/runtime/tasks/'+own+'/send-status',{state:task.state});
+    if(own===taskId){remoteReceipt=result.statusDelivery;status.textContent='已向原渠道发送任务状态。';}
+  }catch{if(own===taskId)status.textContent='发送结果未确认，请核对原渠道，不要重复发送。';}
+  finally{receiptBusy=false;if(own===taskId){render();watch();}}
+});
 let liveOutputController;
 function addChunks(chunks){
   for(const chunk of chunks){
@@ -516,7 +532,7 @@ function watch(){
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
         features.artifacts?call(route+'/artifacts'):undefined,features.timeline?call(route+'/timeline'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
+      task=next.task;remoteReceipt=next.statusDelivery;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -662,7 +678,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
+    task=added.task;remoteReceipt=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}

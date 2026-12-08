@@ -9,3 +9,6 @@ export const RemoteStatus=z.discriminatedUnion('state',[
   z.strictObject({state:z.literal('cancelled')})
 ]);
 export type RemoteStatus=z.infer<typeof RemoteStatus>;
+
+export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
+export type TerminalRunState=z.infer<typeof TerminalRunState>;

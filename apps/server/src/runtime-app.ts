@@ -10,6 +10,8 @@ import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from './runtime-device-owner.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
+import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
@@ -56,7 +58,8 @@ export function createRuntimeApp(options:Options){
   const intake=runtimeChannelIntake(options,owner,(who,event)=>
     ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
   app.route('/',intake.app);
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

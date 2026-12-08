@@ -303,3 +303,30 @@ test('registered channel ingress uses the same approval gate and private project
     assert.equal(await runtime.pump(),0);
   }finally{await runtime.close();}
 });
+
+test('PostgreSQL terminal reply reservations survive repeated owners and uncertain provider responses',async t=>{
+  const {pgStatusDelivery,postgresStatusDeliveryMigration}=await import('../src/runtime-status-delivery.ts');
+  const pg=new PGlite();t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  await pg.exec(postgresStatusDeliveryMigration);
+  await pg.exec(postgresStatusDeliveryMigration);
+  const ledger=new PostgresRuntimeRepository(pg),runtime=pgStatusDelivery(pg);
+  const {task}=await ledger.receive(owner,{...first,channel:'telegram',installation:'telegram-live-fixture',
+    messageId:'pending-status',thread:'45:0:67'},'local-acp');
+  assert.equal(await runtime.reserve(owner,task),false);
+  await ledger.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+  await ledger.begin(owner,task.id);await ledger.attach(owner,task.id,'fixture-run');
+  await ledger.finish(owner,task.id,'fixture-run',{state:'succeeded',summary:'private fixture'});
+  const terminal=(await ledger.get(owner,task.id))!;
+  assert.equal(await runtime.reserve(other,terminal),false);
+  assert.equal(await runtime.reserve(owner,{...terminal,thread:'different'}),false);
+  const takes=await Promise.all([runtime.reserve(owner,terminal),runtime.reserve(owner,terminal)]);
+  assert.deepEqual(takes.sort(),[false,true]);
+  await runtime.settle(other,task.id,'sent');
+  assert.equal(await runtime.view(owner,task.id),'reserved');
+  await runtime.settle(owner,task.id,'review');
+  const restarted=pgStatusDelivery(pg);
+  assert.equal(await restarted.view(owner,task.id),'review');
+  assert.equal(await restarted.reserve(owner,terminal),false);
+  assert.equal(await restarted.view(other,task.id),undefined);
+});

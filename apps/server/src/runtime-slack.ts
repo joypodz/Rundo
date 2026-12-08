@@ -7,6 +7,7 @@ import type {Inbound,Principal} from '@rundo/protocol';
 const id=z.string().regex(/^[A-Z0-9]{2,32}$/);
 export const RuntimeSlackRegistration=z.strictObject({
   team:id,app:id,user:id,bot:id,channel:id,signingSecret:z.string().regex(/^[A-Za-z0-9]{16,128}$/),
+  statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
 });
 export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 

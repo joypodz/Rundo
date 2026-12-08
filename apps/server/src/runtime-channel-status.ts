@@ -1,0 +1,60 @@
+import {z} from 'zod';
+import {formatStatusReply} from '@rundo/channels/reply-format';
+import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
+import type {Task} from '@rundo/db';
+import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
+import {TerminalRunState} from '@rundo/protocol/execution';
+
+const rejected=()=>Error('渠道状态发送未确认');
+const slackTs=z.string().regex(/^[1-9][0-9]{9,12}\.[0-9]{6}$/);
+const slackConfirm=z.object({ok:z.literal(true),channel:z.string(),ts:slackTs,message:z.object({thread_ts:slackTs})});
+const feishuConfirm=z.object({code:z.literal(0),data:z.object({root_id:z.string().optional(),parent_id:z.string().optional()})});
+const telegramConfirm=z.object({ok:z.literal(true),result:z.object({message_id:z.number().int().positive(),
+  message_thread_id:z.number().int().optional(),chat:z.object({id:z.number().int()}),reply_to_message:z.object({message_id:z.number().int()})})});
+
+async function post(url:string,headers:Record<string,string>,body:object){
+  const response=await fetch(url,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
+    redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(6000)});
+  if(!response.ok||response.redirected||!response.body||!response.headers.get('content-type')?.startsWith('application/json'))
+    throw rejected();
+  const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
+  try{
+    for(let i=0;i<128;i++){
+      const result=await reader.read();
+      if(result.done)return JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(parts,size))) as unknown;
+      if((size+=result.value.byteLength)>32_768)throw rejected();
+      parts.push(result.value);
+    }
+    throw rejected();
+  }finally{void reader.cancel().catch(()=>{});}
+}
+
+/** Send only a status sentence to the previously signed thread, after an explicit owner action. */
+export function channelStatusSender(config:RuntimeChannelRegistration){
+  const tokens={slack:config.slack?.statusToken,feishu:config.feishu?.statusToken,telegram:config.telegram?.statusToken};
+  const available=(channel:string)=>channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
+  if(!Object.values(tokens).some(Boolean))return undefined;
+  return Object.freeze({available,async send(task:Task){
+    // Do not send prompt, summary, project files, or credentials embedded in text.
+    const state=TerminalRunState.parse(task.state);
+    const intent=formatStatusReply({id:task.id+':terminal',taskId:task.id,tenant:task.tenant,
+      channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread,taskState:state});
+    const token=tokens[intent.provider];
+    if(!token)throw rejected();
+    if(intent.provider==='slack'){
+      const result=slackConfirm.safeParse(await post('https://slack.com'+intent.path,{authorization:'Bearer '+token},intent.body));
+      if(!result.success||result.data.channel!==intent.body.channel||result.data.message.thread_ts!==intent.body.thread_ts||
+        result.data.ts===intent.body.thread_ts)throw rejected();
+    }else if(intent.provider==='feishu'){
+      const result=feishuConfirm.safeParse(await post('https://open.feishu.cn'+intent.path,{authorization:'Bearer '+token},intent.body));
+      const root=task.thread.split(':')[1];
+      if(!result.success||!root||(result.data.data.root_id??result.data.data.parent_id)!==root)throw rejected();
+    }else{
+      const target=parseTelegramThread(task.thread);
+      if(!target)throw rejected();
+      const result=telegramConfirm.safeParse(await post('https://api.telegram.org/bot'+token+'/'+intent.method,{},intent.body));
+      if(!result.success||result.data.result.chat.id!==target.chat||(result.data.result.message_thread_id??0)!==target.topic||
+        result.data.result.reply_to_message.message_id!==target.reply||result.data.result.message_id===target.reply)throw rejected();
+    }
+  }});
+}

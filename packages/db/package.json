@@ -25,6 +25,7 @@
     "./postgres-runtime": "./src/postgres-runtime.ts",
     "./postgres-runtime-artifacts": "./src/postgres-runtime-artifacts.ts",
     "./runtime-followups": "./src/runtime-followups.ts",
+    "./runtime-status-delivery": "./src/runtime-status-delivery.ts",
     "./runtime-artifacts": "./src/runtime-artifacts.ts"
   },
   "dependencies": {

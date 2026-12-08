@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
+import {postgresStatusDeliveryMigration} from '@rundo/db/runtime-status-delivery';
 import {postgresArtifactsMigration} from '@rundo/db/postgres-runtime-artifacts';
 import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
@@ -39,6 +40,8 @@ async function run(path:string){
     await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
     await pool.query(postgresRuntimeMigration,[]);
     if(enrolled.readArtifact)await pool.query(postgresArtifactsMigration,[]);
+    if(enrolled.slack?.statusToken||enrolled.feishu?.statusToken||enrolled.telegram?.statusToken)
+      await pool.query(postgresStatusDeliveryMigration,[]);
     const store:RuntimePostgres={
       ...port(pool),
       async transaction(body){
