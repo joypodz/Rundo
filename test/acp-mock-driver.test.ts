@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {PassThrough} from 'node:stream';
+import test from 'node:test';
+import {AcpMockDriver} from '../packages/agent-drivers/src/acp-mock-driver.ts';
+import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
+import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {makeApp} from '../apps/server/src/app.ts';
+import {Ledger,type Task} from '../packages/db/src/index.ts';
+import {WebChannelSource} from '../packages/protocol/src/index.ts';
+import {listenFixtureWeb} from './fixtures/loopback-web.ts';
+
+const owner={tenant:'fixture',actor:'owner'},driverId='acp-mock-proof';
+const providerPrivate='fixture-agent-private-data';
+function fixture(options:{needsAuth?:boolean;losePrompt?:boolean}={}){
+  const calls:string[]=[];
+  const sessionId='fixture_'+randomUUID(),messageId='private_'+randomUUID();
+  type Connection={close():void;state(value:string,stopReason?:string,id?:string):void};
+  const connections:Connection[]=[];
+  let denyResume=false;
+  const driver=new AcpMockDriver('/fixture/acp',observe=>{
+    const clientInput=new PassThrough(),clientOutput=new PassThrough();
+    let connected=true;
+    const rpc=new JsonLineRpc(clientInput,clientOutput,'jsonrpc',observe);
+    const send=(value:Record<string,unknown>)=>clientInput.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n');
+    const state=(value:string,stopReason?:string,id=sessionId)=>{
+      send({method:'session/update',params:{sessionId:id,
+        update:{sessionUpdate:'state_update',state:value,stopReason,data:providerPrivate}}});
+    };
+    const connection={close(){connected=false;rpc.close();},state};
+    connections.push(connection);
+    clientOutput.on('data',chunk=>{
+      const {id,method,params}=JSON.parse(String(chunk)) as {id?:number;method:string;params:Record<string,unknown>};
+      calls.push(method);
+      const reply=(result:unknown)=>send({id,result});
+      switch(method){
+        case 'initialize':
+          reply({protocolVersion:2,capabilities:{session:{}},info:{name:'fixture',version:'2'},
+            authMethods:options.needsAuth?[{id:providerPrivate}]:[]});
+          break;
+        case 'session/new':
+          assert.deepEqual(params,{cwd:'/fixture/acp',mcpServers:[]});
+          reply({sessionId});
+          break;
+        case 'session/prompt':
+          assert.equal(params.sessionId,sessionId);
+          assert.match(String(params.idempotencyKey),/:start$/);
+          if(options.losePrompt){connection.close();break;}
+          reply({messageId});
+          state('running');
+          break;
+        case 'session/resume':
+          assert.deepEqual(params,{sessionId,cwd:'/fixture/acp',mcpServers:[]});
+          // A foreign-session message cannot satisfy the resume proof.
+          state('running',undefined,denyResume?'unrelated-session':sessionId);
+          reply({sessionId});
+          break;
+        case 'session/cancel':
+          assert.equal(id,undefined);
+          assert.deepEqual(params,{sessionId});
+          break;
+        default:assert.fail('Unexpected synthetic ACP command');
+      }
+    });
+    return {kind:'synthetic-acp-wire',rpc,connected:()=>connected};
+  });
+  return {driver,calls,sessionId,messageId,disconnect(){connections.at(-1)!.close();},
+    note(value:string,reason?:string,id?:string){connections.at(-1)?.state(value,reason,id);},
+    setDenyResume(value:boolean){denyResume=value;}};
+}
+
+test('ACP synthetic Web driver resumes only its original session and never infers a task result from session idle',async t=>{
+  const probe=fixture();let now=1000;
+  const ledger=new Ledger(':memory:',()=>now);
+  t.after(()=>{probe.driver.close();ledger.close();});
+  const plane=new ControlPlane(ledger,probe.driver,driverId,()=>60_000);
+  const {request,close}=await listenFixtureWeb(makeApp(plane,r=>r.headers.get('authorization')==='Fixture'?owner:undefined));
+  t.after(close);
+  assert.match(await (await request('/web')).text(),/Web Channel/);
+  const intake=await request('/v1/tasks',{...WebChannelSource,messageId:randomUUID(),text:'ACP fixture task'});
+  assert.equal(intake.status,201);
+  const {task}=await intake.json() as {task:Task};
+  const path='/v1/tasks/'+task.id;
+  assert.equal((await request(path,undefined,'Invalid')).status,401);
+  assert.equal((await plane.tick(owner,task.id))?.state,'queued');
+  assert.equal(probe.calls.length,0);
+  const approval=task.approval!;
+  assert.equal((await request(path+'/approval',{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'})).status,200);
+  const result=await plane.tick(owner,task.id);
+  assert.equal(result?.state,'running');
+  const handle=result!.externalId!;
+  assert.notEqual(handle,probe.sessionId);
+  probe.setDenyResume(true);probe.disconnect();
+  await assert.rejects(probe.driver.getStatus(handle),/未得到可归属的确认/);
+  probe.setDenyResume(false);
+  assert.deepEqual(await probe.driver.getStatus(handle),{state:'running'});
+  assert.equal((await (await request(path+'/cancel',{})).json() as {task:Task}).task.state,'cancel_requested');
+  assert.equal(probe.calls.filter(method=>method==='session/cancel').length,1);
+  assert.equal((await plane.tick(owner,task.id))?.state,'cancel_requested');
+  probe.note('idle','cancelled');
+  now+=2000;
+  assert.equal((await plane.tick(owner,task.id))?.state,'cancel_requested');
+  const trace=await (await request(path+'/trace')).text();
+  assert.doesNotMatch(trace,new RegExp([providerPrivate,probe.sessionId,probe.messageId,'"state":"cancelled"'].join('|')));
+  for(const [method,count] of [['session/new',1],['session/prompt',1],['session/resume',2],['session/cancel',1]] as const)
+    assert.equal(probe.calls.filter(value=>value===method).length,count);
+});
+
+test('ACP fixture stops before session creation when auth is advertised and never retries uncertain prompt insertion',async t=>{
+  for(const [options,expected] of [
+    [{needsAuth:true},['initialize']],
+    [{losePrompt:true},['initialize','session/new','session/prompt']],
+  ] as const){
+    const probe=fixture(options);t.after(()=>probe.driver.close());
+    const id=randomUUID(),input={runId:id,idempotencyKey:id+':start',prompt:'fixture only'};
+    await assert.rejects(probe.driver.start(input),/未得到可归属的确认/);
+    assert.deepEqual(probe.calls,expected);
+    assert.equal(await probe.driver.lookup(input.idempotencyKey),undefined);
+    await assert.rejects(probe.driver.start(input),/未得到可归属的确认/);
+    assert.deepEqual(probe.calls,expected);
+  }
+});
