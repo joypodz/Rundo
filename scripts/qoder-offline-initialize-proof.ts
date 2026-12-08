@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {inspectAcpV1} from '../packages/agent-drivers/src/acp-probe.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
+import {classifyQoderInitializeFailure} from './fixtures/qoder-initialize-outcome.ts';
 
 const version='1.1.107';
 const sha512='8jbvKl7K9FdtsnuoSzEjkaMnyRHAJmZZz3bA/wr2tICnty/M1vx3XWF/CkqniZWnMOHGtSWVeZFujkUDNeCQmg==';
@@ -88,7 +89,13 @@ async function main(){
       await writeFile(join(root,'opt','qoder',member.slice(8)),stdout,{mode:0o600,flag:'wx'});
     }
     const child=spawn(unshare,command('initialize'),{cwd:scratch,env,stdio:['pipe','pipe','ignore']});
-    const ended=new Promise<void>(resolve=>{child.once('exit',()=>resolve());child.once('error',()=>resolve());});
+    let exited=false,stdoutObserved=false;
+    const ended=new Promise<void>(resolve=>{
+      const mark=()=>{exited=true;resolve();};
+      child.once('exit',mark);child.once('error',mark);
+    });
+    // Detect only the presence of stdout, without retaining bytes or copying vendor text.
+    child.stdout.once('data',()=>{stdoutObserved=true;});
     const rpc=new JsonLineRpc(child.stdout,child.stdin);
     const stop=()=>{rpc.close();if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');};
     child.once('error',()=>rpc.close());
@@ -98,8 +105,9 @@ async function main(){
       console.log(JSON.stringify({version,isolationVerified:true,initialized:true,protocolVersion:result.protocolVersion,
         declaredCapabilities:Object.values(result.declared).filter(Boolean).length,
         authenticationOffered:result.authenticationOffered,sessionCreated:false,modelCalled:false}));
-    }catch{
-      throw Error('隔离已通过，但未收到有效的 Qoder ACP v1 初始化回执。未创建会话或调用模型。');
+    }catch(error){
+      const outcome=classifyQoderInitializeFailure(error,{exited,stdoutObserved});
+      throw Error('隔离已通过，但未收到有效的 Qoder ACP v1 初始化回执（'+outcome+'）。未创建会话或调用模型。');
     }finally{
       process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
       stop();await ended;
