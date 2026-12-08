@@ -9,10 +9,11 @@ import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
 import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
+import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;clock?:()=>number;enableReadReview?:boolean}>;
+  tunnel?:SqliteTunnelStore;clock?:()=>number;enableReadReview?:boolean;orchestration?:Readonly<{workspace:string}>}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -25,7 +26,9 @@ export function createRuntimeApp(options:Options){
   const expected=digest(ownerToken);
   const ledger=new SqliteRuntimeLedger(db,clock);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
+  const sessions=options.orchestration?createRuntimeSessionMcp(ledger):undefined;
   const app=new Hono();
+  let localOrigin:string|undefined;
   let closed=false;
   let pumping:Promise<number>|undefined;
   app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
@@ -45,7 +48,7 @@ export function createRuntimeApp(options:Options){
   app.get('/runtime/',c=>c.html(runtimeHtml));
   app.get('/runtime/runtime.css',c=>c.body(runtimeCss,200,{'Content-Type':'text/css; charset=utf-8'}));
   app.get('/runtime/runtime.js',c=>c.body(runtimeJs,200,{'Content-Type':'text/javascript; charset=utf-8'}));
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,orchestration:options.orchestration,async authenticate(request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
@@ -53,7 +56,9 @@ export function createRuntimeApp(options:Options){
     return owner;
   }}));
   if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
+  if(sessions)app.route('/',sessions.app);
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
+    bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
     reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
     onText(event){
     ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
@@ -83,10 +88,14 @@ export function createRuntimeApp(options:Options){
     if(cleanup)return cleanup;
     // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
     closed=true;
-    readApprovals?.close();
+    readApprovals?.close();sessions?.close();
     return cleanup=(async()=>{
       try{await closeWorker();}finally{await pumping?.catch(()=>undefined);}
     })();
   }
-  return Object.freeze({app,pump,close});
+  function bindLoopback(origin:string){
+    if(localOrigin||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))throw Error('运行端地址无效');
+    localOrigin=origin;
+  }
+  return Object.freeze({app,pump,close,bindLoopback});
 }

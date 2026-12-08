@@ -1,8 +1,17 @@
 import {createHash} from 'node:crypto';
-import {methods} from '@agentclientprotocol/sdk/experimental/v2';
+import {methods,type McpServer} from '@agentclientprotocol/sdk/experimental/v2';
 import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
+
+export type AcpSessionMcp=Readonly<{url:string;bearer:string}>;
+export type AcpSessionMcpBinding=Readonly<{descriptor:AcpSessionMcp;close():void}>;
+function mcpServers(binding:AcpSessionMcp|undefined):McpServer[]{
+  if(!binding)return [];
+  const match=/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/v1\/runtime\/session-mcp$/.exec(binding.url);
+  if(!match||Number(match[1])>65535||!/^rundo-session-[a-f0-9]{64}$/.test(binding.bearer))throw stopUnsafe();
+  return [{type:'http',name:'Rundo Session',url:binding.url,headers:[{name:'Authorization',value:'Bearer '+binding.bearer}]}];
+}
 
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
@@ -18,12 +27,15 @@ export async function runApprovedAcpTurn(
   onInserted?:(messageId:string)=>void,
   onForeground?:(cancel:(()=>Promise<void>)|undefined)=>void,
   reviewRead?:ReviewAcpReadPermission,
+  sessionMcp?:AcpSessionMcp,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
     typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw stopUnsafe();
   const admission=Object.freeze({owner,workspace,taskId,key,digest:createHash('sha256').update(prompt).digest('hex')});
   const active=()=>authorize(admission)===true&&!signal?.aborted;
+  // Default direct runs advertise no MCP server and receive no session capability.
+  const tools=mcpServers(sessionMcp);
   const guard=await workspaceSafetyFuse({owner,workspace,root},active);
   await guard.assertRoot();
   let scope:string|undefined,foregroundLive=false;
@@ -34,7 +46,7 @@ export async function runApprovedAcpTurn(
     if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
     const options={cancellationSignal:stop,stopWaitingOnCancel:true};
     await guard.assertRoot();
-    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);
+    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start(options);
     scope=session.sessionId;
     try{
       await guard.assertRoot();

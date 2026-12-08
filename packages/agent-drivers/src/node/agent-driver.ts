@@ -2,12 +2,12 @@ import {randomUUID} from 'node:crypto';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
-import {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
+import {runApprovedAcpTurn,type Authorization,type AcpSessionMcpBinding} from './acp-session.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
 import type {ReviewAcpReadPermission} from './read-permission.ts';
 
-type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization}>;
+type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 type Hooks=Readonly<{
@@ -62,15 +62,17 @@ export class AcpLocalAgentDriver implements Driver {
       id,controller,receipt:start.promise,observed:false,ambiguous:false};
     this.#attempts.set(request.idempotencyKey,entry);
     const work=(async()=>{
+      let sessionMcp:AcpSessionMcpBinding|undefined;
       try{
         const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request,entry.principal));
+        sessionMcp=binding?.sessionMcp;
         if(!binding||controller.signal.aborted)throw denied();
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
           {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt},binding.authorize,
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
-          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission);
+          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor);
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
@@ -83,7 +85,7 @@ export class AcpLocalAgentDriver implements Driver {
         else entry.ambiguous=true;
       }catch{
         entry.ambiguous=true;start.reject(denied());
-      }
+      }finally{sessionMcp?.close();}
     })();
     this.#running.add(work);
     void work.then(()=>this.#running.delete(work),()=>this.#running.delete(work));

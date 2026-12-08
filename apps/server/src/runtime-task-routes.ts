@@ -7,8 +7,8 @@ import type {Principal} from '@rundo/protocol';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
 type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'>;
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
-const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000)});
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
 const principal=z.strictObject({tenant:z.string().min(1).max(128),actor:z.string().min(1).max(128)});
@@ -22,7 +22,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -45,10 +45,12 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.post('/v1/runtime/tasks',async c=>{
     const parsed=create.safeParse(await c.req.json().catch(()=>null));
     if(!parsed.success||Buffer.byteLength(parsed.data.text)>12_000)return c.json({error:'任务格式无效'},400);
+    if(parsed.data.mode==='orchestrate'&&!orchestration)return c.json({error:'会话编排未启用'},409);
     try{
       // Namespace and identity come from the authenticated endpoint, never from caller fields.
       const receipt=ledger.receive(c.get('actor'),{channel:'web',installation:'runtime',thread:'direct',
-        messageId:parsed.data.messageId,text:parsed.data.text},driverId,900_000);
+        messageId:parsed.data.messageId,text:parsed.data.text},driverId,900_000,
+        {workspace:orchestration?.workspace??'default',mode:parsed.data.mode??'direct'});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
   });

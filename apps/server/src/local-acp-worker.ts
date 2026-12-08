@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {AcpLocalAgentDriver,type LocalAgent,type WorkspaceGrant,type Authorization} from '@rundo/agent-drivers/node';
+import {AcpLocalAgentDriver,type LocalAgent,type WorkspaceGrant,type Authorization,type AcpSessionMcpBinding} from '@rundo/agent-drivers/node';
 import type {ExecutionRepository,Task} from '@rundo/db';
 import type {Principal} from '@rundo/protocol';
 import {ExecutionWorker} from './execution-worker.ts';
@@ -11,6 +11,7 @@ type NodeDriverOptions=ConstructorParameters<typeof AcpLocalAgentDriver>[0];
 type Hooks=Readonly<{
   bind(who:Readonly<Principal>,task:Readonly<Task>):Promise<LocalBinding|undefined>;
   onText:NodeDriverOptions['text'];
+  bindSessionMcp?:(who:Principal,taskId:string,stillGranted:()=>boolean)=>AcpSessionMcpBinding|undefined;
   reviewReadPermission?:NodeDriverOptions['reviewReadPermission'];
   reconcileResult?:NodeDriverOptions['reconcileResult'];
   finalReceipt?:NodeDriverOptions['finalReceipt'];
@@ -34,7 +35,9 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
         live.approval.id!==approval.id||live.approval.actionDigest!==approval.actionDigest)return;
       const {agent,grant,current}=binding;
       const digest=createHash('sha256').update(request.prompt).digest('hex');
-      return {agent,grant,authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
+      const stillGranted=()=>current({owner:actor.actor,workspace:grant.workspace,taskId:task.id,
+        key:request.idempotencyKey,digest});
+      return {agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,

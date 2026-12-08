@@ -13,7 +13,7 @@ const control=/[\x00-\x1f\x7f]/;
 const localPath=z.string().max(4096).refine(x=>isAbsolute(x)&&!control.test(x)&&parse(x).root!==x);
 const identifier=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 const definitions=z.strictObject({
-  directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),
+  directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),
   agent:z.strictObject({workspace:identifier,root:localPath,executable:localPath,
     args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24)}),
 });
@@ -56,7 +56,8 @@ export async function startLocalRuntime(config:LocalRuntimeConfig){
     }catch{return false;}
   }
   try{
-    const runtime=createRuntimeApp({db,ownerToken,owner:identity,driverId:'local-acp',enableReadReview:parsed.data.readApproval===true,hooks:{
+    const runtime=createRuntimeApp({db,ownerToken,owner:identity,driverId:'local-acp',enableReadReview:parsed.data.readApproval===true,
+      orchestration:parsed.data.orchestration===true?{workspace:grant.workspace}:undefined,hooks:{
       // Neither HTTP input nor tool output can change the executable, arguments or physical workspace.
       async bind(who){return who.tenant===tenant&&who.actor===owner&&current()?{agent,grant,current}:undefined;},
       onText(){},

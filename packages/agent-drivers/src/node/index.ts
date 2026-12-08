@@ -4,3 +4,4 @@ export {workspaceSafetyFuse,type WorkspaceGrant,type GuardedRead} from './safety
 export {AcpLocalAgentDriver} from './agent-driver.ts';
 export {runApprovedAcpFollowUp} from './acp-follow-up.ts';
 export type {ReviewAcpReadPermission,PermissionReadReview} from './read-permission.ts';
+export type {AcpSessionMcpBinding} from './acp-session.ts';

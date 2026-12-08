@@ -29,6 +29,7 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
     const address=server.address();
     if(typeof address!=='object'||!address||address.address!==loopback)throw Error('本地运行端地址未确认');
     authority=loopback+':'+address.port;
+    runtime.bindLoopback('http://'+authority);
   }catch(error){
     if(server.listening)await new Promise<void>((resolve)=>server.close(()=>resolve()));
     await runtime.close();
