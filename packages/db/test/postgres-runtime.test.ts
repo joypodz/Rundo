@@ -353,3 +353,39 @@ test('PostgreSQL terminal reply reservations survive repeated owners and uncerta
   assert.equal(await restarted.reserve(owner,terminal),false);
   assert.equal(await restarted.view(other,task.id),undefined);
 });
+
+test('PostgreSQL hosted plugin worker waits for owner approval and records only an attached receipt',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const token='c3'.repeat(32),calls:string[]=[];
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId:'plugin-hosted-fixture',
+    hostedPlugin:{name:'fixture:hosted',driver:{
+      capabilities:{protocolVersion:1,execution:'hosted',recoveryLookup:false,cancellation:false},
+      async start(request,principal){
+        assert.deepEqual(principal,owner);
+        calls.push(request.prompt);return {externalId:'fixture-started'};
+      },
+      async getStatus(externalId){
+        assert.equal(externalId,'fixture-started');return {state:'succeeded',summary:'synthetic PostgreSQL receipt'};
+      },
+    }}});
+  t.after(()=>runtime.close());
+  const call=(path:string,body?:object)=>runtime.app.request('/v1/runtime/tasks'+path,{
+    method:body?'POST':'GET',headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},
+    body:body?JSON.stringify(body):undefined,
+  });
+  const draft=await call('',{messageId:randomUUID(),text:'synthetic hosted request'});
+  assert.equal(draft.status,201);
+  const {task}=await draft.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
+  await runtime.pump();assert.deepEqual(calls,[]);
+  const approved=await call('/'+task.id+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+  assert.equal(approved.status,200);
+  await runtime.pump();await runtime.pump();
+  assert.deepEqual(calls,['synthetic hosted request']);
+  const response=await call('/'+task.id);
+  const {task:finished}=await response.json() as {task:{state:string;executionSummary:string}};
+  assert.equal(finished.state,'succeeded');
+  assert.equal(finished.executionSummary,'synthetic PostgreSQL receipt');
+});

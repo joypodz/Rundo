@@ -1,3 +1,5 @@
+import type {Driver} from '@rundo/agent-drivers';
+import {createHostedPluginWorker} from './runtime-hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {Hono} from 'hono';
@@ -20,10 +22,11 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;driverId:string;hooks:Hooks;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
-}>){
-  const {ownerToken,driverId,clock,hooks}=options;
-  if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor)throw Error('运行端授权配置无效');
+  store:RuntimePostgres;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;driverId:string;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
+  const {ownerToken,driverId,clock}=options;
+  if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
+    (options.hostedPlugin&&(options.enableReadReview||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   const owner=Object.freeze({...options.owner}),expected=digest(ownerToken);
   const ledger=new PostgresRuntimeRepository(options.store,clock),app=new Hono();
   let ending=false,writeFailed=false;
@@ -40,12 +43,15 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }}));
-  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{
+  const backend=options.hostedPlugin?
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+  const {worker,acceptsNewRun,close:closeWorker}=backend;
+  function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
@@ -68,7 +74,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
         if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))hooks.onText(event);
       }).catch(()=>{writeFailed=true;});
     },
-  });
+  });}
   let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
   function pump(){
     if(ending||writeFailed)return Promise.resolve(0);

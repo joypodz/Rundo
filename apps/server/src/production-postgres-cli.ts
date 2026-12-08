@@ -1,3 +1,4 @@
+import {enrollHostedPluginRuntime} from './runtime-hosted-plugin-enrollment.ts';
 import {loadRundoPlugins} from '@rundo/sdk/node';
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
@@ -22,16 +23,18 @@ const port=(connection:Queryable)=>({
   },
 });
 
-async function run(path:string){
+async function run(path:string,hosted:boolean){
   const {local,postgres}=config.parse(await readConfig(path));
   const address=new URL(postgres.url);
   if(!['postgres:','postgresql:'].includes(address.protocol)||!address.hostname||
     (address.hostname!=='127.0.0.1'&&address.hostname!=='localhost'&&address.searchParams.get('sslmode')!=='verify-full'))
     throw Error('PostgreSQL 地址必须为本机，或使用经过验证的 TLS');
-  const enrolled=await enrollLocalRuntime(local);
+  const selection=hosted?
+    {type:'hosted' as const,runtime:await enrollHostedPluginRuntime(local)}:
+    {type:'local' as const,runtime:await enrollLocalRuntime(local),plugins:await loadRundoPlugins()};
   // Explicitly reject rather than silently downgrading features in this adapter.
-  if(enrolled.orchestration||enrolled.deviceTunnel)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
-  const plugins=await loadRundoPlugins();
+  const enrolled=selection.type==='local'?selection.runtime:undefined;
+  if(enrolled?.orchestration||enrolled?.deviceTunnel)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -41,8 +44,8 @@ async function run(path:string){
   try{
     await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
     await pool.query(postgresRuntimeMigration,[]);
-    if(enrolled.readArtifact)await pool.query(postgresArtifactsMigration,[]);
-    if(enrolled.slack?.statusToken||enrolled.feishu?.statusToken||enrolled.telegram?.statusToken)
+    if(enrolled?.readArtifact)await pool.query(postgresArtifactsMigration,[]);
+    if(enrolled?.slack?.statusToken||enrolled?.feishu?.statusToken||enrolled?.telegram?.statusToken)
       await pool.query(postgresStatusDeliveryMigration,[]);
     const store:RuntimePostgres={
       ...port(pool),
@@ -60,17 +63,20 @@ async function run(path:string){
         }finally{connection.release(!healthy);}
       },
     };
-    const runtime=createPostgresRuntimeApp({store,plugins,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,
-      hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
+    const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime}):
+      createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,driverId:'local-acp',
+        readArtifact:selection.runtime.readArtifact,enableReadReview:selection.runtime.allowRead,slack:selection.runtime.slack,
+        feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
+        hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;
-    const listener=await listenRuntimeLoopback(runtime,enrolled.port);
+    const listener=await listenRuntimeLoopback(runtime,selection.runtime.port);
     closeRuntime=listener.close;
     closeWake=startPostgresWake(pool,postgres.schema,listener.wake);
     console.log(JSON.stringify({ready:true,url:listener.url,storage:'postgres'}));
     await stopped;
   }finally{
     process.off('SIGTERM',finish);process.off('SIGINT',finish);
-    enrolled.close();
+    enrolled?.close();
     try{await closeWake?.();}finally{
       try{await closeRuntime?.();}finally{await pool.end();}
     }
@@ -78,10 +84,10 @@ async function run(path:string){
 }
 
 const [flag,path,...rest]=process.argv.slice(2);
-if(flag!=='--config'||!path||rest.length){
-  console.error('用法：node apps/server/src/production-postgres-cli.ts --config <私有配置的规范绝对路径>');
+if((flag!=='--config'&&flag!=='--plugin-config')||!path||rest.length){
+  console.error('用法：node apps/server/src/production-postgres-cli.ts < --config | --plugin-config > <私有配置的规范绝对路径>');
   process.exitCode=1;
-}else try{await run(path);}catch{
+}else try{await run(path,flag==='--plugin-config');}catch{
   console.error('未能启动 PostgreSQL 生产运行端；未退回 SQLite。');
   process.exitCode=1;
 }
