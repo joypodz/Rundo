@@ -226,3 +226,52 @@ test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules an
     assert.equal((await request(base+'/'+theirs.id+'/accepted-diffs/'+approved.digest)).status,404);
   }finally{await runtime.close();}
 });
+
+test('optional PostgreSQL runtime presents and consumes a live, exact local read approval',async t=>{
+  const {mkdtemp,realpath,rm,writeFile}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime-loopback.ts');
+  const pg=new PGlite(),root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-read-review-')));
+  let close:()=>Promise<void>=async()=>{};
+  t.after(async()=>{try{await close();}finally{await pg.close();await rm(root,{recursive:true,force:true});}});
+  await pg.exec(postgresRuntimeMigration);
+  await writeFile(join(root,'approval.txt'),'synthetic private report');
+  const executable=await realpath(process.execPath),token='af'.repeat(32),driverId='local-acp';
+  const peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId,enableReadReview:true,hooks:{
+    async bind(_who,task){return {agent:{executable,cwd:root,args:[peer,'permission',task.id+':start']},
+      grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true};},
+    onText(){},
+    async reconcileResult(_task,evidence){if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'fixture verified'};},
+  }});
+  close=runtime.close;
+  const server=await listenRuntimeLoopback(runtime);close=server.close;
+  const base='/v1/runtime/tasks';
+  const request=(route:string,body?:object,authorization='Bearer rundo-owner-'+token)=>fetch(server.url+route,{
+    method:body?'POST':'GET',headers:{authorization},body:body?JSON.stringify(body):undefined});
+  const added=await request(base,{messageId:randomUUID(),text:'synthetic approved text'});
+  const {task}=await added.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
+  const route=base+'/'+task.id;
+  assert.equal((await request(route+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'})).status,200);
+  const read=route+'/read-approval';
+  let ticket:{id:string;path:string}|undefined;
+  for(let i=0;i<40&&!ticket;i++){
+    const response=await request(read);
+    if(response.ok)ticket=(await response.json() as {ticket:{id:string;path:string}}).ticket;
+    if(!ticket)await new Promise(r=>setTimeout(r,75));
+  }
+  assert.equal(ticket?.path,join(root,'approval.txt'));
+  assert.equal((await request(read,{id:ticket!.id,decision:'approve'},'fixture rejected')).status,401);
+  assert.equal((await request(read,{id:randomUUID(),decision:'approve'})).status,409);
+  assert.equal((await request(read,{id:ticket!.id,decision:'approve'})).status,200);
+  assert.ok([404,409].includes((await request(read,{id:ticket!.id,decision:'approve'})).status));
+  let final:string|undefined;
+  for(let i=0;i<40&&final!=='succeeded';i++){
+    final=(await (await request(route)).json() as {task:{state:string}}).task.state;
+    if(final!=='succeeded')await new Promise(r=>setTimeout(r,75));
+  }
+  assert.equal(final,'succeeded');
+});
