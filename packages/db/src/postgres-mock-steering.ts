@@ -6,7 +6,7 @@ import type {Queryable} from './postgres-outbox.ts';
 const lifetimeCap=8,delegatedCap=7,reviewMs=10_000;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Origin='operator'|'delegated';
-type State='pending'|'sending'|'acknowledged'|'review'|'cancelled';
+type State='pending'|'sending'|'acknowledged'|'review'|'cancelled'|'dismissed';
 
 // Opt-in SQL proof only: not applied by the PostgreSQL preview, and no Worker uses these functions.
 export const postgresMockSteeringMigration=`
@@ -20,6 +20,16 @@ export const postgresMockSteeringMigration=`
     CHECK (CASE WHEN state IN ('pending','sending') THEN octet_length(instruction) BETWEEN 1 AND 2000 ELSE instruction='' END)
   );
   CREATE INDEX IF NOT EXISTS rundo_mock_steering_order ON rundo_mock_steering(task_id,ordinal);
+  CREATE TABLE IF NOT EXISTS rundo_mock_steering_reviews(
+    command_id text PRIMARY KEY REFERENCES rundo_mock_steering(id),
+    task_id text NOT NULL REFERENCES rundo_tasks(id),
+    request_id text NOT NULL, review_digest text NOT NULL, UNIQUE(task_id,request_id)
+  );
+  CREATE OR REPLACE FUNCTION rundo_mock_steering_review_digest(t rundo_tasks,s rundo_mock_steering)
+  RETURNS text LANGUAGE sql AS $steer_review_digest$
+    SELECT encode(sha256(convert_to(jsonb_build_array('rundo-pg-steer-dismiss/v1',
+      t.tenant,t.actor,t.id,t.external_id,s.id,s.request_id,s.fingerprint)::text,'UTF8')),'hex')
+  $steer_review_digest$;
   CREATE OR REPLACE FUNCTION rundo_mock_steering_task(p_tenant text,p_actor text,p_task text)
   RETURNS rundo_tasks LANGUAGE sql AS $steer_lock$
     SELECT * FROM rundo_tasks t WHERE t.tenant=p_tenant AND t.actor=p_actor AND t.id=p_task
@@ -68,7 +78,9 @@ export const postgresMockSteeringMigration=`
     IF NOT rundo_mock_steering_can_send(target,p_now) THEN RETURN; END IF;
     UPDATE rundo_mock_steering s SET state='review',instruction='' WHERE s.task_id=p_task
       AND s.state='sending' AND s.sent_at<=p_now-${reviewMs};
-    IF EXISTS(SELECT 1 FROM rundo_mock_steering s WHERE s.task_id=p_task AND s.state IN ('sending','review'))
+    IF EXISTS(SELECT 1 FROM rundo_mock_steering s WHERE s.task_id=p_task AND
+      (s.state='sending' OR s.state='review' AND NOT EXISTS(
+        SELECT 1 FROM rundo_mock_steering_reviews d WHERE d.command_id=s.id)))
       THEN RETURN; END IF;
     RETURN QUERY UPDATE rundo_mock_steering s SET state='sending',sent_at=p_now WHERE s.id=(
       SELECT q.id FROM rundo_mock_steering q WHERE q.task_id=p_task AND q.state='pending'
@@ -87,6 +99,37 @@ export const postgresMockSteeringMigration=`
     RETURN FOUND;
   END;
   $steer_settle$;
+  CREATE OR REPLACE FUNCTION rundo_mock_steering_dismiss(p_tenant text,p_actor text,p_task text,p_command text,
+    p_request text,p_digest text,p_now bigint) RETURNS TABLE(command_id text,duplicate boolean) LANGUAGE plpgsql AS $steer_dismiss$
+  DECLARE target rundo_tasks%ROWTYPE; entry rundo_mock_steering%ROWTYPE; prior rundo_mock_steering_reviews%ROWTYPE;
+  BEGIN
+    target:=rundo_mock_steering_task(p_tenant,p_actor,p_task);
+    IF target.id IS NULL THEN RETURN; END IF;
+    SELECT * INTO entry FROM rundo_mock_steering s WHERE s.task_id=p_task AND s.id=p_command AND s.external_id=target.external_id;
+    IF entry.id IS NULL THEN RETURN; END IF;
+    IF rundo_mock_steering_review_digest(target,entry)<>p_digest THEN
+      RAISE EXCEPTION 'review digest mismatch' USING ERRCODE='RU014';
+    END IF;
+    SELECT * INTO prior FROM rundo_mock_steering_reviews d WHERE d.command_id=p_command;
+    IF prior.command_id IS NOT NULL THEN
+      IF prior.request_id<>p_request OR prior.review_digest<>p_digest THEN
+        RAISE EXCEPTION 'review mismatch' USING ERRCODE='RU014';
+      END IF;
+      RETURN QUERY SELECT p_command,true;
+      RETURN;
+    END IF;
+    IF entry.state<>'review' OR NOT rundo_mock_steering_can_send(target,p_now) OR EXISTS(
+      SELECT 1 FROM rundo_mock_steering s WHERE s.task_id=p_task AND s.state='sending'
+    ) THEN
+      RAISE EXCEPTION 'review is not active' USING ERRCODE='RU015';
+    END IF;
+    IF EXISTS(SELECT 1 FROM rundo_mock_steering_reviews d WHERE d.task_id=p_task AND d.request_id=p_request) THEN
+      RAISE EXCEPTION 'review request already used' USING ERRCODE='RU014';
+    END IF;
+    INSERT INTO rundo_mock_steering_reviews VALUES(p_command,p_task,p_request,p_digest);
+    RETURN QUERY SELECT p_command,false;
+  END;
+  $steer_dismiss$;
   CREATE OR REPLACE FUNCTION rundo_mock_steering_clear_terminal() RETURNS trigger LANGUAGE plpgsql AS $steer_clear$
   BEGIN
     UPDATE rundo_mock_steering SET instruction='',state=CASE WHEN state='sending' THEN 'review' ELSE 'cancelled' END
@@ -136,12 +179,39 @@ export class PostgresMockSteering {
     `,[who.tenant,who.actor,taskId,id,executionId,state,this.now()]);
     return rows[0]?.recorded===true;
   }
-  async timeline(who:Principal,taskId:string){
-    const {rows}=await this.database.query<{id:string;state:State;origin:Origin}>(`
-      SELECT s.id,CASE WHEN s.state='sending' AND s.sent_at<=$4::bigint-${reviewMs} THEN 'review' ELSE s.state END AS state,s.origin
+  async snapshot(who:Principal,taskId:string){
+    const {rows}=await this.database.query<{id:string;state:State;origin:Origin;digest:string|null}>(`
+      SELECT s.id,CASE WHEN d.command_id IS NOT NULL THEN 'dismissed'
+        WHEN s.state='sending' AND s.sent_at<=$4::bigint-${reviewMs} THEN 'review' ELSE s.state END AS state,s.origin,
+        CASE WHEN t.external_id=s.external_id AND t.driver_id='preview-mock' AND NOT t.external_source
+          AND t.installation<>'rundo-mock-schedule' AND rundo_mock_steering_can_send(t,$4)
+          AND s.state='review' AND d.command_id IS NULL AND NOT EXISTS (
+            SELECT 1 FROM rundo_mock_steering x WHERE x.task_id=t.id AND x.state='sending'
+          ) THEN rundo_mock_steering_review_digest(t,s) ELSE NULL END AS digest
       FROM rundo_mock_steering s JOIN rundo_tasks t ON t.id=s.task_id
+      LEFT JOIN rundo_mock_steering_reviews d ON d.command_id=s.id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 ORDER BY s.ordinal LIMIT ${lifetimeCap}
     `,[who.tenant,who.actor,taskId,this.now()]);
-    return rows;
+    // One SQL snapshot: choices must describe exactly the rows the requester sees.
+    return {requests:rows.map(({id,state,origin})=>({id,state,origin})),
+      reviews:rows.flatMap(({id,digest})=>digest?[{id,digest}]:[])};
   }
+  async timeline(who:Principal,taskId:string){return (await this.snapshot(who,taskId)).requests;}
+  async reviewChoices(who:Principal,taskId:string){return (await this.snapshot(who,taskId)).reviews;}
+  async dismiss(who:Principal,taskId:string,input:{id:string;requestId:string;digest:string}){
+    if(!uuid.test(taskId)||!uuid.test(input.id)||!uuid.test(input.requestId)||!/^[a-f0-9]{64}$/.test(input.digest))
+      throw new Conflict('模拟转向复核参数无效');
+    try{
+      const {rows}=await this.database.query<{id:string;duplicate:boolean}>(`
+        SELECT command_id AS id,duplicate FROM rundo_mock_steering_dismiss($1,$2,$3,$4,$5,$6,$7)
+      `,[who.tenant,who.actor,taskId,input.id,input.requestId,input.digest,this.now()]);
+      return rows[0]?{...rows[0],state:'dismissed' as const}:undefined;
+    }catch(error){
+      const code=error&&typeof error==='object'&&'code' in error?error.code:undefined;
+      if(code==='RU014')throw new Conflict('模拟转向复核不匹配或请求标识已使用');
+      if(code==='RU015')throw new Conflict('模拟转向复核已不可用；不会越过正在发送的指令');
+      throw error;
+    }
+  }
+
 }

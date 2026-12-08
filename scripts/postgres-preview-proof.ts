@@ -214,7 +214,7 @@ try{
         if(JSON.stringify(metadata).includes('acknowledged'))break;
         await delay(40);
       }
-      assert.deepEqual(metadata,{requests:[{id:direction,state:'acknowledged',origin:'operator'}],reviews:[],reviewDismissalSupported:false});
+      assert.deepEqual(metadata,{requests:[{id:direction,state:'acknowledged',origin:'operator'}],reviews:[]});
       const proof=await syntheticDb.query<{execution_id:string;count:number}>(`
         SELECT execution_id,count(*)::int AS count FROM rundo_mock_steering_ack WHERE command_id=$1 GROUP BY execution_id
       `,[direction]);
@@ -222,7 +222,50 @@ try{
       assert.deepEqual((await syntheticDb.query<{instruction:string}>('SELECT instruction FROM rundo_mock_steering WHERE id=$1',[direction])).rows,
         [{instruction:''}]);
       assert.doesNotMatch(JSON.stringify(metadata),/controller fixture/);
-      assert.equal((await call(steeringPath+'/review-dismiss',{id:direction})).status,404);
+      // Simulate a lost delivery acknowledgement without touching any real provider.
+      const reviewPath=steeringPath+'/review-dismiss';
+      await syntheticDb.query('ALTER TABLE rundo_mock_steering_ack ADD CONSTRAINT fixture_ack_unavailable CHECK (false) NOT VALID');
+      const uncertain=await call(steeringPath,{requestId:randomUUID(),text:'ambiguous fixture'});
+      assert.equal(uncertain.status,202);
+      const {id:ambiguousId}=await uncertain.json() as {id:string};
+      type Snapshot={requests:Array<{id:string;state:string}>;reviews:Array<{id:string;digest:string}>};
+      const getSnapshot=async()=>await (await call(steeringPath)).json() as Snapshot;
+      let choice:Snapshot['reviews'][number]|undefined;
+      for(let i=0;i<150;i++){
+        choice=(await getSnapshot()).reviews.find(item=>item.id===ambiguousId);
+        if(choice)break;
+        await delay(100);
+      }
+      assert.ok(choice,'original ambiguous Mock command should become reviewable');
+      assert.match(choice.digest,/^[a-f0-9]{64}$/);
+      await syntheticDb.query('ALTER TABLE rundo_mock_steering_ack DROP CONSTRAINT fixture_ack_unavailable');
+      const followup=await call(steeringPath,{requestId:randomUUID(),text:'followup fixture'});
+      assert.equal(followup.status,202);
+      const {id:nextId}=await followup.json() as {id:string};
+      assert.equal((await getSnapshot()).requests.find(item=>item.id===nextId)?.state,'pending');
+      const action={...choice,requestId:randomUUID()};
+      assert.equal((await call(reviewPath,action,false)).status,401);
+      const wrongDigest=(action.digest[0]==='0'?'1':'0')+action.digest.slice(1);
+      assert.equal((await call(reviewPath,{...action,digest:wrongDigest})).status,409);
+      const first=await call(reviewPath,action);
+      assert.equal(first.status,200);
+      assert.deepEqual(await first.json(),{id:ambiguousId,duplicate:false,state:'dismissed'});
+      assert.deepEqual(await (await call(reviewPath,action)).json(),{id:ambiguousId,duplicate:true,state:'dismissed'});
+      assert.equal((await call(reviewPath,{...action,requestId:randomUUID()})).status,409);
+      let snapshot=await getSnapshot();
+      for(let i=0;i<80;i++){
+        if(snapshot.requests.some(item=>item.id===nextId&&item.state==='acknowledged'))break;
+        await delay(40);
+        snapshot=await getSnapshot();
+      }
+      assert.deepEqual(snapshot.requests.map(({id,state})=>[id,state]),[
+        [direction,'acknowledged'],[ambiguousId,'dismissed'],[nextId,'acknowledged']]);
+      assert.deepEqual(snapshot.reviews,[]);
+      assert.doesNotMatch(JSON.stringify(snapshot),/ambiguous fixture|followup fixture/);
+      assert.deepEqual((await syntheticDb.query('SELECT command_id,execution_id FROM rundo_mock_steering_ack WHERE command_id=ANY($1::text[])',
+        [[ambiguousId,nextId]])).rows,[{command_id:nextId,execution_id:originalId}]);
+      assert.deepEqual((await syntheticDb.query('SELECT DISTINCT instruction FROM rundo_mock_steering WHERE id=ANY($1::text[])',
+        [[ambiguousId,nextId]])).rows,[{instruction:''}]);
     }finally{await syntheticDb.end();}
     releaseSteeringFixture=async()=>{
       const release=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
@@ -509,7 +552,7 @@ try{
       console.log('PostgreSQL 独立写入异常退出验收通过：单写锁释放后手动接续；只读观察持续在线，原执行及原议题终态回执均只有一份。');
     }finally{await fixtureDb.end();}
   }
-  if(steeringMode)console.log('PostgreSQL 显式 Mock 转向已通过：原执行确认一次，未执行指令正文。');
+  if(steeringMode)console.log('PostgreSQL 显式 Mock 转向和人工复核已通过：同一执行继续接收新指令，旧指令未重发。');
   console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 写入排他和只读观察并行、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{

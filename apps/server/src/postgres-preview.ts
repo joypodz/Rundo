@@ -129,7 +129,13 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     app.get('/v1/tasks/:id/steering',async c=>{
       const id=z.uuid().parse(c.req.param('id'));
       if(!await db.ownsTask(owner,id))return c.json({error:'任务不存在'},404);
-      return c.json({requests:await steering.timeline(owner,id),reviews:[],reviewDismissalSupported:false});
+      return c.json(await steering.snapshot(owner,id));
+    });
+    const review=z.strictObject({id:z.uuid(),requestId:z.uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/)});
+    app.post('/v1/tasks/:id/steering/review-dismiss',async c=>{
+      const id=z.uuid().parse(c.req.param('id')),input=review.parse(await c.req.json());
+      const saved=await steering.dismiss(owner,id,input);
+      return saved?c.json(saved):c.json({error:'转向复核不存在'},404);
     });
   }
   app.post('/v1/tasks',async c=>{

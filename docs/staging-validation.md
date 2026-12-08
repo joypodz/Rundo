@@ -111,4 +111,4 @@ RUNDO_STORAGE_BACKEND=postgres PORT=8790 node scripts/postgres-observer.ts --loc
 
 ### PostgreSQL 合成转向队列
 
-`scripts/postgres-concurrency-proof.ts` 在临时测试 schema 显式加载独立合成转向表，不随正常预览迁移。它核对双连接并发、为人类保留一席、待发送的人类指令优先、确认超时转人工复核而不重发，以及取消时去除原文。默认不迁移、不启用转向。设置 `RUNDO_MOCK_PG_STEERING=1` 可在 PostgreSQL 预览通过 Web 提交并读取运行中 Mock 指令状态，回执只绑定原执行并记录不可逆摘要，不执行文本。未确认的转向当前不能通过 Web 放弃，也未启用 PostgreSQL 的终态门禁。可用 `scripts/postgres-preview-proof.ts --isolated-synthetic --mock-steering` 复验。
+`scripts/postgres-concurrency-proof.ts` 在临时测试 schema 显式加载独立合成转向表，不随正常预览迁移。它核对双连接并发、为人类保留一席、待发送的人类指令优先、确认超时转人工复核而不重发，以及取消时去除原文。默认不迁移、不启用转向。设置 `RUNDO_MOCK_PG_STEERING=1` 可在 PostgreSQL 预览通过 Web 提交并读取运行中 Mock 指令状态，回执只绑定原执行并记录不可逆摘要，不执行文本。未确认的转向可在原任务 Web 页面放弃。凭据绑定操作者、任务、原执行及指令，同一请求可安全重试。放弃不代表确认，之后可发送新指令；PostgreSQL 终态门禁未启用。可用 `scripts/postgres-preview-proof.ts --isolated-synthetic --mock-steering` 复验。
