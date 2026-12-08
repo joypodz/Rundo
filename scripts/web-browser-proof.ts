@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup | --production-plan | --production-artifact]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup | --production-plan | --production-artifact | --production-annotation]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -207,7 +207,7 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
   }
 }
 
-async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false,artifactMode=false){
+async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false,artifactMode=false,annotationMode=false){
   const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
   const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
   const {runtimeArtifactReader}=await import('../apps/server/src/runtime-artifact-reader.ts');
@@ -226,8 +226,8 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const executable=await realpath(process.execPath);
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,
-      readArtifact:artifactMode?runtimeArtifactReader(root,()=>true):undefined,hooks:{
-      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,followup?'steer':'permission',task.id+':start']},
+      readArtifact:artifactMode||annotationMode?runtimeArtifactReader(root,()=>true):undefined,hooks:{
+      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
       onText(){},
       async reconcileResult(_task,evidence){
@@ -361,8 +361,32 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         productionWeb:true,attentionInbox:true,planCard:true,selectedChildrenOnly:true,childApprovalPending:true,rootTopologyRetained:true,realAgent:false}));
       return;
     }
+    if(annotationMode){
+      step='创建批注不会触发任务执行';
+      await loc('#canvas-tab-artifacts').click();
+      await loc('#artifact-path').fill('approval.txt');
+      await loc('#artifact-submit').click();
+      await loc('#artifact-list button:has-text("approval.txt")').click();
+      await page.waitForFunction(()=>document.querySelector('#artifact-preview')?.textContent==='synthetic proof',null);
+      await page.evaluate(()=>{
+        const preview=document.querySelector('#artifact-preview')?.firstChild;
+        if(!preview)throw Error();
+        const range=document.createRange();range.setStart(preview,0);range.setEnd(preview,9);
+        const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);
+      });
+      await loc('#note-capture').click();
+      await loc('#note-comment').fill('fixture followup note');
+      await loc('#note-save').click();
+      await page.waitForFunction(()=>document.querySelector('#note-list li')?.textContent?.includes('fixture followup note')===true&&
+        document.querySelector('#note-list button')===null,null);
+    }
     await loc('#start').click();
-    if(followup){
+    if(annotationMode){
+      step='将批注发送到同会话的后续审批';
+      await loc('#note-list button:has-text("将这条批注送入后续审批")').click();
+      await page.waitForFunction(()=>document.querySelector('#status')?.textContent==='批注已送审，尚未发送给 Agent。',null);
+      await loc('#followup-list button:has-text("批准这条后续消息")').click();
+    }else if(followup){
       step='同会话转向审批';
       await loc('#followup-text').fill('approved supplement');
       await loc('#followup-mode').press('ArrowDown');
@@ -391,7 +415,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,collapsedTimeline:true,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,terminal:true,collapsedTimeline:true,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});
@@ -407,7 +431,8 @@ async function proof(){
   const acpChoice=argv.length===6&&argv[5]==='--synthetic-acp-choice';
   const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
-  const productionFollowup=argv.length===6&&argv[5]==='--production-followup';
+  const productionAnnotation=argv.length===6&&argv[5]==='--production-annotation';
+  const productionFollowup=productionAnnotation||argv.length===6&&argv[5]==='--production-followup';
   const productionPlan=argv.length===6&&argv[5]==='--production-plan';
   const productionArtifact=argv.length===6&&argv[5]==='--production-artifact';
   const production=productionFollowup||productionPlan||productionArtifact||argv.length===6&&argv[5]==='--production-runtime';
@@ -439,7 +464,7 @@ async function proof(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
   if(synthetic||overlap||production){
-    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup,productionPlan,productionArtifact);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
+    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup,productionPlan,productionArtifact,productionAnnotation);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }

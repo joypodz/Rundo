@@ -50,7 +50,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="artifact-submit" type="submit">导入只读副本</button></form>
 <div id="artifact-list"></div><h4 id="artifact-label" hidden></h4><pre id="artifact-preview" hidden></pre>
 <div id="artifact-notes" hidden><h4>仅自己可见的批注</h4>
-<p>选择报告原文，再点击“引用所选文字”。批注只保存在 Rundo，不会发送给 Agent。</p>
+<p>选择报告原文，再点击“引用所选文字”。批注默认只保存在 Rundo。运行中可选送审，批准后才发送给当前 Agent。</p>
 <button type="button" id="note-capture">引用所选文字</button>
 <form id="note-form" hidden><blockquote id="note-quote"></blockquote>
 <label>批注<textarea id="note-comment" required maxlength="2000" rows="3"></textarea></label>
@@ -235,13 +235,27 @@ function renderArtifacts(){
   const text=selectedArtifact?.text??'';
   if(preview.textContent!==text)preview.textContent=text;
   find('artifact-notes').hidden=!selectedArtifact;
-  const listKey=JSON.stringify(notes);
+  const offer=features.followups&&task.state==='running'&&!task.cancellationRequested;
+  const listKey=JSON.stringify([taskId,selectedArtifact?.id,offer,notes]);
   if(notesKey!==listKey){
     notesKey=listKey;const noteList=find('note-list');noteList.replaceChildren();
     for(const entry of notes){
       const row=document.createElement('li'),quote=document.createElement('blockquote'),body=document.createElement('p');
       quote.textContent=entry.quote;body.textContent=entry.comment;
-      row.append(quote,body);noteList.append(row);
+      row.append(quote,body);
+      if(offer)row.append(button('将这条批注送入后续审批',async()=>{
+        const own=taskId,version=artifactView,key=selectedArtifact?.id;
+        if(!key)return;
+        const route='/v1/runtime/tasks/'+own+'/artifacts/'+key+'/notes/'+entry.id+'/followup';
+        try{
+          const {item,duplicate}=await call(route,{sha256:entry.sha256});
+          if(own!==taskId||version!==artifactView)return;
+          status.textContent=duplicate?'这条批注的后续审批：'+(followStates[item.state]??'状态未确认')+'。':
+            '批注已送审，尚未发送给 Agent。';
+          selectCanvas('session');watch();
+        }catch{if(own===taskId&&version===artifactView)status.textContent='未能送审，或当前会话已结束。';}
+      }));
+      noteList.append(row);
     }
   }
 }
