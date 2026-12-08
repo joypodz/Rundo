@@ -217,7 +217,12 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
   let browser:Browser|undefined,step='生产运行端';
   try{
     await writeFile(join(root,'approval.txt'),'synthetic proof',{flag:'wx',mode:0o600});
-    if(artifactMode)await writeFile(join(root,'report.md'),'<script>synthetic inert report</script>',{flag:'wx',mode:0o600});
+    if(artifactMode){
+      const options={flag:'wx',mode:0o600};
+      await writeFile(join(root,'report.md'),'<script>synthetic inert report</script>',options);
+      await writeFile(join(root,'fixture.ts'),'old\nkeep\nbefore\n',options);
+      await writeFile(join(root,'candidate.diff'),'--- a/fixture.ts\n+++ b/fixture.ts\n@@ -1 +1 @@\n-old\n+new\n@@ -3 +3 @@\n-before\n+after\n',options);
+    }
     const executable=await realpath(process.execPath);
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,
@@ -281,9 +286,25 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await saved();
       await loc('#artifact-list button:has-text("report.md")').click();
       await saved();
+      step='审批选中的变更块且不修改工作区';
+      for(const name of ['fixture.ts','candidate.diff']){
+        await loc('#artifact-path').fill(name);await loc('#artifact-submit').click();
+        await page.waitForFunction(expected=>Array.from(document.querySelectorAll('#artifact-list button'))
+          .some(node=>node.textContent===expected),name);
+      }
+      await loc('#artifact-list button:has-text("candidate.diff")').click();
+      await page.waitForFunction(()=>document.querySelectorAll('#diff-base option').length===2,null);
+      await loc('#diff-base').press('ArrowDown');
+      await loc('#diff-hunks > div:nth-child(2) input').click();
+      await loc('#diff-preview-button').click();
+      await page.waitForFunction(()=>document.querySelector('#diff-result')?.textContent==='old\nkeep\nafter\n',null);
+      await loc('#diff-accept').click();
+      await loc('#diff-saved button').click();
+      await page.waitForFunction(()=>document.querySelector('#diff-result')?.textContent==='old\nkeep\nafter\n',null);
+      if(await readFile(join(root,'fixture.ts'),'utf8')!=='old\nkeep\nbefore\n')throw Error();
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,realAgent:false}));
       return;
     }
     if(planMode){

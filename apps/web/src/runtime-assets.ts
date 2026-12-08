@@ -36,6 +36,13 @@ export const runtimeHtml=`<!doctype html>
 <form id="note-form" hidden><blockquote id="note-quote"></blockquote>
 <label>批注<textarea id="note-comment" required maxlength="2000" rows="3"></textarea></label>
 <button id="note-save" type="submit">保存批注</button></form><ol id="note-list"></ol></div>
+<section id="diff-review" hidden><h4>局部变更审批</h4>
+<p id="diff-path"></p><p>选择同一文件的基准快照，再选择变更块。接受后只保存新快照，不修改工作区文件。</p>
+<label>基准快照<select id="diff-base"></select></label>
+<div id="diff-hunks"></div>
+<button type="button" id="diff-preview-button">预览所选变更</button>
+<button type="button" id="diff-accept" disabled>接受所选变更并保存快照</button>
+<pre id="diff-result" hidden></pre><div id="diff-saved"></div></section>
 </section><h3>输出</h3><pre id="output" aria-live="polite"></pre>
 </section></div></div></main></body></html>`;
 
@@ -49,7 +56,7 @@ section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3e
 input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;margin-bottom:14px}.actions[hidden]{display:none}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
+pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
 export const runtimeJs=String.raw`
@@ -68,6 +75,12 @@ function clearNotes(){
   notes=[];noteSelection=noteDraft=null;
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
+let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
+function clearDiff(){
+  ++diffCycle;diffPatch=diffDraft=null;diffBusy=false;
+  find('diff-review').hidden=true;find('diff-result').hidden=true;find('diff-result').textContent='';
+  find('diff-accept').disabled=true;find('diff-preview-button').disabled=false;find('diff-saved').replaceChildren();
+}
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
 async function call(path,body,method='POST'){
   const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
@@ -78,7 +91,7 @@ async function call(path,body,method='POST'){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
-  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();
+  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();
   render();watch();
 }
 function button(label,callback){
@@ -172,11 +185,15 @@ function renderArtifacts(){
     for(const item of artifactItems){
       list.append(button(item.name,async()=>{
         const own=taskId,version=++artifactView;
+        selectedArtifact=null;clearNotes();clearDiff();renderArtifacts();
         try{
           const route='/v1/runtime/tasks/'+own+'/artifacts/'+item.id;
           const [result,comments]=await Promise.all([call(route),call(route+'/notes')]);
           if(own!==taskId||version!==artifactView)return;
-          clearNotes();selectedArtifact=result.item;notes=comments.items;renderArtifacts();
+          selectedArtifact=result.item;notes=comments.items;renderArtifacts();
+          if(/\.(?:diff|patch)$/i.test(result.item.name))await openDiff(own,version,route).catch(()=>{
+            if(own===taskId&&version===artifactView)status.textContent='此 Diff 只显示原文，不支持按块审批。';
+          });
         }catch{if(own===taskId&&version===artifactView)status.textContent='没有读取到该产物。';}
       }));
     }
@@ -199,6 +216,75 @@ function renderArtifacts(){
     }
   }
 }
+const openDiff=async(own,version,route)=>{
+  const [{patch},{items}]=await Promise.all([call(route+'/diff'),call('/v1/runtime/tasks/'+own+'/accepted-diffs')]);
+  if(own!==taskId||version!==artifactView)return;
+  diffPatch=patch;
+  find('diff-review').hidden=false;find('diff-path').textContent=patch.path;
+  const base=find('diff-base'),choices=find('diff-hunks');base.replaceChildren();choices.replaceChildren();
+  base.add(new Option('选择基准快照',''));
+  const name=patch.path.split('/').at(-1);
+  for(const item of artifactItems.filter(item=>item.id!==selectedArtifact.id&&item.name===name))
+    base.add(new Option(item.name+' · '+item.sha256.slice(0,12),item.id));
+  const prefixes={context:' ',add:'+',remove:'-'};
+  for(const [number,hunk] of patch.hunks.entries()){
+    const wrapper=document.createElement('div'),label=document.createElement('label'),check=document.createElement('input');
+    const lines=document.createElement('pre');check.type='checkbox';check.value=hunk.id;
+    label.append(check,document.createTextNode('包含变更块 '+(number+1)+' · 第 '+hunk.oldStart+' 行'));
+    lines.textContent=hunk.lines.map(line=>prefixes[line.kind]+line.text).join('\n');
+    wrapper.append(label,lines);choices.append(wrapper);
+  }
+  showSavedDiffs(own,version,items);
+};
+function showSavedDiffs(own,version,items){
+  const saved=find('diff-saved');saved.replaceChildren();
+  for(const item of items.filter(item=>item.patchId===selectedArtifact.id)){
+    saved.append(button('打开已接受快照 '+item.digest.slice(0,12),async()=>{
+      clearDiffDraft();
+      const stage=diffCycle;
+      try{
+        const result=await call('/v1/runtime/tasks/'+own+'/accepted-diffs/'+item.digest);
+        if(own!==taskId||version!==artifactView||stage!==diffCycle)return;
+        const preview=find('diff-result');preview.textContent=result.item.text;preview.hidden=false;
+      }catch{if(own===taskId&&version===artifactView)status.textContent='快照不可读。';}
+    }));
+  }
+}
+function clearDiffDraft(){
+  ++diffCycle;diffDraft=null;diffBusy=false;
+  find('diff-result').hidden=true;find('diff-result').textContent='';
+  find('diff-accept').disabled=true;find('diff-preview-button').disabled=false;
+}
+find('diff-review').addEventListener('change',clearDiffDraft);
+async function reviewDiff(accept){
+  if(!taskId||!selectedArtifact||!diffPatch||diffBusy||accept&&!diffDraft)return;
+  const own=taskId,version=artifactView,stage=++diffCycle;
+  const controls=[find('diff-preview-button'),find('diff-accept')],result=find('diff-result');
+  const payload=accept?diffDraft:{baseId:find('diff-base').value,
+    hunks:[...find('diff-hunks').querySelectorAll('input:checked')].map(input=>input.value)};
+  if(!payload.baseId||!payload.hunks.length){status.textContent='请选择基准快照和至少一个变更块。';return;}
+  const route='/v1/runtime/tasks/'+own+'/artifacts/'+selectedArtifact.id+'/diff/';
+  diffBusy=true;controls.forEach(node=>node.disabled=true);
+  const current=()=>own===taskId&&version===artifactView&&stage===diffCycle;
+  if(!accept){diffDraft=null;result.hidden=true;}
+  try{
+    const {item}=await call(route+(accept?'accept':'review'),payload);
+    if(!current())return;
+    diffDraft=accept?null:{...payload,digest:item.digest};
+    result.textContent=item.text;result.hidden=false;
+    status.textContent=accept?'已保存接受的快照；工作区没有修改。':'请核对预览，再接受所选变更。';
+    if(accept){
+      const saved=await call('/v1/runtime/tasks/'+own+'/accepted-diffs').catch(()=>null);
+      if(current()&&saved)showSavedDiffs(own,version,saved.items);
+    }
+  }catch{
+    if(current())status.textContent=accept?'未确认保存，重新打开产物可查看已接受快照。':'所选变更与基准快照不匹配。';
+  }finally{
+    if(current()){diffBusy=false;controls[0].disabled=false;controls[1].disabled=!diffDraft;}
+  }
+}
+find('diff-preview-button').addEventListener('click',()=>reviewDiff(false));
+find('diff-accept').addEventListener('click',()=>reviewDiff(true));
 function render(){
   taskSection.hidden=!task;
   if(!task)return;
@@ -290,7 +376,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();prompt.value='';output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}

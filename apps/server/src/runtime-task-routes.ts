@@ -1,8 +1,10 @@
+import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import type {Task} from '@rundo/db';
 import type {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
+import {parseArtifactDiff,previewArtifactDiff} from './runtime-artifact-diff.ts';
 import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
@@ -129,6 +131,58 @@ export function makeRuntimeTaskRoutes(config:Config){
         const result=artifacts.store.annotate(who,task.id,key.data,input.data);
         return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
       }catch{return c.json({error:'批注范围或版本已变更，或超过数量限制'},409);}
+    });
+    const fingerprint=z.string().regex(/^[a-f0-9]{64}$/);
+    const selection=z.strictObject({baseId:id,hunks:z.array(fingerprint).min(1).max(32)});
+    const acceptance=selection.extend({digest:fingerprint});
+    const candidate=(who:Principal,taskId:string,patchId:string,input:z.infer<typeof selection>)=>{
+      const patch=artifacts.store.read(who,taskId,patchId),base=artifacts.store.read(who,taskId,input.baseId);
+      if(!patch||!base||patch.id===base.id)return undefined;
+      const parsed=parseArtifactDiff(patch.text);
+      if(parsed.path.split('/').at(-1)!==base.name)throw Error('路径不匹配');
+      const version=previewArtifactDiff(patch.text,base.text,input.hunks);
+      // Bind the approval to this task and both immutable imports as well as their exact bytes.
+      const digest=createHash('sha256').update(JSON.stringify([taskId,patch.id,base.id,version.decisionDigest])).digest('hex');
+      return {digest,patchId:patch.id,baseId:base.id,resultSha256:version.resultSha256,text:version.text};
+    };
+    app.get('/v1/runtime/tasks/:id/artifacts/:artifactId/diff',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      const patch=task&&key.success?artifacts.store.read(who,task.id,key.data):undefined;
+      if(!patch)return c.json({error:'产物不可读'},404);
+      try{return c.json({patch:parseArtifactDiff(patch.text)});}
+      catch{return c.json({error:'不支持此 Diff 格式'},409);}
+    });
+    app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/diff/review',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      if(!task||!key.success)return c.json({error:'产物不可读'},404);
+      const input=selection.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'变更选择格式无效'},400);
+      try{
+        const item=candidate(who,task.id,key.data,input.data);
+        return item?c.json({item}):c.json({error:'产物不可读'},404);
+      }catch{return c.json({error:'所选变更无法与基准快照匹配'},409);}
+    });
+    app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/diff/accept',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      if(!task||!key.success)return c.json({error:'产物不可读'},404);
+      const input=acceptance.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'审批格式无效'},400);
+      try{
+        const item=candidate(who,task.id,key.data,input.data);
+        if(!item)return c.json({error:'产物不可读'},404);
+        if(item.digest!==input.data.digest)return c.json({error:'审批内容与预览快照不同'},409);
+        const result=artifacts.store.acceptDiff(who,task.id,item);
+        return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
+      }catch{return c.json({error:'无法保存选中的变更快照'},409);}
+    });
+    app.get('/v1/runtime/tasks/:id/accepted-diffs',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      return task?c.json({items:artifacts.store.acceptedDiffs(who,task.id)}):c.json({error:'任务不存在'},404);
+    });
+    app.get('/v1/runtime/tasks/:id/accepted-diffs/:key',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=fingerprint.safeParse(c.req.param('key'));
+      const item=task&&key.success?artifacts.store.acceptedDiff(who,task.id,key.data):undefined;
+      return item?c.json({item}):c.json({error:'快照不可读'},404);
     });
   }
   if(plans&&orchestration){

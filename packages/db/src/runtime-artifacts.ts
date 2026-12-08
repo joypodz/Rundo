@@ -6,6 +6,7 @@ import type {SqliteRuntimeLedger} from './runtime-ledger.ts';
 type Artifact=Readonly<{id:string;name:string;sha256:string;bytes:number;text:string}>;
 type NoteInput=Readonly<{id:string;sha256:string;start:number;end:number;comment:string}>;
 type Note=NoteInput & Readonly<{quote:string}>;
+type AcceptedDiff=Readonly<{digest:string;patchId:string;baseId:string;resultSha256:string;text:string}>;
 const validBoundary=(text:string,index:number)=>{
   const code=text.charCodeAt(index);
   return !(code>=0xDC00&&code<=0xDFFF);
@@ -25,6 +26,10 @@ export class SqliteRuntimeArtifacts{
       artifact_id TEXT NOT NULL,id TEXT NOT NULL,sha256 TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,
       comment TEXT NOT NULL,quote TEXT NOT NULL,PRIMARY KEY(artifact_id,id),
       FOREIGN KEY(artifact_id) REFERENCES runtime_artifacts(id) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_accepted_diffs(
+      task_id TEXT NOT NULL,digest TEXT NOT NULL,patch_id TEXT NOT NULL,base_id TEXT NOT NULL,
+      result_sha256 TEXT NOT NULL,text TEXT NOT NULL,PRIMARY KEY(task_id,digest)
     ) WITHOUT ROWID;`);
   }
   save(who:Principal,taskId:string,record:Readonly<{name:string;text:string}>){
@@ -88,6 +93,32 @@ export class SqliteRuntimeArtifacts{
       this.#db.exec('COMMIT');
       return {item,duplicate:false};
     }catch(error){this.#db.exec('ROLLBACK');throw error;}
+  }
+
+  acceptDiff(who:Principal,taskId:string,review:AcceptedDiff){
+    if(!this.read(who,taskId,review.patchId)||!this.read(who,taskId,review.baseId))return undefined;
+    this.#db.exec('BEGIN IMMEDIATE');
+    try{
+      const existing=this.#db.prepare('SELECT 1 FROM runtime_accepted_diffs WHERE task_id=? AND digest=?').get(taskId,review.digest);
+      if(existing){this.#db.exec('COMMIT');return {item:review,duplicate:true};}
+      const count=Number(this.#db.prepare('SELECT COUNT(*) AS items FROM runtime_accepted_diffs WHERE task_id=?').get(taskId)?.items);
+      if(count>=32||Buffer.byteLength(review.text)>16_384||digest(review.text)!==review.resultSha256)throw Error('已接受变更超限');
+      this.#db.prepare('INSERT INTO runtime_accepted_diffs VALUES(?,?,?,?,?,?)')
+        .run(taskId,review.digest,review.patchId,review.baseId,review.resultSha256,review.text);
+      this.#db.exec('COMMIT');
+      return {item:review,duplicate:false};
+    }catch(error){this.#db.exec('ROLLBACK');throw error;}
+  }
+  acceptedDiffs(who:Principal,taskId:string){
+    if(!this.#ledger.get(who,taskId))return undefined;
+    // List decision metadata only; a specific immutable snapshot requires its digest.
+    return this.#db.prepare(`SELECT digest,patch_id AS patchId,base_id AS baseId,result_sha256 AS resultSha256
+      FROM runtime_accepted_diffs WHERE task_id=? ORDER BY digest LIMIT 32`).all(taskId) as unknown as Omit<AcceptedDiff,'text'>[];
+  }
+  acceptedDiff(who:Principal,taskId:string,key:string){
+    if(!this.#ledger.get(who,taskId))return undefined;
+    return this.#db.prepare(`SELECT digest,patch_id AS patchId,base_id AS baseId,result_sha256 AS resultSha256,text
+      FROM runtime_accepted_diffs WHERE task_id=? AND digest=?`).get(taskId,key) as unknown as AcceptedDiff|undefined;
   }
 
 }

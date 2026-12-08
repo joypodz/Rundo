@@ -53,6 +53,24 @@ it.skipIf(process.platform==='win32')('imports only explicitly selected immutabl
     expect(await (await request(notes)).json()).toEqual({items:[{...note,quote:'🧪'}]});
     const latest=await (await request(uri,{relativePath:'report.md'})).json() as {item:{id:string}};
     expect(await (await request(uri+'/'+latest.item.id+'/notes')).json()).toEqual({items:[]});
+    await writeFile(join(root,'base.ts'),'old\nkeep\nbefore\n');
+    await writeFile(join(root,'patch.diff'),'--- a/base.ts\n+++ b/base.ts\n@@ -1 +1 @@\n-old\n+new\n@@ -3 +3 @@\n-before\n+after\n');
+    const importId=async(relativePath:string)=>((await (await request(uri,{relativePath})).json()) as {item:{id:string}}).item.id;
+    const baseId=await importId('base.ts'),patchId=await importId('patch.diff');
+    const diff=uri+'/'+patchId+'/diff',approvals=base+'/'+task+'/accepted-diffs';
+    const {patch}=await (await request(diff)).json() as {patch:{hunks:{id:string}[]}};
+    const pick={baseId,hunks:[patch.hunks[1]!.id]};
+    const {item:review}=await (await request(diff+'/review',pick)).json() as {item:{digest:string;text:string}};
+    expect(review.text).toBe('old\nkeep\nafter\n');
+    expect(await (await request(approvals)).json()).toEqual({items:[]});
+    expect((await request(diff+'/accept',{...pick,digest:review.digest,hunks:[patch.hunks[0]!.id]})).status).toBe(409);
+    expect((await request(diff+'/accept',{...pick,digest:review.digest})).status).toBe(201);
+    expect((await request(diff+'/accept',{...pick,digest:review.digest})).status).toBe(200);
+    expect((await request(approvals+'/'+review.digest)).status).toBe(200);
+    expect((await request(base+'/'+other+'/accepted-diffs/'+review.digest)).status).toBe(404);
+    expect(await (await request(approvals)).json()).toEqual({items:[{
+      digest:review.digest,baseId,patchId,resultSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
+    }]});
     enabled=false;
     expect((await request(uri,{relativePath:'report.md'})).status).toBe(409);
   }finally{await runtime.close();db.close();await rm(parent,{recursive:true,force:true});}

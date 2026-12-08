@@ -2,7 +2,7 @@ import {constants} from 'node:fs';
 import {lstat,open,realpath} from 'node:fs/promises';
 import {parse,relative,resolve,sep} from 'node:path';
 
-const accepted=/\.(?:txt|md|diff|patch|csv|json)$/i;
+const accepted=/\.(?:txt|md|diff|patch|csv|json|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|css|html)$/i;
 const component=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const denied=()=>Error('工作区产物不可读取');
 const maxBytes=16_384;
