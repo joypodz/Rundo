@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,Task} from './index.ts';
-import type {RuntimePreferences,TimelineItem} from './runtime-ledger.ts';
+import {validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -36,6 +36,14 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
   id text PRIMARY KEY,task_id text NOT NULL UNIQUE REFERENCES rundo_runtime_tasks(id),
   action_digest text NOT NULL,expires_at bigint NOT NULL,
   state text NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn'))
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_tool_activity (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,tool_key text NOT NULL,kind text NOT NULL,status text NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_context_usage (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,used integer NOT NULL,size integer NOT NULL,PRIMARY KEY(task_id,external_id)
 );
 CREATE TABLE IF NOT EXISTS rundo_runtime_preferences (
   tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision BETWEEN 1 AND 1000000),
@@ -236,6 +244,37 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit])).rows;
     });
   }
+  recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
+    if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(externalId)||!validRuntimeToolActivity(event))return Promise.resolve(false);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const count=(await tx.query<{n:number}>('SELECT COUNT(*)::int AS n FROM rundo_runtime_tool_activity WHERE task_id=$1',[id])).rows[0]?.n;
+      if(count===undefined||count>=64)return false;
+      return (await tx.query('INSERT INTO rundo_runtime_tool_activity VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING 1',
+        [id,externalId,event.key,event.kind,event.status])).rows.length===1;
+    });
+  }
+  async toolSummary(who:Principal,id:string){
+    return (await this.#db.query<RuntimeToolSummary>(`SELECT a.kind,a.status,COUNT(*)::int AS count FROM rundo_runtime_tool_activity a
+      JOIN rundo_runtime_tasks t ON t.id=a.task_id AND t.external_id=a.external_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 GROUP BY a.kind,a.status ORDER BY a.kind,a.status`,key(who,id))).rows;
+  }
+  recordUsage(who:Principal,id:string,externalId:string,event:RuntimeUsage){
+    if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(externalId)||!validRuntimeUsage(event))return Promise.resolve(false);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const {rows}=await tx.query<{n:number;known:boolean}>(`SELECT COUNT(*)::int AS n,
+        COALESCE(bool_or(external_id=$2),false) AS known FROM rundo_runtime_context_usage WHERE task_id=$1`,[id,externalId]);
+      if(!rows[0]||(!rows[0].known&&rows[0].n>=4))return false;
+      await tx.query(`INSERT INTO rundo_runtime_context_usage VALUES($1,$2,$3,$4)
+        ON CONFLICT(task_id,external_id) DO UPDATE SET used=excluded.used,size=excluded.size`,[id,externalId,event.used,event.size]);
+      return true;
+    });
+  }
   appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
     const valid=(value:string)=>/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
     const size=Buffer.byteLength(text);
@@ -270,17 +309,18 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId])).rows;
   }
   async sessionTree(who:Principal,id:string){
-    const {rows}=await this.#db.query<{id:string;state:RunState;elapsed:string|number|null}>(`
-      SELECT t.id,t.state,CASE WHEN start.at IS NULL THEN NULL
+    const {rows}=await this.#db.query<{id:string;state:RunState;elapsed:string|number|null;contextUsed:number|null;contextSize:number|null}>(`
+      SELECT t.id,t.state,u.used AS "contextUsed",u.size AS "contextSize",CASE WHEN start.at IS NULL THEN NULL
         WHEN finish.at IS NOT NULL THEN GREATEST(0,finish.at-start.at)
         WHEN t.state IN ('running','cancel_requested') THEN GREATEST(0,(extract(epoch FROM clock_timestamp())*1000)::bigint-start.at)
         ELSE NULL END AS elapsed
       FROM rundo_runtime_tasks t
+      LEFT JOIN rundo_runtime_context_usage u ON u.task_id=t.id AND u.external_id=t.external_id
       LEFT JOIN rundo_runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
       LEFT JOIN rundo_runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
         AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3`,key(who,id));
-    return rows.map(({id,state,elapsed})=>({id,state,mode:'direct' as const,depth:0,parentId:null,
+    return rows.map(({id,state,elapsed,contextUsed,contextSize})=>({id,state,contextUsed,contextSize,mode:'direct' as const,depth:0,parentId:null,
       elapsedMs:elapsed===null?null:Number(elapsed)}));
   }
   async attach(who:Principal,id:string,externalId:string){

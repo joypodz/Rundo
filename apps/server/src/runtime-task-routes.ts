@@ -16,7 +16,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
@@ -124,7 +124,9 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   if(timeline)app.get('/v1/runtime/tasks/:id/timeline',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-    return task?c.json({items:await timeline.timeline(who,task.id)}):c.json({error:'任务不存在'},404);
+    if(!task)return c.json({error:'任务不存在'},404);
+    const [items,toolSummary]=await Promise.all([timeline.timeline(who,task.id),timeline.toolSummary(who,task.id)]);
+    return c.json({items,toolSummary});
   });
   app.get('/v1/runtime/tasks/:id/output',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

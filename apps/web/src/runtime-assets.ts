@@ -31,7 +31,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="plan-save" type="button">保存计划</button>
 <button id="plan-confirm" type="button">确认选中步骤</button>
 </div></section>
-<section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div></section>
+<section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div><details id="tool-summary" hidden><summary>Agent 报告的操作</summary><ul></ul></details></section>
 </div><section id="canvas" aria-label="工作台">
 <h3>工作台</h3><div id="canvas-tabs" role="tablist" aria-label="工作台视图">
 <button type="button" id="canvas-tab-session" role="tab" aria-controls="canvas-session">会话与终端</button>
@@ -102,7 +102,7 @@ function clearNotes(){
 }
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false;
 let capsuleItems=[],capsuleIntent=0;
-let timelineItems=[],timelineKey='',timelineTask='';
+let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
 function clearDiff(){
   ++diffCycle;diffPatch=diffDraft=null;diffBusy=false;
@@ -119,7 +119,7 @@ async function call(path,body,method='POST'){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
-  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];
+  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
 }
@@ -380,8 +380,18 @@ function renderBranch(){
 function renderTimeline(){
   const panel=find('timeline-panel'),list=find('timeline-list');panel.hidden=!features.timeline;
   if(panel.hidden)return;
-  const key=JSON.stringify([taskId,timelineItems]);
+  const key=JSON.stringify([taskId,timelineItems,toolSummary]);
   if(key===timelineKey)return;
+  const report=find('tool-summary'),stats=report.querySelector('ul'),same=timelineTask===taskId;
+  if(!same)report.open=false;
+  report.hidden=!toolSummary.length;stats.replaceChildren();
+  const labels={read:'读取',edit:'编辑',search:'检索',execute:'执行',fetch:'获取资源'};
+  for(const item of toolSummary){
+    if(!labels[item.kind]||!['completed','failed'].includes(item.status))continue;
+    const row=document.createElement('li');
+    row.textContent=labels[item.kind]+' · '+(item.status==='completed'?'完成':'失败')+' '+item.count+' 次';
+    stats.append(row);
+  }
   const opened=new Set(timelineTask===taskId?
     [...list.querySelectorAll('details[open]')].map(item=>item.dataset.seq):[]);
   timelineTask=taskId;timelineKey=key;list.replaceChildren();
@@ -411,15 +421,18 @@ function render(){
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
   followForm.hidden=!features.followups||task.state!=='running'||task.cancellationRequested;
-  const treeKey=JSON.stringify([taskId,nodes.map(({elapsedMs,...node})=>node)]);
+  const treeKey=JSON.stringify([taskId,nodes.map(({elapsedMs,contextUsed,contextSize,...node})=>node)]);
   if(treeRevision!==treeKey){
   treeRevision=treeKey;tree.replaceChildren();
   renderBranch();
   }
-  const elapsedById=new Map(nodes.map(node=>[node.id,node.elapsedMs]));
+  const elapsedById=new Map(nodes.map(node=>[node.id,node]));
   for(const label of tree.querySelectorAll('[data-elapsed-for]')){
-    const ms=elapsedById.get(label.dataset.elapsedFor);
-    const text=Number.isFinite(ms)&&ms>=0?' · 已运行 '+Math.floor(ms/1000)+' 秒':'';
+    const node=elapsedById.get(label.dataset.elapsedFor),ms=node?.elapsedMs;
+    const duration=Number.isFinite(ms)&&ms>=0?' · 已运行 '+Math.floor(ms/1000)+' 秒':'';
+    const tokens=Number.isFinite(node?.contextUsed)&&Number.isFinite(node?.contextSize)?
+      ' · 上下文 '+node.contextUsed+'/'+node.contextSize+' tokens':'';
+    const text=duration+tokens;
     if(label.textContent!==text)label.textContent=text;
   }
   const followKey=JSON.stringify([taskId,task.state,task.cancellationRequested,followups]);
@@ -450,7 +463,7 @@ function watch(){
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
         features.artifacts?call(route+'/artifacts'):undefined,features.timeline?call(route+'/timeline'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];
+      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -576,7 +589,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}

@@ -11,6 +11,8 @@ type NodeDriverOptions=ConstructorParameters<typeof AcpLocalAgentDriver>[0];
 type Hooks=Readonly<{
   bind(who:Readonly<Principal>,task:Readonly<Task>):Promise<LocalBinding|undefined>;
   onText:NodeDriverOptions['text'];
+  onTool?:NodeDriverOptions['tool'];
+  onUsage?:NodeDriverOptions['usage'];
   bindSessionMcp?:(who:Principal,taskId:string,stillGranted:()=>boolean)=>AcpSessionMcpBinding|undefined;
   followups?:NodeDriverOptions['followups'];
   reviewReadPermission?:NodeDriverOptions['reviewReadPermission'];
@@ -42,6 +44,8 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,
+    usage:hooks.onUsage,
+    tool:hooks.onTool,
     followups:hooks.followups,
     reviewReadPermission:hooks.reviewReadPermission,
     reconcileResult:hooks.reconcileResult,

@@ -27,12 +27,17 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   assert.deepEqual(claims.sort(),[false,true]);
   assert.equal(await store.appendOutput(owner,task.id,'attached-one','m1','synthetic chunk'),true);
   assert.deepEqual(await store.readOutput(owner,task.id,0),[]);
+  assert.equal(await store.recordUsage(owner,task.id,'wrong',{used:1,size:99}),true);
+  assert.equal(await store.recordUsage(owner,task.id,'attached-one',{used:2,size:10}),true);
   assert.equal((await store.timeline(owner,task.id)).some(item=>item.kind==='output'),false);
   await store.flagCancel(owner,task.id);
   await store.attach(owner,task.id,'attached-one');
   const restarted=new PostgresRuntimeRepository(pg,()=>clock);
   assert.deepEqual(await restarted.readOutput(owner,task.id,0),[{seq:1,messageId:'m1',text:'synthetic chunk'}]);
   assert.deepEqual(await restarted.readOutput(other,task.id,0),[]);
+  assert.equal((await restarted.sessionTree(owner,task.id))[0]?.contextUsed,2);
+  assert.equal(await restarted.recordUsage(other,task.id,'attached-one',{used:1,size:2}),false);
+  assert.equal(await restarted.recordUsage(owner,task.id,'attached-one',{used:3,size:2}),false);
   assert.deepEqual(await restarted.timeline(other,task.id),[]);
   assert.deepEqual((await restarted.timeline(owner,task.id)).map(item=>item.kind+'.'+item.state),[
     'task.queued','approval.pending','approval.approved','task.submitting','cancel.requested',
@@ -45,8 +50,8 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_output',
-      'rundo_runtime_preferences','rundo_runtime_tasks','rundo_runtime_timeline']);
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_output',
+      'rundo_runtime_preferences','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
   const competing=await Promise.all([
@@ -121,11 +126,15 @@ test('the optional production PostgreSQL app runs the direct task API against a 
     body:JSON.stringify({revision:0,mode:'direct',pane:'browser'})});
   assert.equal(settings.status,200);
   assert.deepEqual(await (await request(base+'/preferences')).json(),{preferences:{revision:1,mode:'direct',pane:'browser'}});
-  const timeline=await (await request(route+'/timeline')).json() as {items:{state:string}[]};
+  const timeline=await (await request(route+'/timeline')).json() as {items:{state:string}[];toolSummary:{kind:string;status:string;count:number}[]};
   assert.equal(timeline.items.at(-1)?.state,'succeeded');
   assert.ok(timeline.items.some(item=>item.state==='attached'));
-  const tree=await (await request(route+'/tree')).json() as {nodes:{id:string;elapsedMs:number|null}[]};
+  assert.deepEqual(timeline.toolSummary,[{kind:'read',status:'failed',count:1},{kind:'search',status:'completed',count:1}]);
+  assert.ok(!JSON.stringify(timeline).includes('fixture sensitive text'));
+  const tree=await (await request(route+'/tree')).json() as {nodes:{id:string;elapsedMs:number|null;contextUsed:number|null;contextSize:number|null}[]};
   assert.equal(tree.nodes[0]?.id,task.id);
+  assert.equal(tree.nodes[0]?.contextUsed,104);
+  assert.equal(tree.nodes[0]?.contextSize,16384);
   assert.ok(typeof tree.nodes[0]?.elapsedMs==='number'&&tree.nodes[0].elapsedMs>=0);
 
   assert.deepEqual(await (await request(route+'/output')).json(),{

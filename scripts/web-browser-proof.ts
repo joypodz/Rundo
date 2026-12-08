@@ -405,6 +405,14 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         entries.some(entry=>entry.querySelector('summary')?.textContent==='终端已开始输出')&&
         document.querySelector('#tree [data-elapsed-for]')?.textContent?.includes('已运行')===true;
     },null,{timeout:6500});
+    if(!followup)await page.waitForFunction(()=>document.querySelector('#tree [data-elapsed-for]')?.textContent?.includes('104/16384 tokens')===true,null);
+    if(!followup){
+      await loc('#tool-summary summary').click();
+      await page.waitForFunction(()=>{
+        const items=[...document.querySelectorAll('#tool-summary li')].map(node=>node.textContent);
+        return items.length===2&&items.includes('检索 · 完成 1 次')&&items.includes('读取 · 失败 1 次');
+      },null);
+    }
     await loc('#timeline-list summary:has-text("终端已开始输出")').click();
     await page.waitForFunction(()=>document.querySelector('#timeline-list details[open] a')?.getAttribute('href')==='#output',null);
     const isolated=await page.evaluate(()=>{
@@ -415,7 +423,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,terminal:true,collapsedTimeline:true,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

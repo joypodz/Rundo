@@ -21,6 +21,9 @@ export type LiveFollowUpPort=Readonly<{
 }>;
 
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
+export type AcpToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
+const activityKinds=['read','edit','search','execute','fetch'] as const;
+export type AcpContextUsage=Readonly<{used:number;size:number}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
 export type Authorization=(admission:Admission)=>boolean;
 const stopUnsafe=()=>Error('ACP 任务未获得可归属的执行许可');
@@ -36,6 +39,8 @@ export async function runApprovedAcpTurn(
   reviewRead?:ReviewAcpReadPermission,
   sessionMcp?:AcpSessionMcp,
   followups?:LiveFollowUpPort,
+  onUsage?:(event:AcpContextUsage)=>void,
+  onTool?:(event:AcpToolActivity)=>void,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
@@ -63,6 +68,7 @@ export async function runApprovedAcpTurn(
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
       let echoed=false,running=false,streamed=0,operatorCancel=false,steerSignalled=false,turns=0;
+      const activity=new Map<string,{kind?:AcpToolActivity['kind'];closed:boolean}>();
       let pending:ApprovedLiveFollowUp|undefined;
       let waiting:ReturnType<typeof session.nextUpdate>|undefined;
       const claim=()=>{
@@ -129,6 +135,25 @@ export async function runApprovedAcpTurn(
               const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
               return {foregroundEnded:true as const,stopReason:consistent&&scopeKnown?reason:'unknown'};
             }
+          }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&onTool){
+            const {toolCallId,kind,status}=update;
+            if(typeof toolCallId!=='string'||!keyPattern.test(toolCallId))continue;
+            const prior=activity.get(toolCallId);
+            if(prior?.closed||(!prior&&activity.size>=32))continue;
+            const row=prior??{closed:false};
+            if(kind===null)row.kind=undefined;
+            else if(kind!==undefined)row.kind=activityKinds.find(value=>value===kind);
+            activity.set(toolCallId,row);
+            if(status==='completed'||status==='failed'||status==='cancelled'){
+              row.closed=true;
+              // Never persist the provider's tool name, title, arguments, paths or raw response.
+              if(row.kind&&status!=='cancelled')onTool({key:createHash('sha256').update(toolCallId).digest('hex'),kind:row.kind,status});
+            }
+          }else if(update.sessionUpdate==='usage_update'&&echoed&&running&&foregroundLive){
+            const {used,size}=update;
+            // These numbers describe context occupancy, not billed tokens or a price estimate.
+            if(typeof used==='number'&&typeof size==='number'&&Number.isSafeInteger(used)&&Number.isSafeInteger(size)&&
+              used>=0&&size>=1&&size<=100_000_000&&used<=size)onUsage?.({used,size});
           }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
             const block=update.content;
             if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;

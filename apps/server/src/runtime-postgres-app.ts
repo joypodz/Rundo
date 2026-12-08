@@ -38,6 +38,16 @@ export function createPostgresRuntimeApp(options:Readonly<{
   }}));
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{
     bind:hooks.bind,reconcileResult:hooks.reconcileResult,
+    onTool(event){
+      writes=writes.then(async()=>{
+        if(!writeFailed&&await ledger.recordTool(owner,event.runId,event.externalId,event))hooks.onTool?.(event);
+      }).catch(()=>{writeFailed=true;});
+    },
+    onUsage(event){
+      writes=writes.then(async()=>{
+        if(!writeFailed&&await ledger.recordUsage(owner,event.runId,event.externalId,event))hooks.onUsage?.(event);
+      }).catch(()=>{writeFailed=true;});
+    },
     onText(event){
       // Preserve arrival order and drain writes before polling for terminal state.
       writes=writes.then(async()=>{

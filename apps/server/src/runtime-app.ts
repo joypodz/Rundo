@@ -70,6 +70,10 @@ export function createRuntimeApp(options:Options){
     onText(event){
     ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
     hooks.onText(event);
+  },onTool(event){
+    if(ledger.recordTool(owner,event.runId,event.externalId,event))hooks.onTool?.(event);
+  },onUsage(event){
+    if(ledger.recordUsage(owner,event.runId,event.externalId,event))hooks.onUsage?.(event);
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
     hooks.finalReceipt?.(run,externalId,status,actor);

@@ -25,8 +25,17 @@ for await(const line of lines){
       update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'},'other-session');
       continue;
     }
+    update({sessionUpdate:'usage_update',used:1,size:12345});
+    update({sessionUpdate:'tool_call_update',toolCallId:'pre-ack',kind:'read',status:'completed'});
     update({sessionUpdate:'user_message',messageId});
     update({sessionUpdate:'state_update',state:'running'});
+    update({sessionUpdate:'usage_update',used:104,size:16384});
+    update({sessionUpdate:'usage_update',used:257,size:10});
+    update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',kind:'search',status:'in_progress',title:'fixture sensitive text'});
+    update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',status:'completed'});
+    update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',status:'completed'});
+    update({sessionUpdate:'tool_call_update',toolCallId:'failed-read',kind:'read',status:'failed'});
+    update({sessionUpdate:'tool_call_update',toolCallId:'extension',kind:'unknown',status:'completed'});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
     if(mode==='permission'){
       const path=process.cwd()+'/approval.txt';

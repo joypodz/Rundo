@@ -17,6 +17,17 @@ const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
+export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
+export type RuntimeToolSummary=Readonly<Pick<RuntimeToolActivity,'kind'|'status'>&{count:number}>;
+export function validRuntimeToolActivity(event:RuntimeToolActivity){
+  return /^[a-f0-9]{64}$/.test(event.key)&&['read','edit','search','execute','fetch'].includes(event.kind)&&
+    ['completed','failed'].includes(event.status);
+}
+export type RuntimeUsage=Readonly<{used:number;size:number}>;
+export function validRuntimeUsage(event:RuntimeUsage){
+  return Number.isSafeInteger(event.used)&&Number.isSafeInteger(event.size)&&event.used>=0&&
+    event.size>=1&&event.size<=100_000_000&&event.used<=event.size;
+}
 export type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
 export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
@@ -76,6 +87,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_final_receipts(
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_tool_activity(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,tool_key TEXT NOT NULL,
+      kind TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_context_usage(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
+      used INTEGER NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(task_id,external_id)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_preferences(
       tenant TEXT NOT NULL,actor TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
@@ -225,18 +244,19 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       SELECT n.task_id,b.remaining-1 FROM branch b JOIN runtime_session_nodes n ON n.parent_id=b.id
         JOIN runtime_tasks child ON child.id=n.task_id
         WHERE b.remaining>0 AND n.root_id=? AND n.workspace=? AND child.tenant=? AND child.actor=?
-    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state,
+    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state,u.used AS contextUsed,u.size AS contextSize,
       CASE WHEN start.at IS NULL THEN NULL
            WHEN finish.at IS NOT NULL THEN MAX(0,finish.at-start.at)
            WHEN t.state IN ('running','cancel_requested') THEN MAX(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-start.at)
            ELSE NULL END AS elapsedMs
       FROM branch b JOIN runtime_session_nodes n ON b.id=n.task_id JOIN runtime_tasks t ON b.id=t.id
+      LEFT JOIN runtime_context_usage u ON u.task_id=t.id AND u.external_id=t.external_id
       LEFT JOIN runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
       LEFT JOIN runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
         AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
       WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`)
       .all(root.rootId,root.rootId,root.workspace,who.tenant,who.actor,who.tenant,who.actor) as unknown as
-      Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState;elapsedMs:number|null}>;
+      Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState;elapsedMs:number|null;contextUsed:number|null;contextSize:number|null}>;
   }
   plan(who:Principal,id:string):PlanDraft|undefined{
     const task=this.get(who,id);
@@ -341,6 +361,39 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL`).run(externalId,...whoKey(who,id));
+  }
+  recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
+    if(!outputId.test(externalId)||!validRuntimeToolActivity(event))return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const count=Number(this.#db.prepare('SELECT COUNT(*) AS n FROM runtime_tool_activity WHERE task_id=?').get(id)?.n);
+      if(count>=64)return false;
+      return this.#db.prepare('INSERT OR IGNORE INTO runtime_tool_activity VALUES(?,?,?,?,?)')
+        .run(id,externalId,event.key,event.kind,event.status).changes===1;
+    });
+  }
+  toolSummary(who:Principal,id:string){
+    return this.#db.prepare(`SELECT a.kind,a.status,COUNT(*) AS count FROM runtime_tool_activity a
+      JOIN runtime_tasks t ON t.id=a.task_id AND t.external_id=a.external_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? GROUP BY a.kind,a.status ORDER BY a.kind,a.status`)
+      .all(...whoKey(who,id)) as unknown as RuntimeToolSummary[];
+  }
+  recordUsage(who:Principal,id:string,externalId:string,event:RuntimeUsage){
+    if(!outputId.test(externalId)||!validRuntimeUsage(event))return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      // Preserve bounded observations received before attach; only the attached handle is displayed.
+      const existing=this.#db.prepare('SELECT 1 FROM runtime_context_usage WHERE task_id=? AND external_id=?').get(id,externalId);
+      const n=Number(this.#db.prepare('SELECT COUNT(*) AS n FROM runtime_context_usage WHERE task_id=?').get(id)?.n);
+      if(!existing&&n>=4)return false;
+      this.#db.prepare(`INSERT INTO runtime_context_usage VALUES(?,?,?,?) ON CONFLICT(task_id,external_id)
+        DO UPDATE SET used=excluded.used,size=excluded.size`).run(id,externalId,event.used,event.size);
+      return true;
+    });
   }
   appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
     if(!outputId.test(externalId)||!outputId.test(messageId)||typeof text!=='string')return false;
