@@ -20,6 +20,7 @@
 | 注意力收件箱 | 构建版和源码版共享审批、计划、模拟接管、恢复及巡检数据校验和操作；锁定时清空卡片，旧请求晚到不会恢复旧视图。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../test/channel-result.test.ts)、[分批状态](../test/channel-progress.test.ts)、[Web 原线程](../test/web-thread-preview.test.ts) |
 | 工作台顶部预算入口 | SQLite Mock 托管开启且本人配置额度后，才显示当日 UTC 模拟已用／上限。点击重新核对可用能力，直达审批与安全设置；锁定、隐藏或令牌变更清空显示。没有真实收费。 | [状态条](../test/web-pulse.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
+| 统一引用选择 | 输入 @ 或按 Alt+↓ 打开，Agent 声明和项目私有产物分组。Escape 关闭并恢复焦点；输入法组合、切换项目和迟到响应不会打开或恢复旧引用。 | [Web 控制器](../test/web-channel.test.ts) |
 | 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | XLSX 私有单元格批注 | SQLite 和可选 PostgreSQL 的 Mock 任务所有者可批注首个可见表的可见非公式单元格。只存工作簿哈希、坐标和批注；以同一原文件重新预览可读取旧批注。不会存文件或计算公式。 | [XLSX 隔离验证](../test/mock-workbook.test.ts)、[Web 控制器](../test/web-channel.test.ts) |

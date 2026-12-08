@@ -59,19 +59,25 @@ ${webTaskScheduleHtml}
 <div class="workspace-pane" role="region" aria-label="任务与决策">
 <section aria-labelledby="submit-heading"><h2 id="submit-heading">提交任务</h2>
 <form id="submit-form" autocomplete="off"><label for="web-prompt">任务内容</label>
-<textarea id="web-prompt" rows="4" required maxlength="12000"></textarea>
+<textarea id="web-prompt" aria-keyshortcuts="Alt+ArrowDown" rows="4" required maxlength="12000"></textarea>
 <label for="web-mode">提交方式</label>
 <select id="web-mode"><option value="manual">普通 Mock（保留手动子任务）</option>
 <option value="direct">直连 Mock（禁止子任务，仅 SQLite）</option>
 <option value="plan">智能分派 Mock（先生成待确认草案）</option></select>
 <p id="composer-mode-hint" aria-live="polite"></p>
 <label for="web-project">项目 ID（选填，仅 SQLite 普通 Mock）</label><input id="web-project" maxlength="40" placeholder="demo-project">
-<button id="mention-open" type="button" disabled>选择引用（@）</button>
-<button id="mention-close" type="button" hidden>关闭引用选择</button>
-<div id="agent-picks" aria-label="Agent 声明"></div>
+<button id="mention-open" type="button" aria-controls="mention-picker" aria-expanded="false" disabled>选择引用（@）</button>
+<div id="mention-picker" role="region" aria-labelledby="mention-heading" hidden>
+<h3 id="mention-heading">选择任务引用</h3>
+<button id="mention-close" type="button">关闭引用选择</button>
+<p id="mention-feedback" role="status"></p>
+<div role="group" aria-labelledby="mention-agents-heading"><h4 id="mention-agents-heading">Agent 声明</h4>
+<div id="agent-picks"></div><p id="mention-agents-empty"></p></div>
+<div role="group" aria-labelledby="mention-artifacts-heading"><h4 id="mention-artifacts-heading">项目私有产物</h4>
+<div id="project-artifact-picks"></div><p id="mention-artifacts-empty"></p></div>
+</div>
 <p id="agent-selected" aria-live="polite"></p><button id="agent-clear" type="button" hidden>移除 Agent 引用</button>
-<button id="project-artifacts" type="button" disabled>选择项目产物（@）</button>
-<div id="project-artifact-picks"></div><p id="project-artifact-selected"></p>
+<p id="project-artifact-selected" aria-live="polite"></p>
 <button id="send" disabled type="submit">提交 Mock 任务</button></form>
 ${webComposerFastTextHtml}</section>
 ${webPlanCardHtml}
@@ -197,7 +203,8 @@ const terminal=new Set(['succeeded','failed','cancelled']);
 const states=new Set(['queued','submitting','running','cancel_requested',...terminal]);
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
 let token='',operation,selected,draft,historyCursor,projectCursor;
-let projectArtifacts=new Map(),agentMention,mentionEpoch=0;
+let projectArtifacts=new Map(),agentMention,mentionEpoch=0,mentionOrigin,mentionRun,mentionText;
+let composingMention=false,agentChoices=[];
 const approvalElement=by('task-approval');
 const approvalView=${reactInbox?'globalThis.rundoInboxView.mountTaskApproval(approvalElement)':'null'};
 const approvalBindings=new WeakMap();
@@ -232,7 +239,6 @@ function controls(){
     by('composer-mode-hint').textContent+=' 提交新任务或草案会停止跟随当前任务，但不会取消它。';
 
   by('mention-open').disabled=!(ready&&mode!=='plan');by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
-  by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
   by('project-history-open').disabled=!ready;
   by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
@@ -243,11 +249,21 @@ function controls(){
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
-function closeMentions(){
-  mentionEpoch++;by('agent-picks').textContent=by('project-artifact-picks').textContent='';by('mention-close').hidden=true;
+function closeMentions(restoreFocus=false){
+  const origin=mentionOrigin,wasOpen=Boolean(mentionOrigin);
+  mentionOrigin=mentionText=undefined;mentionEpoch++;agentChoices=[];
+  if(mentionRun&&operation===mentionRun){
+    mentionRun.abort();operation=undefined;
+  }
+  mentionRun=undefined;
+  for(const id of ['agent-picks','project-artifact-picks','mention-feedback','mention-agents-empty','mention-artifacts-empty'])
+    by(id).textContent='';
+  by('mention-picker').hidden=true;
+  by('mention-open').setAttribute('aria-expanded','false');
+  if(wasOpen&&restoreFocus&&token){controls();origin.focus?.();}
 }
 function clearAgentMention(){
-  agentMention=undefined;by('agent-selected').textContent='';
+  agentMention=undefined;by('agent-selected').textContent='';syncAgentChoices();
 }
 function clearProjectArtifacts(){
   projectArtifacts=new Map();by('project-artifact-picks').textContent='';by('project-artifact-selected').textContent='';
@@ -259,7 +275,7 @@ function resetProject(){
 function lock(){
   showCanvas('artifacts');
   stopPulse();resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();clearInbox();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';
-  operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;
+  operation?.abort();operation=undefined;waiting=undefined;token='';selected=undefined;draft=undefined;composingMention=false;
   input.value='';prompt.value='';target.value='';by('web-mode').value='manual';output.textContent='';by('web-recovery').textContent='';
   status.textContent='已锁定。';controls();
 }
@@ -278,7 +294,7 @@ by('unlock-form').addEventListener('submit',event=>{
   const value=input.value.trim();
   if(!value||value.length>256||!/^[!-~]+$/.test(value))return;
   if(token&&token!==value){prompt.value='';target.value='';}
-  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;by('web-mode').value='manual';
+  operation?.abort();operation=undefined;waiting=undefined;token=value;input.value='';selected=undefined;draft=undefined;composingMention=false;by('web-mode').value='manual';
   resetSettings();clearComposerDefault();resetComposerFastText();clearWebDepth();clearWebSteps();clearActionSetting();clearWatchdogSetting();clearTimeline();clearApprovalSettings();clearHistory();resetProject();clearInbox();by('history-filter').value='all';clearTaskExtras();resetSchedules();resetRouting();resetHosted();resetRisk();resetSteering();resetPairing();resetCatalog();resetThreadPreview();clearPlan();by('runtime-output').textContent='';output.textContent='';by('web-recovery').textContent='';status.textContent='已载入令牌，将在首次请求时验证。';controls();startPulse(value);return Promise.all([loadComposerDefault(value),loadInboxOnce(value)]);
 });
 const path=id=>'/v1/tasks/'+id;
@@ -404,7 +420,14 @@ function validProjectArtifact(row){
     typeof row.name==='string'&&row.name.length<=80&&Number.isSafeInteger(row.bytes)&&row.bytes>=1&&row.bytes<=16384;
 }
 const canPickProject=(id,mode)=>projectPattern.test(id)&&['manual',''].includes(mode);
-function consumeMentionTrigger(){if(prompt.value.endsWith('@'))prompt.value=prompt.value.slice(0,-1);}
+function consumeMentionTrigger(){
+  if(typeof mentionText==='string'&&prompt.value===mentionText&&mentionText.endsWith('@')){
+    prompt.value=mentionText.slice(0,-1);mentionText=undefined;
+  }
+}
+function syncAgentChoices(){
+  for(const {name,button} of agentChoices)button.setAttribute('aria-pressed',String(agentMention===name));
+}
 async function renderProjectMentions(run,projectId,epoch){
   const result=await request(run,'/v1/mock/web-project-artifacts?projectId='+projectId);
   if(epoch!==mentionEpoch||projectId!==by('web-project').value.trim())return;
@@ -427,45 +450,83 @@ async function renderProjectMentions(run,projectId,epoch){
   }
   return result.artifacts.length;
 }
-function openMentions(onlyProject=false){
+function openMentions(origin,focus){
   if(!token||operation||by('web-mode').value==='plan')return;
   const projectId=by('web-project').value.trim(),project=canPickProject(projectId,by('web-mode').value);
-  if(onlyProject&&!project)return;
   closeMentions();
-  const epoch=mentionEpoch;by('mention-close').hidden=false;
+  const epoch=mentionEpoch;
+  mentionOrigin=origin;mentionText=prompt.value;
+  by('mention-picker').hidden=false;
+  by('mention-open').setAttribute('aria-expanded','true');
+  by('mention-feedback').textContent='正在读取可选引用…';
+  if(focus)by('mention-close').focus?.();
   return act(async run=>{
-    const cap=await request(run,'/v1/mock/capabilities');
-    if(epoch!==mentionEpoch)return '已关闭引用选择。';
-    if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock')
-      return '当前预览不提供可选引用。';
-    if(!onlyProject&&cap.local?.agentCatalog===true){
-      const agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
+    mentionRun=run;
+    try{
+      const cap=await request(run,'/v1/mock/capabilities');
+      if(epoch!==mentionEpoch)return '已关闭引用选择。';
+      if(cap?.mode!=='mock-only'||cap.realProviders!==false||cap.storage!=='sqlite'||cap.driver?.id!=='preview-mock'){
+        by('mention-feedback').textContent='当前预览不提供可选引用。';
+        return by('mention-feedback').textContent;
+      }
+      let agents=[];
+      if(cap.local?.agentCatalog===true)agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
       if(epoch!==mentionEpoch)return '已关闭引用选择。';
       const picker=by('agent-picks');
       for(const agent of agents){
         const button=document.createElement('button');
         button.type='button';button.textContent='引用 Agent：'+agent.name;
         button.addEventListener('click',()=>{
-          if(!token||operation||epoch!==mentionEpoch)return;
-          agentMention=agent.name;consumeMentionTrigger();
-          by('agent-selected').textContent='@'+agent.name+'（仅引用，仍由 Mock 执行）';
-          by('agent-picks').textContent='';controls();
+          if(!token||operation||epoch!==mentionEpoch||by('web-mode').value==='plan')return;
+          if(agentMention===agent.name)clearAgentMention();
+          else{
+            agentMention=agent.name;consumeMentionTrigger();
+            by('agent-selected').textContent='@'+agent.name+'（仅引用，仍由 Mock 执行）';
+          }
+          syncAgentChoices();controls();
         });
-        picker.append(button);
+        agentChoices.push({name:agent.name,button});picker.append(button);
       }
-    }
-    if(project)await renderProjectMentions(run,projectId,epoch);
-    return epoch===mentionEpoch?'请选择引用。不会读取产物原文或运行已登记 Agent。':'已关闭引用选择。';
+      syncAgentChoices();
+      by('mention-agents-empty').textContent=agents.length?'':'没有可引用的 Agent 声明。';
+      const count=project?await renderProjectMentions(run,projectId,epoch):0;
+      if(epoch!==mentionEpoch)return '已关闭引用选择。';
+      by('mention-artifacts-empty').textContent=project?(count?'':'此项目没有可引用的产物。'):
+        '普通 Mock 模式下填写项目 ID 后可选择产物。文件须先明确导入为项目私有产物。';
+      by('mention-feedback').textContent='请选择引用。不会读取产物原文或运行已登记 Agent。';
+      return by('mention-feedback').textContent;
+    }catch(error){
+      if(epoch===mentionEpoch)by('mention-feedback').textContent='无法读取引用，请关闭后重试。';
+      throw error;
+    }finally{if(mentionRun===run)mentionRun=undefined;}
   });
 }
-for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{if(field==='web-mode')composeModeTouched=true;clearProjectArtifacts();closeMentions();controls();});
+for(const field of ['web-project','web-mode'])by(field).addEventListener('change',()=>{
+  if(field==='web-mode'){composeModeTouched=true;if(by(field).value==='plan')clearAgentMention();}
+  clearProjectArtifacts();closeMentions();controls();
+});
 by('web-project').addEventListener('input',()=>{clearProjectArtifacts();closeMentions();controls();});
-by('project-artifacts').addEventListener('click',()=>openMentions(true));
-by('mention-open').addEventListener('click',()=>openMentions());
-by('mention-close').addEventListener('click',closeMentions);
+by('mention-open').addEventListener('click',()=>mentionOrigin?closeMentions(true):openMentions(by('mention-open'),true));
+by('mention-close').addEventListener('click',()=>closeMentions(true));
 by('agent-clear').addEventListener('click',()=>{if(!operation){clearAgentMention();controls();}});
-prompt.addEventListener('input',event=>{clearComposerFastTextResult();if(!event.isComposing&&prompt.value.endsWith('@'))return openMentions();});
-prompt.addEventListener('keydown',event=>{if(event.key==='Escape')closeMentions();});
+prompt.addEventListener('compositionstart',()=>{composingMention=true;});
+prompt.addEventListener('compositionend',()=>{composingMention=false;});
+prompt.addEventListener('input',event=>{
+  clearComposerFastTextResult();
+  if(!composingMention&&!event.isComposing&&prompt.value.endsWith('@'))return openMentions(prompt,false);
+});
+function handleMentionKey(event,fromPrompt=false){
+  if(event.isComposing||composingMention||event.keyCode===229)return;
+  if(event.key==='Escape'&&mentionOrigin){event.preventDefault();closeMentions(true);return;}
+  if(fromPrompt&&token&&by('web-mode').value!=='plan'&&(!operation||mentionOrigin)&&
+    event.key==='ArrowDown'&&event.altKey&&!event.ctrlKey&&!event.metaKey){
+    event.preventDefault();
+    if(mentionOrigin)by('mention-close').focus?.();
+    else return openMentions(prompt,true);
+  }
+}
+prompt.addEventListener('keydown',event=>handleMentionKey(event,true));
+by('mention-picker').addEventListener('keydown',event=>handleMentionKey(event));
 by('submit-form').addEventListener('submit',event=>{
   event.preventDefault();
   const text=prompt.value.trim(),mode=by('web-mode').value||'manual',projectId=by('web-project').value.trim(),

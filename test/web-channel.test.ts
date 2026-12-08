@@ -75,6 +75,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   let blockedApprovalRead:{id:string;started:()=>void;release:Promise<void>}|undefined;
   const hostedRequests:string[]=[],offerRequests:string[]=[];let loseOfferAck=false;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
+  let blockMentions:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
@@ -92,7 +93,12 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const settingsDialog={open:false,showModal(){this.open=true;},close(){this.open=false;},
     addEventListener:(name:string,handler:Handler)=>element('local-settings').actions.set(name,handler)};
   let confirmRevoke=false,truncateArtifact=false,corruptTree=false,unsafeSettings=false,loseNextTrace=false;
-  const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
+  function mentionGroup(){
+    const tracked=new Set<string>();
+    return {set textContent(_value:string){for(const key of tracked)buttons.delete(key);tracked.clear();},
+      append(entry:{textContent:string;handler?:Handler}){if(entry.handler){tracked.add(entry.textContent);buttons.set(entry.textContent,entry.handler);}}};
+  }
+  const artifactPicker=mentionGroup(),agentPicker=mentionGroup();
   const markdownBody=node('fixture-markdown-container');
   const markdownPanel={hidden:true};
   const csvBody=node('fixture-csv-body'),csvPanel={hidden:true};
@@ -165,7 +171,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   }};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list','route-node-options']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:name==='agent-picks'?agentPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,rundoInboxView,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -180,6 +186,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         }
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
+      }
+      if(blockMentions&&url.startsWith('/v1/mock/web-project-artifacts?')&&config.method==='GET'){
+        const pending=blockMentions;blockMentions=undefined;pending.signal=config.signal??undefined;
+        const captured=await app.request(url,config);pending.started();await pending.release;return captured;
       }
       if(blockInbox&&url==='/v1/web/inbox'&&config.method==='GET'){
         const blocked=blockInbox;blockInbox=undefined;
@@ -245,7 +255,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
       return response;
     },
   });
-  async function fire(name:string,event='click',state:{isComposing?:boolean;key?:string}={}){
+  async function fire(name:string,event='click',state:{isComposing?:boolean;key?:string;altKey?:boolean;keyCode?:number}={}){
     const action=element(name).actions.get(event);
     assert.ok(action,name);
     await action({preventDefault(){},...state});
@@ -971,11 +981,23 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   }
   element('web-mode').value='direct';
   element('web-prompt').value='direct Web smoke @';
+  await fire('web-prompt','compositionstart');
   await fire('web-prompt','input',{isComposing:true});
+  await fire('web-prompt','keydown',{key:'ArrowDown',altKey:true});
+  assert.equal(element('mention-picker').hidden,true);
   assert.equal(buttons.has('引用 Agent：fixture-agent'),false);
-  await fire('web-prompt','input');
+  await fire('web-prompt','compositionend');
+  await fire('web-prompt','keydown',{key:'ArrowDown',altKey:true});
+  assert.equal(focused,'mention-close');
+  assert.equal(element('mention-picker').hidden,false);
+  assert.equal(attributes.get('mention-open:aria-expanded'),'true');
+  await fire('mention-picker','keydown',{key:'Escape',keyCode:229});
+  assert.equal(element('mention-picker').hidden,false);
   const staleAgent=buttons.get('引用 Agent：fixture-agent');assert.ok(staleAgent);
-  await fire('web-prompt','keydown',{key:'Escape'});
+  await fire('mention-picker','keydown',{key:'Escape'});
+  assert.equal(focused,'web-prompt');
+  assert.equal(element('mention-picker').hidden,true);
+  assert.equal(attributes.get('mention-open:aria-expanded'),'false');
   await staleAgent({preventDefault(){}});
   assert.equal(element('web-prompt').value,'direct Web smoke @');
   assert.equal(element('agent-selected').textContent,'');
@@ -1042,6 +1064,20 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(filePosts[0],filePosts[1]);
   assert.equal(db.mockArtifacts(who,tagged.id)?.length,1);
   assert.deepEqual(element('artifact-file').files,[]);
+  const mentionEntered=Promise.withResolvers<void>(),mentionRelease=Promise.withResolvers<void>();
+  const blocked={started:mentionEntered.resolve,release:mentionRelease.promise,signal:undefined as AbortSignal|undefined};
+  blockMentions=blocked;
+  const oldMentions=fire('mention-open');
+  await mentionEntered.promise;
+  element('web-project').value='another-project';
+  await fire('web-project','input');
+  assert.equal(blocked.signal?.aborted,true);
+  assert.equal(element('mention-picker').hidden,true);
+  assert.equal(element('mention-open').disabled,false);
+  mentionRelease.resolve();await oldMentions;
+  assert.equal(buttons.has('引用产物：capsule.txt'),false);
+  assert.equal(buttons.has('引用 Agent：fixture-agent'),false);
+  element('web-project').value='browser-fixture';
   element('web-prompt').value='synthetic context @';
   await fire('web-prompt','input');
   const capsule=buttons.get('引用产物：capsule.txt');assert.ok(capsule);
@@ -1053,6 +1089,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.match(element('web-task-context').textContent,/capsule.txt/);
   assert.match(element('web-task-context').textContent,/@fixture-agent/);
   assert.equal(element('agent-selected').textContent,'');
+  assert.equal(element('mention-picker').hidden,true);
   assert.doesNotMatch(db.get(who,details().id)?.text??'',/sample bytes not forwarded|artifact:\/\//);
   assert.equal(element('project-artifact-selected').textContent,'');
   element('web-project').value='';
