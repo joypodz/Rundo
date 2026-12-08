@@ -28,7 +28,7 @@ async function availablePort(){
 const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'scripts','rundo.ts');
 const requirePg=createRequire(join(root,'apps','server','package.json'));
 const {Client}=requirePg('pg') as {Client:new(options:Record<string,unknown>)=>{
-  connect():Promise<void>;query(sql:string):Promise<{rows:Array<{version:number;host:string;role:string}>}>;end():Promise<void>;
+  connect():Promise<void>;query(sql:string,params?:unknown[]):Promise<{rows:Array<{version:number;host:string;role:string}>}>;end():Promise<void>;
 }};
 const connectionString='postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres';
 const engine=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
@@ -52,6 +52,7 @@ const env={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:work,TMPDIR:work,PORT:String
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
 const start=()=>spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
 let child=start(),exited=once(child,'exit');
+let observer:ReturnType<typeof spawn>|undefined,observerExited:ReturnType<typeof once>|undefined;
 async function stop(){
   if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
   const guard=setTimeout(()=>child.kill('SIGKILL'),3000);
@@ -86,6 +87,30 @@ try{
     return /不会改用 SQLite/.test(stderr)&&!stderr.includes(badPassword);
   });
   assert.equal((await call('/v1/mock/capabilities',undefined,false)).status,401);
+  const observerPort=await availablePort(),observerOrigin='http://127.0.0.1:'+observerPort;
+  const observerToken=randomBytes(32).toString('hex');
+  const observerScript=join(root,'scripts','postgres-observer.ts');
+  const observerEnv={...env,PORT:String(observerPort),RUNDO_POSTGRES_OBSERVER_TOKEN:observerToken};
+  await assert.rejects(exec(process.execPath,[observerScript,'--local-read-only'],{
+    env:{...observerEnv,RUNDO_POSTGRES_SCHEMA:schema+'_cold'},timeout:6000,
+  }),error=>/没有迁移或启动写入实例/.test(String((error as {stderr?:unknown}).stderr)));
+  observer=spawn(process.execPath,[observerScript,'--local-read-only'],{cwd:root,env:observerEnv,stdio:'ignore'});
+  observerExited=once(observer,'exit');
+  const observe=(path:string,method='GET',credential=observerToken)=>fetch(observerOrigin+path,{
+    method,headers:{authorization:'Bearer '+credential},redirect:'error',signal:AbortSignal.timeout(2500),
+  });
+  let observerReady=false;
+  for(let i=0;i<100;i++){
+    if(observer.exitCode!==null)break;
+    observerReady=await observe('/health').then(async response=>response.ok&&
+      ((await response.json()) as {readOnly:boolean;mode:string}).mode==='mock-observer').catch(()=>false);
+    if(observerReady)break;
+    await delay(25);
+  }
+  assert.equal(observerReady,true);
+  assert.equal((await observe('/v1/tasks','POST')).status,405);
+  assert.equal((await observe('/web')).status,404);
+  assert.match(await (await observe('/observer')).text(),/只读观察/);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
   const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean};realProviders:boolean};
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
@@ -103,6 +128,21 @@ try{
   const message={channel:'cli',installation:'test',thread:'proof',messageId:randomUUID(),text:'synthetic preview'};
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};
+  const observerPath='/v1/observer/tasks/'+task.id;
+  assert.equal((await observe(observerPath,'GET',token)).status,401);
+  assert.equal((await observe(observerPath+'/cancel','POST')).status,405);
+  const observed=(await (await observe(observerPath)).json()) as {task:{id:string;state:string;approval:string};events:unknown[]};
+  assert.deepEqual(observed.task,{id:task.id,state:'queued',approval:'pending'});
+  assert.doesNotMatch(JSON.stringify(observed),/synthetic preview|actionDigest|externalId/);
+  const foreignId=randomUUID(),foreign=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
+  await foreign.connect();
+  try{
+    await foreign.query('SET search_path TO '+schema);
+    await foreign.query(`INSERT INTO rundo_tasks(id,tenant,actor,channel,installation,thread,text,driver_id)
+      VALUES($1,'different-tenant','different-actor','cli','fixture','foreign','synthetic foreign body','preview-mock')`,[foreignId]);
+  }finally{await foreign.end();}
+  assert.equal((await observe('/v1/observer/tasks/'+foreignId)).status,404);
+
   assert.equal(task.approval.state,'pending');
   // Every preview is process-local; the note is bound to the task and exact workbook bytes in PostgreSQL.
   const notesPath='/v1/mock/workbooks/'+task.id;
@@ -170,6 +210,12 @@ try{
     await delay(30);
   }
   assert.deepEqual(states,['queued','pending','approved','submitting','running','succeeded']);
+  const viewed=await (await observe(observerPath+'?after=3')).json() as {
+    task:{id:string;state:string;approval:string};events:Array<{seq:number;state:string}>;
+  };
+  assert.deepEqual(viewed.task,{id:task.id,state:'succeeded',approval:'approved'});
+  assert.deepEqual(viewed.events.map(({seq,state})=>[seq,state]),[[4,'submitting'],[5,'running'],[6,'succeeded']]);
+
   const recovered=(await (await call('/v1/tasks/'+task.id)).json() as {task:{externalId:string}}).task;
   assert.equal(recovered.externalId,originalId);
   const stream=await fetch(origin+'/v1/tasks/'+task.id+'/events',{headers:{
@@ -334,7 +380,14 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
-  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
+  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 写入排他和只读观察并行、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
-  try{await stop();}finally{await rm(work,{recursive:true,force:true});}
+  try{
+    if(observer&&observerExited){
+      if(observer.exitCode===null&&observer.signalCode===null)observer.kill('SIGTERM');
+      const guard=setTimeout(()=>observer?.kill('SIGKILL'),3000);
+      try{await observerExited;}finally{clearTimeout(guard);}
+    }
+    await stop();
+  }finally{await rm(work,{recursive:true,force:true});}
 }

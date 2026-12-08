@@ -94,3 +94,14 @@ node scripts/postgres-preview-proof.ts --isolated-synthetic
 `scripts/qoder-offline-initialize-proof.ts --isolated-runner --preflight` 先核对独立网络、进程和文件系统；未通过则不会启动 Qoder。用 `--archive /absolute/qodercli-1.1.107.tgz` 才会检查固定包的 SHA-512，并只解出已核对的两个入口文件，不安装依赖或运行安装脚本。独立的空工作目录、用户配置和临时目录不会读到项目、真实认证或宿主私有目录；根据 [Qoder 设置文档](https://docs.qoder.com/cli/installation#auto-upgrade-settings)关闭自动更新。只尝试 ACP v1 的 `initialize`，不创建会话或调用模型。
 
 本次云端隔离预检通过，固定包完整性通过，但没有收到有效的初始化回执；**实机 Qoder 未验收**。现有 ACP v2 合成测试不能代替这个验证，也不能据此推断真实账号可用模型。
+
+
+### PostgreSQL 只读观察
+
+唯一的正常预览实例先初始化临时 PostgreSQL schema 并持有写入排他锁。使用相同的 `RUNDO_POSTGRES_URL` 和 `RUNDO_POSTGRES_SCHEMA`、单独端口及不同的 64 位十六进制 `RUNDO_POSTGRES_OBSERVER_TOKEN`，运行：
+
+```sh
+RUNDO_STORAGE_BACKEND=postgres PORT=8790 node scripts/postgres-observer.ts --local-read-only
+```
+
+浏览器访问回环 `/observer`，输入观察令牌和任务 ID。该进程使用默认事务只读的数据库连接，要求 schema 已存在；只查询当前本机预览所有者所选任务的状态、审批状态及有限事件元数据，不加载请求正文、凭据、产物或 Worker。拒绝写入、迁移、投递和执行，也不会把 PostgreSQL 失效回退成 SQLite。测试覆盖正常 writer 与独立 observer 并行以及第二 writer 被拒绝；这不是多写入实例、跨主机部署或故障转移。
