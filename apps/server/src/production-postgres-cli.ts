@@ -55,7 +55,7 @@ async function run(path:string){
         }finally{connection.release(!healthy);}
       },
     };
-    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,enableReadReview:enrolled.allowRead,
+    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);

@@ -1,6 +1,6 @@
 import {timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal} from '@rundo/protocol/ingress-contract';
 
 const positive=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const chatId=z.number().int().refine(value=>value!==0);

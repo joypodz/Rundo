@@ -275,3 +275,31 @@ test('optional PostgreSQL runtime presents and consumes a live, exact local read
   }
   assert.equal(final,'succeeded');
 });
+
+test('registered channel ingress uses the same approval gate and private projection in PostgreSQL',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const pg=new PGlite();t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const token='bb'.repeat(32),driverId='local-acp',webhookSecret='synthetic_no_real_telegram_credential';
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId,
+    telegram:{installation:'local-fixture',user:'6543',chat:'6543',topic:'0',bot:'fixturebot',webhookSecret},
+    hooks:{async bind(){throw Error('fixture task must not start');},onText(){}}});
+  try{
+    const admitted=await runtime.app.request('/v1/runtime/channels/telegram/events',{method:'POST',
+      headers:{'x-telegram-bot-api-secret-token':webhookSecret},
+      body:JSON.stringify({update_id:192,message:{message_id:6,chat:{id:6543,type:'private'},from:{id:6543,is_bot:false},
+        text:'/rundo PostgreSQL fixture only',entities:[{type:'bot_command',offset:0,length:6}]}})});
+    assert.equal(admitted.status,200);
+    const headers={authorization:'Bearer rundo-owner-'+token},base='/v1/runtime/tasks';
+    const {items}=await (await runtime.app.request(base,{headers})).json() as {items:{id:string;source:string;attention:string}[]};
+    assert.equal(items.length,1);
+    assert.equal(items[0]?.source,'telegram');
+    assert.equal(items[0]?.attention,'task');
+    assert.ok(!JSON.stringify(items).includes('PostgreSQL fixture only'));
+    const details=await (await runtime.app.request(base+'/'+items[0]!.id,{headers})).json() as
+      {task:{externalRequest:{source:string;text:string};approval:{state:string}}};
+    assert.deepEqual(details.task.externalRequest,{source:'telegram',text:'PostgreSQL fixture only'});
+    assert.equal(details.task.approval.state,'pending');
+    assert.equal(await runtime.pump(),0);
+  }finally{await runtime.close();}
+});

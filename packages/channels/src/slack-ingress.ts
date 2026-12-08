@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal} from '@rundo/protocol/ingress-contract';
 
 const SlackId=z.string().regex(/^[A-Za-z0-9]{2,48}$/);
 const SlackTs=z.string().regex(/^[1-9][0-9]{9,12}\.[0-9]{6}$/);

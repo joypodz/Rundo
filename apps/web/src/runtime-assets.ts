@@ -24,7 +24,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="external-request" hidden></pre>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
 <p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
@@ -418,6 +418,11 @@ function render(){
   taskSection.hidden=!task;
   if(!task)return;
   phase.textContent=states[task.state]??'状态未确认';
+  const external=find('external-request');
+  const source={slack:'Slack',feishu:'飞书',telegram:'Telegram'}[task.externalRequest?.source];
+  external.hidden=!source;
+  const preview=external.hidden?'':'来自 '+source+' 的请求：\n'+task.externalRequest.text;
+  if(external.textContent!==preview)external.textContent=preview;
   approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);

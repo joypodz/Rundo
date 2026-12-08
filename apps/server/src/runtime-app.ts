@@ -10,6 +10,7 @@ import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from './runtime-device-owner.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
+import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
 import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
@@ -17,7 +18,7 @@ import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}>;
+  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -52,13 +53,20 @@ export function createRuntimeApp(options:Options){
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
   }
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  const intake=runtimeChannelIntake(options,owner,(who,event)=>
+    ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
+  app.route('/',intake.app);
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
   }
   if(sessions)app.route('/',sessions.app);
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
+    async bind(who,task){
+      if(!acceptedRuntimeSource(task,intake.sources))return undefined;
+      return hooks.bind(who,task);
+    },
     followups:(run,externalId,actor)=>actor?{
       claim:()=>followups.claim(actor,run.runId,externalId),
       settle:(id,insertedId)=>{

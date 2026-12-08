@@ -3,7 +3,7 @@ import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
-import type {Approval,Task} from './runtime-types.ts';
+import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -225,14 +225,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
   }
-  inbox(who:Principal,driverId:string){
-    return this.#db.prepare(`SELECT t.id,t.state,t.cancel_pending AS cancelPending,a.state AS approvalState
+  inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+    return this.#db.prepare(`SELECT t.id,t.state,t.channel,t.cancel_pending AS cancelPending,a.state AS approvalState
       FROM runtime_tasks t JOIN runtime_approvals a ON t.id=a.task_id
-      WHERE t.tenant=? AND t.actor=? AND t.channel='web' AND t.installation='runtime' AND t.driver_id=?
+      WHERE t.tenant=? AND t.actor=? AND t.driver_id=? AND
+        ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=?) OR
+          (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?))
       ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
         WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
-        a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId) as unknown as Array<{
-          id:string;state:RunState;cancelPending:number;approvalState:Approval['state'];
+        a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null) as unknown as Array<{
+          id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state'];
         }>;
   }
   sessionTree(who:Principal,id:string){

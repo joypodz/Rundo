@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal} from '@rundo/protocol/ingress-contract';
 
 const PositiveId=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const Sender=z.object({id:PositiveId,login:z.string().min(1).max(60),type:z.string().min(1).max(24)});

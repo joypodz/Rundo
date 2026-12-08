@@ -5,6 +5,8 @@ import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import type {LocalAgent,WorkspaceGrant} from '@rundo/agent-drivers/node';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
+import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from './runtime-channel-intake.ts';
+import {RuntimeSlackRegistration} from './runtime-slack.ts';
 import {runtimeArtifactReader} from './runtime-artifact-reader.ts';
 
 const invalid=()=>Error('本机生产运行端配置无效');
@@ -13,6 +15,7 @@ const localPath=z.string().max(4096).refine(x=>isAbsolute(x)&&!control.test(x)&&
 const identifier=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),
+  slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:z.strictObject({workspace:identifier,root:localPath,executable:localPath,
     args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
     searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
@@ -69,7 +72,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(['error','refusal','max_tokens','max_turn_requests'].includes(evidence.stopReason))
       return {state:'failed',summary:'已登记 Agent 确认未能完成本轮任务。'};
   }
-  return Object.freeze({directory,owner:identity,port,workspace:grant.workspace,ownerToken,bind,reconcileResult,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,reconcileResult,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});
 }

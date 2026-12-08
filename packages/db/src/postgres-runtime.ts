@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
-import type {Approval,Task} from './runtime-types.ts';
+import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
 import {validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
@@ -299,14 +299,16 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       JOIN rundo_runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND o.seq>$4 ORDER BY o.seq LIMIT 32`,[...key(who,id),after])).rows;
   }
-  async inbox(who:Principal,driverId:string){
-    return (await this.#db.query<{id:string;state:RunState;cancelPending:number;approvalState:Approval['state']}>(`
-      SELECT t.id,t.state,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
+  async inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+    return (await this.#db.query<{id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state']}>(`
+      SELECT t.id,t.state,t.channel,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
       FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON t.id=a.task_id
-      WHERE t.tenant=$1 AND t.actor=$2 AND t.channel='web' AND t.installation='runtime' AND t.driver_id=$3
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.driver_id=$3 AND
+        ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=$4) OR
+          (t.channel='feishu' AND t.installation=$5) OR (t.channel='telegram' AND t.installation=$6))
       ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
         WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
-        a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId])).rows;
+        a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null])).rows;
   }
   async sessionTree(who:Principal,id:string){
     const {rows}=await this.#db.query<{id:string;state:RunState;elapsed:string|number|null;contextUsed:number|null;contextSize:number|null}>(`

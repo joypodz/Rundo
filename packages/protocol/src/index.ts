@@ -2,15 +2,9 @@ import { z } from 'zod';
 import {RemoteStatus} from './execution.ts';
 export {RemoteStatus} from './execution.ts';
 
-const Id=z.string().trim().min(1).max(128);
-const Text=z.string().trim().min(1).max(12_000);
-export const Principal=z.strictObject({tenant:Id,actor:Id});
-export type Principal=z.infer<typeof Principal>;
-export const Inbound=z.strictObject({
-  channel:z.enum(['web','cli','github','feishu','slack','telegram','vscode']),
-  installation:Id,thread:Id,messageId:Id,text:Text
-});
-export type Inbound=z.infer<typeof Inbound>;
+import {Identity as Id,InboundText as Text,Principal} from './ingress-contract.ts';
+export {Principal,Inbound,ExternalScope} from './ingress-contract.ts';
+
 export const ApprovalDecision=z.strictObject({
   approvalId:Id,actionDigest:z.string().regex(/^[0-9a-f]{64}$/),decision:z.enum(['approve','reject'])
 });
@@ -62,10 +56,6 @@ export const ProtocolFixtureSources=Object.freeze({
   telegram:Object.freeze({channel:'telegram',installation:'telegram-fixture'} as const),
 });
 export type PreviewReceiptScope=typeof MockChannelSource|typeof ProtocolFixtureSources[keyof typeof ProtocolFixtureSources];
-export const ExternalScope=z.strictObject({
-  tenant:Id,channel:z.enum(['github','feishu','slack','telegram']),installation:Id
-});
-export type ExternalScope=z.infer<typeof ExternalScope>;
 export const TerminalRunState=z.enum(['succeeded','failed','cancelled']);
 export type TerminalRunState=z.infer<typeof TerminalRunState>;
 

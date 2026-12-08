@@ -6,6 +6,7 @@ import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
+import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {mountRuntimeAssets} from './runtime-assets-routes.ts';
 
@@ -16,7 +17,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;driverId:string;hooks:Hooks;enableReadReview?:boolean;readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;driverId:string;hooks:Hooks;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }>){
   const {ownerToken,driverId,clock,hooks}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor)throw Error('运行端授权配置无效');
@@ -33,13 +34,19 @@ export function createPostgresRuntimeApp(options:Readonly<{
   mountRuntimeAssets(app);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId));
+  app.route('/',intake.app);
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }}));
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{
-    bind:hooks.bind,reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,
+    async bind(who,task){
+      if(!acceptedRuntimeSource(task,intake.sources))return undefined;
+      return hooks.bind(who,task);
+    },
+    reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,
     onTool(event){
       writes=writes.then(async()=>{
         if(!writeFailed&&await ledger.recordTool(owner,event.runId,event.externalId,event))hooks.onTool?.(event);

@@ -1,6 +1,6 @@
 import {createDecipheriv,createHash,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal} from '@rundo/protocol/ingress-contract';
 
 const Identifier=z.string().regex(/^[A-Za-z0-9_-]{2,100}$/);
 const OptionalId=z.union([Identifier,z.literal('')]).transform(id=>id||undefined).optional();

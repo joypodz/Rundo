@@ -2,13 +2,14 @@ import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
-import type {Task} from '@rundo/db';
+import type {RuntimeExternalSources,Task} from '@rundo/db';
 import type {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
 import {parseArtifactDiff,previewArtifactDiff} from './runtime-artifact-diff.ts';
 import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
+import {acceptedRuntimeSource} from './runtime-channel-intake.ts';
 import {streamRuntimeOutput} from './runtime-output-stream.ts';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
@@ -17,7 +18,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
@@ -30,13 +31,14 @@ const id=z.uuid();
 function detail(t:Task){
   // Provider handles, paths, full prompt and environment never appear here.
   return {id:t.id,driverId:t.driverId,state:t.state,cancellationRequested:Boolean(t.cancelPending),
+    ...(t.channel!=='web'?{externalRequest:{source:t.channel,text:t.text}}:{}),
     ...(t.approval?{approval:{id:t.approval.id,state:t.approval.state,actionDigest:t.approval.actionDigest,
       expiresAt:t.approval.expiresAt}}:{})};
 }
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,ledger,externalSources,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -54,7 +56,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     const parsed=id.safeParse(value);
     if(!parsed.success)return;
     const task=await ledger.get(who,parsed.data);
-    return task?.driverId===driverId&&task.channel==='web'&&task.installation==='runtime'?task:undefined;
+    const validSource=task&&acceptedRuntimeSource(task,externalSources);
+    return task?.driverId===driverId&&validSource?task:undefined;
   };
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
     c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
@@ -86,13 +89,13 @@ export function makeRuntimeTaskRoutes(config:Config){
     }catch{return c.json({error:'任务提交未确认'},409);}
   });
   app.get('/v1/runtime/tasks',async c=>{
-    const who=c.get('actor'),tasks=await ledger.inbox(who,driverId);
+    const who=c.get('actor'),tasks=await ledger.inbox(who,driverId,externalSources);
     // Prioritize permissions on the live run, without exposing prompts, paths, or approval tokens.
     const items=tasks.map(task=>{
       const attention=task.state==='queued'&&task.approvalState==='pending'?'task':
         readApprovals?.view(task.id)?'read':followups?.pending(who,task.id)?'followup':null;
       const lane:'attention'|'running'|'history'=attention?'attention':(['queued','submitting','running','cancel_requested'].includes(task.state)?'running':'history');
-      return {id:task.id,state:task.state,lane,attention,cancellationRequested:Boolean(task.cancelPending)};
+      return {id:task.id,state:task.state,lane,attention,...(task.channel!=='web'?{source:task.channel}:{}),cancellationRequested:Boolean(task.cancelPending)};
     });
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
