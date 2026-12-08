@@ -1,0 +1,70 @@
+import {createHash,timingSafeEqual} from 'node:crypto';
+import {Hono} from 'hono';
+import type {Principal} from '@rundo/protocol';
+import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {createLocalAcpWorker} from './local-acp-worker.ts';
+import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
+import {mountRuntimeAssets} from './runtime-assets-routes.ts';
+
+type Hooks=Parameters<typeof createLocalAcpWorker>[2];
+const prefix='Bearer rundo-owner-';
+const secret=/^[a-f0-9]{64}$/;
+const digest=(value:string)=>createHash('sha256').update(value).digest();
+
+/** Optional PostgreSQL runtime, without preview or Redis dependencies. */
+export function createPostgresRuntimeApp(options:Readonly<{
+  store:RuntimePostgres;owner:Principal;ownerToken:string;driverId:string;hooks:Hooks;clock?:()=>number;
+}>){
+  const {ownerToken,driverId,clock,hooks}=options;
+  if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor)throw Error('运行端授权配置无效');
+  const owner=Object.freeze({...options.owner}),expected=digest(ownerToken);
+  const ledger=new PostgresRuntimeRepository(options.store,clock),app=new Hono();
+  let ending=false,writeFailed=false;
+  let writes=Promise.resolve();
+  app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
+  app.use('*',async(c,next)=>{
+    if(ending||writeFailed)return c.json({error:'Rundo 运行端暂不可用'},503);
+    return next();
+  });
+  app.get('/healthz',c=>c.json({ok:true}));
+  mountRuntimeAssets(app);
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,async authenticate(request){
+    const header=request.headers.get('authorization')??'';
+    const token=header.startsWith(prefix)?header.slice(prefix.length):'';
+    return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
+  }}));
+  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{
+    bind:hooks.bind,reconcileResult:hooks.reconcileResult,
+    onText(event){
+      // Preserve arrival order and drain writes before polling for terminal state.
+      writes=writes.then(async()=>{
+        if(writeFailed)return;
+        if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))hooks.onText(event);
+      }).catch(()=>{writeFailed=true;});
+    },
+  });
+  let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
+  function pump(){
+    if(ending||writeFailed)return Promise.resolve(0);
+    pumping??=(async()=>{
+      await writes;
+      let count=0;
+      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,acceptsNewRun())){
+        if(ending||writeFailed)break;
+        if(starts&&!acceptsNewRun())continue;
+        await worker.tick({tenant,actor},id);
+        await writes;
+        ++count;
+      }
+      return count;
+    })().finally(()=>{pumping=undefined;});
+    return pumping;
+  }
+  function close(){
+    ending=true;
+    return closing??=(async()=>{
+      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await writes;}
+    })();
+  }
+  return Object.freeze({app,pump,close});
+}

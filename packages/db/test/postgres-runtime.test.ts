@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 import {PostgresRuntimeRepository,postgresRuntimeMigration} from '../src/postgres-runtime.ts';
@@ -47,4 +48,52 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   clock=1001;
   assert.equal(await store.begin(owner,next.id),false);
   assert.equal((await store.get(owner,next.id))?.approval.state,'expired');
+});
+
+test('the optional production PostgreSQL app runs the direct task API against a synthetic ACP process',async t=>{
+  const {mkdtemp,realpath,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime-loopback.ts');
+  const pg=new PGlite();
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-postgres-runtime-')));
+  const executable=await realpath(process.execPath);
+  const peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const token='ab'.repeat(32);
+  let close:()=>Promise<void>=async()=>{};
+  t.after(async()=>{try{await close();}finally{await pg.close();await rm(root,{recursive:true,force:true});}});
+  await pg.exec(postgresRuntimeMigration);
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId:'local-acp',hooks:{
+    async bind(_who,task){return {agent:{executable,cwd:root,args:[peer,'ready',task.id+':start']},
+      grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true};},
+    onText(){},
+    async reconcileResult(_task,evidence){if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'fixture verified'};},
+  }});
+  close=runtime.close;
+  const server=await listenRuntimeLoopback(runtime);
+  close=server.close;
+  const base='/v1/runtime/tasks';
+  const request=(route:string,body?:object)=>fetch(server.url+route,{method:body?'POST':'GET',
+    headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},
+    body:body?JSON.stringify(body):undefined});
+  assert.equal((await request(base,{messageId:randomUUID(),text:'synthetic approved text',mode:'orchestrate'})).status,409);
+  const created=await request(base,{messageId:randomUUID(),text:'synthetic approved text'});
+  assert.equal(created.status,201);
+  const {task}=await created.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
+  const route=base+'/'+task.id;
+  assert.equal((await request(route+'/approval',{
+    approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve',
+  })).status,200);
+  let final=false;
+  for(let i=0;i<40;i++){
+    const now=await (await request(route)).json() as {task:{state:string}};
+    if(now.task.state==='succeeded'){final=true;break;}
+    await new Promise(resolve=>setTimeout(resolve,75));
+  }
+  assert.equal(final,true);
+  assert.deepEqual(await (await request(route+'/output')).json(),{
+    chunks:[{seq:1,messageId:'fixture-agent',text:'fixture output'}],nextAfter:1,
+  });
 });

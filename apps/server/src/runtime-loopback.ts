@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {createServer} from 'node:http';
 import type {createRuntimeApp} from './runtime-app.ts';
 
-type Runtime=ReturnType<typeof createRuntimeApp>;
+type Runtime=Pick<ReturnType<typeof createRuntimeApp>,'app'|'pump'|'close'>&{bindLoopback?:(origin:string)=>void};
 const loopback='127.0.0.1';
 const pollMs=250;
 
@@ -29,7 +29,7 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
     const address=server.address();
     if(typeof address!=='object'||!address||address.address!==loopback)throw Error('本地运行端地址未确认');
     authority=loopback+':'+address.port;
-    runtime.bindLoopback('http://'+authority);
+    runtime.bindLoopback?.('http://'+authority);
   }catch(error){
     if(server.listening)await new Promise<void>((resolve)=>server.close(()=>resolve()));
     await runtime.close();
