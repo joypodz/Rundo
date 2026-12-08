@@ -7,7 +7,7 @@ import {builtinAgent} from '@rundo/protocol/agent-catalog';
 import {builtInPlan,builtinCatalog} from './agent-plan.ts';
 
 const filename = 'rundo-agent.json';
-const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name>';
+const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>';
 
 async function addManifest(home:string,manifest:AgentManifest){
   await mkdir(home,{recursive:true,mode:0o700});
@@ -35,6 +35,10 @@ export async function agentCommand(args: string[], cwd = process.cwd(), env = pr
     if(!plan.available)return {registered:false,plan};
     await addManifest(previewDataDir(env),candidate.manifest);
     return {registered:candidate.manifest.name,authStatus:plan.authStatus};
+  }
+  if(command==='install'&&value&&extra.length===1){
+    const {interactiveInstall}=await import('./agent-install.ts');
+    return interactiveInstall(value,extra[0],env);
   }
   if (extra.length > 0) throw new Error(usage);
   if (command === 'create') {

@@ -12,7 +12,7 @@ const usage = [
   'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
   'pnpm rundo pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock grant <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
   'pnpm rundo device <mock|mock-batch> <node-id> <idle|busy> [idle|busy ...] | device worker <node-id> [seconds]',
-  'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name>',
+  'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>',
 ].join('\n');
 const taskCommands=new Set(['submit','status','trace','cancel','children','tree','inputs','spawn','approve','reject']);
 

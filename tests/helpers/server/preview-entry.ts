@@ -1,25 +1,25 @@
-import { serve } from '@hono/node-server';
+import { serveHttp } from '../../../apps/server/src/listen-http.ts';
 import { createHmac,timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type {ExternalScope,Inbound,Principal} from '@rundo/protocol';
-import {listLocalWorkspaceAliases} from '@rundo/protocol/local-workspaces';
-import { listRegisteredAgents,previewDataDir, previewToken } from '@rundo/protocol/local-preview';
-import { Ledger, MockDevices, MockPairing } from '@rundo/db';
-import { DurableMockDriver } from '@rundo/agent-drivers/durable-mock';
-import { ControlPlane } from './control-plane.ts';
-import { makeApp } from './app.ts';
-import {makeProtocolFixture} from './protocol-fixture.ts';
-import { makeMockIngress } from './mock-channel.ts';
-import { readStorageConfig,readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag } from './storage.ts';
-import { isLocalPreviewRequest } from './loopback.ts';
-import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
-import {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
-import { attachMockDeviceSocket } from './mock-device-socket.ts';
-import {listenMockDeviceTls,mockDeviceTlsServer} from './mock-device-tls.ts';
-import {createRedisTaskWake} from './redis-task-wake.ts';
-import {createRedisIngress} from './redis-ingress.ts';
+import type {ExternalScope,Inbound,Principal} from '../../../packages/protocol/src/index.ts';
+import {listLocalWorkspaceAliases} from '../../../packages/protocol/src/local-workspaces.ts';
+import { listRegisteredAgents,previewDataDir, previewToken } from '../../../packages/protocol/src/local-preview.ts';
+import { Ledger, MockDevices, MockPairing } from '../../../packages/db/src/index.ts';
+import { DurableMockDriver } from '../../../packages/agent-drivers/src/durable-mock.ts';
+import { ControlPlane } from '../../../apps/server/src/control-plane.ts';
+import { makeApp } from '../../../apps/server/src/app.ts';
+import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts';
+import { makeMockIngress } from '../../../apps/server/src/mock-channel.ts';
+import { readStorageConfig,readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag } from '../../../apps/server/src/storage.ts';
+import { isLocalPreviewRequest } from '../../../apps/server/src/loopback.ts';
+import {MockHostedLeases} from '../../../apps/server/src/cloud-runner/mock-leases.ts';
+import {MockCredentialRehearsal} from '../../../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
+import { attachMockDeviceSocket } from '../../../apps/server/src/mock-device-socket.ts';
+import {listenMockDeviceTls,mockDeviceTlsServer} from '../../../apps/server/src/mock-device-tls.ts';
+import {createRedisTaskWake} from '../../../apps/server/src/redis-task-wake.ts';
+import {createRedisIngress} from '../../../apps/server/src/redis-ingress.ts';
 
 const storage=readStorageConfig();
 readPostgresSteeringFlag(storage.kind);
@@ -45,7 +45,7 @@ if(workspaces!==undefined&&workspaces!=='0'&&workspaces!=='1')throw Error('RUNDO
 const readWorkspaceAliases=workspaces==='1'?()=>listLocalWorkspaceAliases(previewDataDir()):undefined;
 const secret=await previewToken();
 if(storage.kind==='postgres'){
-  const {startPostgresPreview}=await import('./postgres-preview.ts');
+  const {startPostgresPreview}=await import('../../../apps/server/src/postgres-preview.ts');
   await startPostgresPreview(storage,port,secret,redisIngress,wake,readWorkspaceAliases);
 }else{
   const path=previewDataDir();
@@ -104,7 +104,7 @@ if(storage.kind==='postgres'){
       throw error;
     }
   }
-  const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
+  const server=serveHttp({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?
     app.fetch(request,...rest):new Response('This preview only accepts direct local requests.',{status:403}),
     hostname:'127.0.0.1',port},()=>console.log('Rundo local Mock API ready'));
   if(webSocketEnabled&&!secureDevice)stopDeviceSocket=attachMockDeviceSocket(server,devices,port,authenticate);

@@ -12,7 +12,7 @@
     "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
     "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts && pnpm --filter @rundo/web test",
-    "dev": "node apps/server/src/main.ts",
+    "dev": "node tests/helpers/server/preview-entry.ts",
     "smoke": "node scripts/smoke.ts && vitest run --project smoke",
     "demo:web": "node scripts/web-demo.ts",
     "rundo": "node scripts/rundo.ts"

@@ -10,7 +10,8 @@ try{
     if(scope!=='--local'||extra.length!==0)throw new Error('用法：pnpm rundo up --local');
     readPostgresSteeringFlag(readStorageConfig().kind);
     if(process.env.RUNDO_PREVIEW_TOKEN===undefined)await initLocalPreview();
-    await import('../apps/server/src/main.ts');
+    // This repository launcher is the explicit development preview, not the distributable CLI.
+    await import('../tests/helpers/server/preview-entry.ts');
   }
 }catch(error){
   console.error(error instanceof Error?error.message:'Rundo 启动失败');
