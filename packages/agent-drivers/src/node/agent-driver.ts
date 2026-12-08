@@ -1,0 +1,90 @@
+import {randomUUID} from 'node:crypto';
+import {RemoteStatus} from '@rundo/protocol';
+import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
+import {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
+import type {LocalAgent} from './acp-stdio.ts';
+import type {WorkspaceGrant} from './safety-fuse.ts';
+
+type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization}>;
+type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
+type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
+type Hooks=Readonly<{
+  resolve(request:Readonly<StartRequest>):Promise<ResolvedRun|undefined>;
+  text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
+  // Foreground idle is not a task result. A separate durable policy must confirm it.
+  reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence):Promise<FinalResult|undefined>;
+}>;
+type Entry={request:Readonly<StartRequest>;id:string;controller:AbortController;
+  receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean};
+const denied=()=>Error('ACP 执行尚未确认；不自动重试');
+const valid=(key:string)=>typeof key==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key);
+async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
+  const bound=AbortSignal.any([signal,AbortSignal.timeout(3000)]);
+  bound.throwIfAborted();
+  let reject:()=>void=()=>{};
+  const stopped=new Promise<never>((_resolve,fail)=>{
+    reject=()=>fail(denied());
+    bound.addEventListener('abort',reject,{once:true});
+  });
+  try{return await Promise.race([stopped,op()]);}
+  finally{bound.removeEventListener('abort',reject);}
+}
+
+export class AcpLocalAgentDriver implements Driver {
+  readonly capabilities:DriverCapabilities=Object.freeze({protocolVersion:1,execution:'local',recoveryLookup:false,cancellation:false});
+  #stopped=false;
+  readonly #attempts=new Map<string,Entry>();
+  readonly #handles=new Map<string,Entry>();
+  readonly #running=new Set<Promise<void>>();
+  readonly #hooks:Hooks;
+  constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
+
+  async start(request:StartRequest){
+    if(this.#stopped||!valid(request.runId)||request.idempotencyKey!==request.runId+':start'||
+      typeof request.prompt!=='string'||!request.prompt.trim()||Buffer.byteLength(request.prompt)>12_000)throw denied();
+    const prior=this.#attempts.get(request.idempotencyKey);
+    if(prior){
+      if(prior.request.runId!==request.runId||prior.request.prompt!==request.prompt||prior.ambiguous)throw denied();
+      return prior.receipt;
+    }
+    if(this.#attempts.size>=256||this.#running.size>=8)throw denied();
+    const id=randomUUID(),controller=new AbortController();
+    const start=Promise.withResolvers<{externalId:string}>();
+    const entry:Entry={request:Object.freeze({...request}),id,controller,receipt:start.promise,observed:false,ambiguous:false};
+    this.#attempts.set(request.idempotencyKey,entry);
+    const work=(async()=>{
+      try{
+        const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request));
+        if(!binding||controller.signal.aborted)throw denied();
+        const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
+          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt},binding.authorize,
+          event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
+            controller.signal.throwIfAborted();
+            entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
+          });
+        const reconcile=this.#hooks.reconcileResult;
+        const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome)):undefined);
+        if(final.success&&final.data.state!=='running')entry.result=final.data;
+        else entry.ambiguous=true;
+      }catch{
+        entry.ambiguous=true;start.reject(denied());
+      }
+    })();
+    this.#running.add(work);
+    void work.then(()=>this.#running.delete(work),()=>this.#running.delete(work));
+    return entry.receipt;
+  }
+
+  async getStatus(externalId:string):Promise<RemoteStatus>{
+    const entry=this.#handles.get(externalId);
+    if(this.#stopped||!entry?.observed||entry.ambiguous)throw denied();
+    return entry.result??{state:'running'};
+  }
+
+  async close(){
+    this.#stopped=true;
+    for(const entry of this.#attempts.values())entry.controller.abort();
+    await Promise.allSettled([...this.#running]);
+    this.#handles.clear();this.#attempts.clear();
+  }
+}

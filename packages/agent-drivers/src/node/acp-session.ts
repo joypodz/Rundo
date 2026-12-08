@@ -3,8 +3,8 @@ import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
-type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
-type Authorization=(admission:Admission)=>boolean;
+export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
+export type Authorization=(admission:Admission)=>boolean;
 const stopUnsafe=()=>Error('ACP 任务未获得可归属的执行许可');
 const keyPattern=/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 const streamLimit=32_000;
@@ -13,6 +13,7 @@ const streamLimit=32_000;
 export async function runApprovedAcpTurn(
   agent:LocalAgent,grant:WorkspaceGrant,intent:Intent,authorize:Authorization,
   onText:(event:{text:string;messageId:string})=>void,signal?:AbortSignal,
+  onInserted?:(messageId:string)=>void,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
@@ -30,7 +31,8 @@ export async function runApprovedAcpTurn(
     try{
       await guard.assertRoot();
       const {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
-      if(!keyPattern.test(messageId))throw Error('ACP 提示确认无效');
+      if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
+      onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
       let echoed=false,running=false,streamed=0;
       for(let i=0;i<256;i++){

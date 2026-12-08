@@ -16,7 +16,7 @@ for await(const line of lines){
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    params.prompt?.[0]?.text==='synthetic approved text'&&params.idempotencyKey==='fixture-turn'){
+    params.prompt?.[0]?.text==='synthetic approved text'&&['fixture-turn','fixture-task:start'].includes(params.idempotencyKey)){
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){

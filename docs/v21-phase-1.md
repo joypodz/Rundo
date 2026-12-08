@@ -25,3 +25,5 @@ CLI 的 `agent catalog` 列出内置 ACP 适配器；`agent plan <name>` 仅探�
 SQLite 持久执行替身、PostgreSQL 演练组合、模拟完成请求都归到测试目录，真实 PostgreSQL 连接池留在 Server。现有回归保留；这不代表其他演练路由已全部移除。
 
 本机 Unix 套接字新增鉴权探活适配器，只接受带令牌的探活消息，不收任务命令或路径。云端当前权限拒绝绑定文件路径的 Unix 套接字，因此这里只运行输入边界单测。受信本机可用 `RUNDO_VERIFY_UNIX_SOCKET=1 pnpm exec vitest run --project smoke tests/smoke/unix-daemon-ipc.test.ts` 单独验证实际绑定。尚未接入 Daemon 主命令，Windows Named Pipe 也未完成。
+
+本地 ACP 执行器实现了现有 Driver 接口。它只在原提示确认插入后回执，重复请求不二次提交。前台停止本身不构成终态；只有独立账本策略确认的结果才能落成终态。失联或证据不足时不自动重试。还未把该执行器设为默认入口，取消和持续补充仍待接线。
