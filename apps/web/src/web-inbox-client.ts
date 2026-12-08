@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {CatalogView,type CatalogViewProps} from './web-agent-catalog-view.ts';
 import {WorkspaceAliasView,type WorkspaceAliasViewProps} from './web-workspace-alias-view.ts';
 import {BudgetPreferenceView,type BudgetPreferenceProps} from './web-budget-preference-view.ts';
 import {ActionLimitView,WatchdogView,type ActionLimitViewProps,type WatchdogViewProps} from './web-run-guard-views.ts';
@@ -25,6 +26,10 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountCatalog(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:CatalogViewProps){flushSync(()=>root.render(h(CatalogView,view)));}});
   },
   mountWorkspaceAliases(element:Element){
     const root=createRoot(element);

@@ -78,7 +78,7 @@ test('settings render only validated aliases and discard a late reply once close
   type Controller={open():void;close():void;refresh():void};
   let controller:Controller;
   const sandbox={
-    by,token:'Owner',inboxView:undefined,operation:undefined as AbortController|undefined,lock(){},
+    by,token:'Owner',inboxView:undefined,operation:undefined as AbortController|undefined,lock(){},catalogPanelChange(){},
     request:()=>waitForReply,
     async act(work:(run:AbortController)=>unknown){
       const run=new AbortController();sandbox.operation=run;controller.refresh();

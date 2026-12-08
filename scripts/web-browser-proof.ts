@@ -309,6 +309,19 @@ async function proof(){
     await until(()=>document.activeElement?.id==='mention-close',null);
     await loc('#mention-close').press('Escape');
     await until(()=>document.activeElement?.id==='web-prompt'&&Boolean(document.querySelector('#mention-picker')?.hasAttribute('hidden')),null);
+    step='已登记 Agent 声明不是认证；离开分区清空';
+    await loc('#settings-open').click();
+    await enabled('#catalog-read');await loc('#catalog-read').press('Enter');
+    await contains('#catalog-output','demo-agent');
+    await contains('#catalog-output','API 密钥（不接收凭据）');
+    await until(()=>{
+      const output=document.querySelector('#catalog-output');
+      return Boolean(output&&!output.querySelector('a,input,form,button')&&
+        !/DEMO_KEY_NAME|example\.invalid|never-dispatched/.test(output.textContent??''));
+    },null);
+    await loc('#settings-show-nodes').press('Enter');await loc('#settings-show-providers').press('Enter');
+    await until(()=>document.querySelector('#catalog-output')?.textContent==='',null);
+    await loc('#settings-close').click();
     step='只读工作区别名可键盘核对并在离开分区时清除';
     await loc('#settings-open').click();await loc('#settings-show-nodes').click();
     await enabled('#settings-workspace-read');await loc('#settings-workspace-read').press('Enter');
@@ -468,8 +481,11 @@ async function proof(){
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
       document.documentElement.scrollWidth<=innerWidth+1,null);
-    await loc('#lock').click();
-    await until(()=>document.querySelector('#web-output')?.textContent===''&&
+    await loc('#settings-open').click();await loc('#catalog-read').press('Enter');
+    await contains('#catalog-output','demo-agent');
+    await loc('#settings-lock').click();
+    await until(()=>document.querySelector('#catalog-output')?.textContent===''&&
+      document.querySelector('#web-output')?.textContent===''&&
       document.querySelector('#execution-records')?.textContent===''&&
       document.querySelector('#web-timeline')?.children.length===0&&
       document.querySelector('#child-log-records')?.textContent===''&&
@@ -485,7 +501,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

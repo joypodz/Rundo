@@ -1,7 +1,7 @@
 export const webAgentCatalogHtml=`
 <section aria-labelledby="catalog-heading"><h2 id="catalog-heading">本机 Agent 清单</h2>
 <p>只显示已登记的声明，不运行命令、不连接声明里的 URL，也不提供真实登录入口。</p>
-<button id="catalog-read" disabled>读取已登记 Agent</button><pre id="catalog-output"></pre>
+<div id="catalog-read-controls"><button id="catalog-read" type="button" disabled>读取已登记 Agent</button><pre id="catalog-output" aria-live="polite"></pre></div>
 <section id="catalog-web-declarations" hidden aria-labelledby="catalog-web-heading">
 <h3 id="catalog-web-heading">登记本机 ACP 模拟声明</h3>
 <p>只粘贴清单，不粘贴凭据。先预览，再明确保存。只保存展示字段，不运行命令，也不会加入可引用 Agent。</p>
@@ -16,12 +16,28 @@ export const webAgentCatalogHtml=`
 export const webAgentCatalogScript=String.raw`
 const declarationPath='/v1/mock/web-agent-declarations',catalogInput=by('catalog-web-manifest');
 let catalogEpoch=0,catalogDraft;
+let catalogVisit=0,catalogRows=[];
+const catalogView=inboxView?globalThis.rundoInboxView.mountCatalog?.(by('catalog-read-controls')):null;
+function catalogReadActive(){
+  return Boolean(token&&settingsActive&&!by('settings-providers').hidden&&!by('settings-catalog').hidden);
+}
+function catalogReadControls(ready){
+  const readEnabled=Boolean(ready&&catalogReadActive());
+  if(catalogView){catalogView.render({readEnabled,rows:catalogRows,read:readCatalog});return;}
+  by('catalog-read').disabled=!readEnabled;
+  by('catalog-output').textContent=catalogRows.map(row=>[row.title,row.tags,...(row.auth?[row.auth]:[]),...row.fields].join('\n')).join('\n\n');
+}
+function catalogPanelChange(panel){
+  if(panel!=='providers'){catalogVisit++;catalogRows=[];}
+  catalogReadControls(Boolean(token&&!operation));
+}
+
 function clearCatalogDraft(){
   catalogEpoch++;catalogDraft=undefined;by('catalog-web-output').textContent='';
 }
-function resetCatalog(){clearCatalogDraft();catalogInput.value=by('catalog-output').textContent='';}
+function resetCatalog(){clearCatalogDraft();catalogInput.value='';catalogPanelChange('');}
 function catalogControls(ready){
-  by('catalog-read').disabled=!ready;
+  catalogReadControls(ready);
   const enabled=ready&&!by('catalog-web-declarations').hidden;
   by('catalog-web-list').disabled=!enabled;
   by('catalog-web-preview').disabled=!(enabled&&catalogInput.value.trim());
@@ -54,21 +70,28 @@ function decodeWebAgentCatalog(result){
       costTier:capabilities.costTier,supportsSteer:capabilities.supportsSteer,declaredOnly:true};
   });
 }
-by('catalog-read').addEventListener('click',()=>act(async run=>{
-  const agents=decodeWebAgentCatalog(await request(run,'/v1/mock/agents'));
-  const modes={'native-login':'本机登录（未检测登录状态）','api-key':'API 密钥','oauth':'OAuth','bearer-header':'Bearer 令牌'};
-  const fieldLabels={secret:'密钥',url:'端点地址',text:'文本参数'};
-  by('catalog-output').textContent=agents.map(({name,driver,runtime,tags,authPresentation})=>{
-    const lines=[name+' · '+driver+' · '+(runtime==='local'?'本机':'托管声明'),
-      '标签：'+(tags.join('、')||'未声明')];
-    if(authPresentation){
-      lines.push('认证声明：'+modes[authPresentation.authType]+'（不接收凭据）');
-      lines.push(...authPresentation.fields.map(({kind,required})=>'  '+fieldLabels[kind]+(required?'（必填声明）':'（选填声明）')));
-    }
-    return lines.join('\n');
-  }).join('\n\n');
-  return agents.length?'已读取声明。没有启动 Agent。':'暂未登记 Agent；可用 CLI 登记清单。';
-}));
+function readCatalog(){
+  if(!catalogReadActive()||operation)return;
+  const visit=catalogVisit,active=()=>catalogReadActive()&&visit===catalogVisit;
+  catalogRows=[];
+  return act(async run=>{
+    let result;
+    try{result=await request(run,'/v1/mock/agents');}
+    catch(error){if(!active())return '已离开 Agent 声明分区。';throw error;}
+    if(!active())return '已离开 Agent 声明分区。';
+    const agents=decodeWebAgentCatalog(result);
+    const modes={'native-login':'本机登录（未检测登录状态）','api-key':'API 密钥','oauth':'OAuth','bearer-header':'Bearer 令牌'};
+    const fieldLabels={secret:'密钥',url:'端点地址',text:'文本参数'};
+    catalogRows=agents.map(({name,driver,runtime,tags,authPresentation})=>({
+      title:name+' · '+driver+' · '+(runtime==='local'?'本机声明':'托管声明'),
+      tags:'标签：'+(tags.join('、')||'未声明'),
+      ...(authPresentation?{auth:'认证声明：'+modes[authPresentation.authType]+'（不接收凭据）'}:{}),
+      fields:authPresentation?authPresentation.fields.map(({kind,required})=>fieldLabels[kind]+(required?'（必填声明）':'（选填声明）')):[],
+    }));
+    return agents.length?'已读取声明。没有启动 Agent。':'暂未登记 Agent；可用 CLI 登记清单。';
+  });
+}
+if(!catalogView)by('catalog-read').addEventListener('click',readCatalog);
 function webDeclarations(result){
   if(result?.referenceable!==false)throw Error('not a Web declaration');
   return decodeWebAgentCatalog(result);

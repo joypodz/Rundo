@@ -1,3 +1,4 @@
+import {CatalogView} from '../src/web-agent-catalog-view.ts';
 import {WorkspaceAliasView} from '../src/web-workspace-alias-view.ts';
 import {BudgetPreferenceView} from '../src/web-budget-preference-view.ts';
 import {ActionLimitView,WatchdogView} from '../src/web-run-guard-views.ts';
@@ -152,4 +153,17 @@ test('React workspace aliases render an inert status and a native read button on
   assert.match(show(true),/<button id="settings-workspace-read" type="button">/);
   assert.match(show(true),/<pre id="settings-workspace-output" role="status">demo-safe：可用 &lt;test&gt;<\/pre>/);
   assert.doesNotMatch(show(true),/<input|<form|<a |<test>/);
+});
+
+
+test('React registered Agent declarations are inert text, not authentication or execution controls',()=>{
+  const markup=renderToStaticMarkup(createElement(CatalogView,{
+    readEnabled:false,rows:[{title:'demo <agent>',tags:'标签：text',auth:'认证声明：API 密钥（不接收凭据）',fields:['密钥（必填声明）']}],
+    read:()=>assert.fail('Rendering must not read an Agent declaration'),
+  }));
+  assert.match(markup,/<button id="catalog-read" type="button" disabled="">/);
+  assert.match(markup,/<strong>demo &lt;agent&gt;<\/strong>/);
+  assert.match(markup,/API 密钥（不接收凭据）/);
+  assert.match(markup,/密钥（必填声明）/);
+  assert.doesNotMatch(markup,/<input|<form|<a |<agent>/);
 });

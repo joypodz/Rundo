@@ -1,3 +1,4 @@
+import type {CatalogViewProps} from '../apps/web/src/web-agent-catalog-view.ts';
 import type {WorkspaceAliasViewProps} from '../apps/web/src/web-workspace-alias-view.ts';
 import type {BudgetPreferenceProps} from '../apps/web/src/web-budget-preference-view.ts';
 import type {ActionLimitViewProps,WatchdogViewProps} from '../apps/web/src/web-run-guard-views.ts';
@@ -90,6 +91,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   let exposeAliases=false,aliasReads=0,invalidAliases=false;
+  let blockCatalog:{started:()=>void;release:Promise<void>}|undefined;
   let blockAlias:{started:()=>void;release:Promise<void>}|undefined;
   let blockBudget:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
@@ -123,7 +125,12 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountWorkspaceAliases(){
+  const rundoInboxView={mountCatalog(){
+    return {render(view:CatalogViewProps){
+      const read=element('catalog-read');read.disabled=!view.readEnabled;read.addEventListener('click',view.read);
+      element('catalog-output').textContent=view.rows.map(row=>[row.title,row.tags,row.auth,...row.fields].filter(Boolean).join('\n')).join('\n');
+    }};
+  },mountWorkspaceAliases(){
     return {render(view:WorkspaceAliasViewProps){
       const read=element('settings-workspace-read');
       read.disabled=!view.readEnabled;element('settings-workspace-output').textContent=view.output;
@@ -285,6 +292,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         const captured=await app.request(url,config);blocked.started();await blocked.release;
         return captured; // Deliberately ignore abort to exercise the stale-response fence.
       }
+      if(blockCatalog&&url==='/v1/mock/agents'){
+        const gate=blockCatalog;blockCatalog=undefined;
+        const pending=await app.request(url,config);gate.started();await gate.release;return pending;
+      }
       if(url==='/v1/mock/local-workspace-aliases'){
         assert.equal(config.method,'GET');assert.equal(config.body,undefined);
         assert.equal(new Headers(config.headers).get('authorization'),'Bearer '+token);
@@ -430,6 +441,21 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('catalog-read');
   assert.match(element('catalog-output').textContent,/API 密钥（不接收凭据）/);
   assert.match(element('catalog-output').textContent,/密钥（必填声明）/);
+  const catalogResult=element('catalog-output');
+  assert.match(catalogResult.textContent,/fixture-agent/);
+  await fire('settings-show-orchestration');
+  assert.equal(catalogResult.textContent,'');
+  assert.equal(element('catalog-read').disabled,true);
+  await fire('settings-show-providers');
+  const catalogStarted=Promise.withResolvers<void>(),catalogRelease=Promise.withResolvers<void>();
+  blockCatalog={started:catalogStarted.resolve,release:catalogRelease.promise};
+  const staleCatalog=fire('catalog-read');await catalogStarted.promise;
+  await fire('settings-show-safety');await fire('settings-show-providers');
+  catalogRelease.resolve();await staleCatalog;
+  assert.equal(catalogResult.textContent,'');
+  await fire('catalog-read');
+  assert.match(catalogResult.textContent,/fixture-agent/);
+
   assert.equal(element('catalog-web-declarations').hidden,false);
   const name='web-declared-acp';
   const manifest=JSON.stringify({name,displayName:'Discard title',version:'1.0.0',driver:'acp',runtime:'local',
@@ -486,6 +512,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('settings-close');
   assert.equal(settingsDialog.open,false);
   assert.equal(aliasResult.textContent,'');
+  assert.equal(catalogResult.textContent,'');
   exposeAliases=false;
   await fire('settings-open');
   assert.equal(element('settings-workspace-aliases').hidden,true);

@@ -137,6 +137,7 @@ function settingsTab(name){
   }
   if(name!=='nodes'){aliasVisit++;aliasOutput='';}
   aliasControls(Boolean(token&&!operation));
+  catalogPanelChange(name);
   mockBudgetControls(Boolean(token&&!operation));
 }
 function resetSettings(){
