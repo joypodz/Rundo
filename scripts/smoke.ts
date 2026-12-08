@@ -76,8 +76,19 @@ try{
   await start();
   const web=await get('/web');
   assert.equal(web.status,200);
-  assert.match(await web.text(),/Web Channel/);
-  assert.equal((await get('/web.js')).status,200);
+  const webHtml=await web.text();
+  assert.match(webHtml,/Web Channel/);
+  const built=process.env.RUNDO_WEB_ASSETS==='built';
+  const script=await get('/web.js'),inbox=await get('/web-inbox.js');
+  assert.equal(script.status,200);
+  assert.equal(inbox.status,built?200:404);
+  if(built){
+    assert.match(webHtml,/<script src="\/web-inbox.js" defer><\/script><script src="\/web.js" defer>/);
+    assert.match(await script.text(),/rundoInboxView\.mount\(inboxElement\)/);
+    assert.match(inbox.headers.get('content-type')??'',/^text\/javascript/);
+    assert.equal(inbox.headers.get('cache-control'),'no-store');
+    assert.match(await inbox.text(),/rundoInboxView/);
+  }else assert.doesNotMatch(webHtml,/web-inbox\.js/);
   const webCreated=await post('/v1/tasks',{channel:'web',installation:'preview',thread:'web-console',
     messageId:randomUUID(),text:'private Web smoke text'});
   assert.equal(webCreated.status,201);

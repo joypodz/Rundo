@@ -110,6 +110,10 @@ ${webSettingsHtml}
 <p><a href="/console">打开只读会话控制台</a></p></main>
 <script src="/web.js" defer></script></html>`;
 
+export function webPage(reactInbox=false){
+  return reactInbox?webHtml.replace('<script src="/web.js"','<script src="/web-inbox.js" defer></script><script src="/web.js"'):webHtml;
+}
+
 export const webCss=`
 :root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
 main{max-width:110rem;margin:auto;padding:2rem 1rem}
@@ -152,7 +156,7 @@ button{font:inherit;padding:.35rem .7rem}button:not(:disabled){cursor:pointer}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #8887;padding-top:.6rem}
 `;
 
-export function makeWebScript(source:Readonly<{channel:'web';installation:'preview';thread:'web-console'}>){
+export function makeWebScript(source:Readonly<{channel:'web';installation:'preview';thread:'web-console'}>,reactInbox=false){
 return String.raw`
 'use strict';
 const by=id=>document.getElementById(id);
@@ -499,10 +503,33 @@ function view(event){
   return act(async run=>{await inspect(run,id);return '已读取状态。';});
 }
 const inboxPath='/v1/web/inbox';
+const inboxElement=by('web-inbox');
+const inboxView=${reactInbox?'globalThis.rundoInboxView.mount(inboxElement)':'null'};
+function renderInboxSections(sections){
+  if(inboxView){inboxView.render(sections);return;}
+  // Source preview keeps the same validated presentation model without a build step.
+  inboxElement.textContent='';
+  function viewRow(row){
+    if(!row.open)return row.text;
+    const button=document.createElement('button');button.type='button';button.textContent=row.text;
+    button.addEventListener('click',row.open);return button;
+  }
+  for(const section of sections){
+    const heading=document.createElement('h3');heading.textContent=section.title;inboxElement.append(heading);
+    if(section.summary){for(const row of section.rows)inboxElement.append(viewRow(row));continue;}
+    const list=document.createElement('ul');
+    for(const row of section.rows){
+      const item=document.createElement('li');item.append(viewRow(row));list.append(item);
+    }
+    inboxElement.append(list);
+  }
+}
 let inboxLoader;
 function stopInboxLoad(){inboxLoader?.abort();inboxLoader=undefined;}
 function clearInbox(){
-  stopInboxLoad();by('web-inbox').textContent=by('inbox-feedback').textContent='';
+  stopInboxLoad();
+  if(inboxView)inboxView.clear();else inboxElement.textContent='';
+  by('inbox-feedback').textContent='';
 }
 async function loadInboxOnce(credential){
   stopInboxLoad();
@@ -545,41 +572,28 @@ function renderInbox({groups,pendingPlans=[],hasMorePlans=false,schedules=null,m
       (i===0?(row.reason==='recovery'||row.state==='queued'&&row.approval==='pending'):
         i===1?!terminal.has(row.state)&&row.approval!=='pending':terminal.has(row.state))));
   if(!valid)throw Error('inbox');
-  const box=by('web-inbox');box.textContent='';
+  const sections=[];
   groups.forEach((group,i)=>{
     if(i===2&&schedules){
-      const title=document.createElement('h3');title.textContent='定时巡检';box.append(title);
-      const open=document.createElement('button');open.type='button';
-      open.textContent='巡检 '+schedules.scheduled+' 项 · 待复核观察 '+schedules.observePending+' 条';
-      open.addEventListener('click',()=>act(async run=>{const message=await listSchedules(run,true);by('schedule-list').focus?.();return message;}));
-      box.append(open);
+      sections.push({key:'schedules',title:'定时巡检',summary:true,rows:[{
+        key:'summary',text:'巡检 '+schedules.scheduled+' 项 · 待复核观察 '+schedules.observePending+' 条',
+        open:()=>act(async run=>{const message=await listSchedules(run,true);by('schedule-list').focus?.();return message;}),
+      }]});
     }
-    const heading=document.createElement('h3');heading.textContent=labels[i];box.append(heading);
-    const list=document.createElement('ul');
-    if(i===0)for(const card of mockHandoffs){
-      const item=document.createElement('li'),open=document.createElement('button');
-      open.type='button';open.textContent=(card.state==='held'?'查看待交还演练 ':'查看待接管演练 ')+card.taskId;
-      open.addEventListener('click',()=>openInboxHandoff(card));
-      item.append(open);list.append(item);
-    }
-    if(i===0)for(const plan of pendingPlans){
-      const item=document.createElement('li'),open=document.createElement('button');
-      open.type='button';open.textContent='查看待确认计划 '+plan.id+'（版本 '+plan.revision+'）';
-      open.addEventListener('click',()=>{if(operation)return;return openInboxPlan(plan.id);});
-      item.append(open);list.append(item);
-    }
-    if(i===0&&hasMorePlans){const more=document.createElement('li');more.textContent='还有待确认计划；可按计划 ID 查找。';list.append(more);}
-    for(const row of group.tasks){
-      const item=document.createElement('li'),open=document.createElement('button');
-      open.type='button';open.textContent=(row.child?'子任务 ':'')+row.id+' · '+(row.reason==='recovery'?'恢复待核对（未重新派发）':row.state);
-      open.addEventListener('click',()=>{if(operation)return;target.value=row.id;return view();});
-      item.append(open);list.append(item);
-    }
-    if((!group.tasks.length&&(i!==0||!pendingPlans.length&&!mockHandoffs.length))||group.hasMore){
-      const note=document.createElement('li');note.textContent=group.hasMore?'更多主任务可用本栏筛选；子任务也可从主任务打开。':'暂无任务。';list.append(note);
-    }
-    box.append(list);
+    const rows=[];
+    if(i===0)for(const card of mockHandoffs)rows.push({key:'handoff:'+card.id,
+      text:(card.state==='held'?'查看待交还演练 ':'查看待接管演练 ')+card.taskId,open:()=>openInboxHandoff(card)});
+    if(i===0)for(const plan of pendingPlans)rows.push({key:'plan:'+plan.id,
+      text:'查看待确认计划 '+plan.id+'（版本 '+plan.revision+'）',open:()=>{if(!operation)return openInboxPlan(plan.id);}});
+    if(i===0&&hasMorePlans)rows.push({key:'more-plans',text:'还有待确认计划；可按计划 ID 查找。'});
+    for(const row of group.tasks)rows.push({key:'task:'+row.id,
+      text:(row.child?'子任务 ':'')+row.id+' · '+(row.reason==='recovery'?'恢复待核对（未重新派发）':row.state),
+      open:()=>{if(operation)return;target.value=row.id;return view();}});
+    if((!group.tasks.length&&(i!==0||!pendingPlans.length&&!mockHandoffs.length))||group.hasMore)
+      rows.push({key:'count',text:group.hasMore?'更多主任务可用本栏筛选；子任务也可从主任务打开。':'暂无任务。'});
+    sections.push({key:expected[i],title:labels[i],rows});
   });
+  renderInboxSections(sections);
   by('inbox-feedback').textContent='';
 }
 by('inbox-read').addEventListener('click',()=>act(async run=>{

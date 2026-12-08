@@ -12,8 +12,13 @@ import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
 import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
+import {makeWebScript} from '../apps/web/src/workspace.ts';
+import type {InboxSection} from '../apps/web/src/web-inbox-view.ts';
+import type {PlanStepView,PlanEdit} from '../apps/web/src/web-plan-view.ts';
+import {WebChannelSource} from '../packages/protocol/src/index.ts';
 
-test('Web Channel browser controller drives real Mock API approval, success, rejection and cancellation',async t=>{
+for(const reactInbox of [false,true])
+test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inbox adapter':'source inbox'),async t=>{
   let now=Date.now();
   const dir=await mkdtemp(join(tmpdir(),'rundo-web-controller-')),file=join(dir,'fixture.sqlite');
   const db=new Ledger(file,()=>now),devices=new MockDevices(file,()=>now),hostedDb=new DatabaseSync(file);
@@ -42,7 +47,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.match(style,/grid-template-columns:minmax\(0,1fr\)/);
   assert.match(style,/@media\(min-width:74rem\)/);
   assert.match(style,/\.task-topology ul>li:before/);
-  const script=await (await app.request('/web.js')).text();
+  const script=reactInbox?makeWebScript(WebChannelSource,true):await (await app.request('/web.js')).text();
   type FixtureFile={name:string;size:number;arrayBuffer:()=>Promise<ArrayBuffer>};
   type Handler=(event:{preventDefault():void;isComposing?:boolean;key?:string})=>void|Promise<void>;
   const elements=new Map<string,{value:string;textContent:string;disabled:boolean;checked:boolean;hidden:boolean;selectionStart:number;selectionEnd:number;files?:FixtureFile[];actions:Map<string,Handler>}>();
@@ -89,11 +94,34 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const noteItems:string[]=[];
   const notesList={set textContent(_value:string){noteItems.length=0;},append(item:{textContent:string}){noteItems.push(item.textContent);}};
   const inboxSections:string[]=[];
-  const inbox={set textContent(_value:string){inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
+  let inboxWrites=0;
+  const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
+  let reactMounted=false;
+  const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
+  const rundoInboxView={mountPlan(){
+    return {clear(){planViewSnapshots.length=0;},render(rows:PlanStepView[],editable:boolean,edit:PlanEdit){
+      planViewSnapshots.push({rows,editable,edit});
+    }};
+  },mount(target:unknown){
+    assert.equal(target,inbox);reactMounted=true;
+    const keys=new Set<string>();
+    const clear=()=>{inboxWrites++;inboxSections.length=0;for(const key of keys)buttons.delete(key);keys.clear();};
+    return {clear,render(sections:InboxSection[]){
+      clear();
+      for(const section of sections){
+        inboxSections.push(section.title);
+        for(const row of section.rows)if(row.open){
+          keys.add(row.text);
+          buttons.set(row.text,row.open as Handler);
+          if(section.summary)inboxSections.push(row.text);
+        }
+      }
+    }};
+  }};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list','route-node-options']);
   vm.runInNewContext(script,{
     document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'||name==='agent-picks'?artifactPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
-    AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,
+    AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,rundoInboxView,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
       assert.equal(config.redirect,'error');assert.equal(config.credentials,'omit');
@@ -108,7 +136,11 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
       }
-      if(blockInbox&&url==='/v1/web/inbox'&&config.method==='GET'){const blocked=blockInbox;blocked.started();await blocked.release;}
+      if(blockInbox&&url==='/v1/web/inbox'&&config.method==='GET'){
+        const blocked=blockInbox;blockInbox=undefined;
+        const captured=await app.request(url,config);blocked.started();await blocked.release;
+        return captured; // Deliberately ignore abort to exercise the stale-response fence.
+      }
       if(blockDefault&&url==='/v1/mock/web-composer-default'&&config.method==='GET'){
         const blocked=blockDefault;blocked.started();await blocked.release;
       }
@@ -157,6 +189,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
     await action({preventDefault(){},...state});
   }
   const details=()=>JSON.parse(element('web-output').textContent);
+  assert.equal(reactMounted,reactInbox);
   assert.equal(element('canvas-execution').hidden,true);
   assert.equal(attributes.get('canvas-tab-artifacts:aria-selected'),'true');
   await fire('canvas-tab-execution');
@@ -786,6 +819,19 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const a=(await (await app.request(planPath,{headers:planHeaders})).json() as {
     plan:{revision:number;digest:string;steps:{id:string;label:string;node:string;enabled:boolean}[]};
   }).plan;
+  const initialView=planViewSnapshots.at(-1);
+  if(reactInbox){
+    assert.equal(initialView?.editable,true);
+    assert.notEqual(initialView?.rows[0]?.node,'cloud');
+    initialView?.edit('inspect',{node:'cloud'});
+    assert.equal(planViewSnapshots.at(-1)?.rows[0]?.node,'cloud');
+    assert.equal(element('plan-confirm').disabled,true);
+    assert.equal(element('plan-save').disabled,false);
+    // Reload without saving: the local preview cannot submit or alter the stored revision.
+    await fire('plan-lookup','submit');
+    assert.equal(planViewSnapshots.at(-1)?.rows[0]?.node,a.steps[0]?.node);
+    assert.equal(element('plan-save').disabled,true);
+  }
   const otherTab=await app.request(planPath+'/edit',{method:'POST',headers:planHeaders,body:JSON.stringify({
     revision:a.revision,digest:a.digest,choices:a.steps.map(({label,...row},i)=>({...row,enabled:i===1})),
   })});
@@ -808,6 +854,11 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   assert.equal(details().id,confirmedPlan.主任务);
   assert.equal(details().approval,'pending');
   assert.equal(element('plan-confirm').disabled,true);
+  if(reactInbox){
+    assert.equal(planViewSnapshots.at(-1)?.editable,false);
+    initialView?.edit('inspect',{enabled:false});
+    assert.equal(element('plan-save').disabled,true);
+  }
   element('web-mode').value='direct';
   element('web-prompt').value='direct Web smoke @';
   await fire('web-prompt','input',{isComposing:true});
@@ -986,6 +1037,26 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   blockInbox=undefined;
   assert.deepEqual(inboxSections,[]);
   assert.equal(element('inbox-feedback').textContent,'');
+
+  const initialEntered=Promise.withResolvers<void>(),initialRelease=Promise.withResolvers<void>();
+  blockInbox={started:initialEntered.resolve,release:initialRelease.promise};
+  element('web-token').value=token;
+  const slowInitial=fire('unlock-form','submit');
+  try{
+    await initialEntered.promise;
+    const newPlan=await app.request('/v1/mock/web-plans',{
+      method:'POST',headers:planHeaders,body:JSON.stringify({prompt:'fresh inbox plan',requestId:randomUUID()}),
+    });
+    assert.equal(newPlan.status,201);
+    const pending=(await newPlan.json() as {plan:{id:string}}).plan.id;
+    await fire('inbox-read');
+    assert.ok(buttons.has('查看待确认计划 '+pending+'（版本 1）'));
+    const writes=inboxWrites;
+    initialRelease.resolve();await slowInitial;
+    assert.equal(inboxWrites,writes);
+  }finally{
+    initialRelease.resolve();await slowInitial;
+  }
 });
 
 test('Web feed scopes history to owner and Web source, projects metadata, and bounds pages',async t=>{

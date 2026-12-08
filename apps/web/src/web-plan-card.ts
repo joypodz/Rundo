@@ -16,15 +16,36 @@ export const webPlanCardHtml=`
 export const webPlanCardScript=String.raw`
 const planStatus=by('plan-output'),planId=by('plan-id'),planPrompt=by('plan-prompt'),planSteps=by('plan-steps');
 const planBase='/v1/mock/web-plans';
+const planView=inboxView?globalThis.rundoInboxView.mountPlan(planSteps):null;
 let currentPlan,planDraft,planConfirmDraft,planChoices,planDirty=false,planInputs=[];
+function clearPlanView(){
+  if(planView)planView.clear();else planSteps.textContent='';
+}
 function clearPlan(){
   currentPlan=planChoices=planDraft=planConfirmDraft=undefined;planDirty=false;planInputs=[];
-  planId.value=planPrompt.value=planStatus.textContent=planSteps.textContent='';
+  planId.value=planPrompt.value=planStatus.textContent='';clearPlanView();
 }
 function planControls(ready){
   const matching=currentPlan?.id===planId.value.trim(),draft=matching&&currentPlan?.state==='draft';
   by('plan-new').disabled=by('plan-load').disabled=planId.disabled=planPrompt.disabled=!ready;
   for(const [control,available] of planInputs)control.disabled=!(ready&&draft&&available);
+  if(planView&&matching&&currentPlan&&planChoices){
+    const plan=currentPlan;
+    planView.render(plan.steps.map((step,index)=>({
+      ...planChoices[index],label:step.label,available:step.available!==false,
+    })),Boolean(ready&&draft),(id,patch)=>{
+      if(!token||operation||currentPlan!==plan||planId.value.trim()!==plan.id||plan.state!=='draft')return;
+      const index=plan.steps.findIndex(step=>step.id===id&&step.available!==false);
+      if(index<0)return;
+      const next=planChoices[index];
+      if(typeof patch.enabled==='boolean'&&next.enabled!==patch.enabled){
+        planChoices[index]={...next,enabled:patch.enabled};planDirty=true;
+      }else if((patch.node==='local'||patch.node==='cloud')&&next.node!==patch.node){
+        planChoices[index]={...next,node:patch.node};planDirty=true;
+      }
+      controls();
+    });
+  }
   by('plan-save').disabled=!(ready&&draft&&planDirty&&planChoices?.some(x=>x.enabled));
   by('plan-confirm').disabled=!(ready&&draft&&!planDirty);
   by('plan-open-root').disabled=!(ready&&matching&&currentPlan?.rootTaskId);
@@ -42,8 +63,9 @@ function showPlan(payload,expected){
     (plan.state==='confirmed'&&!(plan.rootTaskId&&plan.tasks.length===0)&&plan.tasks.length!==plan.steps.filter(x=>x.enabled).length))throw Error('plan');
   currentPlan=plan;planId.value=plan.id;planDirty=false;
   planChoices=plan.steps.map(({id,enabled,node})=>({id,enabled,node}));
-  planSteps.textContent='';planInputs=[];
-  for(const [i,step] of plan.steps.entries()){
+  planInputs=[];
+  if(!planView)planSteps.textContent='';
+  if(!planView)for(const [i,step] of plan.steps.entries()){
     const row=document.createElement('p'),check=document.createElement('input'),label=document.createElement('label'),
       fullId='plan-step-'+step.id,node=document.createElement('select');
     const available=step.available!==false;
@@ -94,7 +116,7 @@ function loadPlanById(id){
 by('plan-lookup').addEventListener('submit',event=>{event.preventDefault();return loadPlanById(planId.value.trim());});
 function clearStalePlan(){
   if(currentPlan?.id!==planId.value.trim()){
-    currentPlan=planChoices=planConfirmDraft=undefined;planDirty=false;planInputs=[];planStatus.textContent=planSteps.textContent='';
+    currentPlan=planChoices=planConfirmDraft=undefined;planDirty=false;planInputs=[];planStatus.textContent='';clearPlanView();
   }
   controls();
 }

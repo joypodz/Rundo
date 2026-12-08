@@ -4,11 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --ssr src/workspace.ts"
+    "build": "vite build --ssr src/workspace.ts && vite build --config vite.inbox.config.ts",
+    "test": "node --test test/inbox-view.test.ts"
   },
   "exports": {
     "./assets": "./src/workspace.ts",
-    "./built-assets": "./dist/workspace.js"
+    "./built-assets": "./dist/workspace.js",
+    "./built-inbox": "./dist/web-inbox.js"
   },
   "dependencies": {
     "react": "^19.3.1",
