@@ -18,7 +18,8 @@
     "./postgres-mock-schedule-snapshot": "./src/postgres-mock-schedule-snapshot.ts",
     "./postgres-workbook-notes": "./src/postgres-workbook-notes.ts",
     "./core-mock-import": "./src/core-mock-import.ts",
-    "./core-schema": "./src/core-schema.ts"
+    "./core-schema": "./src/core-schema.ts",
+    "./tunnel-store": "./src/tunnel-store.ts"
   },
   "dependencies": {
     "@rundo/channels": "workspace:*",
