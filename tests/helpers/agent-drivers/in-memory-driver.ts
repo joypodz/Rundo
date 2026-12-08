@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Driver, DriverCapabilities, StartRequest } from './index.ts';
-import type { RemoteStatus } from '@rundo/protocol';
+import type { Driver, DriverCapabilities, StartRequest } from '../../../packages/agent-drivers/src/index.ts';
+import type { RemoteStatus } from '../../../packages/protocol/src/index.ts';
 
 export class MockDriver implements Driver {
   readonly capabilities:DriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};

@@ -8,7 +8,7 @@ import {webPulseScript} from '../apps/web/src/web-pulse.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 test('authenticated Web pulse reports only active device counts and no actual billing',async t=>{
   let now=1000;

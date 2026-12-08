@@ -6,7 +6,7 @@ import {makeTaskEvents} from '../apps/server/src/task-events.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 test('Redis task wakes are opt-in and do not outpace the stream limits',async t=>{
   assert.equal(createRedisTaskWake({}),undefined);

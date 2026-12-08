@@ -10,7 +10,7 @@ import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {webSettingsScript} from '../apps/web/src/web-settings.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 test('opt-in local workspace aliases expose no paths and invalidate revoked and unsafe entries',async t=>{
   const base=await realpath(await mkdtemp(join(tmpdir(),'rundo-workspace-view-'))),data=join(base,'state');

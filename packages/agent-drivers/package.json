@@ -5,12 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./mock": "./src/mock.ts",
     "./durable-mock": "./src/durable-mock.ts",
     "./json-line-rpc": "./src/json-line-rpc.ts",
     "./acp-probe": "./src/acp-probe.ts",
     "./acp-v2-preview": "./src/acp-v2-preview.ts",
-    "./acp-mock-driver": "./src/acp-mock-driver.ts",
     "./codex-probe": "./src/codex-probe.ts",
     "./codex-readonly-contract": "./src/codex-readonly-contract.ts",
     "./mock-sandbox": "./src/mock-sandbox.ts"

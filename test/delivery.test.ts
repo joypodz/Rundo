@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Ledger } from '../packages/db/src/index.ts';
-import { MockDriver } from '../packages/agent-drivers/src/mock.ts';
+import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { ControlPlane } from '../apps/server/src/control-plane.ts';
 import { ExternalDispatcher, type Reply } from '../packages/channels/src/index.ts';
 

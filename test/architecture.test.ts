@@ -133,5 +133,10 @@ test('relocated driver fixtures are not exported or transitively imported by the
     assert.ok(!sources.includes(name+'.ts'));
     await readFile(resolve(root,'tests/helpers/agent-drivers',name+'.ts'));
   }
+  for(const [old,newName] of [['mock','in-memory-driver'],['acp-mock-driver','acp-mock-driver']]){
+    assert.ok(!declared.some(value=>value.endsWith('/'+old+'.ts')));
+    assert.ok(!sources.includes(old+'.ts'));
+    await readFile(resolve(root,'tests/helpers/agent-drivers',newName+'.ts'));
+  }
   assert.match(violation(drivers,resolve(drivers.dir,'src/fake.ts'),'../../../tests/helpers/agent-drivers/http-mock.ts',all)!,/relative path/);
 });

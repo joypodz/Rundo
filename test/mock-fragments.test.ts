@@ -6,7 +6,7 @@ import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import type {Inbound} from '../packages/protocol/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const owner={tenant:'test',actor:'owner'};
 const event={channel:'slack',installation:'slack-fixture',thread:'channel:1',messageId:'first',text:'fragment one'} as const;

@@ -5,7 +5,7 @@ import {makeApp} from '../apps/server/src/app.ts';
 import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {mockResultCard} from '../packages/channels/src/result-card.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
 import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';

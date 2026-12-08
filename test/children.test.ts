@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Ledger, Conflict } from '../packages/db/src/index.ts';
-import { MockDriver } from '../packages/agent-drivers/src/mock.ts';
+import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { ControlPlane } from '../apps/server/src/control-plane.ts';
 import { makeApp } from '../apps/server/src/app.ts';
 

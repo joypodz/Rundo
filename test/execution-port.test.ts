@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Ledger,type ExecutionRepository} from '../packages/db/src/index.ts';
 import {ExecutionWorker} from '../apps/server/src/execution-worker.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'test',actor:'owner'};
 test('worker waits for asynchronous durable begin before calling the execution provider',async t=>{

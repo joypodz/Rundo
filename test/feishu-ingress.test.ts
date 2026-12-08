@@ -3,7 +3,7 @@ import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 import test from 'node:test';
 import {feishuIngress} from '../packages/channels/src/feishu-ingress.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 
 const key=randomBytes(32).toString('hex'),token=randomBytes(32).toString('hex');

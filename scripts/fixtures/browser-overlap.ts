@@ -2,7 +2,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import type {Server} from 'node:http';
 import {createRequire} from 'node:module';
-import {MockDriver} from '../../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../../packages/db/src/index.ts';
 import {WebChannelSource} from '../../packages/protocol/src/index.ts';
 import {ControlPlane} from '../../apps/server/src/control-plane.ts';

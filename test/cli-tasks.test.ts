@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { makeApp } from '../apps/server/src/app.ts';
 import { ControlPlane } from '../apps/server/src/control-plane.ts';
-import { MockDriver } from '../packages/agent-drivers/src/mock.ts';
+import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { Ledger } from '../packages/db/src/index.ts';
 
 const cli=fileURLToPath(new URL('../apps/cli/src/main.ts',import.meta.url));

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {Conflict,Ledger} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'test',actor:'owner'};
 const event={channel:'cli',installation:'test',thread:'test',messageId:'test',text:'mock session'};

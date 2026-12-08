@@ -1,8 +1,9 @@
+import {makeAcpFixtureApp} from '../tests/helpers/acp-fixture-app.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {AcpMockDriver} from '../packages/agent-drivers/src/acp-mock-driver.ts';
+import {AcpMockDriver} from '../tests/helpers/agent-drivers/acp-mock-driver.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
@@ -160,14 +161,17 @@ test('Web reads only an owned active synthetic ACP task catalog without contacti
   t.after(()=>{probe.driver.close();ledger.close();});
   const plane=new ControlPlane(ledger,probe.driver,driverId);
   const other={...owner,actor:'other'};
-  const {request,close}=await listenFixtureWeb(makeApp(plane,r=>{
+  const {request,close}=await listenFixtureWeb(makeAcpFixtureApp(plane,r=>{
     const auth=r.headers.get('authorization');
     return auth==='Fixture'?owner:auth==='Other'?other:undefined;
-  }));
+  },probe.driver));
   t.after(close);
   const input={...WebChannelSource,messageId:randomUUID(),text:'private fixture prompt'};
   const {task}=await (await request('/v1/tasks',input)).json() as {task:Task};
   const taskPath='/v1/tasks/'+task.id,models=taskPath+'/mock-session-models';
+  const withoutFixture=makeApp(plane,()=>owner);
+  assert.equal((await withoutFixture.request(models)).status,404);
+  assert.equal('mockSessionModels' in await (await withoutFixture.request(taskPath)).json(),false);
   const get=async()=>await (await request(models)).json() as {groups:Array<{choices:unknown[]}>};
   assert.equal((await (await request(taskPath)).json() as {mockSessionModels:boolean}).mockSessionModels,true);
   assert.equal((await request(models+'/choice',{choiceKey:'a'.repeat(64)})).status,404);

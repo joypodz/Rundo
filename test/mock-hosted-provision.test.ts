@@ -88,7 +88,7 @@ test('task-bound resources require task approval and disappear at cancellation e
 
 test('Mock browser handoff is scoped, revision-fenced, durable and never opens a browser',async t=>{
   const {makeApp}=await import('../apps/server/src/app.ts');
-  const {MockDriver}=await import('../packages/agent-drivers/src/mock.ts');
+  const {MockDriver}=await import('../tests/helpers/agent-drivers/in-memory-driver.ts');
   const {ControlPlane}=await import('../apps/server/src/control-plane.ts');
   const root=await mkdtemp(join(tmpdir(),'rundo-browser-rehearsal-')),path=join(root,'ledger.sqlite');
   const ledger=new Ledger(path);

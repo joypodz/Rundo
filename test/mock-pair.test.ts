@@ -7,7 +7,7 @@ import test from 'node:test';
 import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'t',actor:'owner'},secret=randomBytes(32).toString('hex');
 const base={v:1 as const,nodeId:'node'};

@@ -1,13 +1,13 @@
+import {makeAcpFixtureApp} from '../tests/helpers/acp-fixture-app.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import {setImmediate as tick} from 'node:timers/promises';
-import {makeApp} from '../apps/server/src/app.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import test from 'node:test';
-import {AcpMockDriver} from '../packages/agent-drivers/src/acp-mock-driver.ts';
+import {AcpMockDriver} from '../tests/helpers/agent-drivers/acp-mock-driver.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 import type {AcpModelChoice} from '../packages/agent-drivers/src/acp-v2-choice.ts';
 
@@ -123,9 +123,9 @@ test('Web choice accepts only an opaque current choice from the original scoped 
   const f=synthetic(true),db=new Ledger(':memory:');t.after(()=>{f.driver.close();db.close();});
   const who={tenant:'fixture',actor:'owner'};
   const api=new ControlPlane(db,f.driver,'synthetic-acp-choice-proof');
-  const app=makeApp(api,req=>{
+  const app=makeAcpFixtureApp(api,req=>{
     const actor=req.headers.get('authorization');return actor?{...who,actor}:undefined;
-  });
+  },f.driver);
   const create=async()=>{
     const task=api.receive(who,{...WebChannelSource,messageId:randomUUID(),text:'synthetic'}).task;
     assert.equal((await api.tick(who,task.id))?.state,'running');

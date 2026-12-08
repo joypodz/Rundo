@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Ledger } from '../packages/db/src/index.ts';
-import { MockDriver } from '../packages/agent-drivers/src/mock.ts';
+import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { ControlPlane } from '../apps/server/src/control-plane.ts';
 import { makeApp } from '../apps/server/src/app.ts';
 import { TunnelPacket, SessionOperation } from '../packages/protocol/src/index.ts';

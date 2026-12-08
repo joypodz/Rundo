@@ -3,7 +3,7 @@ import {createHmac,randomBytes} from 'node:crypto';
 import test from 'node:test';
 import {slackIngress} from '../packages/channels/src/slack-ingress.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 
 const secret=randomBytes(32).toString('hex'),clock=Date.UTC(2026,0,1),time=String(clock/1000);

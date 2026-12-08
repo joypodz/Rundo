@@ -6,7 +6,7 @@ import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const scope={tenant:'private-org',channel:'slack' as const,installation:'fixture'};
 const event={channel:'slack' as const,installation:'fixture',thread:'private-thread',messageId:'private-message',text:'private text'};

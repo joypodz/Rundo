@@ -8,7 +8,7 @@ import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'one',actor:'owner'};
 const inbound={channel:'cli',installation:'test',thread:'test',messageId:'run',text:'sample task'};

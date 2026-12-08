@@ -8,7 +8,7 @@ import {agentCommand} from '../apps/cli/src/commands/agent.ts';
 import {listRegisteredAgents} from '../packages/protocol/src/local-preview.ts';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 

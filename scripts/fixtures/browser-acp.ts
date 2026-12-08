@@ -1,7 +1,8 @@
+import {makeAcpFixtureApp} from '../../tests/helpers/acp-fixture-app.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
-import {AcpMockDriver} from '../../packages/agent-drivers/src/acp-mock-driver.ts';
+import {AcpMockDriver} from '../../tests/helpers/agent-drivers/acp-mock-driver.ts';
 import {JsonLineRpc} from '../../packages/agent-drivers/src/json-line-rpc.ts';
 import {Ledger} from '../../packages/db/src/index.ts';
 import {WebChannelSource} from '../../packages/protocol/src/index.ts';
@@ -67,7 +68,7 @@ export async function startSyntheticAcpBrowserFixture(allowChoice=false){
       ids.push(task.id);
     }
     const recorded=JSON.stringify(interactions);
-    const bound=await listenFixtureWeb(makeApp(api,req=>req.headers.get('authorization')==='Bearer '+token?owner:undefined),true);
+    const bound=await listenFixtureWeb(makeAcpFixtureApp(api,req=>req.headers.get('authorization')==='Bearer '+token?owner:undefined,driver),true);
     return {origin:bound.origin,token,ids,
       change:()=>wires[0]!.change(),disconnect:()=>wires[0]!.disconnect(),
       onlyExpected:()=>!unexpected&&JSON.stringify(interactions.filter(method=>method!=='session/set_config_option'))===recorded&&

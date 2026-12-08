@@ -6,7 +6,7 @@ import {makeApp} from '../apps/server/src/app.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {mockTaskProvenanceRoutes} from '../apps/server/src/mock-task-provenance.ts';
 import {webTaskProvenanceScript} from '../apps/web/src/web-task-provenance.ts';
-import {MockDriver} from '../packages/agent-drivers/src/mock.ts';
+import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 
 const who={tenant:'provenance',actor:'owner'};
