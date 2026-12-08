@@ -5,7 +5,7 @@
 | 用户能做什么 | DeepSeek 公开原型 | Rundo V1.8 的证据与缺口 |
 |---|---|---|
 | 后台有任务时继续下单，先看到需要自己的事 | [监督面板](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/005-panel.md)先列需要人工处理的工作，再列健康度和历史。 | **云端 Chromium + Mock 已验证。** A 仍在运行、未取消也未改派时，B 已收到独立 ID 并单独等待审批。B 首次详情读取失败时仍保留接单 ID；按原 ID 重读未再次提交。耗时仅作测试诊断，未验收生产 SLA 或人工视觉。 |
-| 从一条输入追溯到决策和结果 | [领域模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md)关联来源、触发、评估与任务。 | **部分 Mock 已验证。** 有任务时间线、版本固定的计划与审批；没有覆盖完整来源事件到决策理由的统一视图。 |
+| 从一条输入追溯到决策和结果 | [领域模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md)关联来源、触发、评估与任务。 | **Mock 的只读链路已验证。** Web 可核对来源类别、独立审批、原执行确认和已记录终态；状态更新或切换任务后须重新核对。不显示原消息或虚构决策理由，真实 Agent 的决策级追溯仍未验收。 |
 | 追问、停止、恢复，不丢原任务 | 面板可看到续收的人类消息、交还原因、停止和针对投递失败的重试。 | **Mock 已验证。** 人类转向优先、取消等待执行确认、断线时核对原执行，不盲目重新派发；未验证真实执行端。 |
 | 从 GitHub 或飞书下单，在原线程收到结果 | 原型 README 描述 GitHub 与可选飞书入口，以及在原会话回填结果。 | **没有真实渠道验收。** Web 主链路先行；飞书等渠道仅合成事件与回执，真实 GitHub／飞书接单和回复未完成。 |
 | 选择由哪个 Agent 执行 | 面向单个代码库，作为 DeepSeek Harness 的扩展。 | **设计不同。** Rundo 的任务生命周期与 Agent 分离，目标是可替换的本地 Codex／Qoder；目前是协议和 Mock 验证，不是经过真实登录的执行。 |

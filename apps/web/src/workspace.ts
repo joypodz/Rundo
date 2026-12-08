@@ -369,7 +369,9 @@ async function inspect(run,id){
   const previous=selected?.id===id?selected:undefined;
   if(a.mockSessionModels!==true)clearMockModelView();
   if(a.mockChildLog!==true||task.driverId!=='preview-mock')clearChildLog();
-  selected={id,state:task.state,...(a.mockChildLog===true&&task.driverId==='preview-mock'?{mockChildLog:true}:{}),...(a.mockSessionModels===true?{mockSessionModels:true}:{}),...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
+  if(task.driverId!=='preview-mock')clearProvenance();
+  else invalidateProvenance();
+  selected={id,state:task.state,...(task.driverId==='preview-mock'?{mockProvenance:true}:{}),...(a.mockChildLog===true&&task.driverId==='preview-mock'?{mockChildLog:true}:{}),...(a.mockSessionModels===true?{mockSessionModels:true}:{}),...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const binding=pendingApproval(task);
   if(binding)approvalBindings.set(selected,binding);

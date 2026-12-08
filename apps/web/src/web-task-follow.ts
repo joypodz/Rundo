@@ -53,6 +53,7 @@ async function followTask(run,id,after){
           if(seq!==after+1)throw Error('gap');
           selected.cursor=after=seq;
           if(kind==='approval')selected.approval=state;else selected.state=state;
+          invalidateProvenance();
           recordTimeline(id,[{seq,kind,state}]);
           status.textContent=kind==='approval'?'审批状态：'+state:'任务状态：'+state;
         }

@@ -1,9 +1,11 @@
 import {webChildLogHtml,webChildLogScript} from './web-child-log.ts';
+import {webTaskProvenanceHtml,webTaskProvenanceScript} from './web-task-provenance.ts';
 
 export const webTaskTimelineHtml=`
 <section aria-labelledby="timeline-heading"><h2 id="timeline-heading">任务时间线</h2>
 <p>按接单、审批、执行和结束折叠。只显示已记录的状态事件，不是终端输出。</p>
-<div id="web-timeline"></div></section>`;
+<div id="web-timeline"></div></section>
+${webTaskProvenanceHtml}`;
 
 export const webMockExecutionHtml=`
 <section id="mock-execution" hidden aria-labelledby="mock-execution-heading">
@@ -16,7 +18,7 @@ export const webMockExecutionHtml=`
 ${webChildLogHtml}
 </section>`;
 
-export const webTaskTimelineScript=webChildLogScript+String.raw`
+export const webTaskTimelineScript=webChildLogScript+webTaskProvenanceScript+String.raw`
 let timelineTask,timelineRows=[],mockExecutionTask,executionRun;
 const timelineElement=by('web-timeline');
 const timelineView=globalThis.rundoInboxView?.mountTimeline?.(timelineElement);
@@ -33,7 +35,7 @@ function timelineLabel(row){
   }
 }
 function resetTimelinePresentation(){
-  clearChildLog();
+  clearChildLog();clearProvenance();
   if(timelineView)timelineView.clear();
   else timelineElement.textContent='';
 }
@@ -87,6 +89,6 @@ function renderMockExecution(){
   // This panel only reads the bounded, validated projection. No provider fields or text reach it.
   const records=visible?timelineRows.slice(-20).map(row=>'#'+row.seq+' '+timelineLabel(row).join(' · ')):[];
   by('execution-records').textContent=records.join('\n');
-  childLogControls();
+  childLogControls();provenanceControls();
 }
 `;

@@ -18,6 +18,7 @@ import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {mockHostedRoutes} from './cloud-runner/mock-routes.ts';
 import type {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import type {MockHostedLeases} from './cloud-runner/mock-leases.ts';
+import {mockTaskProvenanceRoutes} from './mock-task-provenance.ts';
 import {mockChildLogRoutes} from './mock-child-log.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
@@ -375,6 +376,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }):[];
     return c.json({mockOnly:true,source:'synthetic-acp-v2',readOnly:true,taskId:task.id,groups});
   });
+  if(api.driverId==='preview-mock')app.route('/',mockTaskProvenanceRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),
+    (who,id)=>api.ledger.mockTaskProvenance(who,id)));
   const childLogEnabled=api.allowMockChildren&&api.driverId==='preview-mock';
   if(childLogEnabled)app.route('/',mockChildLogRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),
     (who,id,after)=>api.ledger.mockChildLogTrace(who,id,after)));

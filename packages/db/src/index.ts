@@ -344,6 +344,24 @@ export class Ledger implements Outbox {
         seq:number; kind:'snapshot'|'state'|'approval'; state:string;
       }>;
   }
+  mockTaskProvenance(who:Principal,id:string){
+    const row=this.db.prepare(`SELECT t.channel,
+      CASE WHEN x.task_id IS NOT NULL THEN 'signed-fixture'
+           WHEN c.task_id IS NOT NULL THEN 'child'
+           WHEN t.installation=? THEN 'schedule'
+           WHEN EXISTS(SELECT 1 FROM mock_web_plan_roots r JOIN mock_web_plans p ON p.id=r.plan_id
+             WHERE r.root_task_id=t.id AND p.tenant=t.tenant AND p.actor=t.actor AND p.confirmation IS NOT NULL)
+             THEN 'confirmed-plan' ELSE 'internal' END AS admission,
+      a.state AS approval,t.state,(t.external_id IS NOT NULL) AS originalAttached,
+      EXISTS(SELECT 1 FROM task_trace e WHERE e.task_id=t.id AND e.kind IN ('state','snapshot') AND e.state=t.state
+        AND e.state IN ('succeeded','failed','cancelled')) AS terminalRecorded
+      FROM tasks t LEFT JOIN approvals a ON a.task_id=t.id
+      LEFT JOIN task_children c ON c.task_id=t.id LEFT JOIN external_sources x ON x.task_id=t.id
+      WHERE t.id=? AND t.tenant=? AND t.actor=? AND t.driver_id='preview-mock'
+        AND (t.channel IN ('web','cli','vscode') OR x.task_id IS NOT NULL)
+    `).get(MockScheduleInstallation,id,who.tenant,who.actor);
+    return row?{...row,originalAttached:row.originalAttached===1,terminalRecorded:row.terminalRecorded===1}:undefined;
+  }
   mockChildLogTrace(who:Principal,id:string,after:number){
     const rows=this.db.prepare(`SELECT e.seq,e.kind,e.state FROM tasks t
       JOIN task_children c ON c.task_id=t.id

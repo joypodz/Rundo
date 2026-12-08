@@ -16,6 +16,7 @@ import {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration,postgresMockSteeringAcknowledgementMigration} from './postgres-mock-driver.ts';
+import {mockTaskProvenanceRoutes} from './mock-task-provenance.ts';
 import {mockChildLogRoutes} from './mock-child-log.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {PostgresMockCompletion,postgresMockCompletionMigration,readPostgresCompletionSecret} from './postgres-mock-completion.ts';
@@ -150,6 +151,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const result=await inbox.receive(owner,input,driverId,approvalTtl);
     return c.json(result,result.duplicate?200:201);
   });
+  app.route('/',mockTaskProvenanceRoutes(()=>owner,(who,id)=>db.mockTaskProvenance(who,id)));
   app.route('/',mockChildLogRoutes(()=>owner,(who,id,after)=>db.mockChildLogTrace(who,id,after)));
   app.get('/v1/tasks/:id',async c=>{
     const id=c.req.param('id'),task=await db.get(owner,id);

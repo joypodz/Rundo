@@ -201,6 +201,21 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     `,[who.tenant,who.actor,id,after]);
     return rows;
   }
+  async mockTaskProvenance(who:Principal,id:string){
+    const {rows}=await this.database.query(`SELECT t.channel,
+      CASE WHEN t.external_source THEN 'signed-fixture' WHEN c.task_id IS NOT NULL THEN 'child'
+           WHEN t.installation=$4 THEN 'schedule' ELSE 'internal' END AS admission,
+      a.state AS approval,t.state,(m.id IS NOT NULL) AS "originalAttached",
+      EXISTS(SELECT 1 FROM rundo_task_trace e WHERE e.task_id=t.id AND e.kind IN ('state','snapshot') AND e.state=t.state
+        AND e.state IN ('succeeded','failed','cancelled')) AS "terminalRecorded"
+      FROM rundo_tasks t LEFT JOIN rundo_approvals a ON a.task_id=t.id
+      LEFT JOIN rundo_task_children c ON c.task_id=t.id
+      LEFT JOIN rundo_mock_executions m ON m.id=t.external_id AND m.idempotency_key=t.id||':start'
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.driver_id='preview-mock'
+        AND (t.channel IN ('web','cli','vscode') OR t.external_source)
+    `,[who.tenant,who.actor,id,MockScheduleInstallation]);
+    return rows[0];
+  }
   async mockChildLogTrace(who:Principal,id:string,after:number){
     const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
       SELECT e.seq,e.kind,e.state FROM rundo_tasks t

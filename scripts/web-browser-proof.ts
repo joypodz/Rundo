@@ -342,6 +342,13 @@ async function proof(){
       const summary=document.querySelector(selector);
       return summary===document.activeElement&&summary?.parentElement?.hasAttribute('open')===true;
     },timelineSummary);
+    step='任务来源、审批与结果的只读追溯';
+    await enabled('#task-provenance-read');
+    await loc('#task-provenance-read').click();
+    await contains('#task-provenance-source','Web · 已确认计划');
+    await contains('#task-provenance-approval','已批准');
+    await contains('#task-provenance-execution','已确认原 Mock 执行');
+    await contains('#task-provenance-result','已完成');
     step='所选子任务的独立合成日志';
     const seeded=await seedMockChildLog((path,data)=>fetch(origin+path,{
       method:data?'POST':'GET',body:data?JSON.stringify(data):undefined,redirect:'error',
@@ -365,6 +372,9 @@ async function proof(){
     await openTask(seeded.childId);
     await loc('#child-log-open').click();
     await contains('#child-log-records','已确认原 Mock 执行');
+    await until(()=>document.querySelector('#task-provenance-source')?.textContent==='',null);
+    await loc('#task-provenance-read').click();
+    await contains('#task-provenance-source','命令行 · 子任务');
     step='窄屏与锁定';
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
@@ -374,12 +384,13 @@ async function proof(){
       document.querySelector('#execution-records')?.textContent===''&&
       document.querySelector('#web-timeline')?.children.length===0&&
       document.querySelector('#child-log-records')?.textContent===''&&
+      document.querySelector('#task-provenance-source')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

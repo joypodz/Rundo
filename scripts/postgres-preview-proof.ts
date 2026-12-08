@@ -147,6 +147,10 @@ try{
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};
   const observerPath='/v1/observer/tasks/'+task.id,steeringPath='/v1/tasks/'+task.id+'/steering';
+  const provenance='/v1/mock/tasks/'+task.id+'/provenance';
+  assert.equal((await call(provenance,undefined,false)).status,401);
+  assert.deepEqual(await (await call(provenance)).json(),{v:1,mockOnly:true,source:{channel:'cli',admission:'internal'},
+    phases:{approval:'pending',execution:'not-attached',result:'not-recorded'}});
   if(!steeringMode)assert.equal((await call(steeringPath)).status,404);
   else assert.equal((await call(steeringPath,{requestId:randomUUID(),text:'not running'})).status,404);
   assert.equal((await observe(observerPath,'GET',token)).status,401);
@@ -399,6 +403,8 @@ try{
 
   const recovered=(await (await call('/v1/tasks/'+task.id)).json() as {task:{externalId:string}}).task;
   assert.equal(recovered.externalId,originalId);
+  assert.deepEqual(await (await call(provenance)).json(),{v:1,mockOnly:true,source:{channel:'cli',admission:'internal'},
+    phases:{approval:'approved',execution:'attached',result:'succeeded'}});
   if(steeringMode)assert.equal((await signedCompletion(task.id,originalId)).status,409);
   const stream=await fetch(origin+'/v1/tasks/'+task.id+'/events',{headers:{
     authorization:'Bearer '+token,'Last-Event-ID':'3',
@@ -425,6 +431,11 @@ try{
   assert.ok(!JSON.stringify(journal).includes(childLog.marker));
   const resumed=await (await call(childLogPath+'?after=2')).json() as {entries:Array<{seq:number;code:string}>};
   assert.equal(resumed.entries[0]?.seq,3);
+  const childProvenance=await (await call('/v1/mock/tasks/'+childLog.childId+'/provenance')).json() as {
+    source:unknown;phases:{approval:string;execution:string}};
+  assert.deepEqual(childProvenance.source,{channel:'cli',admission:'child'});
+  assert.equal(childProvenance.phases.approval,'approved');
+  assert.equal(childProvenance.phases.execution,'attached');
   assert.equal((await call(childLogPath+'?after=1e0')).status,400);
   const mcp=(id:string,body:object,session?:string)=>fetch(origin+'/v1/mock/tasks/'+id+'/mcp',{
     method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',
