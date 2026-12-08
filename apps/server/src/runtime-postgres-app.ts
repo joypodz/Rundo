@@ -10,6 +10,7 @@ import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {postgresOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
 import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
@@ -42,12 +43,17 @@ export function createPostgresRuntimeApp(options:Readonly<{
   mountRuntimeAssets(app);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
+  const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,(who,event)=>ledger.receive(who,event,driverId),
+  const intake=runtimeChannelIntake(options,owner,async(who,event)=>{
+    const provider=OperatorChannel.safeParse(event.channel);
+    if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    return ledger.receive(who,event,driverId);
+  },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,clock,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
@@ -85,9 +91,9 @@ export function createPostgresRuntimeApp(options:Readonly<{
     pumping??=(async()=>{
       await writes;
       let count=0;
-      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,acceptsNewRun())){
+      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,acceptsNewRun()&&!(await controls?.read(owner))?.pauseStarts)){
         if(ending||writeFailed)break;
-        if(starts&&!acceptsNewRun())continue;
+        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts))continue;
         await worker.tick({tenant,actor},id);
         await writes;
         ++count;

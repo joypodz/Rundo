@@ -422,3 +422,15 @@ test('PostgreSQL snapshots one owner workspace and replays the original task aft
   const later=await store.receive(owner,{...event,messageId:'without-memory'},'local-acp',900_000,mode);
   assert.equal(later.task.text,event.text);
 });
+
+test('PostgreSQL operator controls use an owner-scoped revision fence',async t=>{
+  const {postgresOperatorControls}=await import('../../../apps/server/src/runtime-operator-controls.ts');
+  const db=new PGlite();t.after(()=>db.close());
+  const controls=postgresOperatorControls(db);
+  const input={revision:0,pauseStarts:true,pausedChannels:['slack'] as const};
+  const one=await controls.save(owner,{...input,pausedChannels:[...input.pausedChannels]});
+  assert.deepEqual(one,{...input,revision:1});
+  assert.equal(await controls.save(owner,{...input,pausedChannels:[]}),undefined);
+  assert.deepEqual(await postgresOperatorControls(db).read(owner),one);
+  assert.deepEqual(await controls.read(other),{revision:0,pauseStarts:false,pausedChannels:[]});
+});

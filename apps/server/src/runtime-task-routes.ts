@@ -12,6 +12,7 @@ import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 import type {StatusDeliveryPort} from '@rundo/db/runtime-status-delivery';
 import type {channelStatusSender} from './runtime-channel-status.ts';
+import {OperatorControls,type OperatorControlStore} from './runtime-operator-controls.ts';
 import {acceptedRuntimeSource} from './runtime-channel-intake.ts';
 import {streamRuntimeOutput} from './runtime-output-stream.ts';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
@@ -21,7 +22,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;clock?:()=>number;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -42,7 +43,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,clock=Date.now,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,clock=Date.now,controls,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -63,6 +64,18 @@ export function makeRuntimeTaskRoutes(config:Config){
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
     return task?.driverId===driverId&&validSource?task:undefined;
   };
+  if(controls){
+    const endpoint='/v1/runtime/tasks/operator-controls';
+    app.get(endpoint,async c=>c.json({controls:await controls.read(c.get('actor'))}));
+    app.put(endpoint,async c=>{
+      const draft=OperatorControls.safeParse(await c.req.json().catch(()=>null));
+      if(!draft.success)return c.json({error:'运行设置格式无效'},400);
+      if(draft.data.pausedChannels.some(channel=>!externalSources?.[channel]))
+        return c.json({error:'该渠道尚未登记'},409);
+      const saved=await controls.save(c.get('actor'),draft.data);
+      return saved?c.json({controls:saved}):c.json({error:'运行设置已在另一页面修改'},409);
+    });
+  }
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
     c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
   if(memories){
@@ -135,7 +148,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
-    operatorSettings:{driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
+    operatorSettings:{editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),

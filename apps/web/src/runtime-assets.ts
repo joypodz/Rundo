@@ -8,8 +8,10 @@ export const runtimeHtml=`<!doctype html>
 <p id="status" role="status" aria-live="polite">未连接</p>
 <button type="button" id="preferences-open" hidden>工作台设置</button>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
-<p>Agent 与 IM 安装配置只读。可管理已启用的设备租约、工作台默认值和费用阈值。</p>
-<details id="settings-agent"><summary>Agent 接入</summary><p id="settings-agent-status"></p></details>
+<p>Agent 安装路径和 IM 密钥由管理员配置。这里可以暂停新任务、控制已登记渠道的接单，或管理设备租约。</p>
+<details id="settings-agent"><summary>Agent 接入</summary><p id="settings-agent-status"></p>
+<div id="agent-controls" hidden><label><input type="checkbox" id="pause-agent-starts">暂停启动新的 Agent 任务</label>
+<p>已运行的任务继续处理。重新启用后，已经审批的待执行任务可以启动。</p></div></details>
 <details id="settings-session" open><summary>主会话编排</summary>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
 <label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
@@ -19,6 +21,8 @@ export const runtimeHtml=`<!doctype html>
 <button id="memory-add" type="button">添加规则</button><p id="memory-feedback" role="status"></p></div>
 </details>
 <details id="settings-connections"><summary>端云设备与 IM</summary><p id="settings-connection-status"></p>
+<div id="im-operator-controls" hidden><p>暂停接单期间收到的请求不会保存或补发。</p>
+<div id="im-pause-list"></div></div>
 <div id="device-management" hidden><h3>设备租约</h3>
 <ul id="device-leases" aria-label="当前设备租约"></ul>
 <form id="device-lease-form"><label>设备标识<input id="device-node-id" required maxlength="96" autocomplete="off"></label>
@@ -29,6 +33,8 @@ export const runtimeHtml=`<!doctype html>
 <p id="device-feedback" role="status"></p></div></details>
 <details id="settings-safety"><summary>安全护栏</summary>
 <p id="settings-read-status"></p><button type="button" id="preferences-spend">设置 Agent 上报费用阈值</button></details>
+<div id="runtime-control-save" hidden><button id="apply-operator-controls" type="button">应用 Agent 和 IM 设置</button>
+<p id="operator-control-feedback" role="status"></p></div>
 <p id="preferences-status" role="status" aria-live="polite"></p><form method="dialog"><button>关闭</button></form></dialog>
 <div id="pulse" hidden><span id="pulse-status" role="status">设备尚未上报</span> <button type="button" id="spend-settings">费用阈值</button></div>
 <dialog id="spend-dialog" aria-labelledby="spend-title"><h2 id="spend-title">Agent 上报费用阈值</h2>
@@ -110,7 +116,7 @@ main{max-width:1450px;margin:auto;padding:32px 20px}#pulse{min-height:32px;paddi
 aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}section#plan label{overflow-wrap:anywhere}#plan-steps input{width:auto;display:inline;margin:0 8px 0 0}section#plan{background:#f7faff}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
 @media(max-width:680px){.layout{grid-template-columns:1fr}aside{margin-bottom:0}}h1,h2,h3,p{margin:0 0 12px}.brand{letter-spacing:.15em;color:#435569;font-size:.85rem;font-weight:700}
 section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3ea;border-radius:12px}label{display:block}
-input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
+input[type=checkbox]{display:inline;width:auto;margin:0 5px 0 0}input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;margin-bottom:14px}.actions[hidden]{display:none}
 #prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
@@ -135,6 +141,7 @@ function clearNotes(){
 }
 let spendConfig=null,spendBusy=false,spendEpoch=0;
 let deviceEpoch=0,deviceRead=0,deviceBusy=false;
+let liveControls,controlBusy=false,controlOp=0;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
@@ -692,10 +699,55 @@ function showPreferences(){
     (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'。':'未装入扩展。'):'未收到运行端配置。';
   find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
     '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
+  const edit=info?.editableControls===true;
+  find('agent-controls').hidden=find('runtime-control-save').hidden=!edit;
+  find('im-operator-controls').hidden=!edit||channels.length===0;
   find('device-management').hidden=!info?.deviceTunnel;
   find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';
   return dialog;
 }
+const controlsEndpoint='/v1/runtime/tasks/operator-controls';
+function newControlsView(){
+  const serial=++controlOp,dialog=find('preferences-dialog'),button=find('apply-operator-controls');
+  liveControls=undefined;button.disabled=true;find('pause-agent-starts').disabled=true;
+  find('im-pause-list').replaceChildren();
+  if(!features.operatorSettings?.editableControls||!dialog.open)return;
+  return call(controlsEndpoint).then(({controls})=>{
+    if(serial!==controlOp||!dialog.open)return;
+    liveControls=controls;
+    find('pause-agent-starts').checked=controls.pauseStarts;
+    find('pause-agent-starts').disabled=false;
+    const labels={slack:'Slack',feishu:'飞书',telegram:'Telegram'};
+    const container=find('im-pause-list');
+    for(const provider of features.operatorSettings.channels??[]){
+      if(!Object.hasOwn(labels,provider))continue;
+      const label=document.createElement('label'),input=document.createElement('input');
+      input.type='checkbox';input.value=provider;input.checked=controls.pausedChannels.includes(provider);
+      label.append(input,'暂停 '+labels[provider]+' 接单');container.append(label);
+    }
+    button.disabled=false;
+  }).catch(()=>{
+    if(serial===controlOp&&dialog.open)find('operator-control-feedback').textContent='运行设置暂时不可读。';
+  });
+}
+find('apply-operator-controls').addEventListener('click',async()=>{
+  const dialog=find('preferences-dialog'),button=find('apply-operator-controls'),field=find('operator-control-feedback');
+  if(!liveControls||controlBusy||!dialog.open)return;
+  const serial=controlOp;
+  const draft={revision:liveControls.revision,pauseStarts:find('pause-agent-starts').checked,
+    pausedChannels:Array.from(find('im-pause-list').querySelectorAll('input:checked'),input=>input.value)};
+  controlBusy=true;button.disabled=true;
+  try{
+    await call(controlsEndpoint,draft,'PUT');
+    if(serial===controlOp&&dialog.open)field.textContent='运行设置已保存。';
+  }catch{if(serial===controlOp&&dialog.open)field.textContent='未确认保存，正在重新读取。';}
+  finally{
+    if(serial===controlOp){controlBusy=false;if(dialog.open)await newControlsView();}
+  }
+});
+find('preferences-dialog').addEventListener('close',()=>{
+  ++controlOp;controlBusy=false;liveControls=undefined;find('operator-control-feedback').textContent='';
+});
 const deviceEndpoint='/v1/runtime/devices/leases';
 function clearDeviceGrant(){
   find('device-grant-value').textContent='';
@@ -831,7 +883,7 @@ find('memory-add').addEventListener('click',async()=>{
 });
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
-  find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();void loadDeviceLeases(deviceEpoch);
+  find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();void loadDeviceLeases(deviceEpoch);void newControlsView();
   find('memory-settings').hidden=!features.memories;
   if(features.memories)void loadMemoryRules(preferencesEpoch);
 });

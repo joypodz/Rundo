@@ -14,6 +14,7 @@ import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from './runtime-device-owner.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {sqliteOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
 import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
@@ -62,13 +63,17 @@ export function createRuntimeApp(options:Options){
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
   }
+  const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,(who,event)=>
-    ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}),
+  const intake=runtimeChannelIntake(options,owner,async(who,event)=>{
+    const provider=OperatorChannel.safeParse(event.channel);
+    if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'});
+  },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,clock,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -105,10 +110,10 @@ export function createRuntimeApp(options:Options){
     if(closed)return Promise.resolve(0);
     pumping??=(async()=>{
       let processed=0;
-      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun())){
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&!(await controls?.read(owner))?.pauseStarts)){
         if(closed)break;
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
-        if(starts&&!acceptsNewRun())continue;
+        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts))continue;
         const scope={tenant,actor};
         if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
         ++processed;
