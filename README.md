@@ -40,6 +40,8 @@ pnpm smoke
 
 可再启用 `RUNDO_MOCK_DEVICE_REQUIRE_GRANT=1`（必须同时启用本机 WSS 和强制配对）。用 `pnpm rundo pair mock grant <node-id>` 为已配对节点签发两分钟的模拟凭证；支持轮换和撤销。客户端可通过 `RUNDO_MOCK_DEVICE_GRANT` 提供该凭证，仍须配置 TLS 端口和受信 CA。专用凭证不能访问管理员 API，也不能替代真实设备密钥。
 
+初次在终端运行 `pnpm rundo init` 会逐题引导：离线探测 Agent 命令、可选登记工作区、确认后才写入私有配置，最后自动离线体检。留空跳过工作区，最终确认默认不写入。非交互调用仍输出 JSON；可用 `--interactive` 显式要求终端。
+
 初次使用可运行 `pnpm rundo init --workspace <name> <directory>`，同时初始化本地令牌、登记你明确选择的目录，并离线探测常见 Agent 命令。不会启动 Agent、读取工作区正文或改写既有授权；同一目录与别名可安全重跑。Linux 可另外明确运行 `pnpm rundo workspace read-text <name> <relative-file>`，从仍获授权的工作区读一个不超过 16 KiB 的 UTF-8 普通文件。只输出到本机终端；不自动发送给模型或网页，也不写文件。非 Linux 保留元数据预检。
 
 预览启动后，`pnpm rundo doctor --capabilities` 显示当前存储和已启用的 Mock 能力，例如是否启用了设备 WebSocket、定时任务或模拟渠道。它需要本地预览令牌，不读取 Agent 配置或发起真实执行。

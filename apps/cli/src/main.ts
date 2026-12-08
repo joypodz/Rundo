@@ -6,7 +6,7 @@ import { prepareWorkspace,registerPreparedWorkspace,workspaceCommand } from './c
 import { agentCommand } from './commands/agent.ts';
 
 const usage = [
-  'pnpm rundo up --local | init [--workspace <name> <directory>] | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  'pnpm rundo up --local | init [--interactive | --workspace <name> <directory>] | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
   'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
   'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]',
   'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
@@ -43,12 +43,17 @@ async function main([command, value, ...extra]: string[]) {
     return;
   }
   if(command==='init'){
+    if((value===undefined&&process.stdin.isTTY&&process.stdout.isTTY)||(value==='--interactive'&&extra.length===0)){
+      const {runInteractiveInit}=await import('./commands/init.ts');
+      await runInteractiveInit();
+      return;
+    }
     if(value===undefined){
       const result=await initLocalPreview();
       console.log(JSON.stringify({localPreview:true,created:result.created}));
       return;
     }
-    if(value!=='--workspace'||extra.length!==2)throw Error('用法：init [--workspace <name> <directory>]');
+    if(value!=='--workspace'||extra.length!==2)throw Error('用法：init [--interactive | --workspace <name> <directory>]');
     try{
       const plan=await prepareWorkspace(extra[0],extra[1]);
       const result=await initLocalPreview();

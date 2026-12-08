@@ -68,3 +68,45 @@ test('guided local init pins only the explicit workspace, reopens its exact gran
   await assert.rejects(init(other),/已绑定其他目录/);
   await assert.rejects(stat(called));
 });
+
+test('interactive init previews only, default-denies, and handles EOF and unsafe directories without writes',async t=>{
+  const {guidedInit}=await import('../apps/cli/src/commands/init.ts');
+  const dir=await mkdtemp(join(tmpdir(),'rundo-wizard-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const project=join(dir,'project\u202e-view'),local=join(dir,'state');
+  await mkdir(project);
+  const env={RUNDO_DATA_DIR:local};
+  const output:string[]=[];
+  for(const input of [['.', '', ''],['.', ''],['.'],[]]){
+    assert.equal(await guidedInit(async()=>input.shift(),line=>output.push(line),project,env),false);
+    await assert.rejects(stat(local),{code:'ENOENT'});
+  }
+  assert.ok(output.some(line=>line.includes('project\\u{202e}-view')));
+  assert.ok(output.every(line=>!line.includes('\u202e')));
+  const unsafe=[homedir(),''];
+  await assert.rejects(guidedInit(async()=>unsafe.shift(),()=>{},project,env),/不能将系统目录/);
+  await assert.rejects(stat(local),{code:'ENOENT'});
+  await assert.rejects(exec(process.execPath,[cli,'init','--interactive'],{env,timeout:5000}),/交互初始化需要终端/);
+  await assert.rejects(stat(local),{code:'ENOENT'});
+});
+
+test('interactive init writes private state only after yes and reports offline health',async t=>{
+  const {guidedInit}=await import('../apps/cli/src/commands/init.ts');
+  const dir=await mkdtemp(join(tmpdir(),'rundo-wizard-confirm-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const project=join(dir,'project'),local=join(dir,'state');
+  await mkdir(project);
+  const env={RUNDO_DATA_DIR:local};
+  const output:string[]=[],answers=['.','','yes'];
+  assert.equal(await guidedInit(async()=>{
+    await assert.rejects(stat(local),{code:'ENOENT'});
+    return answers.shift();
+  },line=>output.push(line),project,env),true);
+  const profile=join(local,'.rundo-workspaces','project.json');
+  assert.equal(JSON.parse(await readFile(profile,'utf8')).root,project);
+  assert.equal((await stat(profile)).mode&0o777,0o600);
+  assert.equal((await stat(join(local,'local.token'))).mode&0o777,0o600);
+  assert.ok(output.some(line=>line.includes('本地凭据就绪')));
+  assert.ok(output.every(line=>!/[a-f0-9]{64}/.test(line)));
+  const skipping=['','y'], other=join(dir,'other');
+  assert.equal(await guidedInit(async()=>skipping.shift(),()=>{},project,{RUNDO_DATA_DIR:other}),true);
+  await assert.rejects(stat(join(other,'.rundo-workspaces')),{code:'ENOENT'});
+});
