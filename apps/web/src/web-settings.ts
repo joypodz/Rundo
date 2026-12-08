@@ -47,7 +47,7 @@ ${webWatchdogSettingsHtml}
 <p id="settings-no-approval">此实例未开启 Web 本机审批设置。</p>
 <p id="settings-schedules"></p>
 <section id="settings-mock-budget" hidden aria-labelledby="mock-budget-heading">
-<h4 id="mock-budget-heading">每日模拟额度（UTC）</h4>
+<h4 id="mock-budget-heading" tabindex="-1">每日模拟额度（UTC）</h4>
 <p>单位为虚构点数，并非金额。启动演练后按预约日记为模拟已用；未启动即释放或到期的预约归还占用。</p>
 <button id="mock-budget-read" type="button" disabled>读取模拟额度</button>
 <form id="mock-budget-form">
@@ -74,6 +74,8 @@ let mockBudget;
 const mockBudgetPath='/v1/mock/hosted/budget',mockBudgetLimit=by('mock-budget-limit');
 function settingsControls(ready){
   by('settings-open').disabled=!ready;
+  const pulseEntry=by('web-pulse-budget');
+  pulseEntry.disabled=!ready||settingsActive||pulseEntry.hidden;
   const allowed=ready&&settingsActive&&!by('settings-mock-budget').hidden;
   by('mock-budget-read').disabled=!allowed;
   by('mock-budget-save').disabled=mockBudgetLimit.disabled=!(allowed&&mockBudget);
@@ -105,8 +107,8 @@ by('settings-close').addEventListener('click',resetSettings);
 by('settings-lock').addEventListener('click',lock);
 settingsDialog.addEventListener('close',()=>{if(settingsActive&&!settingsDialog.open)resetSettings();});
 if(!settingsView)for(const name of settingsPanels)by('settings-show-'+name).addEventListener('click',()=>{if(settingsActive)settingsTab(name);});
-by('settings-open').addEventListener('click',()=>{
-  if(!token||operation||settingsActive)return;
+function openLocalSettings(panel='providers'){
+  if(!token||operation||settingsActive||!['providers','safety'].includes(panel))return;
   const revision=++settingsRevision;
   return act(async run=>{
     const cap=await request(run,'/v1/mock/capabilities');
@@ -115,6 +117,8 @@ by('settings-open').addEventListener('click',()=>{
       typeof cap.driver?.id!=='string'||!cap.local||typeof cap.local!=='object')throw Error('unsupported settings');
     const webLite=cap.storage==='sqlite'&&cap.driver.id==='preview-mock',catalog=cap.local.agentCatalog===true,
       pairing=cap.local.pairing===true,channel=cap.local.channelFixture===true;
+    const budgetAvailable=webLite&&cap.local.hostedReservations===true;
+    if(panel==='safety'&&!budgetAvailable){clearPulseBudget();return '当前实例未开启模拟额度。';}
     by('settings-catalog').hidden=!catalog;by('settings-no-catalog').hidden=catalog;
     by('catalog-web-declarations').hidden=!(catalog&&webLite&&cap.local.webAgentDeclarations===true);
     by('pair-inventory').hidden=!(pairing&&cap.local.devices===true);
@@ -124,7 +128,7 @@ by('settings-open').addEventListener('click',()=>{
     by('settings-steps').hidden=!(webLite&&cap.local.children===true);
     by('settings-action-budget').hidden=!webLite;
     by('settings-watchdog').hidden=!webLite;
-    by('settings-mock-budget').hidden=!(webLite&&cap.local.hostedReservations===true);
+    by('settings-mock-budget').hidden=!budgetAvailable;
     by('settings-approval').hidden=!webLite;by('settings-no-approval').hidden=webLite;
     by('settings-modes').textContent=webLite?
       (cap.local.children===true?'可在输入框切换普通 Mock、直连 Mock 和智能分派草案。直连不会创建子任务。':
@@ -132,11 +136,13 @@ by('settings-open').addEventListener('click',()=>{
       '当前实例只提供普通 Mock 提交。';
     by('settings-schedules').textContent=cap.local.schedules===true?
       '只读和 Observe 巡检可在工作台设置；Observe 只保存待复核提议。':'当前实例未开启本机巡检。';
-    settingsTab('providers');
+    settingsTab(panel);
     settingsDialog.showModal();settingsActive=true;
+    if(panel==='safety')by('mock-budget-heading').focus();
     return '已核对本机 Mock 设置，不连接任何真实服务。';
   });
-});
+}
+by('settings-open').addEventListener('click',()=>openLocalSettings());
 function showMockBudget(value){
   const integer=n=>Number.isSafeInteger(n)&&n>=0;
   if(value?.mockOnly!==true||value.unit!=='mock-credit'||value.timeZone!=='UTC'||!integer(value.dayStart)||
@@ -165,7 +171,7 @@ by('mock-budget-form').addEventListener('submit',event=>{
   return act(async run=>{
     const value=await request(run,mockBudgetPath,'POST',{expected,limit});
     if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
-    showMockBudget(value);return '已保存模拟额度，不会产生真实费用。';
+    showMockBudget(value);startPulse(token);return '已保存模拟额度，不会产生真实费用。';
   });
 });
 `;

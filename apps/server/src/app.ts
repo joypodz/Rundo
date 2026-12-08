@@ -52,8 +52,14 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined,
     schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined,
     hosted?who=>hosted.pendingMockBrowserHandoffs(who):undefined));
-  app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'sqlite',billing:'not-connected',
-    nodes:mockDevices?.pulse(c.get('principal'))??null}));
+  app.get('/v1/web/pulse',c=>{
+    const who=c.get('principal');
+    const budget=api.driverId==='preview-mock'?hosted?.budget(who):undefined;
+    const mockBudget=budget&&budget.dailyLimit!==null?
+      {unit:'mock-credit' as const,timeZone:'UTC' as const,used:budget.used,dailyLimit:budget.dailyLimit}:undefined;
+    return c.json({v:1,mode:'mock-only',storage:'sqlite',billing:'not-connected',
+      nodes:mockDevices?.pulse(who)??null,...(mockBudget?{mockBudget}:{})});
+  });
   app.route('/',mockFastTextRoutes());
   if(api.driverId==='preview-mock'){
     app.route('/',mockWorkbookRoutes());

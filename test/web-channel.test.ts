@@ -278,6 +278,15 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.match(element('runtime-output').textContent,/本机 Agent 声明：可用/);
   assert.match(element('runtime-output').textContent,/设备配对：可用/);
   assert.doesNotMatch(element('runtime-output').textContent,/web-fixture/);
+  // The header action goes directly to the existing capability-checked Safety panel.
+  element('web-pulse-budget').hidden=false;element('web-pulse-budget').disabled=false;
+  await fire('web-pulse-budget');
+  assert.equal(settingsDialog.open,true);
+  assert.equal(element('settings-safety').hidden,false);
+  assert.equal(element('settings-mock-budget').hidden,false);
+  assert.equal(element('settings-providers').hidden,true);
+  assert.equal(focused,'mock-budget-heading');
+  await fire('settings-close');
   unsafeSettings=true;
   await fire('settings-open');
   assert.equal(settingsDialog.open,false);

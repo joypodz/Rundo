@@ -7,6 +7,8 @@ export const workspaceHeader=renderToStaticMarkup(h('header',null,
   h('h1',null,'Web Channel'),
   h('p',null,'在一个页面完成任务提交、审批、取消和结果查看。只执行 Mock 任务。'),
   h('p',{id:'web-pulse','aria-label':'本机预览连接状态',role:'status'},'未连接本机预览。'),
+  h('button',{id:'web-pulse-budget',type:'button',hidden:true,disabled:true,
+    'aria-haspopup':'dialog','aria-controls':'local-settings'},''),
 ));
 
 export const workspaceNavigation=renderToStaticMarkup(h('nav',{
