@@ -1,3 +1,4 @@
+import {previewSteeringDriver} from '../../../apps/server/src/mock-steering-capability.ts';
 import type {Driver} from '../../../packages/agent-drivers/src/index.ts';
 import type {Principal,Inbound} from '../../../packages/protocol/src/index.ts';
 import type {Ledger} from '../../../packages/db/src/index.ts';
@@ -12,13 +13,14 @@ type FixtureRepository={
 
 export function previewSteeringHook(repository:FixtureRepository,driver:Driver):RunningWorkHook{
   return async(who,id,externalId)=>{
-    if(!driver.capabilities.mockSteering||!driver.steerMock)return;
+    const steering=previewSteeringDriver(driver);
+    if(!steering)return;
     const next=await repository.claimMockSteer(who,id);
     if(!next)return;
     const execution=next.executionId??externalId;
     try{
       if(execution!==externalId)throw Error('模拟转向执行已变化');
-      await driver.steerMock(execution,next.id,next.instruction);
+      await steering.steerMock(execution,next.id,next.instruction);
     }catch{
       await repository.settleMockSteer(who,id,next.id,'review',execution);
       return;

@@ -5,7 +5,6 @@ export interface DriverCapabilities {
   execution: 'local'|'hosted';
   recoveryLookup: boolean;
   cancellation: boolean;
-  mockSteering?: true;
 }
 export interface StartRequest { runId:string; idempotencyKey:string; prompt:string }
 export interface Driver {
@@ -16,5 +15,4 @@ export interface Driver {
   getStatus(externalId:string):Promise<RemoteStatus>;
   /** The same cancellation key may be delivered again after disconnect. */
   requestCancel?(externalId:string,idempotencyKey:string):Promise<void>;
-  steerMock?(externalId:string,requestId:string,text:string):Promise<void>;
 }

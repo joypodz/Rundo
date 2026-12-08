@@ -1,3 +1,4 @@
+import {previewSteeringDriver} from './mock-steering-capability.ts';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -95,7 +96,7 @@ function buildApp(extensions:readonly AppExtension[],views:readonly TaskViewExte
     return {
       recovery:driver.capabilities.recoveryLookup&&typeof driver.lookup==='function',
       cancellation:driver.capabilities.cancellation&&typeof driver.requestCancel==='function',
-      steering:Boolean(mockDevices&&driver.capabilities.mockSteering&&typeof driver.steerMock==='function'),
+      steering:Boolean(mockDevices&&previewSteeringDriver(driver)),
     };
   };
   app.get('/v1/mock/capabilities',c=>c.json({
@@ -245,7 +246,7 @@ function buildApp(extensions:readonly AppExtension[],views:readonly TaskViewExte
     });
     const steerReview=z.strictObject({id:z.uuid(),requestId:z.uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/)});
     app.post('/v1/tasks/:id/steering/review-dismiss',async c=>{
-      if(api.driverId!=='preview-mock'||!api.driver.capabilities.mockSteering)return c.json({error:'复核能力不可用'},404);
+      if(api.driverId!=='preview-mock'||!previewSteeringDriver(api.driver))return c.json({error:'复核能力不可用'},404);
       try{
         const req=steerReview.parse(await c.req.json());
         const result=api.ledger.dismissMockSteeringReview(c.get('principal'),c.req.param('id'),req);

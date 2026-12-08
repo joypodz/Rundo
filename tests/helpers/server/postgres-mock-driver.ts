@@ -1,5 +1,6 @@
+import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
 import {createHash,randomUUID} from 'node:crypto';
-import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
+import type {Driver,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 import {mockExecutionFingerprint,mockExecutionTiming} from '../agent-drivers/durable-mock.ts';
 import type {Queryable} from '../../../packages/db/src/postgres-outbox.ts';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
@@ -22,7 +23,7 @@ export const postgresMockSteeringAcknowledgementMigration=`
 `;
 
 export class PostgresMockDriver implements Driver {
-  readonly capabilities:DriverCapabilities;
+  readonly capabilities:PreviewDriverCapabilities;
   private readonly db:Queryable;
   private readonly now:()=>number;
   constructor(db:Queryable,now=Date.now,steering=false){

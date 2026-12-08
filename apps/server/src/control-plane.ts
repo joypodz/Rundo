@@ -1,3 +1,4 @@
+import {previewSteeringDriver} from './mock-steering-capability.ts';
 import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '@rundo/protocol';
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
@@ -52,7 +53,7 @@ export class ControlPlane {
     return this.ledger.spawnChild(Principal.parse(who),parentId,MockChildRequest.parse(input),this.driverId);
   }
   submitMockSteer(who:Principal,id:string,requestId:string,text:string,origin:'operator'|'delegated'='operator'){
-    if(!this.driver.capabilities.mockSteering||!this.driver.steerMock||this.get(who,id)?.installation===MockScheduleInstallation)return undefined;
+    if(!previewSteeringDriver(this.driver)||this.get(who,id)?.installation===MockScheduleInstallation)return undefined;
     return this.ledger.enqueueMockSteer(who,id,requestId,text,this.driverId,origin);
   }
   approve(who:Principal,id:string,input:unknown){return this.ledger.decideApproval(who,id,ApprovalDecision.parse(input));}

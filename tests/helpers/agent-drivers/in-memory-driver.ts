@@ -1,9 +1,10 @@
+import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
 import { randomUUID } from 'node:crypto';
-import type { Driver, DriverCapabilities, StartRequest } from '../../../packages/agent-drivers/src/index.ts';
+import type { Driver,  StartRequest } from '../../../packages/agent-drivers/src/index.ts';
 import type { RemoteStatus } from '../../../packages/protocol/src/index.ts';
 
 export class MockDriver implements Driver {
-  readonly capabilities:DriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};
+  readonly capabilities:PreviewDriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};
   readonly executions=new Map<string,RemoteStatus>();
   readonly keys=new Map<string,string>();
   loseStartReply=false;

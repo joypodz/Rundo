@@ -1,7 +1,8 @@
+import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
-import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
+import type {Driver,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 
 export const mockExecutionTiming=Object.freeze({completionMs:1000,cancellationMs:120});
 export const mockExecutionFingerprint=(runId:string,prompt:string)=>
@@ -31,7 +32,7 @@ type Row={id:string;fingerprint:string;state:'running'|'succeeded'|'cancelled'};
 
 /** Independent synthetic executor store. Never runs a command or stores prompt text. */
 export class DurableMockDriver implements Driver {
-  readonly capabilities:DriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};
+  readonly capabilities:PreviewDriverCapabilities={protocolVersion:1,execution:'hosted',recoveryLookup:true,cancellation:true,mockSteering:true};
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
   constructor(path:string,now=Date.now){
