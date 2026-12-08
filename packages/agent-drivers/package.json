@@ -16,6 +16,7 @@
     "./mock-sandbox": "./src/mock-sandbox.ts"
   },
   "dependencies": {
-    "@rundo/protocol": "workspace:*"
+    "@rundo/protocol": "workspace:*",
+    "@agentclientprotocol/sdk": "2.12.1"
   }
 }

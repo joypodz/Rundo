@@ -7,3 +7,5 @@
 - VS Code 已归入 `apps/vscode-extension`，保持原扩展 ID；未发布。
 
 现有 Server、CLI 和 Web 演练入口仍含部分 Mock。完整生产构建、旧替身彻底迁移、共享核心扩展、真实 ACP SDK 驱动、独立 Daemon 及其隧道均未验收，不能标为完成。
+
+Node 驱动目录已引入 ACP SDK 的显式 v2 入口，合成 stdio Smoke 验证握手、拒绝降级、拒绝进入未完成的权限交换和中止。该入口只初始化，不检查登录态，不创建会话，也未启用实际 Agent。
