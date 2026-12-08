@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import {TaskTimelineView} from '../src/web-task-timeline-view.ts';
 import {InboxView} from '../src/web-inbox-view.ts';
 import {PlanStepsView} from '../src/web-plan-view.ts';
 import {ArtifactListView,SettingsNavView,TaskTreeView,TaskApprovalView} from '../src/web-workspace-views.ts';
@@ -62,4 +63,14 @@ test('React task approval renders disabled native controls and is not a plan con
   assert.match(html,/id="reject" disabled="" type="button"/);
   assert.match(html,/不确认分派计划/);
   assert.doesNotMatch(html,/actionDigest|approvalId/);
+});
+
+test('React timeline exposes only inert status labels using native keyboard-toggleable details',()=>{
+  const html=renderToStaticMarkup(createElement(TaskTimelineView,{chunks:[
+    {phase:'执行',rows:[{seq:8,label:'正在执行'},{seq:9,label:'<img onerror=x>'}]},
+    {phase:'ignored',rows:[]},
+  ]}));
+  assert.equal(html,'<details id="timeline-steps-8"><summary>执行 · &lt;img onerror=x&gt;（2 条）</summary>'+
+    '<ol><li>#8 正在执行</li><li>#9 &lt;img onerror=x&gt;</li></ol></details>');
+  assert.doesNotMatch(html,/<img|tabindex|open=/);
 });

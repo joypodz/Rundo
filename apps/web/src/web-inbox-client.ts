@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {TaskTimelineView,type TimelineChunk} from './web-task-timeline-view.ts';
 import {PlanStepsView,type PlanStepView,type PlanEdit} from './web-plan-view.ts';
 import {ArtifactListView,SettingsNavView,TaskTreeView,TaskApprovalView,type TaskDecision,type ArtifactChoice,type SettingsChoice,type TaskBranch} from './web-workspace-views.ts';
 
@@ -17,6 +18,13 @@ const bridge=Object.freeze({
         // Locking must clear identity-scoped data before another token is used.
         flushSync(()=>root.render(null));
       },
+    });
+  },
+  mountTimeline(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({
+      render(chunks:ReadonlyArray<TimelineChunk>){flushSync(()=>root.render(h(TaskTimelineView,{chunks})));},
+      clear(){flushSync(()=>root.render(null));},
     });
   },
   mountTaskApproval(element:Element){

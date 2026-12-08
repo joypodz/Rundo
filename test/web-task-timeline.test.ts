@@ -47,3 +47,26 @@ test('Web timeline folds recorded phases, preserves valid replay, and never rend
   callbacks.clearTimeline();
   assert.deepEqual(box.children,[]);
 });
+
+test('React bridge receives scoped, bounded and inert display chunks and clears before scope changes',()=>{
+  const box=new Node('section'),actions:string[]=[],frames:unknown[]=[];
+  const callbacks=vm.runInNewContext(webTaskTimelineScript+'\n({recordTimeline,clearTimeline})',{
+    by:(id:string)=>id==='web-timeline'?box:new Node('fixture'),token:'',
+    rundoInboxView:{mountTimeline(element:Node){
+      assert.equal(element,box);
+      return {render(value:unknown){actions.push('render');frames.push(structuredClone(value));},clear(){actions.push('clear');}};
+    }},
+    document:{createElement(){assert.fail('React mount must own the timeline DOM');}},
+  });
+  const input=Array.from({length:55},(_,i)=>({seq:i+1,kind:'state',state:'running',externalId:'private-id',text:'private-text'}));
+  callbacks.recordTimeline('first',input);
+  const expected={phase:'执行',rows:input.slice(5).map(({seq})=>({seq,label:'正在执行'}))};
+  assert.deepEqual(frames[0],[expected]);
+  callbacks.recordTimeline('first',[{seq:55,kind:'state',state:'failed'},{seq:56,kind:'unknown',state:'running'}]);
+  assert.deepEqual(frames[1],[expected]);
+  callbacks.recordTimeline('second',[{seq:1,kind:'state',state:'queued'}]);
+  assert.deepEqual(frames[2],[{phase:'接单',rows:[{seq:1,label:'已排队'}]}]);
+  callbacks.clearTimeline();
+  assert.deepEqual(actions,['clear','render','render','clear','render','clear']);
+  assert.doesNotMatch(JSON.stringify(frames),/private-id|private-text|first|second/);
+});

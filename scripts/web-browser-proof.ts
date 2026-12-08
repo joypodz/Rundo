@@ -23,6 +23,7 @@ type Page={
   url():string;
   waitForFunction<A>(check:(arg:A)=>boolean,arg:A,options?:{timeout:number}):Promise<unknown>;
   setViewportSize(size:{width:number;height:number}):Promise<void>;
+  evaluate<R>(action:()=>R):Promise<R>;
 };
 type Browser={
   version():string;
@@ -226,6 +227,26 @@ async function proof(){
     await contains('#execution-records','已完成');
     await contains('#execution-status','节点已结束');
     await until(()=>document.querySelector<HTMLElement>('#session-model-panel')?.hidden===true,null);
+    step='任务时间线的键盘焦点与同任务回放';
+    const timelineSummary='#web-timeline > details:first-child > summary';
+    await loc(timelineSummary).press('Enter');
+    await until(selector=>{
+      const summary=document.querySelector(selector);
+      return summary===document.activeElement&&summary?.parentElement?.hasAttribute('open')===true;
+    },timelineSummary);
+    // Exercise the normal refresh without moving keyboard focus to its button.
+    const dispatched=await page.evaluate(()=>{
+      const refresh=document.querySelector<HTMLButtonElement>('#refresh');
+      if(!refresh||refresh.disabled)return false;
+      refresh.click();
+      return refresh.disabled;
+    });
+    if(!dispatched)throw Error('本机状态刷新未启动');
+    await enabled('#refresh');
+    await until(selector=>{
+      const summary=document.querySelector(selector);
+      return summary===document.activeElement&&summary?.parentElement?.hasAttribute('open')===true;
+    },timelineSummary);
     step='窄屏与锁定';
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
@@ -233,12 +254,13 @@ async function proof(){
     await loc('#lock').click();
     await until(()=>document.querySelector('#web-output')?.textContent===''&&
       document.querySelector('#execution-records')?.textContent===''&&
+      document.querySelector('#web-timeline')?.children.length===0&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
