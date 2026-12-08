@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {once} from 'node:events';
+import {EventEmitter,once} from 'node:events';
 import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
-import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {runDeviceRelay} from '../apps/cli/src/daemon/device-relay-command.ts';
 import {serveHttp} from '../apps/server/src/listen-http.ts';
@@ -40,7 +39,17 @@ async function proof(){
     await promisify(execFile)('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1',
       '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-out',cert,'-keyout',key],{timeout:5000});
     const termination=AbortSignal.timeout(12_000);
-    const tls=serveHttp({hostname:'127.0.0.1',port:0,fetch:relay.app.fetch,createServer,
+    const receipts=new EventEmitter();
+    const tls=serveHttp({hostname:'127.0.0.1',port:0,async fetch(request){
+      const response=await relay.app.fetch(request);
+      if(request.method==='POST'&&new URL(request.url).pathname==='/api/tunnel/events'&&response.ok){
+        // Capture the receiver's timestamp once its production handler has durably accepted the batch.
+        const at=performance.now();
+        const {acceptedThrough}=await response.clone().json() as {acceptedThrough:number};
+        receipts.emit('accepted',acceptedThrough,at);
+      }
+      return response;
+    },createServer,
       serverOptions:{cert:await readFile(cert),key:await readFile(key)}});
     const daemon=serveHttp({hostname:'127.0.0.1',port:0,fetch:local.app.fetch});
     for(const server of [tls,daemon])closers.push(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
@@ -74,11 +83,12 @@ async function proof(){
       bindings:[{remoteTaskId:remoteTask,localTaskId:localTask,allowCancel:true},
         {remoteTaskId:remoteLaunch,localTaskId:localLaunch,allowCancel:false,
           dispatch:{approvalId:launchGate.id,actionDigest:launchGate.actionDigest}}]}),{mode:0o600,flag:'wx'});
+    const first=once(receipts,'accepted',{signal:termination});
+    void first.catch(()=>{});
+    const requestedAt=performance.now();
     const requested=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',
       {nodeId,leaseId,requestId:randomUUID(),taskId:remoteTask,kind:'TASK_CANCEL'});
     assert.deepEqual(await requested.json(),{seq:1});
-    assert.deepEqual(await (await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',{
-      nodeId,leaseId,requestId:randomUUID(),taskId:remoteLaunch,kind:'TASK_DISPATCH'})).json(),{seq:2});
     const address=fileURLToPath(import.meta.url);
     // Only this synthetic child trusts the ephemeral CA. Never disable certificate verification.
     child=spawn(process.execPath,[address,'--fixture-relay',config],{env:{PATH:process.env.PATH,HOME:localHome,
@@ -88,11 +98,21 @@ async function proof(){
     child.stderr?.resume();
     const closed=once(child,'close');
     void closed.catch(()=>{});
+    const premature=closed.then(()=>{throw Error('Synthetic device process exited before receipt');});
+    const [firstSequence,firstAt]=await Promise.race([first,premature]);
+    assert.equal(firstSequence,1);
     const received=relayDb.prepare('SELECT 1 FROM tunnel_events WHERE node=? AND lease=? AND seq=? AND kind=? AND task=?');
-    while(!received.get(nodeId,leaseId,1,'accepted',remoteTask)||!received.get(nodeId,leaseId,2,'accepted',remoteLaunch)){
-      if(child.exitCode!==null)throw Error('Synthetic device process exited before receipt');
-      await delay(40,undefined,{signal:termination});
-    }
+    assert.ok(received.get(nodeId,leaseId,1,'accepted',remoteTask));
+    // The second wave is not released until the first durable receipt is observed.
+    const second=once(receipts,'accepted',{signal:termination});
+    void second.catch(()=>{});
+    const secondRequestedAt=performance.now();
+    assert.deepEqual(await (await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',{
+      nodeId,leaseId,requestId:randomUUID(),taskId:remoteLaunch,kind:'TASK_DISPATCH'})).json(),{seq:2});
+    const [lastSequence,lastAt]=await Promise.race([second,premature]);
+    assert.equal(lastSequence,2);
+    assert.ok(received.get(nodeId,leaseId,2,'accepted',remoteLaunch));
+    assert.ok(requestedAt<=firstAt&&firstAt<=secondRequestedAt&&secondRequestedAt<=lastAt);
     assert.equal((await (await ownerRequest(local.app,localOwnerToken,'/v1/runtime/tasks/'+localTask)).json() as
       {task:{state:string}}).task.state,'cancelled');
     assert.equal((await (await ownerRequest(relay.app,relayOwnerToken,'/v1/runtime/tasks/'+remoteTask)).json() as
@@ -106,6 +126,7 @@ async function proof(){
     assert.deepEqual(JSON.parse(stdout),{stopped:true,lastCommand:2});
     const revoked=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/revoke',{nodeId,leaseId});
     assert.deepEqual(await revoked.json(),{revoked:true});
+    console.log(JSON.stringify({loopbackReceiptMs:[Math.round(firstAt-requestedAt),Math.round(lastAt-secondRequestedAt)]}));
     console.log('生产设备 SSE/POST 已通过双进程 TLS 回环验收：独立凭证、绑定取消、固定本机审批和回执；未使用外部网络。');
   }finally{
     if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');

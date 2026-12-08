@@ -1,3 +1,4 @@
+import {once} from 'node:events';
 import {setTimeout as pause} from 'node:timers/promises';
 import {type tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelBatchSender,tunnelOutbox} from './tunnel-outbox.ts';
@@ -23,9 +24,21 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
       const stop=AbortSignal.any([own.signal,signal]);
       let operationalFailure:unknown;
       const hold=async(ms:number)=>{try{await pause(ms,undefined,{signal:stop});}catch{/* caller checks stop */}};
+      let changed=new AbortController();
       const sending=(async()=>{
         while(!stop.aborted){
-          try{await post.flush(stop);await hold(50);}
+          try{
+            await post.flush(stop);
+            if(stop.aborted)return;
+            // Sleep against the oldest event instead of waiting on a second 50 ms polling tick.
+            // A new enqueue wakes this wait (including an empty-to-nonempty or batch-full transition).
+            const due=outbox.readyIn(),wake=changed.signal;
+            if(due===0)continue;
+            try{
+              if(due===undefined)await once(wake,'abort',{signal:stop});
+              else await pause(due,undefined,{signal:AbortSignal.any([stop,wake])});
+            }catch{/* cancellation and new events both cause a fresh readiness check */}
+          }
           catch{
             if(stop.aborted)return;
             try{outbox.ready();}catch{operationalFailure=bad();own.abort();return;}
@@ -46,6 +59,7 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
                 const decision=await options.apply(Object.freeze({...command}),stop);
                 if(!['accepted','refused'].includes(decision))throw bad();
                 outbox.put({kind:decision,taskId:command.taskId});
+                const notify=changed;changed=new AbortController();notify.abort();
                 commandCursor=command.seq;faults=0;
               }catch(error){
                 // A local handler may have applied the operation before failing. Never replay it blindly.

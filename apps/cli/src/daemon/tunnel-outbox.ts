@@ -30,6 +30,12 @@ export function tunnelOutbox(from=0,clock=()=>performance.now()){
       waiting.push({event,born});
       return event.seq;
     },
+    readyIn(){
+      const at=now();
+      if(expired)throw invalid();
+      if(sealed||waiting.length>=maxBatch)return 0;
+      return waiting.length?Math.max(0,Math.ceil(waiting[0].born+delayMs-at)):undefined;
+    },
     ready(){
       const at=now();
       if(expired)throw invalid();
