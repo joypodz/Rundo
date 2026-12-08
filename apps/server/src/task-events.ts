@@ -1,4 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
+import type {TaskWake} from './redis-task-wake.ts';
 import type {Principal} from '@rundo/protocol';
 
 type Result<T>=T|Promise<T>;
@@ -21,7 +22,7 @@ export function parseEventCadence(value:string|undefined):Cadence|undefined{
 export const parseEventCursor=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&Number.isSafeInteger(Number(value))
   ?Number(value):undefined;
 
-export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000,clock=liveClock){
+export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000,clock=liveClock,wake?:Pick<TaskWake,'stamp'|'wait'>){
   let total=0;
   const held=new Map<string,number>();
   return async(who:Principal,id:string,after:number,signal:AbortSignal,cadence:Cadence='normal',scope?:()=>Result<boolean>)=>{
@@ -59,12 +60,19 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000,clock=liveClock
       },
       async pull(ctrl){
         try{
+          let idleStamp:number|undefined;
           while(!stopped){
             // Limit both empty polling and back-to-back replay pages. A new cursor
             // can reconnect without losing any durable event at a window boundary.
             const remaining=nextPoll-clock.now();
             if(remaining>0)await clock.wait(Math.ceil(remaining),local.signal);
             if(stopped)return;
+            if(wake&&idleStamp!==undefined){
+              // Hints only shorten idle waits. The rate floor and durable cursor are unchanged.
+              await wake.wait(idleStamp,pace[cadence]*3,local.signal);
+              if(stopped)return;
+            }
+            const beforeRead=wake?.stamp();
             nextPoll=clock.now()+pace[cadence];
             let rows=(await ledger.trace(who,id,cursor)).slice(0,30);
             const state=await ledger.taskState(who,id);
@@ -80,6 +88,7 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000,clock=liveClock
               ctrl.enqueue(encode.encode(frames));
               return;
             }
+            idleStamp=beforeRead;
             if(terminal.has(state)){
               ctrl.enqueue(encode.encode('event: terminal\ndata: '+JSON.stringify({state})+'\n\n'));
               close();return;

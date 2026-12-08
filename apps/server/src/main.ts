@@ -17,10 +17,12 @@ import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import { attachMockDeviceSocket } from './mock-device-socket.ts';
 import {listenMockDeviceTls,mockDeviceTlsServer} from './mock-device-tls.ts';
+import {createRedisTaskWake} from './redis-task-wake.ts';
 import {createRedisIngress} from './redis-ingress.ts';
 
 const storage=readStorageConfig();
 const redisIngress=createRedisIngress(process.env);
+const wake=createRedisTaskWake(process.env);
 process.umask(0o077);
 const port=Number(process.env.PORT||8787);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('无效端口');
@@ -38,7 +40,7 @@ if(credentialOptIn==='1'&&(storage.kind!=='sqlite'||process.env.RUNDO_MOCK_HOSTE
 const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
-  await startPostgresPreview(storage,port,secret,redisIngress);
+  await startPostgresPreview(storage,port,secret,redisIngress,wake);
 }else{
   const path=previewDataDir();
   await mkdir(path,{recursive:true,mode:0o700});
@@ -81,7 +83,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof,()=>listRegisteredAgents(path));
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof,()=>listRegisteredAgents(path),wake);
   let stopDeviceSocket:(()=>void)|undefined;
   if(secureDevice){
     const authenticateDevice=deviceGrants?(header:string|undefined)=>header?.startsWith('Bearer ')?
@@ -113,12 +115,16 @@ if(storage.kind==='postgres'){
       if(fragmentFixture)db.flushMockFragments(process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined);
       const rows=db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
-      for(const {id,...who} of rows)await plane.tick(who,id);
+      for(const {id,...who} of rows){
+        const before=wake?db.taskState(who,id):undefined;
+        const after=await plane.tick(who,id);
+        if(wake&&after?.state!==before)wake.notify();
+      }
     })().catch(()=>{console.error('Rundo Mock tick failed');}).finally(()=>{active=undefined;});
   },200);
   const stop=()=>{
     if(closing)return;
-    closing=true;clearInterval(timer);stopDeviceSocket?.();redisIngress?.close();
+    closing=true;clearInterval(timer);stopDeviceSocket?.();redisIngress?.close();wake?.close();
     secureDevice?.server.close();
     secureDevice?.server.closeAllConnections();
     server.close(async()=>{await active;pairing.close();devices.close();mock.close();hostedProof?.close();hostedDatabase?.close();db.close();});

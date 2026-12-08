@@ -7,6 +7,7 @@ import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
+import {isTaskWakeMutation,type TaskWake} from './redis-task-wake.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {artifactRoutes} from './artifact-routes.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
@@ -28,7 +29,7 @@ import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
 import {mockWorkbookNoteRoutes} from './mock-workbook-notes.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>,wake?:TaskWake){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
@@ -43,6 +44,10 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     return next();
   });
   app.use('/v1/*',bodyLimit({maxSize:64*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  if(wake&&api.driverId==='preview-mock')app.use('/v1/tasks/*',async(c,next)=>{
+    await next();
+    if(c.res.ok&&isTaskWakeMutation(c.req.method,c.req.path))wake.notify();
+  });
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,
     api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined,
     schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined,
@@ -297,7 +302,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const nodes=api.ledger.taskTree(c.get('principal'),c.req.param('id'),c.req.query('mockTiming')==='1');
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
   });
-  const taskEvents=makeTaskEvents(api.ledger);
+  const taskEvents=makeTaskEvents(api.ledger,undefined,undefined,api.driverId==='preview-mock'?wake:undefined);
   app.get('/v1/tasks/:id/events',async c=>{
     const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
     const after=parseEventCursor(query??replay??'0'),cadence=parseEventCadence(c.req.query('cadence'));

@@ -18,6 +18,7 @@ import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock
 import {ExecutionWorker} from './execution-worker.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {isTaskWakeMutation,type TaskWake} from './redis-task-wake.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
@@ -38,7 +39,7 @@ const require=createRequire(import.meta.url);
 const owner={tenant:'preview',actor:'owner'},driverId='preview-mock';
 const lockNamespace=2_015_127_887;
 
-export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress){
+export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress,wake?:TaskWake){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
@@ -83,6 +84,10 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(error instanceof Conflict)return c.json({error:error.message},409);
     if(error instanceof z.ZodError||error instanceof SyntaxError)return c.json({error:'请求格式无效'},400);
     return c.json({error:'PostgreSQL 任务操作暂时不可用'},503);
+  });
+  if(wake)app.use('/v1/tasks/*',async(c,next)=>{
+    await next();
+    if(c.res.ok&&isTaskWakeMutation(c.req.method,c.req.path))wake.notify();
   });
   app.route('/',webTaskFeed(()=>owner,db));
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'postgres',billing:'not-connected',nodes:null}));
@@ -143,7 +148,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const nodes=await db.taskTree(owner,c.req.param('id'));
     return nodes.length?c.json({nodes}):c.json({error:'任务不存在'},404);
   });
-  const taskEvents=makeTaskEvents(db);
+  const taskEvents=makeTaskEvents(db,undefined,undefined,wake);
   app.get('/v1/tasks/:id/events',async c=>{
     const query=c.req.query('after'),replay=c.req.header('Last-Event-ID');
     const after=parseEventCursor(query??replay??'0'),cadence=parseEventCadence(c.req.query('cadence'));
@@ -174,12 +179,16 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
       if(Date.now()>=nextSweep){await children.expire();nextSweep=Date.now()+1000;}
       const rows=await db.runnable(cursor);
       cursor=rows.at(-1)?.id??'';
-      for(const {id,...who} of rows)await worker.tick(who,id);
+      for(const {id,...who} of rows){
+        const before=wake?await db.taskState(who,id):undefined;
+        const after=await worker.tick(who,id);
+        if(wake&&after?.state!==before)wake.notify();
+      }
     })().catch(()=>{if(!closing)console.error('PostgreSQL 预览暂时无法轮询');}).finally(()=>{active=undefined;});
   },200);
   const stop=()=>{
     if(closing)return;
-    closing=true;clearInterval(timer);redisIngress?.close();
+    closing=true;clearInterval(timer);redisIngress?.close();wake?.close();
     server.close(async()=>{
       await active;
       lock?.release(true);
