@@ -1,7 +1,7 @@
 import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { previewDataDir,listRegisteredAgents,readManifest,checkHome,publicFields,errorCode,maxBytes } from '@rundo/protocol/local-preview';
-import { AgentManifest, AgentName } from '@rundo/protocol';
+import { AgentManifest, AgentName } from '@rundo/protocol/agent';
 import {builtinAgent} from '@rundo/protocol/agent-catalog';
 
 import {builtInPlan,builtinCatalog} from './agent-plan.ts';

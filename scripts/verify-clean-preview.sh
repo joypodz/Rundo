@@ -55,6 +55,7 @@ set -- install --frozen-lockfile
 pinned_pnpm "$@"
 pinned_pnpm check
 pinned_pnpm verify:web-build
+pinned_pnpm verify:cli-build
 pinned_pnpm smoke
 pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts
 if ((mock_transports)); then

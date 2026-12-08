@@ -1,0 +1,27 @@
+import {agentCommand} from './commands/agent.ts';
+import {daemonCommand} from './daemon/command.ts';
+
+const usage=[
+  'rundo init',
+  'rundo up --local | daemon status',
+  'rundo agent catalog | plan <name> | add --builtin <name>',
+  'rundo agent install <name> <manager> | list',
+].join('\n');
+
+try{
+  const [command,...args]=process.argv.slice(2);
+  if(command===undefined||['help','--help','-h'].includes(command))console.log(usage);
+  else if(command==='agent')console.log(JSON.stringify(await agentCommand(args)));
+  else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args)));
+  else if(command==='init'&&args.length===0)console.log(JSON.stringify(await daemonCommand(['init'])));
+  else if(command==='up'&&args.length===1&&args[0]==='--local')
+    console.log(JSON.stringify(await daemonCommand(['serve'])));
+  else{
+    console.error(usage);
+    process.exitCode=1;
+  }
+}catch(error){
+  const issue=error instanceof Error&&'issues' in error;
+  console.error(issue?'参数格式无效':error instanceof Error?error.message:'Rundo 命令失败');
+  process.exitCode=1;
+}

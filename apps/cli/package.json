@@ -8,6 +8,10 @@
     "ws": "8.23.1"
   },
   "devDependencies": {
-    "@types/ws": "8.18.2"
+    "@types/ws": "8.18.2",
+    "tsup": "9.0.0"
+  },
+  "scripts": {
+    "build": "tsup && node ./build-package.mjs"
   }
 }

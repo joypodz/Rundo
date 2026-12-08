@@ -11,6 +11,7 @@
     "test": "node --test \"test/*.test.ts\" && vitest run --project unit",
     "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
+    "verify:cli-build": "pnpm --filter @rundo/cli build && node scripts/proof-production-cli.ts",
     "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts && pnpm --filter @rundo/web test",
     "dev": "node tests/helpers/server/preview-entry.ts",
     "smoke": "node scripts/smoke.ts && vitest run --project smoke",
