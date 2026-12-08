@@ -3,7 +3,7 @@ import type {IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
 import {performance} from 'node:perf_hooks';
 import {WebSocket,WebSocketServer} from 'ws';
-import {MockDeviceError,type MockDevices} from '@rundo/db';
+import {MockDeviceError,type MockDevices} from '@rundo/db/preview';
 import {MockDeviceRequest,type Principal} from '@rundo/protocol';
 
 const path='/v1/mock/devices/ws',maxFrame=16*1024,maxConnections=16,maxMessagesPerSecond=96;

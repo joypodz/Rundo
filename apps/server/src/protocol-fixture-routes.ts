@@ -1,6 +1,6 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict,type Task} from '@rundo/db';
+import {Conflict,type Task} from '@rundo/db/preview';
 import {formatMockApprovalCard} from '@rundo/channels/approval-card';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import {mockResultCard} from '@rundo/channels/result-card';

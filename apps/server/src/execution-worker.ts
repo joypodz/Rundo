@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
-import type {ExecutionRepository} from '@rundo/db';
+import type {ExecutionRepository,Task} from '@rundo/db';
 import {decideExecutionTick} from '@rundo/core';
 import type {Driver} from '@rundo/agent-drivers';
 
@@ -9,13 +9,13 @@ export type RunningWorkHook=(who:Principal,id:string,externalId:string)=>Promise
 
 const RemoteId=z.string().trim().min(1).max(128);
 
-export class ExecutionWorker {
-  private readonly store:ExecutionRepository;
+export class ExecutionWorker<T extends Task=Task> {
+  private readonly store:ExecutionRepository<T>;
   private readonly driver:Driver;
   private readonly driverId:string;
   private readonly onRunning?:RunningWorkHook;
-  private readonly active=new Map<string,Promise<Awaited<ReturnType<ExecutionRepository['get']>>>>();
-  constructor(store:ExecutionRepository,driver:Driver,driverId:string,onRunning?:RunningWorkHook){
+  private readonly active=new Map<string,Promise<T|undefined>>();
+  constructor(store:ExecutionRepository<T>,driver:Driver,driverId:string,onRunning?:RunningWorkHook){
     this.store=store;this.driver=driver;this.driverId=driverId;this.onRunning=onRunning;
   }
   tick(who:Principal,id:string){

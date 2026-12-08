@@ -15,13 +15,11 @@ import {WebChannelSource,MockChannelSource,MockFragmentPrefix,MockScheduleInstal
 import type { ExternalScope,ApprovalDecision,Inbound,MockArtifact,MockChildRequest,MockTransportEvent,Principal,RemoteStatus,RunState } from '@rundo/protocol';
 
 export class Conflict extends Error {}
-export interface Approval {
-  id:string; action:'start'; actionDigest:string; expiresAt:number;
-  state:'pending'|'approved'|'rejected'|'expired'|'withdrawn';
-}
-export interface Task {
-  id:string; tenant:string; actor:string; channel:Inbound['channel']; installation:string; thread:string;
-  text:string; driverId:string; state:RunState; externalId:string|null; cancelPending:number; summary:string|null; approval?:Approval; mode?:'direct'; projectId?:string; agentPreference?:string; childDepthLimit?:1; childDepthBlocked?:true; mockActionBudget?:{limit:number;used:number}; mockWatchdogStopRequested?:true; recovery?:{pausedUntil:number};
+import type {Approval,Task as RuntimeTask} from './runtime-types.ts';
+export type {Approval} from './runtime-types.ts';
+export interface Task extends RuntimeTask {
+  mode?:'direct';projectId?:string;agentPreference?:string;childDepthLimit?:1;childDepthBlocked?:true;
+  mockActionBudget?:{limit:number;used:number};mockWatchdogStopRequested?:true;recovery?:{pausedUntil:number};
 }
 type TreeNode={id:string;parentId:string|null;depth:number;state:string;approvalState:string|null;mockObservedMs?:number};
 const defaultMockActionLimit=30;

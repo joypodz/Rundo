@@ -2,7 +2,7 @@ import {previewSteeringDriver} from './mock-steering-capability.ts';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
+import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db/preview';
 import { MockDeviceOfferRequest, MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';

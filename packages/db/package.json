@@ -8,7 +8,8 @@
     "proof:core-mock": "node --test test/core-mock-import.test.ts"
   },
   "exports": {
-    ".": "./src/index.ts",
+    ".": "./src/runtime-public.ts",
+    "./preview": "./src/index.ts",
     "./postgres-outbox": "./src/postgres-outbox.ts",
     "./postgres-execution": "./src/postgres-execution.ts",
     "./postgres-mock-steering": "./src/postgres-mock-steering.ts",

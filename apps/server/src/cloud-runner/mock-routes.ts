@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import type {Task} from '@rundo/db';
+import type {Task} from '@rundo/db/preview';
 import {MockScheduleInstallation,type Principal} from '@rundo/protocol';
 import {proposeHostedPlan} from './policy.ts';
 import {maxMockDailyCredits,MockBudgetConflict,type MockHostedLeases} from './mock-leases.ts';

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
-import {Conflict,type Ledger} from '@rundo/db';
+import {Conflict,type Ledger} from '@rundo/db/preview';
 import type {Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {previewArtifact} from './artifact-preview.ts';

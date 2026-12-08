@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict,type Ledger} from '@rundo/db';
+import {Conflict,type Ledger} from '@rundo/db/preview';
 import {AgentManifest,WebMockAgentDeclaration,type Principal} from '@rundo/protocol';
 
 export function mockAgentCatalog(read:()=>Promise<unknown[]>){

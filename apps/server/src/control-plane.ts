@@ -1,13 +1,13 @@
 import {previewSteeringDriver} from './mock-steering-capability.ts';
 import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '@rundo/protocol';
-import { Conflict, type Ledger } from '@rundo/db';
+import { Conflict, type Ledger, type Task } from '@rundo/db/preview';
 import type { Driver } from '@rundo/agent-drivers';
 
 import {ExecutionWorker,type RunningWorkHook} from './execution-worker.ts';
 
 export class ControlPlane {
   readonly ledger:Ledger;
-  private readonly worker:ExecutionWorker;
+  private readonly worker:ExecutionWorker<Task>;
   readonly driver:Driver;
   readonly driverId:string;
   readonly allowMockChildren:boolean;

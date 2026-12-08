@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict} from '@rundo/db';
+import {Conflict} from '@rundo/db/preview';
 import type {ControlPlane} from './control-plane.ts';
 import {ArtifactReferences,type Principal} from '@rundo/protocol';
 import {makeSessionWait,WaitLimit,WaitRequest,type SessionTreeStore} from './session-wait.ts';

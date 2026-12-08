@@ -3,7 +3,7 @@ import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
-import type {Approval,Task} from './index.ts';
+import type {Approval,Task} from './runtime-types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');

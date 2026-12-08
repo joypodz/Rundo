@@ -1,7 +1,7 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
 import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebReferencedTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '@rundo/protocol';
-import {Conflict} from '@rundo/db';
+import {Conflict} from '@rundo/db/preview';
 import type {ControlPlane} from './control-plane.ts';
 
 export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,api:ControlPlane,readAgents?:()=>Promise<unknown[]>){

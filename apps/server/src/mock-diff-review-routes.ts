@@ -1,5 +1,5 @@
 import {Hono,type Context,type Env} from 'hono';
-import type {Ledger} from '@rundo/db';
+import type {Ledger} from '@rundo/db/preview';
 import type {Principal} from '@rundo/protocol';
 import {z} from 'zod';
 import {applyMockTextDiff,MockDiffApply} from './mock-diff-apply.ts';

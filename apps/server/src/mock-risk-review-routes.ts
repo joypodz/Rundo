@@ -1,7 +1,7 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
 import {MockWorkspaceRiskRequest,type Principal} from '@rundo/protocol';
-import type {Ledger} from '@rundo/db';
+import type {Ledger} from '@rundo/db/preview';
 
 const Open=z.strictObject({requestId:z.uuid(),action:MockWorkspaceRiskRequest});
 const Decide=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['acknowledged','rejected'])});

@@ -1,6 +1,6 @@
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict} from '@rundo/db';
+import {Conflict} from '@rundo/db/preview';
 import {MockArtifact,type Principal} from '@rundo/protocol';
 import {previewArtifact} from './artifact-preview.ts';
 import {inspectMockDiff,planMockDiff} from './mock-diff-plan.ts';

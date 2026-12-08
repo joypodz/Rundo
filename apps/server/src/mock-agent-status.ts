@@ -1,7 +1,7 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {Hono,type Context,type Env} from 'hono';
 import {z} from 'zod';
-import {Conflict,type Ledger} from '@rundo/db';
+import {Conflict,type Ledger} from '@rundo/db/preview';
 import {MockCompletionIntent,MockTransportEvent,type Principal} from '@rundo/protocol';
 
 const window=300_000;
