@@ -241,9 +241,13 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
       args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
     const context=await browser.newContext({viewport:{width:1240,height:800},serviceWorkers:'block',acceptDownloads:false});
-    let blocked=false;
+    let blocked=false,outputStreamObserved=false;
     await context.route('**/*',route=>{
-      if(new URL(route.request().url()).origin===origin)return route.continue();
+      const url=new URL(route.request().url());
+      if(url.origin===origin){
+        if(url.pathname.endsWith('/output-stream'))outputStreamObserved=true;
+        return route.continue();
+      }
       blocked=true;return route.abort();
     });
     const page=await context.newPage();
@@ -426,9 +430,9 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       return token?.value===''&&approval?.hidden===true&&['fixture output','firstsecond'].includes(document.querySelector('#output')?.textContent??'')&&
         localStorage.length===0&&sessionStorage.length===0;
     });
-    if(!isolated||blocked)throw Error();
+    if(!isolated||blocked||!outputStreamObserved)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

@@ -454,9 +454,54 @@ function render(){
   }
   }
 }
+let liveOutputController;
+function addChunks(chunks){
+  for(const chunk of chunks){
+    if(!Number.isSafeInteger(chunk.seq)||chunk.seq<=cursor||chunk.seq>128||typeof chunk.text!=='string')continue;
+    output.textContent+=chunk.text;cursor=chunk.seq;
+  }
+}
+async function liveOutput(route,ownCycle,signal){
+  try{
+    const response=await fetch(route+'/output-stream?after='+cursor,{redirect:'error',credentials:'omit',cache:'no-store',
+      headers:{authorization:auth+token},signal});
+    if(!response.ok||!response.body||!response.headers.get('content-type')?.startsWith('text/event-stream'))return;
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    let pending='';
+    try{
+      while(cycle===ownCycle&&!signal.aborted){
+        const packet=await reader.read();if(packet.done)return;
+        pending+=decoder.decode(packet.value,{stream:true});
+        let boundary;
+        while((boundary=pending.indexOf('\n\n'))>=0){
+          const part=pending.slice(0,boundary);pending=pending.slice(boundary+2);
+          if(part.length>200_000)throw Error();
+          const row=part.split('\n').find(line=>line.startsWith('data: '));
+          if(row&&cycle===ownCycle&&!signal.aborted){
+            const chunks=JSON.parse(row.slice(6));if(Array.isArray(chunks))addChunks(chunks);
+          }
+        }
+        if(pending.length>200_000)throw Error();
+      }
+    }finally{await reader.cancel().catch(()=>{});}
+  }catch{/* Existing bounded JSON refresh remains the fallback. */}
+}
 function watch(){
   const ownCycle=++cycle;
-  clearTimeout(timer);
+  clearTimeout(timer);liveOutputController?.abort();liveOutputController=undefined;
+  if(taskId&&features.liveOutput){
+    liveOutputController=new AbortController();
+    const signal=liveOutputController.signal,route='/v1/runtime/tasks/'+taskId;
+    void (async()=>{
+      while(cycle===ownCycle&&!signal.aborted){
+        await liveOutput(route,ownCycle,signal);
+        if(signal.aborted)return;
+        // Renew finite subscriptions, and back off if a proxy buffers or denies streaming.
+        await new Promise(resolve=>setTimeout(resolve,750));
+      }
+    })();
+  }
+
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
@@ -470,11 +515,13 @@ function watch(){
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
-      for(const chunk of chunks.chunks)output.textContent+=chunk.text;
-      cursor=chunks.nextAfter;
+      // Polling can race the live stream; sequence numbers, not receipt order, own the cursor.
+      addChunks(chunks.chunks);
       render();
       if(['succeeded','failed','cancelled'].includes(task.state)&&chunks.chunks.length<32&&
-        nodes.every(node=>['succeeded','failed','cancelled'].includes(node.state)))return;
+        nodes.every(node=>['succeeded','failed','cancelled'].includes(node.state))){
+        liveOutputController?.abort();return;
+      }
     }catch{if(cycle===ownCycle)status.textContent='暂时读不到任务，正在重试。';}
     if(cycle===ownCycle)timer=setTimeout(tick,600);
   }

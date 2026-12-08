@@ -9,6 +9,7 @@ import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
+import {streamRuntimeOutput} from './runtime-output-stream.ts';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
@@ -96,7 +97,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
-  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences)}));
+  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences)}));
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),
       mode:z.enum(['direct','orchestrate']),pane:z.enum(['session','artifacts','browser'])});
@@ -135,6 +136,21 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>128)return c.json({error:'输出游标无效'},400);
     const chunks=await ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
+  });
+  let subscribers=0;
+  app.get('/v1/runtime/tasks/:id/output-stream',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    const after=c.req.query('after')??c.req.header('Last-Event-ID')??'0';
+    if(!/^(0|[1-9][0-9]{0,2})$/.test(after)||Number(after)>128)return c.json({error:'输出游标无效'},400);
+    if(subscribers>=4)return c.json({error:'输出订阅已达上限'},429);
+    subscribers++;
+    const stream=streamRuntimeOutput(Number(after),c.req.raw.signal,async cursor=>{
+      const live=await owned(who,task.id);
+      if(!live)return undefined;
+      return {state:live.state,chunks:await ledger.readOutput(who,task.id,cursor)};
+    },()=>{subscribers--;});
+    return c.body(stream,200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
   });
   if(artifacts){
     const importFile=z.strictObject({relativePath:z.string().min(1).max(512)});
