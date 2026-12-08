@@ -5,7 +5,7 @@ import {createServer,type RequestListener} from 'node:http';
 import {createRequire} from 'node:module';
 import test,{type TestContext} from 'node:test';
 
-const {followTask}=createRequire(import.meta.url)('../extensions/vscode/task-follow.cjs');
+const {followTask}=createRequire(import.meta.url)('../apps/vscode-extension/task-follow.cjs');
 const token='a'.repeat(64),id=randomUUID();
 const emit=(seq:number,state:string)=>`id: ${seq}\nevent: task\ndata: ${JSON.stringify({seq,kind:'state',state,prompt:'do not expose'})}\n\n`;
 async function fixture(t:TestContext,handler:RequestListener){

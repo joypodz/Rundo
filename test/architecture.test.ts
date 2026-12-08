@@ -39,6 +39,8 @@ function violation(workspace:Workspace,file:string,name:string,all:Map<string,Wo
   }
   if(workspace.name==='@rundo/core')return 'pure scheduling core must not import platform or adapter modules';
   if(name.startsWith('node:'))return undefined;
+  // VS Code provides this API at runtime, not pnpm. No other workspace gets this exception.
+  if(workspace.name==='rundo-local-preview'&&name==='vscode')return undefined;
   const segments=name.split('/');
   const packageName=segments.splice(0,name.startsWith('@')?2:1).join('/');
   const dep=all.get(packageName);
@@ -56,7 +58,13 @@ async function workspaces(){
       if(!entry.isDirectory())continue;
       const dir=resolve(root,group,entry.name);
       const config=JSON.parse(await readFile(resolve(dir,'package.json'),'utf8')) as Omit<Workspace,'group'|'dir'>;
-      assert.match(config.name,/^@rundo\/[a-z][a-z0-9-]*$/);
+      if(group==='apps'&&entry.name==='vscode-extension'){
+        // Keep the existing VS Code extension identity and private publication policy.
+        assert.equal(config.name,'rundo-local-preview');
+        assert.equal(config.private,true);
+        assert.deepEqual(config.dependencies??{},{});
+        assert.deepEqual(config.exports??{},{});
+      }else assert.match(config.name,/^@rundo\/[a-z][a-z0-9-]*$/);
       if(group==='packages')assert.equal(config.private,true,`Internal workspace ${config.name} must remain private`);
       assert.ok(!all.has(config.name),`Duplicate workspace: ${config.name}`);
       all.set(config.name,{...config,group,dir});
@@ -68,10 +76,12 @@ async function workspaces(){
 test('Monorepo 跨目录依赖走已声明的公共入口，不绕过包边界',async()=>{
   const all=await workspaces();
   for(const workspace of all.values()){
-    const base=resolve(workspace.dir,'src');
+    const editor=workspace.name==='rundo-local-preview';
+    const base=editor?workspace.dir:resolve(workspace.dir,'src');
     for(const found of await readdir(base,{recursive:true,withFileTypes:true})){
       if(!found.isFile()||!/\.[cm]?[jt]sx?$/.test(found.name))continue;
       const file=resolve(found.parentPath,found.name);
+      if(editor&&relative(base,file).split(sep).includes('node_modules'))continue;
       for(const specifier of imports(file,await readFile(file,'utf8'))){
         assert.equal(violation(workspace,file,specifier,all),undefined,`${relative(root,file)} → ${specifier} violates the workspace boundary`);
       }
@@ -102,4 +112,13 @@ test('V2.0 scheduling core has no platform or adapter dependency',async()=>{
   for(const specifier of ['node:fs','node:child_process','@rundo/db','@rundo/agent-drivers','@rundo/server'])
     assert.match(violation(core,resolve(core.dir,'src/fake.ts'),specifier,all)!,/pure scheduling core/);
   assert.equal(violation(server,resolve(server.dir,'src/fake.ts'),'@rundo/core',all),undefined);
+});
+
+test('VS Code extension keeps its host-provided API and cannot import server internals',async()=>{
+  const all=await workspaces(),editor=all.get('rundo-local-preview')!,server=all.get('@rundo/server')!;
+  const entry=resolve(editor.dir,'extension.cjs');
+  assert.equal(violation(editor,entry,'vscode',all),undefined);
+  assert.match(violation(editor,entry,'@rundo/server',all)!,/entry point/);
+  assert.match(violation(server,resolve(server.dir,'src/fake.ts'),'rundo-local-preview',all)!,/entry point/);
+  assert.match(violation(editor,entry,'../../packages/db/src/index.ts',all)!,/relative path/);
 });

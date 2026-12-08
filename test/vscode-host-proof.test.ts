@@ -79,7 +79,7 @@ test('editor host test entry verifies actual loopback tree and SSE and only writ
   t.after(()=>new Promise<void>(resolve=>fixture.close(()=>resolve())));
   const port=(fixture.address() as {port:number}).port,config=join(dir,'config.json');
   await writeFile(config,JSON.stringify({v:1,port,taskId,tokenFile,proofFile}),{mode:0o600});
-  const entry=new URL('../extensions/vscode/host-test/index.cjs',import.meta.url),cwdRequire=createRequire(entry);
+  const entry=new URL('../apps/vscode-extension/host-test/index.cjs',import.meta.url),cwdRequire=createRequire(entry);
   const manifest=cwdRequire('../package.json'),ids:string[]=[];
   const extension={isActive:false,async activate(){this.isActive=true;}};
   const facade={

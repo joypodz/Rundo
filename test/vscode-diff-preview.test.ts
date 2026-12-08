@@ -6,8 +6,8 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 
 const use=createRequire(import.meta.url);
-const {decodeDiff,diffHtml}=use('../extensions/vscode/diff-preview.cjs');
-const {fetchDiffOptions,fetchDiff}=use('../extensions/vscode/preview.cjs');
+const {decodeDiff,diffHtml}=use('../apps/vscode-extension/diff-preview.cjs');
+const {fetchDiffOptions,fetchDiff}=use('../apps/vscode-extension/preview.cjs');
 
 test('VS Code diff review reads only an authenticated local artifact reference and never renders raw HTML',async t=>{
   const task=randomUUID(),id=randomUUID(),address='artifact://'+id,token=randomBytes(32).toString('hex');

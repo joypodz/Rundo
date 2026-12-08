@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 
-const {submitMockTask}=createRequire(import.meta.url)('../extensions/vscode/mock-submit.cjs');
+const {submitMockTask}=createRequire(import.meta.url)('../apps/vscode-extension/mock-submit.cjs');
 test('explicit editor Mock submission sends only typed input to loopback and preserves identity on acknowledgement loss',async t=>{
   const token='a'.repeat(64),taskId=randomUUID(),requestId=randomUUID(),calls:unknown[]=[];
   const server=createServer(async(req,res)=>{
@@ -33,7 +33,7 @@ test('explicit editor Mock submission sends only typed input to loopback and pre
 });
 
 test('editor command requires trust, retains the same draft on lost ack, and forget aborts in-flight submission',async()=>{
-  const {activatePreview}=createRequire(import.meta.url)('../extensions/vscode/preview.cjs');
+  const {activatePreview}=createRequire(import.meta.url)('../apps/vscode-extension/preview.cjs');
   const commands=new Map<string,()=>Promise<void>>(),credentials=new Map<string,string>();
   const token='a'.repeat(64),id=randomUUID();
   credentials.set('rundo.localPreview.token',token);

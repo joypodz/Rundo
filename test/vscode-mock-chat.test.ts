@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import test from 'node:test';
-const {mockChatHtml,registerMockChat}=createRequire(import.meta.url)('../extensions/vscode/mock-chat.cjs');
+const {mockChatHtml,registerMockChat}=createRequire(import.meta.url)('../apps/vscode-extension/mock-chat.cjs');
 
 test('editor Mock chat webview sends only typed text, cannot carry auth or arbitrary commands, and clears on reset',async()=>{
   type Provider={resolveWebviewView:(view:unknown)=>void};

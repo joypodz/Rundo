@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
-const {activatePreview,decodeTree,fetchTree,fetchTrace}=createRequire(import.meta.url)('../extensions/vscode/preview.cjs');
+const {activatePreview,decodeTree,fetchTree,fetchTrace}=createRequire(import.meta.url)('../apps/vscode-extension/preview.cjs');
 const root=randomUUID(),child=randomUUID(),other=randomUUID();
 const rows=[
   {id:root,parentId:null,depth:0,state:'running',approvalState:null,text:'not for display'},
@@ -90,7 +90,7 @@ test('VS Code host registers its declared controls and forget clears stale reads
     await waitFollow;
     return {result:'terminal'};
   });
-  const manifest=JSON.parse(await readFile(new URL('../extensions/vscode/package.json',import.meta.url),'utf8'));
+  const manifest=JSON.parse(await readFile(new URL('../apps/vscode-extension/package.json',import.meta.url),'utf8'));
   assert.deepEqual([...commands.keys()].sort(),manifest.contributes.commands.map((x:{command:string})=>x.command).sort());
   input.push(randomBytes(32).toString('hex'));await commands.get('rundo.preview.configure')!();
   chosen=[{scheme:'file',fsPath:'/synthetic/local.token'}];
@@ -125,7 +125,7 @@ test('VS Code host registers its declared controls and forget clears stale reads
 
 
 test('VS Code can import only an explicitly chosen private regular token on supported Unix',{skip:typeof process.getuid!=='function'},async t=>{
-  const {readLocalToken}=createRequire(import.meta.url)('../extensions/vscode/local-token.cjs');
+  const {readLocalToken}=createRequire(import.meta.url)('../apps/vscode-extension/local-token.cjs');
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-vscode-token-')));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const folder=join(root,'private');await mkdir(folder,{mode:0o700});

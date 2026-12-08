@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 
-const {readMockApproval,decideMockApproval}=createRequire(import.meta.url)('../extensions/vscode/mock-approval.cjs');
+const {readMockApproval,decideMockApproval}=createRequire(import.meta.url)('../apps/vscode-extension/mock-approval.cjs');
 test('VS Code approves only the exact pending task and refuses a service that advertises real providers',async t=>{
   const token='f'.repeat(64),id=randomUUID(),approvalId=randomUUID(),actionDigest='c'.repeat(64);
   const posts:unknown[]=[];let realProviders=false,pending=true;
@@ -36,7 +36,7 @@ test('VS Code approves only the exact pending task and refuses a service that ad
 });
 
 test('editor diff review pins the displayed artifact and exposes no apply operation',async t=>{
-  const {openMockDiffReview,completeMockDiffReview}=createRequire(import.meta.url)('../extensions/vscode/mock-approval.cjs');
+  const {openMockDiffReview,completeMockDiffReview}=createRequire(import.meta.url)('../apps/vscode-extension/mock-approval.cjs');
   const id=randomUUID(),artifactId=randomUUID(),reviewId=randomUUID(),token='b'.repeat(64),actionDigest='d'.repeat(64);
   const expectedPath='/v1/tasks/'+id+'/artifacts/'+artifactId+'/mock-review';
   const got:string[]=[];
@@ -61,7 +61,7 @@ test('editor diff review pins the displayed artifact and exposes no apply operat
 });
 
 test('editor cancellation stays Mock and distinguishes acknowledgement from a confirmed stop',async t=>{
-  const {readMockCancellation,cancelMockTask}=createRequire(import.meta.url)('../extensions/vscode/mock-approval.cjs');
+  const {readMockCancellation,cancelMockTask}=createRequire(import.meta.url)('../apps/vscode-extension/mock-approval.cjs');
   const token='a'.repeat(64),id=randomUUID(),path='/v1/tasks/'+id;
   let mode='mock-only',state='running',writes=0;
   const server=createServer(async(req,res)=>{

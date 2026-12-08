@@ -11,7 +11,7 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 | `packages/db` | 任务、审批、租约、事件和私有产物等持久化。SQLite 默认，PostgreSQL 可另配；两者不混写。 | `src/index.ts` 是 SQLite 账本；`src/postgres-intake.ts` 和 `src/postgres-execution.ts` 分别处理 PostgreSQL 接单和执行状态。 |
 | `packages/channels` | 把签名渠道事件转换为统一事件，把回执限制在原线程。当前只以合成渠道验证。 | `src/slack-ingress.ts`、`src/feishu-ingress.ts`、`src/telegram-ingress.ts` 负责入站；`src/reply-format.ts` 负责回执格式。 |
 | `packages/agent-drivers` | Agent 执行契约、可重启的 Mock、HTTP/SSE Mock 和离线协议样例。登记过的 Agent 不会因此被执行。 | `src/index.ts` 是驱动接口，`src/durable-mock.ts` 是本机持久 Mock。 |
-| `extensions/vscode` | VS Code 侧栏、用户明确提交的编辑器选区、任务跟随和差异预览；只访问本机预览。 | `extension.cjs` 注册命令和面板；`context-preview.cjs`、`task-follow.cjs` 分别负责上下文及跟随。 |
+| `apps/vscode-extension` | VS Code 侧栏、用户明确提交的编辑器选区、任务跟随和差异预览；只访问本机预览。 | `extension.cjs` 注册命令和面板；`context-preview.cjs`、`task-follow.cjs` 分别负责上下文及跟随。 |
 | `test` | 单元测试、Mock 数据和小范围接口联动。不会调用真实模型或发送外部消息。 | `web-channel.test.ts` 连起网页脚本与 Mock API；`mock-channel-stop.test.ts` 验证原线程停止及重试。 |
 | `scripts` | 一键 Web 示例、回环冒烟、干净工作区验收以及独立存储或传输验证。 | `web-demo.ts` 对应 `pnpm demo:web`；`smoke.ts` 对应 `pnpm smoke`。 |
 | `docs` | 架构决策、功能验收边界及真实联调所需条件。 | [功能与边界](feature-status.md)、[验收说明](acceptance.md)、[联调条件](staging-validation.md)。 |

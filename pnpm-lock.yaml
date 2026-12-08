@@ -105,6 +105,8 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@24.19.4)(jiti@2.7.0)
 
+  apps/vscode-extension: {}
+
   packages/agent-drivers:
     dependencies:
       '@rundo/protocol':

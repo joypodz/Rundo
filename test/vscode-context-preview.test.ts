@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
-const {selectionSnapshot,contextHtml,selectionPrompt}=createRequire(import.meta.url)('../extensions/vscode/context-preview.cjs');
+const {selectionSnapshot,contextHtml,selectionPrompt}=createRequire(import.meta.url)('../apps/vscode-extension/context-preview.cjs');
 
 test('explicit VS Code preview bounds and escapes the selected local context without collecting diagnostic text',async t=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-ide-context-')));
@@ -57,7 +57,7 @@ test('explicit VS Code preview bounds and escapes the selected local context wit
 });
 
 test('sending an editor selection requires explicit consent and unchanged editor content',async t=>{
-  const {activatePreview}=createRequire(import.meta.url)('../extensions/vscode/preview.cjs');
+  const {activatePreview}=createRequire(import.meta.url)('../apps/vscode-extension/preview.cjs');
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-context-send-')));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const file=join(root,'safe.ts');await writeFile(file,'untouched disk');
