@@ -1,21 +1,51 @@
 # Rundo
 
-Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。当前提供 **Mock 验收链路**，不是生产部署。
+Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent 决定由谁执行，Runner 决定在哪运行，Channel 决定消息从哪来、回到哪。现在可从源码启动 **V2.2 本机运行端**，使用 SQLite 与明确登记的 ACP Agent。也可用独立的 Mock 演练体验流程，无需任何账号。两种入口不共享数据，已验和未验范围见 [V2.2 验收清单](docs/v22-acceptance-checklist.md)。
 
 | 工作区 | 当前职责 |
 |---|---|
-| `apps/server` | Hono API、控制平面、仅监听回环地址的 Mock 预览 |
+| `apps/server` | Hono 控制平面与本机生产运行端；Mock 预览使用独立入口 |
 | `apps/web` | Web Channel 的页面、样式与浏览器交互，由 Server 同源提供 |
-| `apps/cli` | 本地预览的诊断、接单、查询、取消 |
+| `apps/cli` | 生产 CLI、Agent 登记与本机 Daemon；仓库的 `pnpm rundo` 另用于演练 |
 | `packages/protocol` | Zod 运行时验证，渠道、Agent 连接、Runner、会话和隧道契约 |
 | `packages/core` | 无运行时依赖的调度决策；现有 Server 保留账本与 Provider 执行边界 |
-| `packages/db` | SQLite 接单、执行状态、原线程回执账本 |
+| `packages/db` | 默认 SQLite、可选 PostgreSQL 的任务、审批和回执存储 |
 | `packages/channels` | 持久外发接口、权限复核与原线程回执分发 |
-| `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
+| `packages/agent-drivers` | 版本化 Driver 接口、本地 ACP stdio 驱动 |
 
 [查看各目录的职责和入口](docs/project-layout.md) · [V2.0 迁移顺序与验收门槛](docs/v20-baseline.md) · [V1.9 ACP 协议验收记录](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
 
-## 快速体验 Web Channel
+## V2.2：从源码启动本机 Web 工作台
+
+需要 Node.js 24 和项目声明的 pnpm 版本。以下是 macOS / Linux 的回环配置；不开放公网端口，不需要 Redis、PostgreSQL 或容器。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build:web
+pnpm --filter @rundo/cli build
+umask 077
+RUNDO_HOME="$(mktemp -d)"
+RUNDO_HOME="$(cd "$RUNDO_HOME" && pwd -P)"
+RUNDO_DAEMON_DIR="$RUNDO_HOME" node apps/cli/dist/rundo.mjs daemon init
+```
+
+在 `$RUNDO_HOME/server.json` 中保存 [本机运行端配置示例](docs/v21-local-acceptance.md#2-受控的本机-agent)。将 `directory` 改为上面得到的绝对路径，`agent.root` 指向独立的测试工作区，`agent.executable` 和 `args` 指向你已安装、可信且支持 ACP v2 的适配器。路径须为无符号链接的物理路径；配置仅供当前用户读取。没有 Agent 账号时，可跳过真实 Agent 验收，运行下文的 Mock 演练。
+
+```sh
+node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
+```
+
+打开输出的 `http://127.0.0.1:<端口>/runtime/`，在页面输入 `$RUNDO_HOME/local.token` 中的令牌。提交一条测试任务后，应先停在审批，再由你明确批准启动。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
+
+三个入口不要混用：
+
+- `node apps/server/src/production-local-cli.ts --config …` 启动 **Web 工作台和运行端**。
+- `node apps/cli/dist/rundo.mjs up --local` 启动 **同机 Daemon**，不会启动 Web；如另验 Unix socket，请用短的物理私有目录。
+- `pnpm rundo up --local` 启动 **仓库 Mock 演练**，不是构建后的生产 CLI。
+
+[本机验收细项](docs/v21-local-acceptance.md) · [V2.2 已实现与待验证](docs/v22-acceptance-checklist.md)。构建的 CLI 是单文件产物；未验证通过外部包管理器安装。
+
+## 快速体验 Mock Web Channel
 
 安装项目依赖后运行 `pnpm demo:web`。它只启动本机 Mock 预览，显示网页地址和当次临时令牌文件的位置，默认开启模拟启动审批。填入预览令牌后，点「查看本机功能」可核对当前存储和启用的 Mock 功能。终端还会显示一条可在「Mock 原线程状态」中查询的 Slack 合成线程，不需要 Slack 账号。退出时清理临时数据，不读取或修改你现有的 Rundo 账本，也不需要 PostgreSQL 或真实账号。
 
@@ -59,9 +89,9 @@ pnpm rundo up --local
 
 启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。启用后也可以在 `/web` 页面创建、查看和停止定时任务。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
 
-## 范围
+## Mock 演练范围
 
-当前只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。SQLite 与可选 PostgreSQL 预览均使用独立 Mock 执行表，进程重启可恢复原模拟执行 ID；旧版本进程内模拟执行无法补回。这里的恢复不能证明真实 Agent 能续跑。SQLite 不等于多租户生产存储。设备配对、渠道与 Agent 均只验收了替身；真实设备、外部渠道、云沙盒、真实 Agent 和 VS Code 宿主仍未联调，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
+这套演练只验证 Mock：接单、执行、回执、取消确认、账本重开后的重连对账。SQLite 与可选 PostgreSQL 预览均使用独立 Mock 执行表，进程重启可恢复原模拟执行 ID；旧版本进程内模拟执行无法补回。这里的恢复不能证明真实 Agent 能续跑。SQLite 不等于多租户生产存储。设备配对、渠道与 Agent 均只验收了替身；真实设备、外部渠道、云沙盒、真实 Agent 和 VS Code 宿主仍未联调，也没有启用自动对外动作。外部回执在独立的回环 HTTP 替身上验证过，不代表 GitHub 或飞书已接入。
 
 [架构决策](docs/architecture.md) · [功能与未完成边界](docs/feature-status.md) · [已验证范围与真实联调条件](docs/acceptance.md)
 
