@@ -1,3 +1,4 @@
+import type {ScheduleSnapshotProps} from '../apps/web/src/web-schedule-snapshot-view.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -25,14 +26,18 @@ class Element{
   addEventListener(){/* no real DOM operations in the fixture */}
 }
 
-test('Web PostgreSQL snapshots show no execution controls and reject late/duplicate records',async()=>{
+for(const react of [false,true])
+test('Web PostgreSQL snapshots reject execution, late data and duplicates with '+(react?'React view':'source fallback'),async()=>{
   const elements=new Map<string,Element>();
   const by=(id:string)=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id)!;};
   const calls:string[]=[],payload={v:1,mockOnly:true,readOnly:true,executable:false,hasMore:false,snapshots:[
     {id:randomUUID(),mode:'observe',state:'scheduled',issuedRuns:0,maxRuns:2,expired:true},
   ]};
   let response:unknown=payload;
-  const context=vm.createContext({by,token:'fixture-token',uuid:/^[0-9a-f-]{36}$/,
+  let rendered:string[]=[];
+  const context=vm.createContext({by,inboxView:react,rundoInboxView:{mountScheduleSnapshots(){
+    return {render(view:ScheduleSnapshotProps){rendered=Array.from(view.rows);}};
+  }},token:'fixture-token',uuid:/^[0-9a-f-]{36}$/,
     document:{createElement:(tag:string)=>new Element(tag)},
     request(_run:unknown,path:string){
       calls.push(path);
@@ -47,11 +52,14 @@ test('Web PostgreSQL snapshots show no execution controls and reject late/duplic
   assert.equal(by('schedule-form').hidden,true);
   assert.equal(by('schedule-save').disabled,true);
   assert.equal(by('schedule-snapshot-panel').hidden,false);
-  const records=by('schedule-snapshot-items').children;
-  assert.deepEqual(records.map(x=>x.textContent),['观察 · 快照已过期 · 0/2 次']);
-  assert.ok(records.every(x=>x.children.length===0));
+  const shown=()=>react?rendered:by('schedule-snapshot-items').children.map(x=>x.textContent);
+  const records=shown();
+  assert.deepEqual(records,['观察 · 快照已过期 · 0/2 次']);
+  assert.ok(by('schedule-snapshot-items').children.every(x=>x.children.length===0));
   assert.throws(()=>api.renderScheduleSnapshots({...payload,snapshots:[...payload.snapshots,...payload.snapshots]}),/schedule snapshot/);
-  assert.deepEqual(by('schedule-snapshot-items').children,records);
+  assert.deepEqual(shown(),records);
+  assert.throws(()=>api.renderScheduleSnapshots({...payload,executable:true}),/schedule snapshot/);
+  assert.deepEqual(shown(),records);
 
   const delayed=Promise.withResolvers<unknown>();response=delayed.promise;
   const stale=api.listSchedules(new AbortController(),true);
@@ -61,5 +69,5 @@ test('Web PostgreSQL snapshots show no execution controls and reject late/duplic
   delayed.resolve(payload);
   await assert.rejects(stale,/stale schedule/);
   assert.equal(by('schedule-snapshot-panel').hidden,true);
-  assert.deepEqual(by('schedule-snapshot-items').children,[]);
+  assert.deepEqual(shown(),[]);
 });

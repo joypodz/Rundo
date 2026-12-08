@@ -1,3 +1,4 @@
+import {ScheduleSnapshotView} from '../src/web-schedule-snapshot-view.ts';
 import {ThreadReceiptView} from '../src/web-thread-receipt-view.ts';
 import {PairInventoryView} from '../src/web-pair-inventory-view.ts';
 import {CatalogView} from '../src/web-agent-catalog-view.ts';
@@ -191,4 +192,12 @@ test('React Mock receipts present read-only groups and inert text without action
   assert.match(markup,/<section aria-label="需人工核对"><h3>需人工核对<\/h3><p>暂无。<\/p>/);
   assert.doesNotMatch(markup,/<a |<button|<form|<not-html>/);
   assert.equal(view([]),'<div id="thread-preview-output" aria-live="polite"></div>');
+});
+
+
+test('React historical schedule snapshots are inert labels with no task actions',()=>{
+  const view=(rows:string[])=>renderToStaticMarkup(createElement(ScheduleSnapshotView,{rows}));
+  assert.match(view(['只读 · 当时记录为已安排 · 0/2 次','观察 · 快照已过期 <x>']),/<li>只读 · 当时记录为已安排 · 0\/2 次<\/li><li>观察 · 快照已过期 &lt;x&gt;<\/li>/);
+  assert.doesNotMatch(view(['fixture']),/<button|<a |<form|<input/);
+  assert.equal(view([]),'<ul id="schedule-snapshot-items" aria-label="历史巡检快照"></ul>');
 });

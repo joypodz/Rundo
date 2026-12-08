@@ -30,7 +30,7 @@ type Page={
 type Browser={
   version():string;
   newContext(options:Record<string,unknown>):Promise<{
-    route(glob:string,callback:(route:{request():{url():string};continue():Promise<void>;abort():Promise<void>})=>Promise<void>):Promise<void>;
+    route(glob:string,callback:(route:{request():{url():string;method():string};continue():Promise<void>;abort():Promise<void>;fulfill(input:{status:number;json:unknown}):Promise<void>})=>Promise<void>):Promise<void>;
     newPage():Promise<Page>;
   }>;
   close():Promise<void>;
@@ -275,10 +275,22 @@ async function proof(){
       args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run'],
     });
     const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:false});
-    let denied=false;
+    let denied=false,historicalFixture=false,historicalReads=0,historicalWrites=0;
     await context.route('**/*',route=>{
-      if(new URL(route.request().url()).origin===origin)return route.continue();
-      denied=true;return route.abort();
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin!==origin){denied=true;return route.abort();}
+      if(historicalFixture&&/^\/v1\/mock\/schedule/.test(url.pathname)){
+        if(request.method()!=='GET'||url.pathname!=='/v1/mock/schedule-snapshots'||url.search){
+          historicalWrites++;return route.abort();
+        }
+        historicalReads++;
+        return route.fulfill({status:200,json:{v:1,mockOnly:true,readOnly:true,executable:false,hasMore:false,snapshots:[
+          {id:'220a9680-9a46-4f41-8818-4ac62e09aa97',mode:'observe',state:'scheduled',issuedRuns:0,maxRuns:2,expired:true},
+        ]}});
+      }
+      if(historicalFixture&&url.pathname==='/v1/mock/capabilities'&&request.method()==='GET')
+        return route.fulfill({status:200,json:{mode:'mock-only',realProviders:false,storage:'postgres',local:{schedules:false,scheduleSnapshots:true}}});
+      return route.continue();
     });
     const page=await context.newPage(),loc=(selector:string)=>page.locator(selector);
     page.setDefaultTimeout(5_000);
@@ -540,11 +552,29 @@ async function proof(){
       document.querySelector('#action-limit-current')?.textContent===''&&
       document.querySelector('#watchdog-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
+    step='虚构 PostgreSQL 巡检只显示历史且不可执行';
+    await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
+    await contains('#web-pulse','本机 Mock 已连接');
+    await until(()=>Boolean(document.querySelector('#schedule-snapshot-panel')?.hasAttribute('hidden')),null);
+    historicalFixture=true;
+    await enabled('#schedule-list');await loc('#schedule-list').press('Enter');
+    await contains('#schedule-snapshot-items','观察 · 快照已过期 · 0/2 次');
+    await until(()=>{
+      const panel=document.querySelector('#schedule-snapshot-panel');
+      return Boolean(panel&&!panel.hasAttribute('hidden')&&panel.textContent?.includes('历史记录，不代表当前正在运行')&&
+        !panel.querySelector('a,button,input,form')&&document.querySelector('#schedule-form')?.hasAttribute('hidden')&&
+        document.querySelector<HTMLButtonElement>('#schedule-save')?.disabled);
+    },null);
+    await loc('#lock').click();
+    await until(()=>Boolean(document.querySelector('#schedule-snapshot-panel')?.hasAttribute('hidden'))&&
+      document.querySelector('#schedule-snapshot-items')?.textContent==='',null);
+    historicalFixture=false;
+    if(historicalReads!==1||historicalWrites!==0)throw Error('只读巡检快照发生意外请求');
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,syntheticPgScheduleProjection:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
