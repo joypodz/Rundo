@@ -119,8 +119,16 @@ test('workbook view creates only literal DOM text and refuses fabricated formula
   assert.throws(()=>render({...shape,rows:[{row:1,cells:[{column:'D',value:'fabricated',formula:true}]}]}));
 });
 
-test('Web workbook uses the same authenticated preview with mocked PostgreSQL capabilities',async()=>{
+test('Web workbook uses authenticated previews with optional PostgreSQL note capabilities',async()=>{
   const {mockWorkbookRoutes}=await import('../apps/server/src/mock-workbook-routes.ts');
+  const {mockWorkbookNoteRoutes}=await import('../apps/server/src/mock-workbook-notes.ts');
+  const id=randomUUID();
+  let noteCapability=false;
+  const noteRoutes=mockWorkbookNoteRoutes(()=>({tenant:'test',actor:'owner'}),{
+    async mayAnnotateMockWorkbook(_owner,task){return task===id;},
+    async mockWorkbookNotes(){return [];},
+    async writeMockWorkbookNote(){assert.fail('Preview must not save any notes');},
+  });
   const payload=new Uint8Array(zip()),file={name:'sample.xlsx',size:payload.length,arrayBuffer:async()=>payload.buffer};
   type Handler=(event:{preventDefault():void})=>void|Promise<string>;
   const events=new Map<string,Handler>();
@@ -129,27 +137,33 @@ test('Web workbook uses the same authenticated preview with mocked PostgreSQL ca
   };
   const elements=new Map<string,unknown>([['workbook-cells',cells]]);
   const by=(name:string)=>{
-    if(!elements.has(name))elements.set(name,{textContent:'',files:name==='workbook-file'?[file]:undefined,
+    if(!elements.has(name))elements.set(name,{textContent:'',append(){},files:name==='workbook-file'?[file]:undefined,
       addEventListener(event:string,handler:Handler){events.set(name+':'+event,handler);}});
     return elements.get(name);
   };
   const node=()=>({textContent:'',append(){},setAttribute(){}});
   const run=new AbortController(),requests:string[]=[];
   vm.runInNewContext(webWorkbookScript,{
-    by,document:{createElement:node},chosenTask:()=> 'selected-task',token:'fixture-token',
+    by,document:{createElement:node},chosenTask:()=>id,token:'fixture-token',uuid:/^[a-f0-9-]{36}$/,
     operation:run,act:(work:(run:AbortController)=>Promise<string>)=>work(run),
     request:async(_run:AbortController,url:string)=>{
-      requests.push(url);return {mode:'mock-only',storage:'postgres',driver:{id:'preview-mock'},realProviders:false};
+      requests.push(url);return {mode:'mock-only',storage:'postgres',driver:{id:'preview-mock'},realProviders:false,local:{workbookNotes:noteCapability}};
     },
     fetch:(url:string,request:RequestInit)=>{
       requests.push(url);
       assert.equal(new Headers(request.headers).get('authorization'),'Bearer fixture-token');
       assert.equal(request.redirect,'error');assert.equal(request.credentials,'omit');
-      return mockWorkbookRoutes().request(url,request);
+      return (url.startsWith('/v1/mock/workbooks/')?noteRoutes:mockWorkbookRoutes()).request(url,request);
     },
   });
   const outcome=await events.get('workbook-form:submit')!({preventDefault(){}});
   assert.match(outcome!,/没有保存或发送给 Agent/);
   assert.deepEqual(requests,['/v1/mock/capabilities','/v1/mock/workbook-preview']);
   assert.equal(cells.entries.length,1);
+  const trigger=()=>events.get('workbook-note-preview:click')!({preventDefault(){}});
+  assert.match((await trigger())!,/只支持 XLSX 只读预览/);
+  assert.equal(requests.at(-1),'/v1/mock/capabilities');
+  noteCapability=true;
+  assert.match((await trigger())!,/没有保存或发送给 Agent/);
+  assert.equal(requests.at(-1),'/v1/mock/workbooks/'+id+'/preview');
 });

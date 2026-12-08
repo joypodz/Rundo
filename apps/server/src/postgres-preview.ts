@@ -21,6 +21,8 @@ import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
+import {mockWorkbookNoteRoutes} from './mock-workbook-notes.ts';
+import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '@rundo/db/postgres-workbook-notes';
 import {previewConsole} from './console.ts';
 import {previewDataDir,listRegisteredAgents} from '@rundo/protocol/local-preview';
 import {mockAgentCatalog} from './web-agent-catalog.ts';
@@ -53,7 +55,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     if(!got.rows[0]?.ok)throw Error('lease required');
     // The verified identifier is fixed before opening the app. No provider schema or user query is accepted.
     await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
-    await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresMockExecutionMigration,[]);
+    await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresWorkbookNoteMigration+postgresMockExecutionMigration,[]);
   }catch{
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
@@ -86,6 +88,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'postgres',billing:'not-connected',nodes:null}));
   app.route('/',mockFastTextRoutes());
   app.route('/',mockWorkbookRoutes());
+  app.route('/',mockWorkbookNoteRoutes(()=>owner,new PostgresWorkbookNotes(pool)));
   app.route('/',mockAgentCatalog(()=>listRegisteredAgents(previewDataDir())));
   app.route('/',mockWorkspaceRisk());
   if(protocolFixture)app.route('/',protocolFixtureRoutes(()=>owner,protocolFixture,new PostgresOutbox(pool),db));
@@ -101,7 +104,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');

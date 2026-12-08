@@ -95,7 +95,7 @@ function previewSelectedWorkbook(wantsNotes){
       throw Error('stale workbook');
     const cap=await request(run,'/v1/mock/capabilities');
     if(cap?.mode!=='mock-only'||!['sqlite','postgres'].includes(cap.storage)||cap.driver?.id!=='preview-mock'||cap.realProviders!==false)return '当前实例未开启 XLSX Mock 预览。';
-    if(wantsNotes&&(cap.storage!=='sqlite'||cap.local?.workbookNotes!==true))return '当前实例只支持 XLSX 只读预览。';
+    if(wantsNotes&&cap.local?.workbookNotes!==true)return '当前实例只支持 XLSX 只读预览。';
     if(workbookEpoch!==epoch||chosenTask()!==id||selectedWorkbook()!==file)throw Error('stale workbook');
     const base='/v1/mock/workbooks/'+id;
     const response=await fetch(wantsNotes?base+'/preview':'/v1/mock/workbook-preview',{method:'POST',signal:run.signal,
