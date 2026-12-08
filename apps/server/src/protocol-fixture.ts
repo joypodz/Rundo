@@ -11,9 +11,10 @@ type Admission={task:{id:string};duplicate:boolean}|
 type Admitted={task:{id:string};duplicate:boolean}|undefined;
 type GithubAdmit=(scope:ExternalScope,who:Principal,event:Inbound,delivery:string)=>Admitted|Promise<Admitted>;
 type Stopped={taskId:string;state:string;duplicate:boolean}|undefined;
+type GithubStop=(scope:ExternalScope,who:Principal,event:Inbound,delivery:string,id:string)=>Stopped|Promise<Stopped>;
 type Stop=(who:Principal,event:Inbound,id:string)=>Stopped|Promise<Stopped>;
 export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,event:Inbound)=>Admission|Promise<Admission>,
-  secret:string,stop?:Stop,admitGithub?:GithubAdmit){
+  secret:string,stop?:Stop,admitGithub?:GithubAdmit,stopGithub?:GithubStop){
   if(!/^[0-9a-f]{64}$/.test(secret))throw Error('RUNDO_MOCK_CHANNEL_SECRET 必须是 64 位小写十六进制');
   const key=Buffer.from(secret,'hex');
   const derive=(name:string)=>createHmac('sha256',key).update('rundo/fixture/'+name+'/v1').digest('hex');
@@ -25,6 +26,11 @@ export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,eve
       const decoded=mockGitHubIngress(owner,{tenant:owner.tenant,...ProtocolFixtureSources.github},githubSecret)(
         body,header('x-github-event'),header('x-github-delivery'),header('x-hub-signature-256'));
       if(decoded.kind!=='accepted')return decoded;
+      if(decoded.stopTaskId){
+        if(!stopGithub)return {kind:'control-unavailable'} as const;
+        const stopped=await stopGithub(decoded.scope,decoded.actor,decoded.event,decoded.delivery,decoded.stopTaskId);
+        return stopped?{kind:'controlled' as const,...stopped}:{kind:'control-missing' as const};
+      }
       const result=await admitGithub(decoded.scope,decoded.actor,decoded.event,decoded.delivery);
       return result?{kind:'queued' as const,id:result.task.id,duplicate:result.duplicate}:{kind:'ignored'} as const;
     }

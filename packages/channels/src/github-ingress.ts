@@ -17,7 +17,7 @@ const fakeOperator={id:72001,login:'rundo-fixture-operator'};
 const fakeIssues=new Map([[41,74041],[42,74042]]);
 const deliveryId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Result={kind:'invalid'}|{kind:'ignored'}|{kind:'unauthenticated'}|
-  {kind:'accepted';scope:ExternalScope;actor:Principal;event:Inbound;delivery:string};
+  {kind:'accepted';scope:ExternalScope;actor:Principal;event:Inbound;delivery:string;stopTaskId?:string};
 
 /** Local test adapter only. A real installation or account will never match these fixtures. */
 export function mockGitHubIngress(owner:Principal,scopeValue:ExternalScope,secret:string){
@@ -45,11 +45,19 @@ export function mockGitHubIngress(owner:Principal,scopeValue:ExternalScope,secre
     if(repository.id!==71001||repository.full_name!=='rundo-fixture/example-repo'||installation.id!==73001||
       !senderMatches(sender)||!senderMatches(comment.user)||fakeIssues.get(issue.number)!==issue.id||
       issue.state!=='open'||issue.pull_request!==undefined)return {kind:'ignored'};
-    const text=/^\/rundo[ \t]+([^\r\n]+)$/.exec(comment.body)?.[1].trim();
-    if(!text||text.startsWith('/'))return {kind:'ignored'};
+    let stopTaskId:string|undefined,text:string|undefined;
+    if(/^\/rundo-stop(?:\s|$)/.test(comment.body)){
+      const command=/^\/rundo-stop[ \t]+([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(comment.body);
+      if(!command||command[0]!==comment.body)return {kind:'invalid'};
+      stopTaskId=command[1];
+      text='/rundo-stop '+stopTaskId;
+    }else{
+      text=/^\/rundo[ \t]+([^\r\n]+)$/.exec(comment.body)?.[1].trim();
+      if(!text||text.startsWith('/'))return {kind:'ignored'};
+    }
     // The comment identity is authenticated by the body HMAC. The delivery header is not.
     const inbound=Inbound.safeParse({channel:'github',installation:scope.installation,
       thread:'github-'+repository.id+':'+issue.number,messageId:'comment-'+comment.id,text});
-    return inbound.success?{kind:'accepted',scope,actor,event:inbound.data,delivery}:{kind:'invalid'};
+    return inbound.success?{kind:'accepted',scope,actor,event:inbound.data,delivery,...(stopTaskId?{stopTaskId}:{})}:{kind:'invalid'};
   };
 }

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
-import {requireMockGitHub} from './mock-github.ts';
+import {mockGitHubSource,requireMockGitHub,requireMockGitHubApproval,requireMockGitHubStop} from './mock-github.ts';
 import {recoveryWatchdog} from './execution-port.ts';
 import {MockFragmentRows} from './mock-fragments.ts';
 import {MockScheduleRows} from './mock-schedule.ts';
@@ -548,25 +548,42 @@ export class Ledger implements Outbox {
     return Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND tenant=? AND actor=?').get(id,who.tenant,who.actor));
   }
   receive(who:Principal,event:Inbound,driverId:string,approvalTtlMs?:number,external=false){
+    if(mockGitHubSource(event))throw new Conflict('GitHub 模拟安装需要专用签名接单');
     return this.tx(()=>this.receiveInTransaction(who,event,driverId,approvalTtlMs,external));
   }
   receiveMockGitHub(who:Principal,event:Inbound,delivery:string,approvalTtlMs:number){
-    requireMockGitHub(event,delivery,approvalTtlMs);
+    requireMockGitHubApproval(approvalTtlMs);
+    const result=this.bindMockGitHub(who,event,delivery,()=>{
+      const saved=this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,true);
+      return {taskId:saved.task.id,saved};
+    })!;
+    return result.saved;
+  }
+  stopMockGitHub(who:Principal,event:Inbound,delivery:string,id:string){
+    requireMockGitHubStop(event,id);
+    return this.bindMockGitHub(who,event,delivery,()=>this.stopMockThreadInTransaction(who,event,id));
+  }
+  private bindMockGitHub<T extends {taskId:string}>(who:Principal,event:Inbound,delivery:string,perform:()=>T|undefined){
+    requireMockGitHub(event,delivery);
     return this.tx(()=>{
-      const source=this.db.prepare(`SELECT actor,thread,comment_id AS commentId FROM mock_github_deliveries
+      const source=this.db.prepare(`SELECT actor,thread,comment_id AS commentId,task_id AS taskId FROM mock_github_deliveries
         WHERE tenant=? AND delivery=?`).get(who.tenant,delivery);
       if(source&&(source.actor!==who.actor||source.thread!==event.thread||source.commentId!==event.messageId))
         throw new Conflict('GitHub 模拟投递已绑定其他评论');
-      const comment=this.db.prepare(`SELECT actor,thread FROM mock_github_deliveries WHERE tenant=? AND comment_id=? LIMIT 1`)
+      const comment=this.db.prepare(`SELECT actor,thread,task_id AS taskId FROM mock_github_deliveries WHERE tenant=? AND comment_id=? LIMIT 1`)
         .get(who.tenant,event.messageId);
       if(comment&&(comment.actor!==who.actor||comment.thread!==event.thread))
         throw new Conflict('GitHub 模拟评论已绑定其他议题或操作者');
-      const result=this.receiveInTransaction(who,event,'preview-mock',approvalTtlMs,true);
+      const result=perform();
+      if(!result)return undefined;
+      if((comment&&comment.taskId!==result.taskId)||(source&&source.taskId!==result.taskId))
+        throw new Conflict('GitHub 模拟评论已绑定其他任务');
       if(!source){
-        const count=this.db.prepare('SELECT count(*) AS n FROM mock_github_deliveries WHERE task_id=?').get(result.task.id);
+        const count=this.db.prepare('SELECT count(*) AS n FROM mock_github_deliveries WHERE tenant=? AND comment_id=?')
+          .get(who.tenant,event.messageId);
         if(Number(count?.n)>=8)throw new Conflict('GitHub 模拟投递关联达到上限');
         this.db.prepare('INSERT INTO mock_github_deliveries VALUES(?,?,?,?,?,?)')
-          .run(who.tenant,delivery,who.actor,event.thread,event.messageId,result.task.id);
+          .run(who.tenant,delivery,who.actor,event.thread,event.messageId,result.taskId);
       }
       return result;
     });
@@ -884,26 +901,28 @@ export class Ledger implements Outbox {
       .get(who.tenant,event.channel,event.installation,event.messageId);
   }
   stopFromMockThread(who:Principal,event:Inbound,id:string){
-    return this.tx(()=>{
-      const prior=this.priorMockControl(who,event);
-      if(prior&&(prior.actor!==who.actor||prior.thread!==event.thread||prior.taskId!==id))
-        throw new Conflict('渠道控制消息已绑定其他任务或线程');
-      const task=this.get(who,id);
-      if(!task||task.driverId!=='preview-mock'||task.channel!==event.channel||task.installation!==event.installation||
-        task.thread!==event.thread||!this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(id))
-        return undefined;
-      if(prior)return {taskId:id,state:task.state,duplicate:true};
-      if(this.fragments.contains(who,event)||this.db.prepare('SELECT 1 FROM tasks WHERE tenant=? AND channel=? AND installation=? AND message_id=?')
-        .get(who.tenant,event.channel,event.installation,event.messageId))throw new Conflict('渠道消息已用于接单');
-      const count=this.db.prepare('SELECT count(*) AS n FROM mock_channel_controls WHERE task_id=?').get(id);
-      if(Number(count?.n)>=32)throw new Conflict('模拟渠道控制记录达到上限');
-      // The immutable original-thread receipt and the cascade are committed together.
-      // The worker separately reconciles an executing task's cancellation.
-      this.db.prepare('INSERT INTO mock_channel_controls VALUES(?,?,?,?,?,?,?)')
-        .run(who.tenant,event.channel,event.installation,event.messageId,who.actor,event.thread,id);
-      this.cancelSubtree(who,id,true);
-      return {taskId:id,state:this.taskState(who,id)!,duplicate:false};
-    });
+    if(mockGitHubSource(event))throw new Conflict('GitHub 模拟安装需要专用签名控制');
+    return this.tx(()=>this.stopMockThreadInTransaction(who,event,id));
+  }
+  private stopMockThreadInTransaction(who:Principal,event:Inbound,id:string){
+    const prior=this.priorMockControl(who,event);
+    if(prior&&(prior.actor!==who.actor||prior.thread!==event.thread||prior.taskId!==id))
+      throw new Conflict('渠道控制消息已绑定其他任务或线程');
+    const task=this.get(who,id);
+    if(!task||task.driverId!=='preview-mock'||task.channel!==event.channel||task.installation!==event.installation||
+      task.thread!==event.thread||!this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(id))
+      return undefined;
+    if(prior)return {taskId:id,state:task.state,duplicate:true};
+    if(this.fragments.contains(who,event)||this.db.prepare('SELECT 1 FROM tasks WHERE tenant=? AND channel=? AND installation=? AND message_id=?')
+      .get(who.tenant,event.channel,event.installation,event.messageId))throw new Conflict('渠道消息已用于接单');
+    const count=this.db.prepare('SELECT count(*) AS n FROM mock_channel_controls WHERE task_id=?').get(id);
+    if(Number(count?.n)>=32)throw new Conflict('模拟渠道控制记录达到上限');
+    // The immutable original-thread receipt and the cascade are committed together.
+    // The worker separately reconciles an executing task's cancellation.
+    this.db.prepare('INSERT INTO mock_channel_controls VALUES(?,?,?,?,?,?,?)')
+      .run(who.tenant,event.channel,event.installation,event.messageId,who.actor,event.thread,id);
+    this.cancelSubtree(who,id,true);
+    return {taskId:id,state:this.taskState(who,id)!,duplicate:false};
   }
   flagCancel(who:Principal,id:string){
     return this.tx(()=>{

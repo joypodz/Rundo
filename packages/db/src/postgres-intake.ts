@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {ExternalScope,Inbound,Principal,ProtocolFixtureSources,type RunState} from '@rundo/protocol';
 import {Conflict} from './index.ts';
-import {requireMockGitHub} from './mock-github.ts';
+import {mockGitHubSource,requireMockGitHub,requireMockGitHubApproval,requireMockGitHubStop} from './mock-github.ts';
 import {PostgresExecutionRepository,postgresExecutionMigration} from './postgres-execution.ts';
 import type {Queryable} from './postgres-outbox.ts';
 
@@ -88,6 +88,8 @@ const sqlState=(error:unknown)=>error&&typeof error==='object'&&'code' in error?
 const source='tenant=$1 AND channel=$2 AND installation=$3 AND thread=$4 AND message_id=$5';
 const fingerprint=(parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
+type Borrow=()=>Promise<Queryable&{release(destroy?:boolean):void}>;
+
 export class PostgresIntake {
   private readonly database:Queryable;
   private readonly execution:PostgresExecutionRepository;
@@ -96,7 +98,7 @@ export class PostgresIntake {
     this.database=database;this.execution=new PostgresExecutionRepository(database,now);this.now=now;
   }
   async receive(who:Principal,message:Inbound,driverId:string,approvalTtlMs?:number,external=false){
-    if(message.channel==='github'&&message.installation===ProtocolFixtureSources.github.installation)
+    if(mockGitHubSource(message))
       throw new Conflict('GitHub 模拟安装需要专用签名接单');
     return this.receiveInbound(who,message,driverId,approvalTtlMs,external);
   }
@@ -150,10 +152,24 @@ export class PostgresIntake {
   }
   async receiveMockGitHub(
     who:Principal,event:Inbound,delivery:string,approvalTtlMs:number,
-    connect:()=>Promise<Queryable&{release(destroy?:boolean):void}>,
+    connect:Borrow,
+  ){
+    requireMockGitHubApproval(approvalTtlMs);
+    const result=await this.bindMockGitHub(who,event,delivery,connect,async(db,owner,input)=>{
+      const saved=await db.receiveInbound(owner,input,'preview-mock',approvalTtlMs,true);
+      return {taskId:saved.task.id,saved};
+    });
+    return result!.saved;
+  }
+  async stopMockGitHub(who:Principal,event:Inbound,delivery:string,id:string,connect:Borrow){
+    requireMockGitHubStop(event,id);
+    return this.bindMockGitHub(who,event,delivery,connect,(db,owner,input)=>db.stopInbound(owner,input,id));
+  }
+  private async bindMockGitHub<T extends {taskId:string}>(who:Principal,event:Inbound,delivery:string,connect:Borrow,
+    perform:(db:PostgresIntake,owner:Principal,input:Inbound)=>Promise<T|undefined>,
   ){
     const owner=Principal.parse(who),input=Inbound.parse(event);
-    requireMockGitHub(input,delivery,approvalTtlMs);
+    requireMockGitHub(input,delivery);
     const connection=await connect();
     let destroy=false;
     try{
@@ -164,23 +180,26 @@ export class PostgresIntake {
         [owner.tenant,delivery]);
       await connection.query('SELECT pg_advisory_xact_lock(25141002,hashtext(jsonb_build_array($1::text,$2::text)::text))',
         [owner.tenant,input.messageId]);
-      const alias=(await connection.query<{actor:string;thread:string;commentId:string}>(`
-        SELECT actor,thread,comment_id AS "commentId" FROM rundo_mock_github_deliveries WHERE tenant=$1 AND delivery=$2
+      const alias=(await connection.query<{actor:string;thread:string;commentId:string;taskId:string}>(`
+        SELECT actor,thread,comment_id AS "commentId",task_id AS "taskId" FROM rundo_mock_github_deliveries WHERE tenant=$1 AND delivery=$2
       `,[owner.tenant,delivery])).rows[0];
       if(alias&&(alias.actor!==owner.actor||alias.thread!==input.thread||alias.commentId!==input.messageId))
         throw new Conflict('GitHub 模拟投递已绑定其他评论');
-      const comment=(await connection.query<{actor:string;thread:string}>(`
-        SELECT actor,thread FROM rundo_mock_github_deliveries WHERE tenant=$1 AND comment_id=$2 LIMIT 1
+      const comment=(await connection.query<{actor:string;thread:string;taskId:string}>(`
+        SELECT actor,thread,task_id AS "taskId" FROM rundo_mock_github_deliveries WHERE tenant=$1 AND comment_id=$2 LIMIT 1
       `,[owner.tenant,input.messageId])).rows[0];
       if(comment&&(comment.actor!==owner.actor||comment.thread!==input.thread))
         throw new Conflict('GitHub 模拟评论已绑定其他议题或操作者');
-      const saved=await new PostgresIntake(connection,this.now).receiveInbound(owner,input,'preview-mock',approvalTtlMs,true);
+      const saved=await perform(new PostgresIntake(connection,this.now),owner,input);
+      if(!saved){await connection.query('ROLLBACK',[]);return undefined;}
+      if((comment&&comment.taskId!==saved.taskId)||(alias&&alias.taskId!==saved.taskId))
+        throw new Conflict('GitHub 模拟评论已绑定其他任务');
       if(!alias){
-        const count=await connection.query<{n:number}>(`SELECT count(*)::integer AS n FROM rundo_mock_github_deliveries WHERE task_id=$1`,
-          [saved.task.id]);
+        const count=await connection.query<{n:number}>(`SELECT count(*)::integer AS n FROM rundo_mock_github_deliveries WHERE tenant=$1 AND comment_id=$2`,
+          [owner.tenant,input.messageId]);
         if((count.rows[0]?.n??8)>=8)throw new Conflict('GitHub 模拟投递关联达到上限');
         await connection.query(`INSERT INTO rundo_mock_github_deliveries VALUES($1,$2,$3,$4,$5,$6)`,
-          [owner.tenant,delivery,owner.actor,input.thread,input.messageId,saved.task.id]);
+          [owner.tenant,delivery,owner.actor,input.thread,input.messageId,saved.taskId]);
       }
       await connection.query('COMMIT',[]);
       return saved;
@@ -190,6 +209,10 @@ export class PostgresIntake {
     }finally{connection.release(destroy);}
   }
   async stopFromMockThread(who:Principal,event:Inbound,id:string){
+    if(mockGitHubSource(event))throw new Conflict('GitHub 模拟安装需要专用签名控制');
+    return this.stopInbound(who,event,id);
+  }
+  private async stopInbound(who:Principal,event:Inbound,id:string){
     const person=Principal.parse(who),message=Inbound.parse(event);
     const declared=Object.values(ProtocolFixtureSources).find(source=>source.channel===message.channel);
     if(!declared||declared.installation!==message.installation||

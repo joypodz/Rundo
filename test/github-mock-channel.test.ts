@@ -27,7 +27,8 @@ test('signed GitHub Mock admission requires approval and persists scoped comment
   let ledger=new Ledger(file),plane=new ControlPlane(ledger,driver,'preview-mock');
   const make=(enable=true)=>{
     const fixture=makeProtocolFixture((scope,actor,input)=>plane.receiveExternal(scope,actor,input,()=>true),secret,undefined,
-      enable?(_scope,actor,input,delivery)=>plane.receiveMockGitHub(actor,input,delivery):undefined);
+      enable?(_scope,actor,input,delivery)=>plane.receiveMockGitHub(actor,input,delivery):undefined,
+      enable?(_scope,actor,input,delivery,id)=>plane.stopMockGitHub(actor,input,delivery,id):undefined);
     return makeApp(plane,req=>req.headers.get('authorization')==='Fixture'?owner:
       req.headers.get('authorization')==='Other'?outsider:undefined,undefined,undefined,undefined,false,fixture);
   };
@@ -93,15 +94,41 @@ test('signed GitHub Mock admission requires approval and persists scoped comment
   assert.equal((await http.request(endpoint+'/approvals/decide',decision)).status,200);
   const running=await plane.tick(owner,id);
   assert.equal(running?.state,'running');
-  driver.finish(running!.externalId!);
-  assert.equal((await plane.tick(owner,id))?.state,'succeeded');
+  const queuedReply=await send(create(75004));
+  const {id:queuedId}=await queuedReply.json() as {id:string};
+  const stop=(n:number,target:string,issue=41)=>{
+    const input=create(n,issue);return {...input,comment:{...input.comment,body:'/rundo-stop '+target}};
+  };
+  const stopComment=stop(75010,id),stopDelivery=randomUUID(),stopAlias=randomUUID();
+  assert.equal((await send(stopComment,{signature:'wrong'})).status,401);
+  assert.equal((await send(stop(75010,'missing'))).status,400);
+  assert.equal((await send(stopComment,{authorization:'Other'})).status,404);
+  assert.equal((await send(stop(75010,id,42),{delivery:stopDelivery})).status,404);
+  assert.equal((await send(stop(75001,id),{delivery:receipt})).status,409);
+  assert.deepEqual(await (await send(stopComment,{delivery:stopDelivery})).json(),
+    {action:'stop',taskId:id,state:'cancel_requested',duplicate:false});
+  assert.deepEqual(await (await send(stopComment,{delivery:stopAlias})).json(),
+    {action:'stop',taskId:id,state:'cancel_requested',duplicate:true});
+  assert.equal((await send(stop(75010,queuedId))).status,409);
+  assert.equal((await send(create(75010))).status,409);
+  assert.equal((await send(create(75011),{delivery:stopAlias})).status,409);
+  assert.equal(ledger.get(owner,id)?.state,'cancel_requested');
+  let inspected=await http.request(preview+source);
+  assert.deepEqual((await inspected.json() as {ready:unknown[]}).ready,[]);
+  driver.finish(running!.externalId!,'cancelled');
+  assert.equal((await plane.tick(owner,id))?.state,'cancelled');
   const done=await http.request(preview+source);
-  assert.deepEqual((await done.json() as {ready:unknown[]}).ready,[{taskId:id,state:'succeeded'}]);
+  assert.deepEqual((await done.json() as {ready:unknown[]}).ready,[{taskId:id,state:'cancelled'}]);
+  assert.deepEqual(await (await send(stop(75012,queuedId))).json(),
+    {action:'stop',taskId:queuedId,state:'cancelled',duplicate:false});
+  assert.equal(ledger.get(owner,queuedId)?.approval?.state,'withdrawn');
 
   await http.close();ledger.close();
   ledger=new Ledger(file);plane=new ControlPlane(ledger,driver,'preview-mock');
   http=await listenFixtureWeb(make(),true);
   assert.deepEqual(await (await send(input,{delivery:receipt})).json(),{id,duplicate:true});
   assert.equal((await send(create(75002),{delivery:alternate})).status,409);
-  assert.equal(ledger.get(owner,id)?.state,'succeeded');
+  assert.deepEqual(await (await send(stopComment,{delivery:stopDelivery})).json(),
+    {action:'stop',taskId:id,state:'cancelled',duplicate:true});
+  assert.equal(ledger.get(owner,id)?.state,'cancelled');
 });

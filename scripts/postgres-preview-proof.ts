@@ -316,6 +316,15 @@ try{
   const cardText=await gitCards.text();
   assert.match(cardText,new RegExp(gitId));
   assert.doesNotMatch(cardText,/private fixture|rundo-fixture-operator/);
+  const stopGit={...gitEvent,comment:{...gitEvent.comment,id:75002,body:'/rundo-stop '+gitId}};
+  const stopGitHeaders={...gitHeader,'x-github-delivery':randomUUID(),'x-hub-signature-256':'sha256='+
+    createHmac('sha256',gitKey).update(JSON.stringify(stopGit)).digest('hex')};
+  assert.deepEqual(await (await call(gitPath,stopGit,true,stopGitHeaders)).json(),
+    {action:'stop',taskId:gitId,state:'cancelled',duplicate:false});
+  assert.deepEqual(await (await call(gitPath,stopGit,true,stopGitHeaders)).json(),
+    {action:'stop',taskId:gitId,state:'cancelled',duplicate:true});
+  const gitStopped=await (await call('/v1/tasks/'+gitId)).json() as {task:{approval:{state:string}}};
+  assert.equal(gitStopped.task.approval.state,'withdrawn');
   const webInput={channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden Web fixture'};
   const webMutation=await call('/v1/tasks',webInput);
   assert.equal(webMutation.status,201);
@@ -325,7 +334,7 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
-  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论和签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
+  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

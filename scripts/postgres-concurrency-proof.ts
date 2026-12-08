@@ -288,7 +288,14 @@ try{
   assert.ok(collisionResults.filter(result=>result.status==='rejected').every(result=>/其他评论/.test(String(result.reason))));
   assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_tasks WHERE tenant=$1',[gitOwner.tenant])).rows[0].n,2);
   assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_mock_github_deliveries WHERE tenant=$1',[gitOwner.tenant])).rows[0].n,3);
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争、停止重放与 GitHub 合成投递并发去重。');
+  const gitTarget=results[0].task.id,stopComment={...comment,messageId:'comment-76004',text:'/rundo-stop '+gitTarget};
+  const controls=await Promise.all([a,b].map((intake,index)=>intake.stopMockGitHub(gitOwner,
+    stopComment,randomUUID(),gitTarget,from[index])));
+  assert.deepEqual(controls.map(reply=>reply?.duplicate).sort(),[false,true]);
+  assert.ok(controls.every(reply=>reply?.state==='cancelled'));
+  assert.equal((await aa.get(gitOwner,gitTarget))?.approval?.state,'withdrawn');
+  assert.equal((await first.query<{n:number}>('SELECT count(*)::int AS n FROM rundo_mock_channel_controls WHERE task_id=$1',[gitTarget])).rows[0].n,1);
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争、停止重放与 GitHub 合成接单与停止并发去重。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);

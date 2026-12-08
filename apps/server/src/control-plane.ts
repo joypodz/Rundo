@@ -38,6 +38,10 @@ export class ControlPlane {
     const ttl=this.approvalPolicy?.(actor,input)??900_000;
     return this.ledger.receiveMockGitHub(actor,input,delivery,Math.min(ttl,900_000));
   }
+  stopMockGitHub(who:Principal,event:unknown,delivery:string,id:string){
+    if(this.driverId!=='preview-mock')throw new Conflict('GitHub 模拟控制不能影响真实 Agent');
+    return this.ledger.stopMockGitHub(Principal.parse(who),Inbound.parse(event),delivery,id);
+  }
   private accept(actor:Principal,input:Inbound,external:boolean){
     const ttl=this.approvalPolicy?.(actor,input);
     if(ttl!==undefined && (!Number.isSafeInteger(ttl)||ttl<=0||ttl>86_400_000))throw new Error('审批期限配置无效');

@@ -71,7 +71,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   },mockChannelSecret,(who,event,id)=>inbox.stopFromMockThread(who,event,id),(scope,who,event,delivery)=>{
     const admit=()=>inbox.receiveMockGitHub(who,event,delivery,approvalTtl??900_000,()=>pool.connect());
     return redisIngress?redisIngress.run(scope,event,admit):admit();
-  });
+  },(_scope,who,event,delivery,id)=>inbox.stopMockGitHub(who,event,delivery,id,()=>pool.connect()));
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());

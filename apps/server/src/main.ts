@@ -78,7 +78,8 @@ if(storage.kind==='postgres'){
   const stopThread=(who:Principal,event:Inbound,id:string)=>db.stopFromMockThread(who,event,id);
   const admitGitHub=(scope:ExternalScope,who:Principal,event:Inbound,delivery:string)=>
     coordinate(scope,event,()=>plane.receiveMockGitHub(who,event,delivery));
-  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret,stopThread,admitGitHub);
+  const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture(admit,mockChannelSecret,stopThread,admitGitHub,
+    (_scope,who,event,delivery,id)=>plane.stopMockGitHub(who,event,delivery,id));
   const fragmentFixture=mockChannelSecret===undefined||process.env.RUNDO_MOCK_IM_FRAGMENTS!=='1'?undefined:
     makeProtocolFixture((scope,who,event)=>(event.channel==='telegram'||event.text.startsWith('/'))?
       admit(scope,who,event):coordinate(scope,event,()=>({fragment:db.bufferMockFragment(who,event)})),mockChannelSecret,stopThread);
