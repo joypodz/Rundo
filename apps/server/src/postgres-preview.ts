@@ -18,6 +18,7 @@ import {PostgresMockDriver,postgresMockExecutionMigration} from './postgres-mock
 import {ExecutionWorker} from './execution-worker.ts';
 import {sessionMcpRoutes} from './session-mcp.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
+import {localWorkspaceAliases,type ReadWorkspaceAliases} from './local-workspace-aliases.ts';
 import {isTaskWakeMutation,type TaskWake} from './redis-task-wake.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
@@ -39,7 +40,7 @@ const require=createRequire(import.meta.url);
 const owner={tenant:'preview',actor:'owner'},driverId='preview-mock';
 const lockNamespace=2_015_127_887;
 
-export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress,wake?:TaskWake){
+export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
@@ -91,6 +92,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.route('/',webTaskFeed(()=>owner,db));
   app.get('/v1/web/pulse',c=>c.json({v:1,mode:'mock-only',storage:'postgres',billing:'not-connected',nodes:null}));
+  if(readWorkspaceAliases)app.route('/',localWorkspaceAliases(()=>owner,readWorkspaceAliases));
   app.route('/',mockFastTextRoutes());
   app.route('/',mockWorkbookRoutes());
   app.route('/',mockWorkbookNoteRoutes(()=>owner,new PostgresWorkbookNotes(pool)));
@@ -109,7 +111,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:false},
-    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false},realProviders:false}));
   app.post('/v1/tasks',async c=>{
     const input=Inbound.parse(await c.req.json());
     if(input.installation===MockScheduleInstallation)throw new Conflict('此接单命名空间仅用于内部模拟定时任务');

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./local-preview": "./src/local-preview.ts"
+    "./local-preview": "./src/local-preview.ts",
+    "./local-workspaces": "./src/local-workspaces.ts"
   },
   "dependencies": {
     "zod": "^4.1.13"

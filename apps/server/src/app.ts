@@ -7,6 +7,7 @@ import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
 import {chooseMockRoute,MockRouteRequest,type MockOffer} from './mock-route.ts';
+import {localWorkspaceAliases,type ReadWorkspaceAliases} from './local-workspace-aliases.ts';
 import {isTaskWakeMutation,type TaskWake} from './redis-task-wake.ts';
 import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
 import {artifactRoutes} from './artifact-routes.ts';
@@ -29,7 +30,7 @@ import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
 import {mockWorkbookNoteRoutes} from './mock-workbook-notes.ts';
 import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
-export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>,wake?:TaskWake){
+export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
@@ -48,6 +49,8 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     await next();
     if(c.res.ok&&isTaskWakeMutation(c.req.method,c.req.path))wake.notify();
   });
+  const workspaceAliases=api.driverId==='preview-mock'?readWorkspaceAliases:undefined;
+  if(workspaceAliases)app.route('/',localWorkspaceAliases<{Variables:{principal:Principal}}>(c=>c.get('principal'),workspaceAliases));
   app.route('/',webTaskFeed<{Variables:{principal:Principal}}>(c=>c.get('principal'),api.ledger,
     api.driverId==='preview-mock'?who=>api.ledger.pendingWebPlans(who):undefined,
     schedulePreview?who=>api.ledger.mockScheduleAttention(who):undefined,
@@ -87,7 +90,7 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     driver:{id:api.driverId,protocolVersion:api.driver.capabilities.protocolVersion,...negotiated()},
     local:{children:api.allowMockChildren,devices:Boolean(mockDevices),deviceWebSocket:Boolean(mockDevices&&mockDeviceSocket),deviceOffers:Boolean(mockDevices&&api.driverId==='preview-mock'),pairing:Boolean(mockPairing),
       pairedDevicesRequired:mockDevices?.pairingRequired??false,schedules:schedulePreview,
-      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),...(webAgentDeclarations?{webAgentDeclarations:true}:{}),...(api.driverId==='preview-mock'?{workbookNotes:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
+      artifacts:Boolean(mockDevices),agentCatalog:Boolean(readAgents),...(webAgentDeclarations?{webAgentDeclarations:true}:{}),...(workspaceAliases&&c.get('principal').tenant==='preview'&&c.get('principal').actor==='owner'?{workspaceAliases:true}:{}),...(api.driverId==='preview-mock'?{workbookNotes:true}:{}),channelFixture:Boolean(protocolFixture),imFragments:Boolean(protocolFixture&&fragmentFixture),fastText:true,hostedReservations:Boolean(hosted),agentCallbacks:mockAgentCallbacks,...(hostedProof?{hostedCredentialRehearsal:true}:{})},
     realProviders:false,
   }));
   if(schedulePreview){

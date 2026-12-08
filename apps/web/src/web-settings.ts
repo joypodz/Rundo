@@ -36,6 +36,12 @@ ${webStepSettingsHtml}
 <section id="settings-nodes" hidden aria-labelledby="settings-nodes-heading">
 <h3 id="settings-nodes-heading">端云设备与模拟渠道</h3>
 <p id="settings-no-nodes">此实例未开启模拟配对和渠道。</p>
+<section id="settings-workspace-aliases" hidden aria-labelledby="settings-workspace-heading">
+<h4 id="settings-workspace-heading">本机已授权工作区别名</h4>
+<p>仅显示别名和可用状态，不显示目录路径。这里不能修改授权或读取文件。</p>
+<button id="settings-workspace-read" type="button" disabled>核对工作区别名</button>
+<pre id="settings-workspace-output" aria-live="polite"></pre>
+</section>
 <div id="settings-pairing" hidden>${webTaskPairingHtml}</div>
 <div id="settings-channels" hidden>${webThreadPreviewHtml}</div>
 </section>
@@ -78,6 +84,7 @@ function settingsControls(ready){
   pulseEntry.disabled=!ready||settingsActive||pulseEntry.hidden;
   const allowed=ready&&settingsActive&&!by('settings-mock-budget').hidden;
   by('mock-budget-read').disabled=!allowed;
+  by('settings-workspace-read').disabled=!(ready&&settingsActive&&!by('settings-workspace-aliases').hidden);
   by('mock-budget-save').disabled=mockBudgetLimit.disabled=!(allowed&&mockBudget);
 }
 function settingsTab(name){
@@ -99,6 +106,7 @@ function resetSettings(){
   resetCatalog();
   mockBudget=undefined;mockBudgetLimit.value=by('mock-budget-output').textContent='';
   by('settings-mock-budget').hidden=true;
+  by('settings-workspace-aliases').hidden=true;by('settings-workspace-output').textContent='';
   for(const id of ['settings-catalog','catalog-web-declarations','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
@@ -123,6 +131,7 @@ function openLocalSettings(panel='providers'){
     by('catalog-web-declarations').hidden=!(catalog&&webLite&&cap.local.webAgentDeclarations===true);
     by('pair-inventory').hidden=!(pairing&&cap.local.devices===true);
     by('settings-pairing').hidden=!pairing;by('settings-channels').hidden=!channel;by('settings-no-nodes').hidden=pairing||channel;
+    by('settings-workspace-aliases').hidden=!(cap.driver.id==='preview-mock'&&cap.local.workspaceAliases===true);
     by('settings-composer-default').hidden=!webLite;
     by('settings-depth').hidden=!(webLite&&cap.local.children===true);
     by('settings-steps').hidden=!(webLite&&cap.local.children===true);
@@ -143,6 +152,20 @@ function openLocalSettings(panel='providers'){
   });
 }
 by('settings-open').addEventListener('click',()=>openLocalSettings());
+by('settings-workspace-read').addEventListener('click',()=>{
+  if(!token||!settingsActive||by('settings-workspace-aliases').hidden)return;
+  const revision=settingsRevision,output=by('settings-workspace-output');
+  return act(async run=>{
+    output.textContent='';
+    const value=await request(run,'/v1/mock/local-workspace-aliases');
+    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
+    if(value?.mockOnly!==true||!Array.isArray(value.workspaces)||value.workspaces.length>32||
+      !value.workspaces.every(row=>typeof row?.alias==='string'&&/^[a-z0-9][a-z0-9-]{0,39}$/.test(row.alias)&&
+        ['available','unavailable'].includes(row.state)))throw Error('workspace aliases');
+    output.textContent=value.workspaces.map(row=>row.alias+'：'+(row.state==='available'?'可用':'不可用')).join('\n')||'没有已授权工作区。';
+    return '只读核对完成，没有打开工作区文件。';
+  });
+});
 function showMockBudget(value){
   const integer=n=>Number.isSafeInteger(n)&&n>=0;
   if(value?.mockOnly!==true||value.unit!=='mock-credit'||value.timeZone!=='UTC'||!integer(value.dayStart)||

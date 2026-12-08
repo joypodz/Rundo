@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {listLocalWorkspaceAliases} from '@rundo/protocol/local-workspaces';
 import { listRegisteredAgents,previewDataDir, previewToken } from '@rundo/protocol/local-preview';
 import { Ledger, MockDevices, MockPairing } from '@rundo/db';
 import { DurableMockDriver } from '@rundo/agent-drivers/durable-mock';
@@ -37,10 +38,13 @@ if(credentialOptIn!==undefined&&credentialOptIn!=='0'&&credentialOptIn!=='1')
   throw Error('RUNDO_MOCK_HOSTED_CREDENTIALS 必须为 0 或 1');
 if(credentialOptIn==='1'&&(storage.kind!=='sqlite'||process.env.RUNDO_MOCK_HOSTED!=='1'))
   throw Error('模拟凭据演练要求 SQLite 模拟托管模式。');
+const workspaces=process.env.RUNDO_WEB_WORKSPACE_ALIASES;
+if(workspaces!==undefined&&workspaces!=='0'&&workspaces!=='1')throw Error('RUNDO_WEB_WORKSPACE_ALIASES 必须为 0 或 1');
+const readWorkspaceAliases=workspaces==='1'?()=>listLocalWorkspaceAliases(previewDataDir()):undefined;
 const secret=await previewToken();
 if(storage.kind==='postgres'){
   const {startPostgresPreview}=await import('./postgres-preview.ts');
-  await startPostgresPreview(storage,port,secret,redisIngress,wake);
+  await startPostgresPreview(storage,port,secret,redisIngress,wake,readWorkspaceAliases);
 }else{
   const path=previewDataDir();
   await mkdir(path,{recursive:true,mode:0o700});
@@ -83,7 +87,7 @@ if(storage.kind==='postgres'){
   const webSocketEnabled=process.env.RUNDO_MOCK_DEVICE_WS==='1';
   const schedulesEnabled=process.env.RUNDO_MOCK_SCHEDULES==='1';
   const app=makeApp(plane,request=>authenticate(request.headers.get('authorization')??undefined),
-    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof,()=>listRegisteredAgents(path),wake);
+    devices,mockIngress,pairing,process.env.RUNDO_MOCK_MCP_WRITE==='1',protocolFixture,webSocketEnabled,schedulesEnabled,fragmentFixture,hosted,mockAgentSecret,deviceGrants,hostedProof,()=>listRegisteredAgents(path),wake,readWorkspaceAliases);
   let stopDeviceSocket:(()=>void)|undefined;
   if(secureDevice){
     const authenticateDevice=deviceGrants?(header:string|undefined)=>header?.startsWith('Bearer ')?

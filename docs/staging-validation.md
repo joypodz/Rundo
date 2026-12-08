@@ -54,3 +54,7 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 ## ACP 只读契约的独立 Mock 联调
 
 `node --test test/acp-mock-driver.test.ts` 用合成 ACP v2 传输接入同一个回环 Web 任务生命周期。公布需认证时在建 Session 前停止；未确认的提示不重发；已确认的提示只恢复原 Session，且须收到匹配的当前状态才能接受恢复。取消通知与 Session 的空闲／停止原因都不能独立证明原任务终止，因此演练保留「取消待确认」。不会启动 Qoder 或验证真实 ACP 供应商兼容性。
+
+## 本机授权目录的只读 Web 核对
+
+默认不读取工作区登记。若确实需要在本机设置查看，可显式以 `RUNDO_WEB_WORKSPACE_ALIASES=1 pnpm rundo up --local` 启动。仅预览所有者可以在「设备与渠道」点击核对 CLI 已登记的别名；不提供路径、授权 ID、内容、修改或执行入口。撤销条目不再显示，目录身份或权限变化会显示不可用。启用后仍只接受已认证的直连回环，不接受模拟外部渠道的身份。

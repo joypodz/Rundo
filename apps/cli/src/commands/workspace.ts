@@ -1,39 +1,13 @@
 import {randomUUID} from 'node:crypto';
-import {constants} from 'node:fs';
-import {link,lstat,mkdir,mkdtemp,open,realpath,rm,writeFile} from 'node:fs/promises';
+import {link,lstat,mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {isAbsolute,join,parse,relative,resolve,sep} from 'node:path';
+import {join,parse,resolve,sep} from 'node:path';
 import {previewDataDir} from '@rundo/protocol/local-preview';
 import {readBoundedWorkspaceText} from './linux-workspace-text.ts';
-import {sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot} from './workspace-path-policy.ts';
+import {aliasPattern,catalogFor,checkActive,identity,isRevoked,privateDirectory,readProfile,revokedFile,
+  sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot,type Profile} from '@rundo/protocol/local-workspaces';
 
 const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]';
-const aliasPattern=/^[a-z0-9][a-z0-9-]{0,39}$/;
-const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-type Profile={id:string;root:string;fingerprint:string};
-async function privateDirectory(dir:string){
-  const info=await lstat(dir);
-  if(!info.isDirectory()||(info.mode&0o077)!==0||(process.getuid&&info.uid!==process.getuid()))
-    throw new Error('工作区配置目录必须由当前用户独占');
-}
-const fingerprint=(info:{dev:bigint;ino:bigint;birthtimeNs:bigint})=>[info.dev,info.ino,info.birthtimeNs].join(':');
-async function identity(path:string){
-  const st=await lstat(path,{bigint:true});
-  if(!st.isDirectory())throw new Error('工作区必须是普通目录');
-  return fingerprint(st);
-}
-const catalogFor=(home:string)=>join(home,'.rundo-workspaces');
-const revokedFile=(catalog:string,name:string)=>join(catalog,name+'.revoked');
-async function isRevoked(catalog:string,name:string){
-  try{await lstat(revokedFile(catalog,name));return true;}
-  catch(error){
-    if(error instanceof Error&&'code' in error&&error.code==='ENOENT')return false;
-    throw error;
-  }
-}
-async function checkActive(catalog:string,name:string){
-  if(await isRevoked(catalog,name))throw Error('该工作区授权已撤销；如需重新授权，请显式选择新别名。');
-}
 async function writeProfile(home:string,name:string,profile:Profile){
   await mkdir(home,{recursive:true,mode:0o700});
   await privateDirectory(home);
@@ -51,31 +25,6 @@ async function writeProfile(home:string,name:string,profile:Profile){
     await link(file,join(catalog,name+'.json'));
   }finally{await rm(tmp,{recursive:true,force:true});}
 }
-async function readProfile(home:string,name:string){
-  await privateDirectory(home);
-  const catalog=catalogFor(home);
-  await privateDirectory(catalog);
-  await checkActive(catalog,name);
-  const file=await open(join(catalog,name+'.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  try{
-    const stat=await file.stat();
-    if(!stat.isFile()||(stat.mode&0o077)!==0||(process.getuid&&stat.uid!==process.getuid()))
-      throw new Error('工作区授权文件不安全');
-    let size=0;const data=Buffer.alloc(4097);
-    while(size<data.length){
-      const {bytesRead}=await file.read(data,size,data.length-size);
-      if(!bytesRead)break;
-      size+=bytesRead;
-    }
-    if(size>4096)throw new Error('工作区授权文件过大');
-    const profile=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data.subarray(0,size))) as Partial<Profile>;
-    if(typeof profile?.id!=='string'||!idPattern.test(profile.id)||typeof profile.root!=='string'||
-      !isAbsolute(profile.root)||typeof profile.fingerprint!=='string')throw new Error('工作区授权文件无效');
-    await checkActive(catalog,name);
-    return profile as Profile;
-  }finally{await file.close();}
-}
-
 export async function prepareWorkspace(name:string,target:string,cwd=process.cwd(),env=process.env){
   if(!aliasPattern.test(name)||!target)throw Error(usage);
   const home=previewDataDir(env),selected=resolve(cwd,target),root=await realpath(selected);
