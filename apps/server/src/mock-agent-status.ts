@@ -5,8 +5,11 @@ import {Conflict,type Ledger} from '@rundo/db';
 import {MockCompletionIntent,MockTransportEvent,type Principal} from '@rundo/protocol';
 
 const window=300_000;
+type AcceptStatus=Ledger['acceptMockAgentStatus'];
+type MockStatusResult=ReturnType<AcceptStatus>;
+type MockStatusLedger={acceptMockAgentStatus(...args:Parameters<AcceptStatus>):MockStatusResult|Promise<MockStatusResult>};
 export function mockAgentStatusRoutes<E extends Env>(who:(c:Context<E>)=>Principal,
-  ledger:Pick<Ledger,'acceptMockAgentStatus'>,secret:string,clock=Date.now){
+  ledger:MockStatusLedger,secret:string,clock=Date.now,{completionOnly=false}:{completionOnly?:boolean}={}){
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error('RUNDO_MOCK_AGENT_SECRET 必须是 64 位小写十六进制');
   const key=Buffer.from(secret,'hex'),app=new Hono<E>();
   const receive=(preCompletion:boolean)=>async(c:Context<E>)=>{
@@ -26,14 +29,14 @@ export function mockAgentStatusRoutes<E extends Env>(who:(c:Context<E>)=>Princip
     if(!event.success)return c.json({error:'模拟执行回调格式无效'},400);
     const data='operation' in event.data?{externalId:event.data.externalId,seq:event.data.seq,state:'succeeded' as const}:event.data;
     try{
-      const result=ledger.acceptMockAgentStatus(who(c),id.data,data,preCompletion);
+      const result=await ledger.acceptMockAgentStatus(who(c),id.data,data,preCompletion);
       return result?c.json(result,'completion' in result?202:200):c.json({error:'模拟执行不存在'},404);
     }catch(error){
       if(error instanceof Conflict)return c.json({error:error.message},409);
       return c.json({error:'暂时无法记录模拟执行状态'},503);
     }
   };
-  app.post('/v1/mock/tasks/:id/agent-callback',receive(false));
+  if(!completionOnly)app.post('/v1/mock/tasks/:id/agent-callback',receive(false));
   app.post('/v1/mock/tasks/:id/request-completion',receive(true));
   return app;
 }

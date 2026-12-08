@@ -8,7 +8,7 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Origin='operator'|'delegated';
 type State='pending'|'sending'|'acknowledged'|'review'|'cancelled'|'dismissed';
 
-// Opt-in SQL proof only: not applied by the PostgreSQL preview, and no Worker uses these functions.
+// Explicit PostgreSQL Mock preview only; default storage and real providers do not use this queue.
 export const postgresMockSteeringMigration=`
   CREATE TABLE IF NOT EXISTS rundo_mock_steering (
     ordinal bigint GENERATED ALWAYS AS IDENTITY UNIQUE,

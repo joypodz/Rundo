@@ -49,9 +49,9 @@ finally{await engine.end().catch(()=>{});}
 const work=await mkdtemp(join(tmpdir(),'rundo-pg-preview-proof-'));
 const port=await availablePort(),origin='http://127.0.0.1:'+port;
 const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
-const fixtureSecret=randomBytes(32).toString('hex');
+const fixtureSecret=randomBytes(32).toString('hex'),completionSecret=randomBytes(32).toString('hex');
 const env={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:work,TMPDIR:work,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
-  ...(steeringMode?{RUNDO_MOCK_PG_STEERING:'1'}:{}),
+  ...(steeringMode?{RUNDO_MOCK_PG_STEERING:'1',RUNDO_MOCK_PG_COMPLETION_SECRET:completionSecret}:{}),
   RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,
   RUNDO_POSTGRES_URL:connectionString,
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
@@ -67,6 +67,15 @@ const exec=promisify(execFile);
 const call=async(path:string,data?:unknown,authorized=true,extra:Record<string,string>={})=>{
   return fetch(origin+path,{method:data===undefined?'GET':'POST',body:data===undefined?undefined:JSON.stringify(data),
     headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json',...extra},redirect:'error',signal:AbortSignal.timeout(3000)});
+};
+const signedCompletion=(id:string,executionId:string,options:{seq?:number;authorized?:boolean;wrongDomain?:boolean;expired?:boolean;callback?:boolean}={})=>{
+  const body={externalId:executionId,seq:options.seq??1,operation:'request-completion'};
+  const time=String(Date.now()-(options.expired?360_000:0));
+  const domain=options.wrongDomain?'rundo/mock-agent/v1':'rundo/mock-completion/v1';
+  const signature=createHmac('sha256',Buffer.from(completionSecret,'hex'))
+    .update(domain+'\n'+id+'\n'+time+'\n').update(JSON.stringify(body)).digest('hex');
+  return call('/v1/mock/tasks/'+id+(options.callback?'/agent-callback':'/request-completion'),body,options.authorized??true,
+    {'x-rundo-agent-time':time,'x-rundo-agent-signature':'v1='+signature});
 };
 async function ready(){
   let healthy=false;
@@ -117,8 +126,10 @@ try{
   assert.equal((await observe('/web')).status,404);
   assert.match(await (await observe('/observer')).text(),/只读观察/);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
-  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean};realProviders:boolean};
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean;mockCompletionIntent?:boolean;agentCallbacks:boolean};realProviders:boolean};
   assert.equal(viewCaps.driver.steering,steeringMode);
+  assert.equal(viewCaps.local.mockCompletionIntent,steeringMode?true:undefined);
+  assert.equal(viewCaps.local.agentCallbacks,false);
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
   assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.githubFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
@@ -190,6 +201,8 @@ try{
     await delay(20);
   }
   assert.ok(originalId,'PostgreSQL Mock execution attached before restart');
+  assert.equal((await signedCompletion(task.id,originalId,{callback:true})).status,404);
+  if(!steeringMode)assert.equal((await signedCompletion(task.id,originalId)).status,404);
   let releaseSteeringFixture:(()=>Promise<void>)|undefined;
   if(steeringMode){
     const syntheticDb=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:3000});
@@ -266,6 +279,77 @@ try{
         [[ambiguousId,nextId]])).rows,[{command_id:nextId,execution_id:originalId}]);
       assert.deepEqual((await syntheticDb.query('SELECT DISTINCT instruction FROM rundo_mock_steering WHERE id=ANY($1::text[])',
         [[ambiguousId,nextId]])).rows,[{instruction:''}]);
+
+      // A distinct original execution exercises the signed terminal path, leaving the first for recovery.
+      const added=await call('/v1/tasks',{...message,messageId:randomUUID(),text:'synthetic completion'});
+      assert.equal(added.status,201);
+      const candidate=(await added.json() as {task:typeof task}).task;
+      assert.equal((await call('/v1/tasks/'+candidate.id+'/approval',{approvalId:candidate.approval.id,
+        actionDigest:candidate.approval.actionDigest,decision:'approve'})).status,200);
+      const candidateTask='/v1/tasks/'+candidate.id,candidateSteering=candidateTask+'/steering';
+      let candidateExecution:string|undefined;
+      for(let i=0;i<100;i++){
+        const value=(await (await call(candidateTask)).json() as {task:{state:string;externalId:string}}).task;
+        if(value.state==='running'){candidateExecution=value.externalId;break;}
+        await delay(20);
+      }
+      assert.ok(candidateExecution);
+      assert.equal((await syntheticDb.query(`UPDATE rundo_mock_executions SET finish_at=$3
+        WHERE id=$1 AND idempotency_key=$2 AND state='running' RETURNING id`,
+        [candidateExecution,candidate.id+':start',Date.now()+90_000])).rows.length,1);
+      assert.equal((await signedCompletion(candidate.id,candidateExecution,{wrongDomain:true})).status,401);
+      assert.equal((await signedCompletion(candidate.id,candidateExecution,{expired:true})).status,401);
+      assert.equal((await signedCompletion(candidate.id,candidateExecution,{authorized:false})).status,401);
+      assert.equal((await signedCompletion(candidate.id,originalId)).status,404);
+      assert.equal((await signedCompletion(foreignId,candidateExecution)).status,404);
+      assert.equal((await signedCompletion(candidate.id,candidateExecution,{seq:2})).status,409);
+
+      await syntheticDb.query('ALTER TABLE rundo_mock_steering_ack ADD CONSTRAINT fixture_ack_unavailable CHECK (false) NOT VALID');
+      const startAmbiguous=async(path:string)=>{
+        const response=await call(path,{requestId:randomUUID(),text:'synthetic withheld acknowledgement'});
+        assert.equal(response.status,202);
+        const {id}=await response.json() as {id:string};
+        for(let i=0;i<150;i++){
+          const state=await (await call(path)).json() as Snapshot;
+          const choice=state.reviews.find(item=>item.id===id);
+          if(choice)return choice;
+          await delay(50);
+        }
+        throw Error('synthetic completion review did not appear');
+      };
+      const candidateReview=await startAmbiguous(candidateSteering);
+      // This one stays unresolved. An executor's already observed terminal state must still settle after restart.
+      const ordinaryReview=await startAmbiguous(steeringPath);
+      await syntheticDb.query('ALTER TABLE rundo_mock_steering_ack DROP CONSTRAINT fixture_ack_unavailable');
+      const held=await signedCompletion(candidate.id,candidateExecution);
+      assert.equal(held.status,202);
+      assert.deepEqual(await held.json(),{state:'running',completion:'held',reason:'operator-steering'});
+      assert.deepEqual((await syntheticDb.query('SELECT seq FROM rundo_mock_completion_intents WHERE task_id=$1',[candidate.id])).rows,[]);
+      assert.deepEqual((await syntheticDb.query("SELECT id FROM rundo_task_receipts WHERE task_id=$1 AND kind='terminal'",[candidate.id])).rows,[]);
+      assert.equal((await signedCompletion(task.id,originalId)).status,202);
+      const release=(await call(candidateSteering+'/review-dismiss',{...candidateReview,requestId:randomUUID()}));
+      assert.equal(release.status,200);
+      // An unavailable terminal receipt must roll back the intent and both state transitions.
+      await syntheticDb.query("ALTER TABLE rundo_task_receipts ADD CONSTRAINT fixture_terminal_unavailable CHECK (kind<>'terminal') NOT VALID");
+      try{
+        assert.equal((await signedCompletion(candidate.id,candidateExecution)).status,503);
+        assert.deepEqual((await syntheticDb.query('SELECT seq FROM rundo_mock_completion_intents WHERE task_id=$1',[candidate.id])).rows,[]);
+        assert.deepEqual((await syntheticDb.query('SELECT state FROM rundo_mock_executions WHERE id=$1',[candidateExecution])).rows,[{state:'running'}]);
+        assert.equal((await (await call(candidateTask)).json() as {task:{state:string}}).task.state,'running');
+      }finally{await syntheticDb.query('ALTER TABLE rundo_task_receipts DROP CONSTRAINT fixture_terminal_unavailable');}
+      const submits=await Promise.all([signedCompletion(candidate.id,candidateExecution),signedCompletion(candidate.id,candidateExecution)]);
+      assert.deepEqual(submits.map(r=>r.status),[200,200]);
+      const results=await Promise.all(submits.map(r=>r.json() as Promise<{seq:number;state:string;duplicate:boolean}>));
+      assert.deepEqual(results.sort((a,b)=>Number(a.duplicate)-Number(b.duplicate)),[
+        {seq:1,state:'succeeded',duplicate:false},{seq:1,state:'succeeded',duplicate:true}]);
+      assert.deepEqual((await syntheticDb.query("SELECT execution_id FROM rundo_mock_completion_intents WHERE task_id=$1",[candidate.id])).rows,
+        [{execution_id:candidateExecution}]);
+      assert.deepEqual((await syntheticDb.query("SELECT state FROM rundo_task_receipts WHERE task_id=$1 AND kind='terminal'",[candidate.id])).rows,
+        [{state:'succeeded'}]);
+      assert.deepEqual((await syntheticDb.query('SELECT command_id FROM rundo_mock_steering_ack WHERE command_id=ANY($1::text[])',
+        [[ordinaryReview.id,candidateReview.id]])).rows,[]);
+      assert.equal((await signedCompletion(candidate.id,candidateExecution,{seq:2})).status,409);
+
     }finally{await syntheticDb.end();}
     releaseSteeringFixture=async()=>{
       const release=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
@@ -314,6 +398,7 @@ try{
 
   const recovered=(await (await call('/v1/tasks/'+task.id)).json() as {task:{externalId:string}}).task;
   assert.equal(recovered.externalId,originalId);
+  if(steeringMode)assert.equal((await signedCompletion(task.id,originalId)).status,409);
   const stream=await fetch(origin+'/v1/tasks/'+task.id+'/events',{headers:{
     authorization:'Bearer '+token,'Last-Event-ID':'3',
   },signal:AbortSignal.timeout(2000)});
@@ -552,7 +637,7 @@ try{
       console.log('PostgreSQL 独立写入异常退出验收通过：单写锁释放后手动接续；只读观察持续在线，原执行及原议题终态回执均只有一份。');
     }finally{await fixtureDb.end();}
   }
-  if(steeringMode)console.log('PostgreSQL 显式 Mock 转向和人工复核已通过：同一执行继续接收新指令，旧指令未重发。');
+  if(steeringMode)console.log('PostgreSQL 显式 Mock 转向和人工复核已通过：同一执行继续接收新指令，旧指令未重发；签名完成申请只在人工复核解除后提交，实际终态照常对账。');
   console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 写入排他和只读观察并行、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、GitHub 合成评论与原议题停止、其他签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{
