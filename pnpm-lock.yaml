@@ -72,6 +72,9 @@ importers:
       '@rundo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@rundo/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       '@rundo/web':
         specifier: workspace:*
         version: link:../web
@@ -166,6 +169,15 @@ importers:
       zod:
         specifier: ^4.1.13
         version: 4.6.7
+
+  packages/sdk:
+    dependencies:
+      '@rundo/agent-drivers':
+        specifier: workspace:*
+        version: link:../agent-drivers
+      '@rundo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
 packages:
 
