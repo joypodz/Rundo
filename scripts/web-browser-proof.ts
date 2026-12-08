@@ -260,6 +260,18 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     if(!followup&&!planMode&&!artifactMode){
       step='可渐进披露的工作台设置';
       await loc('#preferences-open').click();
+      await loc('#settings-agent summary').click();
+      await loc('#settings-connections summary').click();
+      await loc('#settings-safety summary').click();
+      await page.waitForFunction(()=>document.querySelectorAll('#preferences-dialog details[open]').length===4&&
+        document.querySelector('#settings-agent-status')?.textContent?.includes('local-acp')===true&&
+        document.querySelector('#settings-connection-status')?.textContent?.includes('未配置 IM 接单')===true&&
+        document.querySelector('#settings-read-status')?.textContent?.includes('单次审批')===true,null);
+      await loc('#preferences-spend').click();
+      await page.waitForFunction(()=>document.querySelector<HTMLDialogElement>('#spend-dialog')?.open===true&&
+        document.querySelector<HTMLDialogElement>('#preferences-dialog')?.open===false,null);
+      await loc('#spend-dialog form[method="dialog"] button').click();
+      await loc('#preferences-open').click();
       await loc('#preferences-pane').press('End');
       await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
       await loc('#preferences-dialog form button').click();

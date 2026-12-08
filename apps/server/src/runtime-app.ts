@@ -59,7 +59,7 @@ export function createRuntimeApp(options:Options){
     ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

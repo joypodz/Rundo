@@ -1,5 +1,5 @@
 import {lstat,opendir,realpath} from 'node:fs/promises';
-import {isAbsolute,join,parse,resolve} from 'node:path';
+import {dirname,isAbsolute,join,parse,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {invalidPlugin,isPluginName,registerRundoPlugins,type PluginModule} from './index.ts';
 
@@ -12,6 +12,19 @@ async function inspect(path:string,uid:number,directory:boolean){
     (directory?!stat.isDirectory():!stat.isFile()||stat.nlink!==1n||stat.size<1n||stat.size>131_072n))throw invalidPlugin();
   return stat;
 }
+async function verifyAncestorOwnership(root:string,uid:number){
+  let path=dirname(root);
+  for(;;){
+    const stat=await lstat(path);
+    // An untrusted writer in a parent may rename a perfectly private plugin directory.
+    // Root-owned sticky system temp directories are safe for a uid-owned child.
+    if(!stat.isDirectory()||(stat.uid!==0&&stat.uid!==uid)||
+      (stat.mode&0o022)!==0&&(stat.mode&0o1000)===0)throw invalidPlugin();
+    const parent=dirname(path);
+    if(parent===path)return;
+    path=parent;
+  }
+}
 const same=(a:Identity,b:Identity)=>a.dev===b.dev&&a.ino===b.ino&&a.mode===b.mode&&
   a.ctimeNs===b.ctimeNs&&a.mtimeNs===b.mtimeNs&&a.size===b.size;
 
@@ -23,6 +36,7 @@ export async function loadRundoPlugins(env:PluginEnvironment=process.env){
   if(uid===undefined||!root||root.length>4096||!isAbsolute(root)||resolve(root)!==root||
      parse(root).root===root||/[\x00-\x1f\x7f]/.test(root))throw invalidPlugin();
   try{
+    await verifyAncestorOwnership(root,uid);
     const rootIdentity=await inspect(root,uid,true);
     const entries:Array<{id:string;path:string;identity:Identity}>=[];
     let examined=0;
@@ -36,6 +50,7 @@ export async function loadRundoPlugins(env:PluginEnvironment=process.env){
     }
     const modules:PluginModule[]=[];
     for(const {id,path,identity} of entries.sort((a,b)=>a.id<b.id?-1:a.id===b.id?0:1)){
+      await verifyAncestorOwnership(root,uid);
       if(!same(rootIdentity,await inspect(root,uid,true))||!same(identity,await inspect(path,uid,false)))throw invalidPlugin();
       const entry:unknown=(await import(pathToFileURL(path).href)).default;
       if(!same(identity,await inspect(path,uid,false)))throw invalidPlugin();

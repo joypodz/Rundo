@@ -27,6 +27,10 @@ it('admits actual app requests and executes only the owning approval via synthet
   });
   const source='/v1/runtime/tasks';
   try{
+    expect((await request(source+'/features',undefined,'None')).status).toBe(401);
+    expect(await (await request(source+'/features')).json()).toMatchObject({
+      operatorSettings:{driver:'local-acp',deviceTunnel:false,readReview:false,channels:[]},
+    });
     const input={messageId:randomUUID(),text:'synthetic approved text'};
     expect((await request(source,input,'None')).status).toBe(401);
     const added=await request(source,input);

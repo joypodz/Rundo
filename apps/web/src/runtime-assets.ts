@@ -8,9 +8,15 @@ export const runtimeHtml=`<!doctype html>
 <p id="status" role="status" aria-live="polite">未连接</p>
 <button type="button" id="preferences-open" hidden>工作台设置</button>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
-<p>这些选项只设定工作台默认值，不会授予 Agent 权限或跳过审批。</p>
+<p>运行端配置只读；可以修改工作台默认值和费用阈值，不会跳过审批。</p>
+<details id="settings-agent"><summary>Agent 接入</summary><p id="settings-agent-status"></p></details>
+<details id="settings-session" open><summary>主会话编排</summary>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
 <label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
+</details>
+<details id="settings-connections"><summary>端云设备与 IM</summary><p id="settings-connection-status"></p></details>
+<details id="settings-safety"><summary>安全护栏</summary>
+<p id="settings-read-status"></p><button type="button" id="preferences-spend">设置 Agent 上报费用阈值</button></details>
 <p id="preferences-status" role="status" aria-live="polite"></p><form method="dialog"><button>关闭</button></form></dialog>
 <div id="pulse" hidden><span id="pulse-status" role="status">设备尚未上报</span> <button type="button" id="spend-settings">费用阈值</button></div>
 <dialog id="spend-dialog" aria-labelledby="spend-title"><h2 id="spend-title">Agent 上报费用阈值</h2>
@@ -647,6 +653,13 @@ function showPreferences(){
   pane.value=ownerPreferences?.pane==='browser'||ownerPreferences?.pane==='artifacts'&&features.artifacts?
     ownerPreferences.pane:'session';
   mode.disabled=pane.disabled=preferencesBusy;
+  const info=features.operatorSettings;
+  const names={slack:'Slack',feishu:'飞书',telegram:'Telegram'};
+  const channels=(info?.channels??[]).map(channel=>names[channel]).filter(Boolean);
+  find('settings-agent-status').textContent=info?.driver?'当前运行驱动：'+info.driver+'。不在此处切换。':'未收到运行端配置。';
+  find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
+    '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
+  find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';
   return dialog;
 }
 async function loadSpendSettings(epoch){
@@ -681,6 +694,10 @@ find('spend-form').addEventListener('submit',async event=>{
     field.textContent='这次更新未确认，已重新读取设置。';
     await loadSpendSettings(epoch);
   }finally{if(epoch===spendEpoch)spendBusy=false;}
+});
+find('preferences-spend').addEventListener('click',()=>{
+  find('preferences-dialog').close();
+  find('spend-settings').click();
 });
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
