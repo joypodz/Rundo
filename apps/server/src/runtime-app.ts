@@ -3,6 +3,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {Hono} from 'hono';
 import {mountRuntimeAssets} from './runtime-assets-routes.ts';
 import type {Principal} from '@rundo/protocol';
+import {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
+import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
@@ -15,7 +17,7 @@ import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;orchestration?:Readonly<{workspace:string}>}>;
+  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -29,6 +31,7 @@ export function createRuntimeApp(options:Options){
   const expected=digest(ownerToken);
   const ledger=new SqliteRuntimeLedger(db,clock);
   const followups=new SqliteRuntimeFollowups(db,ledger,clock);
+  const artifacts=options.readArtifact?{store:new SqliteRuntimeArtifacts(db,ledger),read:options.readArtifact}:undefined;
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups):undefined;
   const app=new Hono();
@@ -49,7 +52,7 @@ export function createRuntimeApp(options:Options){
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
   }
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,plans:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,artifacts,plans:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

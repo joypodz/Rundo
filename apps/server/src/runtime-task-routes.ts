@@ -2,6 +2,8 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import type {Task} from '@rundo/db';
+import type {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
+import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
@@ -10,7 +12,7 @@ import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
@@ -25,7 +27,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -69,7 +71,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
-  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration)}));
+  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts)}));
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
@@ -87,6 +89,30 @@ export function makeRuntimeTaskRoutes(config:Config){
     const chunks=await ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
+  if(artifacts){
+    const importFile=z.strictObject({relativePath:z.string().min(1).max(512)});
+    app.get('/v1/runtime/tasks/:id/artifacts',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      return task?c.json({items:artifacts.store.list(who,task.id)}):c.json({error:'任务不存在'},404);
+    });
+    app.post('/v1/runtime/tasks/:id/artifacts',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const input=importFile.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'产物格式无效'},400);
+      try{
+        // Explicit owner import only: no provider output or capsule string triggers a file read.
+        const registered=await artifacts.read(input.data.relativePath);
+        const item=artifacts.store.save(who,task.id,registered);
+        return item?c.json({item}):c.json({error:'任务不存在'},404);
+      }catch{return c.json({error:'无法读取已登记工作区内的文本产物'},409);}
+    });
+    app.get('/v1/runtime/tasks/:id/artifacts/:artifactId',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
+      const item=task&&key.success?artifacts.store.read(who,task.id,key.data):undefined;
+      return item?c.json({item}):c.json({error:'产物不可读'},404);
+    });
+  }
   if(plans&&orchestration){
     const revise=z.strictObject({revision:z.number().int().min(0).max(128),steps:z.array(z.strictObject({
       id:z.uuid(),enabled:z.boolean(),text:z.string().trim().min(1).max(3000),

@@ -22,7 +22,8 @@
     "./tunnel-store": "./src/tunnel-store.ts",
     "./runtime-ledger": "./src/runtime-ledger.ts",
     "./postgres-runtime": "./src/postgres-runtime.ts",
-    "./runtime-followups": "./src/runtime-followups.ts"
+    "./runtime-followups": "./src/runtime-followups.ts",
+    "./runtime-artifacts": "./src/runtime-artifacts.ts"
   },
   "dependencies": {
     "@rundo/channels": "workspace:*",

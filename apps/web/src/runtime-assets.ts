@@ -26,7 +26,11 @@ export const runtimeHtml=`<!doctype html>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
 <button id="followup-submit">提交后续审批</button></form>
 <h3>后续审批</h3><div id="followup-list"></div>
-<h3>输出</h3><pre id="output" aria-live="polite"></pre>
+<section id="artifacts" hidden><h3>产物工作台</h3>
+<form id="artifact-import"><label>已登记工作区内的文本文件<input id="artifact-path" maxlength="512" placeholder="reports/summary.md" required></label>
+<button id="artifact-submit" type="submit">导入只读副本</button></form>
+<div id="artifact-list"></div><h4 id="artifact-label" hidden></h4><pre id="artifact-preview" hidden></pre>
+</section><h3>输出</h3><pre id="output" aria-live="polite"></pre>
 </section></div></div></main></body></html>`;
 
 export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
@@ -52,6 +56,7 @@ let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
 let inboxConnection=0,inboxTimer,inboxRevision='';
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
+let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
 async function call(path,body,method='POST'){
   const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
@@ -62,7 +67,7 @@ async function call(path,body,method='POST'){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
-  plan=null;planSteps=[];planDirty=false;planKey='';
+  plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;
   render();watch();
 }
 function button(label,callback){
@@ -146,12 +151,36 @@ function renderPlan(){
     root.append(row);
   }
 }
+function renderArtifacts(){
+  const panel=find('artifacts');
+  panel.hidden=!features.artifacts;
+  if(panel.hidden)return;
+  const list=find('artifact-list'),signature=JSON.stringify(artifactItems);
+  if(signature!==artifactKey){
+    artifactKey=signature;list.replaceChildren();
+    for(const item of artifactItems){
+      list.append(button(item.name,async()=>{
+        const own=taskId,version=++artifactView;
+        try{
+          const result=await call('/v1/runtime/tasks/'+own+'/artifacts/'+item.id);
+          if(own!==taskId||version!==artifactView)return;
+          selectedArtifact=result.item;renderArtifacts();
+        }catch{if(own===taskId&&version===artifactView)status.textContent='没有读取到该产物。';}
+      }));
+    }
+    if(!artifactItems.length)list.textContent='暂无产物';
+  }
+  const title=find('artifact-label'),preview=find('artifact-preview');
+  title.hidden=preview.hidden=!selectedArtifact;
+  title.textContent=selectedArtifact?.name??'';
+  preview.textContent=selectedArtifact?.text??'';
+}
 function render(){
   taskSection.hidden=!task;
   if(!task)return;
   phase.textContent=states[task.state]??'状态未确认';
   approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
-  renderPlan();
+  renderPlan();renderArtifacts();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
@@ -190,12 +219,13 @@ function watch(){
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
-      const [next,chunks,read,treeResult,updates,planResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
+      const [next,chunks,read,treeResult,updates,planResult,artifactResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
         call(route+'/read-approval').catch(error=>{if(error.message==='404')return undefined;throw error;}),
         call(route+'/tree'),features.followups?call(route+'/followups'):undefined,
-        features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined]);
+        features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
+        features.artifacts?call(route+'/artifacts'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];
+      task=next.task;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -236,10 +266,22 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;prompt.value='';output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
+});
+find('artifact-import').addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(artifactPending||!taskId)return;
+  const own=taskId,field=find('artifact-path'),submitArtifact=find('artifact-submit');
+  artifactPending=true;submitArtifact.disabled=true;
+  try{
+    await call('/v1/runtime/tasks/'+own+'/artifacts',{relativePath:field.value});
+    if(own!==taskId)return;
+    field.value='';status.textContent='已导入文本产物。';watch();
+  }catch{if(own===taskId)status.textContent='无法导入此文件，请检查已登记的工作区路径。';}
+  finally{artifactPending=false;submitArtifact.disabled=false;}
 });
 find('plan-add').addEventListener('click',()=>{
   if(planBusy||planSteps.length>=8)return;
