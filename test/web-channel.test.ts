@@ -1,3 +1,4 @@
+import type {PairInventoryProps} from '../apps/web/src/web-pair-inventory-view.ts';
 import type {CatalogViewProps} from '../apps/web/src/web-agent-catalog-view.ts';
 import type {WorkspaceAliasViewProps} from '../apps/web/src/web-workspace-alias-view.ts';
 import type {BudgetPreferenceProps} from '../apps/web/src/web-budget-preference-view.ts';
@@ -91,6 +92,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
   let exposeAliases=false,aliasReads=0,invalidAliases=false;
+  let duplicatePairRows=false;
+  let blockPairRows:{started:()=>void;release:Promise<void>}|undefined;
   let blockCatalog:{started:()=>void;release:Promise<void>}|undefined;
   let blockAlias:{started:()=>void;release:Promise<void>}|undefined;
   let blockBudget:{started:()=>void;release:Promise<void>}|undefined;
@@ -125,7 +128,16 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountCatalog(){
+  const pairNodeDisplay:string[]=[];
+  const pairNodeList={set textContent(_value:string){pairNodeDisplay.length=0;},
+    append(row:{textContent:string}){pairNodeDisplay.push(row.textContent);}};
+  const rundoInboxView={mountPairInventory(){
+    return {render(view:PairInventoryProps){
+      const read=element('pair-nodes-read');read.disabled=!view.readEnabled;read.addEventListener('click',view.read);
+      element('pair-nodes-status').textContent=view.status;
+      pairNodeDisplay.splice(0,pairNodeDisplay.length,...view.rows.map(row=>row.nodeId+' · '+row.label));
+    }};
+  },mountCatalog(){
     return {render(view:CatalogViewProps){
       const read=element('catalog-read');read.disabled=!view.readEnabled;read.addEventListener('click',view.read);
       element('catalog-output').textContent=view.rows.map(row=>[row.title,row.tags,row.auth,...row.fields].filter(Boolean).join('\n')).join('\n');
@@ -263,7 +275,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   }};
   const renderedLists=new Set(['task-list','web-artifacts','diff-blocks-list','schedule-items','schedule-observations','project-history-items','web-timeline','risk-review-items','plan-steps','pair-nodes-list','route-node-options']);
   vm.runInNewContext(script,{
-    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:name==='agent-picks'?agentPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
+    document:{getElementById:(name:string)=>name==='local-settings'?settingsDialog:name==='web-inbox'?inbox:name==='project-artifact-picks'?artifactPicker:name==='agent-picks'?agentPicker:name==='report-note-items'?notesList:name==='csv-body'?csvBody:name==='csv-preview'?csvPanel:name==='markdown-body'?markdownBody:name==='markdown-preview'?markdownPanel:name==='web-tree'?topologyList:name==='pair-nodes-list'?pairNodeList:renderedLists.has(name)?{textContent:'',append(){}}:element(name),createElement:node},window:{addEventListener:()=>{},confirm:()=>confirmRevoke},crypto,
     AbortController,setTimeout,clearTimeout,TextDecoder,TextEncoder,rundoInboxView,
     fetch:async(url:string,config:RequestInit)=>{
       assert.ok(url.startsWith('/v1/tasks')||url.startsWith('/v1/web/')||url.startsWith('/v1/artifacts/')||url.startsWith('/v1/mock/'));assert.ok(!url.includes(token));
@@ -291,6 +303,17 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         const blocked=blockInbox;blockInbox=undefined;
         const captured=await app.request(url,config);blocked.started();await blocked.release;
         return captured; // Deliberately ignore abort to exercise the stale-response fence.
+      }
+      if(url==='/v1/mock/pair/nodes'&&(blockPairRows||duplicatePairRows)){
+        assert.equal(config.method,'GET');assert.equal(config.body,undefined);
+        const connection=await app.request(url,config);
+        assert.equal(connection.status,200);
+        const result=await connection.json();
+        if(blockPairRows){const gate=blockPairRows;blockPairRows=undefined;gate.started();await gate.release;}
+        return Response.json({...result,nodes:result.nodes.flatMap((row:{nodeId:string;state:string})=>{
+          const added={...row,credential:'never-render-credential',path:'/never-render-path'};
+          return duplicatePairRows?[added,added]:[added];
+        })});
       }
       if(blockCatalog&&url==='/v1/mock/agents'){
         const gate=blockCatalog;blockCatalog=undefined;
@@ -546,6 +569,22 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('settings-open');await fire('settings-show-nodes');
   await fire('pair-nodes-read');
   assert.match(element('pair-nodes-status').textContent,/已配对 1 个/);
+  assert.match(pairNodeDisplay[0]??'',/^proof-pair-node · /);
+  await fire('settings-show-safety');
+  assert.deepEqual(pairNodeDisplay,[]);
+  assert.equal(element('pair-nodes-read').disabled,true);
+  await fire('settings-show-nodes');
+  duplicatePairRows=true;await fire('pair-nodes-read');duplicatePairRows=false;
+  assert.deepEqual(pairNodeDisplay,[]);
+  const pairRowsStarted=Promise.withResolvers<void>(),pairRowsRelease=Promise.withResolvers<void>();
+  blockPairRows={started:pairRowsStarted.resolve,release:pairRowsRelease.promise};
+  const stalePairRows=fire('pair-nodes-read');await pairRowsStarted.promise;
+  await fire('settings-show-orchestration');await fire('settings-show-nodes');
+  pairRowsRelease.resolve();await stalePairRows;
+  assert.deepEqual(pairNodeDisplay,[]);
+  await fire('pair-nodes-read');
+  assert.equal(pairNodeDisplay.length,1);
+
   await fire('settings-close');
   assert.equal(element('pair-nodes-status').textContent,'');
   await fire('pair-revoke');

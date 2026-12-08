@@ -138,12 +138,13 @@ function settingsTab(name){
   if(name!=='nodes'){aliasVisit++;aliasOutput='';}
   aliasControls(Boolean(token&&!operation));
   catalogPanelChange(name);
+  pairInventoryPanelChange(name);
   mockBudgetControls(Boolean(token&&!operation));
 }
 function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
-  settingsTab('');clearPairInventory();resetThreadPreview();by('pair-inventory').hidden=true;
+  settingsTab('');resetThreadPreview();by('pair-inventory').hidden=true;
   resetCatalog();
   clearMockBudget();
   by('settings-mock-budget').hidden=true;

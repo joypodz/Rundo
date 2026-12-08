@@ -3,7 +3,7 @@ export const webTaskPairingHtml=`
 <p>只用于本机模拟；不注册真实设备，也不显示专用连接凭据。</p>
 <div id="pair-inventory" hidden>
 <button id="pair-nodes-read" type="button" disabled>读取已配对节点</button>
-<p id="pair-nodes-status" aria-live="polite"></p>
+<p id="pair-nodes-status" role="status"></p>
 <ul id="pair-nodes-list" aria-label="模拟节点连接状态"></ul></div>
 <label for="pair-node">节点名</label><input id="pair-node" maxlength="63" autocomplete="off" placeholder="demo">
 <button id="pair-status" disabled>查看配对状态</button>
@@ -18,27 +18,53 @@ export const webTaskPairingHtml=`
 
 export const webTaskPairingScript=String.raw`
 const pairNode=by('pair-node'),pairChallenge=by('pair-challenge'),pairCode=by('pair-code'),pairIssued=by('pair-issued');
+const pairInventoryView=inboxView?globalThis.rundoInboxView.mountPairInventory?.(by('pair-inventory')):null;
+let pairInventoryVisit=0,pairInventoryStatus='',pairInventoryRows=[];
+function pairInventoryActive(){
+  return Boolean(token&&settingsActive&&!by('settings-nodes').hidden&&!by('pair-inventory').hidden);
+}
+function pairInventoryControls(ready){
+  const readEnabled=Boolean(ready&&pairInventoryActive());
+  if(pairInventoryView){
+    pairInventoryView.render({readEnabled,status:pairInventoryStatus,rows:pairInventoryRows,read:readPairInventory});return;
+  }
+  by('pair-nodes-read').disabled=!readEnabled;
+  by('pair-nodes-status').textContent=pairInventoryStatus;
+  const list=by('pair-nodes-list');list.textContent='';
+  for(const row of pairInventoryRows){
+    const li=document.createElement('li');li.textContent=row.nodeId+' · '+row.label;list.append(li);
+  }
+}
+function pairInventoryPanelChange(panel){
+  if(panel!=='nodes')clearPairInventory();
+  else pairInventoryControls(Boolean(token&&!operation));
+}
+
 function clearPairChallenge(){
   pairCode.value='';pairChallenge.value='';pairIssued.textContent='';
 }
 function clearPairInventory(){
-  by('pair-nodes-list').textContent=by('pair-nodes-status').textContent='';
+  pairInventoryVisit++;pairInventoryStatus='';pairInventoryRows=[];
+  pairInventoryControls(Boolean(token&&!operation));
 }
 function resetPairing(){
   pairNode.value='';clearPairChallenge();clearPairInventory();
 }
 function validPairNode(){const id=pairNode.value.trim();return /^[a-z0-9][a-z0-9-]{0,62}$/.test(id)?id:undefined;}
 function pairingControls(ready){
-  by('pair-nodes-read').disabled=!(ready&&settingsActive&&!by('pair-inventory').hidden);
+  pairInventoryControls(ready);
   const enabled=Boolean(ready&&validPairNode());
   for(const name of ['pair-status','pair-issue','pair-revoke','pair-redeem'])by(name).disabled=!enabled;
 }
-by('pair-nodes-read').addEventListener('click',()=>{
-  if(!settingsActive||by('pair-inventory').hidden)return;
-  const revision=settingsRevision;
+function readPairInventory(){
+  if(!pairInventoryActive()||operation)return;
+  clearPairInventory();
+  const visit=pairInventoryVisit,active=()=>pairInventoryActive()&&visit===pairInventoryVisit;
   return act(async run=>{
-    const result=await request(run,'/v1/mock/pair/nodes');
-    if(!settingsActive||revision!==settingsRevision)throw Error('stale inventory');
+    let result;
+    try{result=await request(run,'/v1/mock/pair/nodes');}
+    catch(error){if(!active())return '已离开模拟设备分区。';throw error;}
+    if(!active())return '已离开模拟设备分区。';
     const labels={offline:'未连接',connected:'已连接，未报告空闲或忙碌',idle:'空闲',busy:'忙碌'};
     const ids=new Set();
     if(result?.v!==1||result.mockOnly!==true||!Array.isArray(result.nodes)||result.nodes.length>16||
@@ -47,15 +73,12 @@ by('pair-nodes-read').addEventListener('click',()=>{
           !Object.hasOwn(labels,row.state)||ids.has(row.nodeId))return false;
         ids.add(row.nodeId);return true;
       }))throw Error('Mock node inventory');
-    clearPairInventory();
-    for(const row of result.nodes){
-      const li=document.createElement('li');li.textContent=row.nodeId+' · '+labels[row.state];
-      by('pair-nodes-list').append(li);
-    }
-    by('pair-nodes-status').textContent=result.nodes.length?'已配对 '+result.nodes.length+' 个模拟节点。':'暂无已配对节点。';
+    pairInventoryRows=result.nodes.map(({nodeId,state})=>({nodeId,label:labels[state]}));
+    pairInventoryStatus=result.nodes.length?'已配对 '+result.nodes.length+' 个模拟节点。':'暂无已配对节点。';
     return '已核对模拟连接状态；没有续期或派发。';
   });
-});
+}
+if(!pairInventoryView)by('pair-nodes-read').addEventListener('click',readPairInventory);
 pairNode.addEventListener('input',()=>{clearPairChallenge();controls();});
 async function pairAction(run,body){
   const cap=await request(run,'/v1/mock/capabilities');

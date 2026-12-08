@@ -1,3 +1,4 @@
+import {PairInventoryView} from '../src/web-pair-inventory-view.ts';
 import {CatalogView} from '../src/web-agent-catalog-view.ts';
 import {WorkspaceAliasView} from '../src/web-workspace-alias-view.ts';
 import {BudgetPreferenceView} from '../src/web-budget-preference-view.ts';
@@ -166,4 +167,17 @@ test('React registered Agent declarations are inert text, not authentication or 
   assert.match(markup,/API 密钥（不接收凭据）/);
   assert.match(markup,/密钥（必填声明）/);
   assert.doesNotMatch(markup,/<input|<form|<a |<agent>/);
+});
+
+
+test('React mock inventory renders a read-only status without pairing or credential controls',()=>{
+  const show=(readEnabled:boolean)=>renderToStaticMarkup(createElement(PairInventoryView,{
+    readEnabled,status:'已配对 1 个模拟节点。',rows:[{nodeId:'fixture <node>',label:'未连接'}],
+    read:()=>assert.fail('Rendering must not start inventory read'),
+  }));
+  assert.match(show(false),/<button id="pair-nodes-read" type="button" disabled="">/);
+  assert.match(show(true),/<button id="pair-nodes-read" type="button">/);
+  assert.match(show(true),/<p id="pair-nodes-status" role="status">已配对 1 个模拟节点。<\/p>/);
+  assert.match(show(true),/<li>fixture &lt;node&gt; · 未连接<\/li>/);
+  assert.doesNotMatch(show(true),/<input|<form|<a |<node>|pair-issue|pair-redeem/);
 });

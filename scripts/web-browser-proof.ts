@@ -329,6 +329,32 @@ async function proof(){
     await loc('#settings-show-orchestration').press('Enter');await loc('#settings-show-nodes').press('Enter');
     await until(()=>document.querySelector('#settings-workspace-output')?.textContent==='',null);
     await loc('#settings-close').click();
+    step='模拟配对节点清单只显示有限状态';
+    await loc('#settings-open').click();await loc('#settings-show-nodes').click();
+    await enabled('#pair-nodes-read');await loc('#pair-nodes-read').press('Enter');
+    await contains('#pair-nodes-status','暂无已配对节点');
+    await loc('#pair-node').fill('browser-demo-node');
+    await enabled('#pair-issue');await loc('#pair-issue').click();
+    await contains('#pair-issued','本次模拟码：');
+    const syntheticCode=await page.evaluate(()=>document.querySelector('#pair-issued')?.textContent?.match(/[0-9]{6}$/)?.[0]);
+    if(!syntheticCode)throw Error('未生成隔离模拟配对码');
+    await loc('#pair-code').fill(syntheticCode);await loc('#pair-redeem').click();
+    await contains('#settings-feedback','模拟配对已完成');
+    await enabled('#pair-nodes-read');await loc('#pair-nodes-read').press('Enter');
+    await until(()=>document.querySelector('#pair-nodes-list')?.textContent==='browser-demo-node · 未连接',null);
+    await loc('#settings-show-safety').press('Enter');await loc('#settings-show-nodes').press('Enter');
+    await until(()=>document.querySelector('#pair-nodes-list')?.textContent===''&&
+      document.querySelector('#pair-nodes-status')?.textContent==='',null);
+    step='锁定后清除已加载的模拟节点';
+    await enabled('#pair-nodes-read');await loc('#pair-nodes-read').press('Enter');
+    await contains('#pair-nodes-list','browser-demo-node');
+    await loc('#settings-lock').click();
+    await until(()=>document.querySelector('#pair-nodes-list')?.textContent===''&&
+      document.querySelector('#pair-nodes-status')?.textContent===''&&
+      document.querySelector<HTMLButtonElement>('#pair-nodes-read')?.disabled===true,null);
+    await loc('#web-token').fill(token);
+    await loc('#unlock-form button:not(#lock)').click();
+    await contains('#web-pulse','本机 Mock 已连接');
     step='键盘选择新草稿默认分派，保留正在编辑的草稿';
     await loc('#web-prompt').fill('synthetic draft to preserve');
     await loc('#settings-open').click();await loc('#settings-show-orchestration').click();
@@ -477,12 +503,14 @@ async function proof(){
     await until(()=>document.querySelector('#task-provenance-source')?.textContent==='',null);
     await loc('#task-provenance-read').click();
     await contains('#task-provenance-source','命令行 · 子任务');
-    step='窄屏与锁定';
+    step='窄屏布局';
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
       document.documentElement.scrollWidth<=innerWidth+1,null);
-    await loc('#settings-open').click();await loc('#catalog-read').press('Enter');
+    step='窄屏设置可读取私有声明';
+    await loc('#settings-open').click();await enabled('#catalog-read');await loc('#catalog-read').press('Enter');
     await contains('#catalog-output','demo-agent');
+    step='窄屏锁定后清除已显示数据';
     await loc('#settings-lock').click();
     await until(()=>document.querySelector('#catalog-output')?.textContent===''&&
       document.querySelector('#web-output')?.textContent===''&&
@@ -501,7 +529,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
