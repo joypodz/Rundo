@@ -302,9 +302,20 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#diff-saved button').click();
       await page.waitForFunction(()=>document.querySelector('#diff-result')?.textContent==='old\nkeep\nafter\n',null);
       if(await readFile(join(root,'fixture.ts'),'utf8')!=='old\nkeep\nbefore\n')throw Error();
+      step='通过 @ 选择私有产物并提交待审批任务';
+      await loc('#prompt').fill('Fixture context ');
+      await loc('#prompt').press('@');
+      await loc('#capsule-items button:has-text("report.md")').click();
+      await page.waitForFunction(()=>document.querySelector('#capsule-selection')?.textContent?.includes('report.md')===true,null);
+      await loc('#submit-button').click();
+      await page.waitForFunction(()=>{
+        const prompt=document.querySelector<HTMLTextAreaElement>('#prompt');
+        return prompt?.value===''&&document.querySelector('#phase')?.textContent==='等待审批'&&
+          document.querySelector('#capsule-selection')?.textContent==='';
+      },null,{timeout:6500});
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,realAgent:false}));
       return;
     }
     if(planMode){

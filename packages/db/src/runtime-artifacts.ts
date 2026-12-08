@@ -50,6 +50,13 @@ export class SqliteRuntimeArtifacts{
       this.#db.exec('COMMIT');return {id,name:record.name,sha256:hash,bytes:size};
     }catch(error){this.#db.exec('ROLLBACK');throw error;}
   }
+  capsules(who:Principal,driverId:string){
+    return this.#db.prepare(`SELECT f.id,f.task_id AS taskId,f.name,f.sha256,f.bytes FROM runtime_artifacts f
+      JOIN runtime_tasks t ON t.id=f.task_id WHERE t.tenant=? AND t.actor=? AND t.driver_id=?
+      AND t.channel='web' AND t.installation='runtime' AND f.bytes<=4096
+      ORDER BY f.name,f.id LIMIT 40`).all(who.tenant,who.actor,driverId) as unknown as
+      (Omit<Artifact,'text'>&Readonly<{taskId:string}>)[];
+  }
   list(who:Principal,taskId:string){
     return this.#db.prepare(`SELECT f.id,f.name,f.sha256,f.bytes FROM runtime_artifacts f
       JOIN runtime_tasks t ON t.id=f.task_id WHERE t.tenant=? AND t.actor=? AND t.id=? ORDER BY f.name,f.id LIMIT 16`)

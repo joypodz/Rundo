@@ -9,6 +9,10 @@ export const runtimeHtml=`<!doctype html>
 <div id="pulse" role="status" hidden>设备尚未上报</div>
 <div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
+<div id="capsule-controls" hidden><button id="capsule-open" type="button">＠ 添加参考资料</button>
+<span id="capsule-selection" aria-live="polite"></span>
+<fieldset id="capsule-chooser" hidden><legend>选择要随任务送给 Agent 的只读快照</legend><div id="capsule-items"></div>
+<button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
 <section id="task" hidden><h2>当前任务</h2><p id="phase"></p>
@@ -76,6 +80,7 @@ function clearNotes(){
   notes=[];noteSelection=noteDraft=null;
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
+let capsuleItems=[],capsuleIntent=0;
 let timelineItems=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
 function clearDiff(){
@@ -382,17 +387,52 @@ function watch(){
   }
   if(taskId)void tick();
 }
+function renderCapsules(){
+  const selected=find('capsule-selection');selected.replaceChildren();
+  for(const item of capsuleItems)selected.append(button('移除 '+item.name,()=>{
+    capsuleItems=capsuleItems.filter(value=>value.id!==item.id);renderCapsules();
+  }));
+}
+function closeCapsules(){
+  ++capsuleIntent;find('capsule-chooser').hidden=true;find('capsule-items').replaceChildren();
+}
+async function openCapsules(typed){
+  if(!features.contextCapsules)return;
+  const request=++capsuleIntent,chooser=find('capsule-chooser'),list=find('capsule-items');
+  chooser.hidden=false;list.textContent='正在查找私有快照…';
+  try{
+    const {items}=await call('/v1/runtime/tasks/context-capsules');
+    if(request!==capsuleIntent)return;
+    list.replaceChildren();
+    for(const item of items)list.append(button(item.name+' · '+item.sha256.slice(0,12),()=>{
+      if(capsuleItems.length>=3){status.textContent='每个任务最多附加 3 个快照。';return;}
+      if(capsuleItems.some(value=>value.id===item.id))return;
+      capsuleItems=[...capsuleItems,item];renderCapsules();closeCapsules();
+      const input=find('prompt');
+      if(typed&&input.selectionStart===typed.at&&input.value===typed.value)
+        input.setRangeText('',typed.at-1,typed.at,'end');
+      input.focus();
+    }));
+    if(!items.length)list.textContent='没有可添加的小型产物快照。';
+  }catch{if(request===capsuleIntent)list.textContent='暂时无法读取可用快照。';}
+}
+find('capsule-open').addEventListener('click',()=>openCapsules());
+find('capsule-close').addEventListener('click',closeCapsules);
+find('prompt').addEventListener('input',event=>{
+  const input=event.target,at=input.selectionStart;
+  if(event.data==='@'&&at>0&&input.value.charAt(at-1)==='@')void openCapsules({at,value:input.value});
+});
 find('connect').addEventListener('submit',async event=>{
   event.preventDefault();
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
-  clearInbox();token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
+  clearInbox();closeCapsules();capsuleItems=[];renderCapsules();find('capsule-controls').hidden=true;token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
   const ownCycle=cycle;
   status.textContent='正在验证本机令牌。';
   try{
     const config=await call('/v1/runtime/tasks/features');
     if(cycle!==ownCycle)return;
-    features=config;
+    features=config;find('capsule-controls').hidden=!features.contextCapsules;
     find('orchestrate-option').disabled=!features.orchestration;
     find('task-mode').value='direct';
     submit.hidden=false;status.textContent='已连接';startInbox();
@@ -404,12 +444,14 @@ submit.addEventListener('submit',async event=>{
   const ownCycle=cycle,prompt=find('prompt'),button=find('submit-button');
   // Keep the receipt key for unchanged text after a lost response; a retry must not create another task.
   const mode=find('task-mode').value;
-  if(draft?.text!==prompt.value||draft?.mode!==mode)draft={messageId:crypto.randomUUID(),text:prompt.value,mode};
+  const capsules=capsuleItems.map(item=>({taskId:item.taskId,artifactId:item.id,sha256:item.sha256}));
+  if(draft?.text!==prompt.value||draft?.mode!==mode||JSON.stringify(draft?.capsules??[])!==JSON.stringify(capsules))
+    draft={messageId:crypto.randomUUID(),text:prompt.value,mode,...(capsules.length&&{capsules})};
   submitting=true;button.disabled=true;
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
