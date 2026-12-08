@@ -13,3 +13,7 @@ SSE／POST 目前有只含模拟节点忙闲状态的同机回放验收：同一
 可单独运行 `node --test test/synthetic-tunnel-stream-proof.test.ts`。它创建仅回环可见的临时 HTTP 监听器，用临时合成令牌维持 SSE 连接，核对实时 POST 下行、断开后 `Last-Event-ID` 续读、订阅与报文限额、租约到期和清理。没有注册产品路由；此证据也不等于企业代理或实际端云隧道已验收。
 
 官方 [Codex App Server v0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0) 的 Linux x64 固定归档已用发布方 SHA-256 核验。新的 `scripts/codex-sealed-handshake-proof.ts --isolated-runner --preflight` 只核验 namespace、封闭根目录和能力剥离；满足条件再用 `--archive /绝对/固定包.tar.gz` 验证真实 App Server 初始化。此证明只在独立 PID／mount／user／net namespace、无宿主文件挂载、无网络、空配置且无能力的临时环境发送初始化。不会登录、开线程、调用模型、读取用户凭据。反向 RPC 或非预期通知拒绝继续，输出只保留固定结果分类。认证与真实任务仍待单独验收。
+
+## 验收分工
+
+开发验收以 Mock 单元测试及云端同机集成测试为准，无需外部测试账号。真实账号、真实 Agent、设备和外部渠道由仓库所有者在本地独立验收；合成数据通过不等于生产联调完成。账户状态解析先用合成 Codex `account/read` 回包覆盖空账户、禁止刷新、意外身份和不支持接口，不能因此授权任何执行。
