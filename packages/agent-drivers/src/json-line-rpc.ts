@@ -4,6 +4,12 @@ const maxFrame=64*1024,maxInflight=16;
 type Pending={resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
 const record=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
 
+/** Retains a protocol error code without echoing the remote message or data. */
+export class JsonLineRpcRemoteError extends Error {
+  readonly code:number;
+  constructor(code:number){super('模拟 RPC 返回错误');this.code=code;}
+}
+
 export class JsonLineRpc {
   private readonly input:Readable;
   private readonly output:Writable;
@@ -53,12 +59,13 @@ export class JsonLineRpc {
     }
     const id=value.id,success=Object.hasOwn(value,'result'),error=Object.hasOwn(value,'error');
     if(typeof id!=='number'||!Number.isSafeInteger(id)||id<1||id>this.order||success===error)throw Error('invalid reply');
-    if(error&&(!record(value.error)||!Number.isInteger(value.error.code)||typeof value.error.message!=='string'))
+    const remote=value.error;
+    if(error&&(!record(remote)||typeof remote.code!=='number'||!Number.isSafeInteger(remote.code)||typeof remote.message!=='string'))
       throw Error('invalid error reply');
     const pending=this.pending.get(id);
     if(!pending)return; // A late response after timeout cannot settle a newer request.
     this.pending.delete(id);clearTimeout(pending.timer);
-    if(success)pending.resolve(value.result);else pending.reject(Error('模拟 RPC 返回错误'));
+    if(success)pending.resolve(value.result);else pending.reject(new JsonLineRpcRemoteError((remote as {code:number}).code));
   }
   invoke(method:string,params:Record<string,unknown>,timeoutMs=5000):Promise<unknown>{
     if(this.closed)return Promise.reject(Error('模拟 RPC 已关闭'));
