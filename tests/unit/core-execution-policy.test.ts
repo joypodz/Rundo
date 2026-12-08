@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {decideExecutionTick} from '../packages/core/src/index.ts';
+import {test} from 'vitest';
+import {decideExecutionTick} from '../../packages/core/src/index.ts';
 
 const task={pendingApproval:false,recoveryLookup:false};
 test('core separates queued approval expiry, atomic start, and uncertain attempt recovery',()=>{

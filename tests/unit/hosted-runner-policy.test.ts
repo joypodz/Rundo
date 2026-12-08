@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {approveHostedPlan,matchesHostedIsolation,proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
+import {test} from 'vitest';
+import {approveHostedPlan,matchesHostedIsolation,proposeHostedPlan} from '../../apps/server/src/cloud-runner/policy.ts';
 
 const d=(n:string)=>n.repeat(64);
 const principal={tenant:'test',actor:'owner'};

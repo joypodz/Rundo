@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {MockSandboxProvider} from '../tests/helpers/mock-sandbox.ts';
-import type {SandboxExecRequest, SandboxProvider} from '../packages/protocol/src/sandbox.ts';
+import {test} from 'vitest';
+import {MockSandboxProvider} from '../helpers/mock-sandbox.ts';
+import type {SandboxExecRequest, SandboxProvider} from '../../packages/protocol/src/sandbox.ts';
 
 const owner={tenant:'fixture',actor:'owner',leaseId:'lease-1'};
 const options={mode:'writable',ttlMs:100} as const;

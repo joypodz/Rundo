@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {checkMockSandbox} from '../apps/server/src/cloud-runner/mock-sandbox-preflight.ts';
-import type {SandboxInstance,SandboxProvider,SandboxScope} from '../packages/protocol/src/sandbox.ts';
+import {test} from 'vitest';
+import {checkMockSandbox} from '../../apps/server/src/cloud-runner/mock-sandbox-preflight.ts';
+import type {SandboxInstance,SandboxProvider,SandboxScope} from '../../packages/protocol/src/sandbox.ts';
 
 const who={tenant:'Fixture / 工程',actor:'Owner'},lease='lease-1';
 const good={exitCode:0,stdout:'synthetic status only',stderr:'',mockOnly:true};

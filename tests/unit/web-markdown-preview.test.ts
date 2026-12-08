@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import {test} from 'vitest';
 import vm from 'node:vm';
-import {webMarkdownPreviewScript} from '../apps/web/src/web-markdown-preview.ts';
+import {webMarkdownPreviewScript} from '../../apps/web/src/web-markdown-preview.ts';
 
 test('bounded Markdown reads as inert DOM nodes, with source-preserving fallback',()=>{
   const tags=new Set(['h4','h5','h6','p','blockquote','ol','ul','li','pre','code']);

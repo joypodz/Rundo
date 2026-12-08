@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {formatStatusReply} from '../packages/channels/src/reply-format.ts';
+import {test} from 'vitest';
+import {formatStatusReply} from '../../packages/channels/src/reply-format.ts';
 
 const base={id:'task-a:terminal',taskId:'task-a',tenant:'one',installation:'one-install',taskState:'succeeded'} as const;
 test('status reply descriptors keep the subscribed thread and never include input content',()=>{
