@@ -50,5 +50,6 @@ try{
   }
   await assert.rejects(cli('agent','install','codex','npm'),/交互终端确认/);
   await assert.rejects(cli('init','--interactive'),/交互初始化需要终端/);
+  await assert.rejects(cli('agent','add','--builtin','codex','--install','npm'),/交互终端确认/);
   console.log(JSON.stringify({esm:true,productionGraph:true,bytes:info.size,externalInstall:false}));
 }finally{await rm(root,{recursive:true,force:true});}

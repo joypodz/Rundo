@@ -7,7 +7,7 @@ import {builtinAgent} from '@rundo/protocol/agent-catalog';
 import {builtInPlan,builtinCatalog} from './agent-plan.ts';
 
 const filename = 'rundo-agent.json';
-const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>';
+const usage = '用法：agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> [--install <manager>] | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>';
 
 async function addManifest(home:string,manifest:AgentManifest){
   await mkdir(home,{recursive:true,mode:0o700});
@@ -26,19 +26,29 @@ async function addManifest(home:string,manifest:AgentManifest){
   }finally{await rm(scratch,{recursive:true,force:true});}
 }
 
-export async function agentCommand(args: string[], cwd = process.cwd(), env = process.env) {
+const installConfirmed:typeof import('./agent-install.ts').interactiveInstall=async(...args)=>
+  (await import('./agent-install.ts')).interactiveInstall(...args);
+
+export async function agentCommand(args:string[],cwd=process.cwd(),env=process.env,install=installConfirmed) {
   const [command, value, ...extra] = args;
-  if(command==='add'&&value==='--builtin'&&extra.length===1){
+  if(command==='add'&&value==='--builtin'&&(extra.length===1||extra.length===3&&extra[1]==='--install')){
     const candidate=builtinAgent(extra[0]);
     if(!candidate)throw Error('未知内置 Agent');
-    const plan=await builtInPlan(extra[0],env);
+    let plan=await builtInPlan(extra[0],env);
+    const manager=extra[2];
+    if(manager!==undefined&&!plan.options.some(option=>option.packageManager===manager))throw Error('这个 Agent 没有对应的安装配方');
+    if(!plan.available&&manager){
+      const outcome=await install(extra[0],manager,env);
+      // An installer exit status is not proof that the expected executable is now on PATH.
+      plan=await builtInPlan(extra[0],env);
+      if(outcome.status==='declined'||!plan.available)return {registered:false,plan,installation:outcome};
+    }
     if(!plan.available)return {registered:false,plan};
     await addManifest(agentRegistryDirectory(env),candidate.manifest);
     return {registered:candidate.manifest.name,authStatus:plan.authStatus};
   }
   if(command==='install'&&value&&extra.length===1){
-    const {interactiveInstall}=await import('./agent-install.ts');
-    return interactiveInstall(value,extra[0],env);
+    return install(value,extra[0],env);
   }
   if (extra.length > 0) throw new Error(usage);
   if (command === 'create') {
