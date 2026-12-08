@@ -1,7 +1,12 @@
 import {constants} from 'node:fs';
 import {lstat,open,opendir} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {AgentManifest,AgentName} from './agent.ts';
+
+// Preserve the existing configuration and registration directory for both entry points.
+export function agentRegistryDirectory(env:NodeJS.ProcessEnv=process.env){
+  return resolve(env.RUNDO_DATA_DIR||'.rundo-local');
+}
 
 export const maxBytes=16*1024;
 export async function readManifest(file: string,privateOnly=false) {

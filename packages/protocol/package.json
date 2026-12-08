@@ -5,7 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./local-preview": "./src/local-preview.ts",
+    "./local-agent-registry": "./src/local-agent-registry.ts",
     "./local-token": "./src/local-token.ts",
     "./local-workspaces": "./src/local-workspaces.ts",
     "./sandbox": "./src/sandbox.ts",

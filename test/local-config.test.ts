@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { initLocalPreview, previewToken } from '../packages/protocol/src/local-preview.ts';
+import { initLocalPreview, previewToken } from '../tests/helpers/protocol/local-preview.ts';
 
 const cli=fileURLToPath(new URL('../tests/helpers/cli/legacy-preview/main.ts',import.meta.url));
 const exec=promisify(execFile);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {ArtifactReferences} from '../../../../packages/protocol/src/index.ts';
-import { initLocalPreview, previewToken } from '../../../../packages/protocol/src/local-preview.ts';
+import { initLocalPreview, previewToken } from '../../protocol/local-preview.ts';
 import { doctorCapabilities,doctorOffline } from './commands/doctor.ts';
 import { prepareWorkspace,registerPreparedWorkspace,workspaceCommand } from './commands/workspace.ts';
 import { agentCommand } from '../../../../apps/cli/src/commands/agent.ts';

@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {link,lstat,mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,parse,resolve,sep} from 'node:path';
-import {previewDataDir} from '../../../../../packages/protocol/src/local-preview.ts';
+import {previewDataDir} from '../../../protocol/local-preview.ts';
 import {readBoundedWorkspaceText} from './linux-workspace-text.ts';
 import {aliasPattern,catalogFor,checkActive,identity,isRevoked,privateDirectory,readProfile,revokedFile,
   sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot,type Profile} from '../../../../../packages/protocol/src/local-workspaces.ts';

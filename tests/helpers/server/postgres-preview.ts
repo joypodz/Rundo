@@ -30,7 +30,7 @@ import {mockWorkbookRoutes} from './legacy-preview/mock-workbook-routes.ts';
 import {mockWorkbookNoteRoutes} from './legacy-preview/mock-workbook-notes.ts';
 import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../../../packages/db/src/postgres-workbook-notes.ts';
 import {previewConsole} from '../../../apps/server/src/console.ts';
-import {previewDataDir,listRegisteredAgents} from '../../../packages/protocol/src/local-preview.ts';
+import {previewDataDir,listRegisteredAgents} from '../protocol/local-preview.ts';
 import {mockAgentCatalog} from './legacy-preview/web-agent-catalog.ts';
 import {webChannel,webTaskFeed} from './legacy-preview/web-channel.ts';
 import {mockWorkspaceRisk} from './legacy-preview/web-workspace-risk.ts';

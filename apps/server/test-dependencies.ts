@@ -10,7 +10,7 @@ export {slackIngress} from '@rundo/channels/slack-ingress';
 export {parseTelegramThread,telegramIngress} from '@rundo/channels/telegram-ingress';
 export {Conflict,type Ledger,MockDeviceError,type MockDevices,type MockPairing,type Task} from '@rundo/db/preview';
 export {AgentManifest,ApprovalDecision,ArtifactReferences,ChannelCardAction,ExternalScope,Inbound,MockArtifact,MockChannelSource,MockChildRequest,MockCompletionIntent,MockDeviceOfferRequest,MockDeviceRequest,MockFragmentPrefix,MockPairRequest,MockScheduleInstallation,MockTransportEvent,MockWebDirectPrefix,MockWebDirectRequest,MockWebPlanConfirm,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanPrefix,MockWebProjectId,MockWebProjectPrefix,MockWebProjectTask,MockWebReferencedPrefix,MockWebReferencedTask,MockWorkspaceRiskRequest,type PreviewReceiptScope,Principal,ProtocolFixtureSources,TerminalRunState,WebChannelSource,WebMockAgentDeclaration,assessMockWorkspaceRisk} from '@rundo/protocol/preview';
-export {mockDeviceTlsPort,readMockTlsPem} from '@rundo/protocol/local-preview';
+export {mockDeviceTlsPort,readMockTlsPem} from '../../tests/helpers/protocol/local-preview.ts';
 export {type SandboxProvider} from '@rundo/protocol/sandbox';
 export {type Context,type Env,Hono} from 'hono';
 export {bodyLimit} from 'hono/body-limit';

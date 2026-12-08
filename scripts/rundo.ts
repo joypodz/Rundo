@@ -1,5 +1,5 @@
 // The repository entry point composes independent apps; they never import each other.
-import {initLocalPreview} from '../packages/protocol/src/local-preview.ts';
+import {initLocalPreview} from '../tests/helpers/protocol/local-preview.ts';
 import {readPostgresSteeringFlag,readStorageConfig} from '../apps/server/src/storage.ts';
 
 try{

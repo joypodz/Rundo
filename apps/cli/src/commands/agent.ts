@@ -1,6 +1,6 @@
 import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { previewDataDir,listRegisteredAgents,readManifest,checkHome,publicFields,errorCode,maxBytes } from '@rundo/protocol/local-preview';
+import { agentRegistryDirectory,listRegisteredAgents,readManifest,checkHome,publicFields,errorCode,maxBytes } from '@rundo/protocol/local-agent-registry';
 import { AgentManifest, AgentName } from '@rundo/protocol/agent';
 import {builtinAgent} from '@rundo/protocol/agent-catalog';
 
@@ -33,7 +33,7 @@ export async function agentCommand(args: string[], cwd = process.cwd(), env = pr
     if(!candidate)throw Error('未知内置 Agent');
     const plan=await builtInPlan(extra[0],env);
     if(!plan.available)return {registered:false,plan};
-    await addManifest(previewDataDir(env),candidate.manifest);
+    await addManifest(agentRegistryDirectory(env),candidate.manifest);
     return {registered:candidate.manifest.name,authStatus:plan.authStatus};
   }
   if(command==='install'&&value&&extra.length===1){
@@ -58,11 +58,11 @@ export async function agentCommand(args: string[], cwd = process.cwd(), env = pr
   }
   if(command==='add'&&value){
     const manifest=AgentManifest.parse(await readManifest(resolve(cwd,value)));
-    await addManifest(previewDataDir(env),manifest);
+    await addManifest(agentRegistryDirectory(env),manifest);
     return {registered:manifest.name};
   }
   if(command==='catalog'&&value===undefined)return {agents:builtinCatalog()};
   if(command==='plan'&&value)return builtInPlan(value,env);
-  if(command==='list'&&value===undefined)return {agents:await listRegisteredAgents(previewDataDir(env))};
+  if(command==='list'&&value===undefined)return {agents:await listRegisteredAgents(agentRegistryDirectory(env))};
   throw new Error(usage);
 }

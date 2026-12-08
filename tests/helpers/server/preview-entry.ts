@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {ExternalScope,Inbound,Principal} from '../../../packages/protocol/src/index.ts';
 import {listLocalWorkspaceAliases} from '../../../packages/protocol/src/local-workspaces.ts';
-import { listRegisteredAgents,previewDataDir, previewToken } from '../../../packages/protocol/src/local-preview.ts';
+import { listRegisteredAgents,previewDataDir, previewToken } from '../protocol/local-preview.ts';
 import { Ledger, MockDevices, MockPairing } from '../../../packages/db/src/index.ts';
 import { DurableMockDriver } from '../agent-drivers/durable-mock.ts';
 import { makeApp } from './legacy-preview/app.ts';

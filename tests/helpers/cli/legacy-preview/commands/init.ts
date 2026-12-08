@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline/promises';
-import { initLocalPreview, previewDataDir } from '../../../../../packages/protocol/src/local-preview.ts';
+import { initLocalPreview, previewDataDir } from '../../../protocol/local-preview.ts';
 import { doctorOffline } from './doctor.ts';
 import { prepareWorkspace, registerPreparedWorkspace } from './workspace.ts';
 

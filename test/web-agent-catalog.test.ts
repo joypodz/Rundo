@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {agentCommand} from '../apps/cli/src/commands/agent.ts';
-import {listRegisteredAgents} from '../packages/protocol/src/local-preview.ts';
+import {listRegisteredAgents} from '../tests/helpers/protocol/local-preview.ts';
 import {WebChannelSource} from '../packages/protocol/src/preview.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';

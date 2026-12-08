@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
-import {mockDeviceTlsPort,readMockTlsPem} from '../../../../../packages/protocol/src/local-preview.ts';
+import {mockDeviceTlsPort,readMockTlsPem} from '../../../protocol/local-preview.ts';
 import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '../../../../../packages/protocol/src/preview.ts';
 import {watchMockDevice} from './mock-device-worker.ts';
 

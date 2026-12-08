@@ -231,9 +231,12 @@ test('legacy CLI rehearsals belong to tests, not the production CLI',async()=>{
   for(const item of files){
     if(!item.isFile()||!item.name.endsWith('.ts'))continue;
     const path=resolve(item.parentPath,item.name);
-    assert.ok(!imports(path,await readFile(path,'utf8')).includes('@rundo/protocol/preview'));
+    assert.ok(!imports(path,await readFile(path,'utf8')).some(name=>
+      ['@rundo/protocol/preview','@rundo/protocol/local-preview'].includes(name)));
   }
   await readFile(resolve(root,'tests/helpers/cli/legacy-preview/main.ts'),'utf8');
+  const protocol=(await workspaces()).get('@rundo/protocol')!;
+  assert.equal(Object.hasOwn(protocol.exports??{},'./local-preview'),false);
 });
 
 test('The default protocol API does not expose rehearsal contracts',async()=>{

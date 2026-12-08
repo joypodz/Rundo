@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {mockDeviceTlsServer} from '../tests/helpers/server/legacy-preview/mock-device-tls.ts';
-import {mockDeviceTlsPort,readMockTlsPem} from '../packages/protocol/src/local-preview.ts';
+import {mockDeviceTlsPort,readMockTlsPem} from '../tests/helpers/protocol/local-preview.ts';
 
 test('Mock TLS is explicit, SQLite only and never shares the HTTP port',async()=>{
   assert.equal(await mockDeviceTlsServer({},8787,true),undefined);
