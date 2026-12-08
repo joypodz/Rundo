@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts test/postgres-github-intake.test.ts test/postgres-mock-steering.test.ts test/postgres-mock-schedule-snapshot.test.ts",
+    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts test/postgres-channel-stop.test.ts test/postgres-github-intake.test.ts test/postgres-mock-steering.test.ts test/postgres-mock-schedule-snapshot.test.ts test/postgres-runtime.test.ts",
     "proof:core-mock": "node --test test/core-mock-import.test.ts"
   },
   "exports": {
@@ -21,6 +21,7 @@
     "./core-schema": "./src/core-schema.ts",
     "./tunnel-store": "./src/tunnel-store.ts",
     "./runtime-ledger": "./src/runtime-ledger.ts",
+    "./postgres-runtime": "./src/postgres-runtime.ts",
     "./runtime-followups": "./src/runtime-followups.ts"
   },
   "dependencies": {

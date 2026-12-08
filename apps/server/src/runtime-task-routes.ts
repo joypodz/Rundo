@@ -7,7 +7,9 @@ import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
-type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'>;
+type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'>;
+type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
+  ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
@@ -37,10 +39,10 @@ export function makeRuntimeTaskRoutes(config:Config){
     return next();
   });
   app.use('/v1/runtime/tasks*',bodyLimit({maxSize:32*1024,onError:c=>c.json({error:'请求过大'},413)}));
-  const owned=(who:Principal,value:string)=>{
+  const owned=async(who:Principal,value:string)=>{
     const parsed=id.safeParse(value);
     if(!parsed.success)return;
-    const task=ledger.get(who,parsed.data);
+    const task=await ledger.get(who,parsed.data);
     return task?.driverId===driverId&&task.channel==='web'&&task.installation==='runtime'?task:undefined;
   };
   app.post('/v1/runtime/tasks',async c=>{
@@ -49,28 +51,28 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(parsed.data.mode==='orchestrate'&&!orchestration)return c.json({error:'会话编排未启用'},409);
     try{
       // Namespace and identity come from the authenticated endpoint, never from caller fields.
-      const receipt=ledger.receive(c.get('actor'),{channel:'web',installation:'runtime',thread:'direct',
+      const receipt=await ledger.receive(c.get('actor'),{channel:'web',installation:'runtime',thread:'direct',
         messageId:parsed.data.messageId,text:parsed.data.text},driverId,900_000,
         {workspace:orchestration?.workspace??'default',mode:parsed.data.mode??'direct'});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
   });
   app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups)}));
-  app.get('/v1/runtime/tasks/:id/tree',c=>{
-    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+  app.get('/v1/runtime/tasks/:id/tree',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
-    return c.json({nodes:ledger.sessionTree(who,task.id)??[]});
+    return c.json({nodes:await ledger.sessionTree(who,task.id)??[]});
   });
-  app.get('/v1/runtime/tasks/:id',c=>{
-    const task=owned(c.get('actor'),c.req.param('id'));
+  app.get('/v1/runtime/tasks/:id',async c=>{
+    const task=await owned(c.get('actor'),c.req.param('id'));
     return task?c.json({task:detail(task)}):c.json({error:'任务不存在'},404);
   });
-  app.get('/v1/runtime/tasks/:id/output',c=>{
-    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+  app.get('/v1/runtime/tasks/:id/output',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
     const cursor=c.req.query('after')??'0';
     if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>128)return c.json({error:'输出游标无效'},400);
-    const chunks=ledger.readOutput(who,task.id,Number(cursor));
+    const chunks=await ledger.readOutput(who,task.id,Number(cursor));
     return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
   if(followups){
@@ -78,13 +80,13 @@ export function makeRuntimeTaskRoutes(config:Config){
     const decision=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['approve','reject'])});
     type Row=NonNullable<ReturnType<SqliteRuntimeFollowups['list']>>[number];
     const show=(row:Row)=>({id:row.id,mode:row.mode,text:row.text,digest:row.digest,expiresAt:row.expiresAt,state:row.state});
-    app.get('/v1/runtime/tasks/:id/followups',c=>{
-      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    app.get('/v1/runtime/tasks/:id/followups',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       if(!task)return c.json({error:'任务不存在'},404);
       return c.json({items:followups.list(who,task.id)?.map(show)??[]});
     });
     app.post('/v1/runtime/tasks/:id/followups',async c=>{
-      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       if(!task)return c.json({error:'任务不存在'},404);
       const parsed=follow.safeParse(await c.req.json().catch(()=>null));
       if(!parsed.success||Buffer.byteLength(parsed.data.text)>3000)return c.json({error:'后续消息格式无效'},400);
@@ -95,7 +97,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       }catch{return c.json({error:'后续消息未确认'},409);}
     });
     app.post('/v1/runtime/tasks/:id/followups/:followId/approval',async c=>{
-      const who=c.get('actor'),task=owned(who,c.req.param('id'));
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       if(!task)return c.json({error:'任务不存在'},404);
       const key=id.safeParse(c.req.param('followId')),parsed=decision.safeParse(await c.req.json().catch(()=>null));
       if(!key.success||!parsed.success)return c.json({error:'后续审批格式无效'},400);
@@ -106,8 +108,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
   }
   if(readApprovals){
-    app.get('/v1/runtime/tasks/:id/read-approval',c=>{
-      const task=owned(c.get('actor'),c.req.param('id'));
+    app.get('/v1/runtime/tasks/:id/read-approval',async c=>{
+      const task=await owned(c.get('actor'),c.req.param('id'));
       const ticket=task?.state==='running'&&task.cancelPending===0?readApprovals.view(task.id):undefined;
       return ticket?c.json({ticket}):c.json({error:'没有待审批的文件读取'},404);
     });
@@ -116,27 +118,27 @@ export function makeRuntimeTaskRoutes(config:Config){
       const decision=choice.safeParse(await c.req.json().catch(()=>null));
       if(!decision.success)return c.json({error:'审批格式无效'},400);
       // Read the live task after parsing the body: a simultaneous cancel fences approval.
-      const task=owned(c.get('actor'),c.req.param('id'));
+      const task=await owned(c.get('actor'),c.req.param('id'));
       if(task?.state!=='running'||task.cancelPending!==0)return c.json({error:'没有待审批的文件读取'},404);
       return readApprovals.decide(task.id,decision.data.id,decision.data.decision==='approve')?
         c.json({accepted:true}):c.json({error:'读取审批已变更'},409);
     });
   }
   app.post('/v1/runtime/tasks/:id/approval',async c=>{
-    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
     const action=approval.safeParse(await c.req.json().catch(()=>null));
     if(!action.success)return c.json({error:'审批格式无效'},400);
     try{
-      const updated=ledger.decideApproval(who,task.id,action.data);
+      const updated=await ledger.decideApproval(who,task.id,action.data);
       return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
     }catch{return c.json({error:'审批状态未确认'},409);}
   });
-  app.post('/v1/runtime/tasks/:id/cancel',c=>{
-    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+  app.post('/v1/runtime/tasks/:id/cancel',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
     try{
-      const updated=ledger.flagCancel(who,task.id);
+      const updated=await ledger.flagCancel(who,task.id);
       return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
     }catch{return c.json({error:'取消未确认'},409);}
   });
