@@ -1,3 +1,4 @@
+import {sqliteRuntimeMemoryMigration} from './runtime-memory-ddl.ts';
 import {permitsSessionTool,type SessionNode} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
@@ -75,7 +76,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   readonly #clock:()=>number;
   constructor(db:DatabaseSync,clock=Date.now){
     this.#db=db;this.#clock=clock;
-    db.exec(`CREATE TABLE IF NOT EXISTS runtime_tasks(
+    db.exec(`${sqliteRuntimeMemoryMigration}
+    CREATE TABLE IF NOT EXISTS runtime_tasks(
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,
       installation TEXT NOT NULL,thread TEXT NOT NULL,message_id TEXT NOT NULL,text TEXT NOT NULL,
       driver_id TEXT NOT NULL,state TEXT NOT NULL,external_id TEXT,cancel_pending INTEGER NOT NULL DEFAULT 0,

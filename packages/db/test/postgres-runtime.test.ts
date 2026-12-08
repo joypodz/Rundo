@@ -12,6 +12,14 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
   await pg.exec(postgresRuntimeMigration);
+  const memoryId=randomUUID();
+  const insert="INSERT INTO rundo_runtime_memories VALUES ($1,$2,$3,$4,$5,$6)";
+  await pg.query(insert,['fixture','owner','workspace',memoryId,'synthetic rule',1000]);
+  await assert.rejects(pg.query(insert,['fixture','owner','workspace',memoryId,'duplicate',1000]));
+  await pg.query(insert,['fixture','other','workspace',memoryId,'different scope',1000]);
+  await assert.rejects(pg.query(insert,['fixture','owner','',randomUUID(),'invalid scope',1000]));
+  assert.deepEqual((await pg.query("SELECT body FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3",
+    ['fixture','owner','workspace'])).rows,[{body:'synthetic rule'}]);
   let clock=1000;
   const store=new PostgresRuntimeRepository(pg,()=>clock);
   const {task}=await store.receive(owner,first,'local-acp',100);
@@ -50,7 +58,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_memories','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;

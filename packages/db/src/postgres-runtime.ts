@@ -1,3 +1,4 @@
+import {postgresRuntimeMemoryMigration} from './runtime-memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
@@ -21,6 +22,7 @@ const scope='tenant=$1 AND actor=$2 AND id=$3';
 const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
 export const postgresRuntimeMigration=`
+${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
   singleton smallint PRIMARY KEY CHECK(singleton=1),watermark bigint NOT NULL CHECK(watermark>=0)
 );

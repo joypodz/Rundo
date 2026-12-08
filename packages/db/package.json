@@ -27,6 +27,7 @@
     "./runtime-followups": "./src/runtime-followups.ts",
     "./runtime-status-delivery": "./src/runtime-status-delivery.ts",
     "./runtime-artifacts": "./src/runtime-artifacts.ts",
+    "./runtime-memory-schema": "./src/runtime-memory-schema.ts",
     "./sandbox-create-fence": "./src/sandbox-create-fence.ts"
   },
   "dependencies": {

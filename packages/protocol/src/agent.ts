@@ -57,6 +57,8 @@ export const AgentManifest = z.discriminatedUnion('driver', [
   }),
   z.strictObject({ ...Profile, driver: z.literal('http-sse'), runtime: z.literal('cloud'), entry: Endpoint }),
   z.strictObject({ ...Profile, driver: z.literal('webhook'), runtime: z.literal('cloud'), entry: Endpoint }),
+  // A reserved manifest type, not a live driver or permission to contact its endpoint.
+  z.strictObject({ ...Profile, driver: z.literal('a2a'), runtime: z.literal('cloud'), entry: Endpoint }),
 ]).superRefine((manifest, ctx) => {
   if (new Set(manifest.capabilities.tags).size !== manifest.capabilities.tags.length) {
     ctx.addIssue({ code: 'custom', path: ['capabilities', 'tags'], message: 'Duplicate tag' });
