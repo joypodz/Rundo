@@ -3,10 +3,11 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
+import {eq} from 'drizzle-orm';
 import {drizzle} from 'drizzle-orm/pglite';
 import {migrate} from 'drizzle-orm/pglite/migrator';
 import {Conflict,Ledger} from '../src/index.ts';
-import {importMockCoreTree,readMockCoreEvents} from '../src/core-mock-import.ts';
+import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../src/core-mock-import.ts';
 import {approvals,sessionEvents,sessions,users} from '../src/core-schema.ts';
 
 test('explicit Mock proof maps parent and child traces without moving real data or runtime approvals',async t=>{
@@ -35,6 +36,7 @@ test('explicit Mock proof maps parent and child traces without moving real data 
     assert.equal(await importMockCoreTree(core,source,actor,id,options),undefined);
   assert.deepEqual(await core.select().from(users),[]);
   const snapshot=source.mockCoreTreeSnapshot(owner,root.id)!;
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),Conflict);
   // Force a failure after both the owner and root would have been inserted.
   await engine.exec('ALTER TABLE rundo_core_v18.sessions ADD CONSTRAINT fixture_fail_child CHECK(depth=0)');
   await assert.rejects(importMockCoreTree(core,source,owner,root.id,options));
@@ -69,4 +71,54 @@ test('explicit Mock proof maps parent and child traces without moving real data 
   const bad={mockCoreTreeSnapshot:()=>[{...snapshot[0]!,events:[{...snapshot[0]!.events[0]!,seq:3}]}]};
   await assert.rejects(importMockCoreTree(core,bad,owner,root.id,options),Conflict);
   assert.equal((await core.select().from(sessionEvents)).length,imported.events);
+  const summary={matched:true,sessions:3,events:imported.events};
+  assert.deepEqual(await verifyMockCoreTree(core,source,owner,root.id,options),summary);
+  assert.equal(await verifyMockCoreTree(core,source,stranger,root.id,options),undefined);
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,{...options,key:randomBytes(32)}),Conflict);
+  await assert.rejects(verifyMockCoreTree(core,changed,owner,root.id,options),Conflict);
+  assert.equal(JSON.stringify([await core.select().from(sessions),await core.select().from(sessionEvents),
+    await core.select().from(users)]),dumped);
+
+  // A separately owned row with the same marker cannot count toward this owner's tree.
+  const otherOwner=randomUUID(),otherRoot=randomUUID();
+  await core.insert(users).values({id:otherOwner});
+  await core.insert(sessions).values({id:otherRoot,userId:otherOwner,rootThreadId:importedRoot!.rootThreadId,
+    depth:0,agentName:'preview-mock',mode:'readonly'});
+  assert.deepEqual(await verifyMockCoreTree(core,source,owner,root.id,options),summary);
+  // A valid FK and matching row count do not make the wrong parent or state acceptable.
+  await core.update(sessions).set({parentSessionId:importedRoot!.id,status:'running'}).where(eq(sessions.id,importedGrandchild!.id));
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),Conflict);
+  await assert.rejects(importMockCoreTree(core,source,owner,root.id,options),Conflict);
+  await core.update(sessions).set({parentSessionId:importedChild!.id,status:'waiting_approval'}).where(eq(sessions.id,importedGrandchild!.id));
+  const [event]=await core.select().from(sessionEvents).where(eq(sessionEvents.sessionId,importedGrandchild!.id));
+  const updatePayload=(payload:Record<string,unknown>)=>core.update(sessionEvents).set({payload}).where(eq(sessionEvents.id,event!.id));
+  for(const payload of [
+    {...event!.payload,seq:Number(event!.payload.seq)+1},
+    {...event!.payload,seq:String(event!.payload.seq)},
+    {...event!.payload,unexpected:'fixture content must never reach the report'},
+    {...event!.payload,unexpected:'x'.repeat(2_048)},
+  ]){
+    await updatePayload(payload);
+    await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),
+      error=>error instanceof Conflict&&!error.message.includes('fixture'));
+  }
+  await core.delete(sessionEvents).where(eq(sessionEvents.id,event!.id));
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),Conflict);
+  await core.insert(sessionEvents).values(event!);
+  await core.insert(approvals).values({id:randomUUID(),sessionId:importedGrandchild!.id,category:'fixture',action:{},
+    riskLevel:'low',status:'pending'});
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),Conflict);
+  await core.delete(approvals);
+
+  // Advance a real SQLite fixture after the first dual read; the same marker is now stale.
+  const currentGrandchild=source.get(owner,grandchild)!.approval!;
+  source.decideApproval(owner,grandchild,{approvalId:currentGrandchild.id,actionDigest:currentGrandchild.actionDigest,decision:'approve'});
+  const updated=source.mockCoreTreeSnapshot(owner,root.id)!;
+  assert.notDeepEqual(updated,snapshot);
+  let reads=0;
+  const changingSource={mockCoreTreeSnapshot:()=>++reads===1?snapshot:updated};
+  await assert.rejects(verifyMockCoreTree(core,changingSource,owner,root.id,options),Conflict);
+  assert.equal(reads,2);
+  await assert.rejects(verifyMockCoreTree(core,source,owner,root.id,options),Conflict);
+  assert.deepEqual(source.mockCoreTreeSnapshot(owner,root.id),updated);
 });
