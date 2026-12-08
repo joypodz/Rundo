@@ -13,11 +13,14 @@ import {fileURLToPath} from 'node:url';
 import {sampleWorkbook} from './sample-workbook.ts';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer | --mock-steering]（固定回环主机和测试角色）';
+const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer | --mock-steering | --schedule-snapshots]（固定回环主机和测试角色）';
 if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);process.exit(0);}
 const abrupt=process.argv.length===4&&process.argv[3]==='--abrupt-writer';
 const steeringMode=process.argv.length===4&&process.argv[3]==='--mock-steering';
-if((process.argv.length!==3&&!abrupt&&!steeringMode)||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
+const snapshotMode=process.argv.length===4&&process.argv[3]==='--schedule-snapshots';
+const browser=process.env.RUNDO_PG_PROOF_BROWSER,playwright=process.env.RUNDO_PG_PROOF_PLAYWRIGHT_ROOT;
+if((browser||playwright)&&(!snapshotMode||!browser?.startsWith('/')||!playwright?.startsWith('/')))throw Error(usage);
+if((process.argv.length!==3&&!abrupt&&!steeringMode&&!snapshotMode)||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
 if(!password||!(/^[A-Za-z0-9_-]{24,128}$/).test(password)||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)
   throw Error('请先启动独立回环测试库并提供一次性的合成密码。');
@@ -53,6 +56,8 @@ const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32
 const fixtureSecret=randomBytes(32).toString('hex'),completionSecret=randomBytes(32).toString('hex');
 const env={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:work,TMPDIR:work,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
   ...(steeringMode?{RUNDO_MOCK_PG_STEERING:'1',RUNDO_MOCK_PG_COMPLETION_SECRET:completionSecret}:{}),
+  ...(snapshotMode?{RUNDO_MOCK_PG_SCHEDULE_SNAPSHOTS:'1'}:{}),
+  ...(browser&&playwright?{RUNDO_WEB_ASSETS:'built'}:{}),
   RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,
   RUNDO_POSTGRES_URL:connectionString,
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
@@ -127,12 +132,50 @@ try{
   assert.equal((await observe('/web')).status,404);
   assert.match(await (await observe('/observer')).text(),/只读观察/);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
-  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean;mockCompletionIntent?:boolean;agentCallbacks:boolean};realProviders:boolean};
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean;mockCompletionIntent?:boolean;agentCallbacks:boolean;scheduleSnapshots?:boolean;schedules:boolean};realProviders:boolean};
   assert.equal(viewCaps.driver.steering,steeringMode);
   assert.equal(viewCaps.local.mockCompletionIntent,steeringMode?true:undefined);
   assert.equal(viewCaps.local.agentCallbacks,false);
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
   assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.githubFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
+  const snapshots='/v1/mock/schedule-snapshots';
+  assert.equal(viewCaps.local.scheduleSnapshots,snapshotMode?true:undefined);
+  assert.equal(viewCaps.local.schedules,false);
+  const reader=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:3000});
+  await reader.connect();
+  const snapshotId=randomUUID();
+  try{
+    await reader.query('SET search_path TO '+schema);
+    if(!snapshotMode){
+      assert.equal((await call(snapshots)).status,404);
+      const tables=await reader.query("SELECT to_regclass('rundo_mock_schedule_snapshots') IS NULL AS absent");
+      assert.deepEqual(tables.rows,[{absent:true}]);
+    }else{
+      assert.equal((await call(snapshots,undefined,false)).status,401);
+      assert.equal((await call(snapshots+'?actor=elsewhere')).status,400);
+      assert.equal((await call(snapshots,{})).status,404);
+      assert.equal((await call('/v1/mock/schedules',{action:'run'})).status,404);
+      assert.equal((await call('/v1/mock/observe-proposals')).status,404);
+      const now=Date.now();
+      await reader.query(`INSERT INTO rundo_mock_schedule_snapshots VALUES
+        ($1,'preview','owner','observe','scheduled',0,2,$4,$5),
+        ($2,'preview','foreign','observe','scheduled',0,2,$4,$5),
+        ($3,'preview','owner','readonly','complete',2,2,$6,$7)`,
+        [snapshotId,randomUUID(),randomUUID(),now-3000,now-2000,now+60_000,now+90_000]);
+      const response=await call(snapshots);
+      assert.equal(response.headers.get('cache-control'),'no-store');
+      assert.deepEqual(await response.json(),{v:1,mockOnly:true,readOnly:true,executable:false,hasMore:false,
+        snapshots:[{id:snapshotId,mode:'observe',state:'scheduled',issuedRuns:0,maxRuns:2,expired:true}]});
+    }
+  }finally{await reader.end();}
+  if(browser&&playwright){
+    let browserStage='加载浏览器验收';
+    try{
+      const {provePostgresScheduleBrowser}=await import('./fixtures/postgres-schedule-browser.ts');
+      const version=await provePostgresScheduleBrowser(origin,token,browser,playwright,name=>{browserStage=name;});
+      console.log(JSON.stringify({chromium:version,storage:'postgres',readOnlyScheduleSnapshots:true,lockCleanup:true}));
+    }catch{throw Error('PostgreSQL 巡检快照浏览器验收未通过：'+browserStage+'。未输出令牌或浏览器日志。');}
+  }
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
   assert.deepEqual(await fast.json(),{v:1,lane:'mock-text-only',sandboxAllocated:false,modelCalled:false,
     result:{codePoints:5,lines:1,bytes:5}});
@@ -382,6 +425,10 @@ try{
   await stop();
   child=start();exited=once(child,'exit');
   await ready();
+  if(snapshotMode){
+    const view=await (await call(snapshots)).json() as {snapshots:Array<{id:string;state:string}>};
+    assert.deepEqual(view.snapshots.map(({id,state})=>({id,state})),[{id:snapshotId,state:'scheduled'}]);
+  }
   assert.equal((await call(notesPath+'/notes/read',{previewId:initialPreview})).status,404);
   assert.deepEqual(await (await call(notesPath+'/notes/read',{previewId:await extractPreview(sampleWorkbook('different'))})).json(),{notes:[]});
   const refreshedPreview=await extractPreview(canonical);

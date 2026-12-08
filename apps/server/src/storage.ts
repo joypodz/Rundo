@@ -23,3 +23,10 @@ export function readPostgresSteeringFlag(kind:StorageConfig['kind'],env:NodeJS.P
   if(flag==='1'&&kind!=='postgres')throw Error('RUNDO_MOCK_PG_STEERING 仅用于可选 PostgreSQL 预览');
   return flag==='1';
 }
+
+export function readPostgresScheduleSnapshotFlag(kind:StorageConfig['kind'],env:NodeJS.ProcessEnv=process.env){
+  const flag=env.RUNDO_MOCK_PG_SCHEDULE_SNAPSHOTS;
+  if(flag!==undefined&&flag!=='0'&&flag!=='1')throw Error('RUNDO_MOCK_PG_SCHEDULE_SNAPSHOTS 必须为 0 或 1');
+  if(flag==='1'&&kind!=='postgres')throw Error('RUNDO_MOCK_PG_SCHEDULE_SNAPSHOTS 仅用于可选 PostgreSQL 预览');
+  return flag==='1';
+}

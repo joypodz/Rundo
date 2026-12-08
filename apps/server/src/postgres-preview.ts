@@ -9,6 +9,7 @@ import {PostgresArtifacts,postgresArtifactMigration} from '@rundo/db/postgres-ar
 import {artifactRoutes} from './artifact-routes.ts';
 import {PostgresChildren} from '@rundo/db/postgres-children';
 import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
+import {PostgresMockScheduleSnapshots,postgresMockScheduleSnapshotMigration} from '@rundo/db/postgres-mock-schedule-snapshot';
 import {PostgresMockSteering,postgresMockSteeringMigration} from '@rundo/db/postgres-mock-steering';
 import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
 import {PostgresOutbox,type Queryable} from '@rundo/db/postgres-outbox';
@@ -36,7 +37,7 @@ import {mockAgentCatalog} from './web-agent-catalog.ts';
 import {webChannel,webTaskFeed} from './web-channel.ts';
 import {mockWorkspaceRisk} from './web-workspace-risk.ts';
 import {isLocalPreviewRequest} from './loopback.ts';
-import {readPostgresSteeringFlag,type StorageConfig} from './storage.ts';
+import {readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag,type StorageConfig} from './storage.ts';
 import type {RedisIngress} from './redis-ingress.ts';
 
 type Connection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
@@ -48,6 +49,7 @@ const lockNamespace=2_015_127_887;
 export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'postgres'}>,port:number,token:string,redisIngress?:RedisIngress,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   if(!/^rundo_[a-z0-9_]{1,39}$/.test(config.schema))throw Error('PostgreSQL 预览 schema 不安全；不会改用 SQLite');
   const steeringEnabled=readPostgresSteeringFlag('postgres');
+  const scheduleSnapshotEnabled=readPostgresScheduleSnapshotFlag('postgres');
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   if(mockChannelSecret!==undefined&&(!/^[0-9a-f]{64}$/.test(mockChannelSecret)||mockChannelSecret===token))
     throw Error('模拟渠道须使用独立的 64 位十六进制密钥');
@@ -66,12 +68,14 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     await lock.query('CREATE SCHEMA IF NOT EXISTS '+config.schema,[]);
     await lock.query(postgresIntakeMigration+postgresArtifactMigration+postgresWorkbookNoteMigration+postgresMockExecutionMigration+
       (steeringEnabled?postgresMockSteeringMigration+postgresMockSteeringAcknowledgementMigration:'')+
-      (completionSecret?postgresMockCompletionMigration:''),[]);
+      (completionSecret?postgresMockCompletionMigration:'')+
+      (scheduleSnapshotEnabled?postgresMockScheduleSnapshotMigration:''),[]);
   }catch{
     lock?.release(true);await pool.end().catch(()=>{});
     throw Error('无法打开 PostgreSQL 预览或已有实例占用 schema；不会改用 SQLite');
   }
   const steering=steeringEnabled?new PostgresMockSteering(pool):undefined;
+  const scheduleSnapshots=scheduleSnapshotEnabled?new PostgresMockScheduleSnapshots(pool):undefined;
   const db=new PostgresExecutionRepository(pool,Date.now,steering),inbox=new PostgresIntake(pool),children=new PostgresChildren(pool);
   const mock=new PostgresMockDriver(pool,Date.now,steeringEnabled);
   const approvalTtl=process.env.RUNDO_PREVIEW_APPROVAL==='1'?900_000:undefined;
@@ -123,9 +127,13 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     }catch(error){if(error instanceof WaitLimit)return c.json({error:'并发等待过多'},429);throw error;}
   });
   if(completionSecret)app.route('/',mockAgentStatusRoutes(()=>owner,new PostgresMockCompletion(pool),completionSecret,Date.now,{completionOnly:true}));
+  if(scheduleSnapshots)app.get('/v1/mock/schedule-snapshots',async c=>{
+    if(new URL(c.req.url).search)return c.json({error:'巡检快照不接受查询参数'},400);
+    return c.json(await scheduleSnapshots.list(owner));
+  });
   app.get('/v1/mock/capabilities',c=>c.json({v:1,mode:'mock-only',storage:'postgres',
     driver:{id:driverId,protocolVersion:1,recovery:true,cancellation:true,steering:steeringEnabled},
-    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),...(protocolFixture?.githubEnabled?{githubFixture:true}:{}),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false,...(completionSecret?{mockCompletionIntent:true}:{})},realProviders:false}));
+    local:{children:true,devices:false,deviceWebSocket:false,deviceOffers:false,pairing:false,pairedDevicesRequired:false,schedules:false,...(scheduleSnapshots?{scheduleSnapshots:true}:{}),artifacts:true,agentCatalog:true,workbookNotes:true,...(readWorkspaceAliases?{workspaceAliases:true}:{}),channelFixture:Boolean(protocolFixture),...(protocolFixture?.githubEnabled?{githubFixture:true}:{}),imFragments:false,fastText:true,hostedReservations:false,agentCallbacks:false,...(completionSecret?{mockCompletionIntent:true}:{})},realProviders:false}));
   if(steering){
     const request=z.strictObject({requestId:z.uuid(),text:z.string().trim().min(1).max(1000)});
     app.post('/v1/tasks/:id/steering',async c=>{

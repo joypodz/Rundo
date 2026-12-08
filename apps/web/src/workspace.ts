@@ -415,7 +415,7 @@ by('inspect-runtime').addEventListener('click',()=>act(async run=>{
   const info=await request(run,'/v1/mock/capabilities');
   if(info?.v!==1||info.mode!=='mock-only'||info.realProviders!==false||
     !['sqlite','postgres'].includes(info.storage))throw Error('runtime');
-  const label={children:'子任务',schedules:'只读定时任务',pairing:'设备配对',
+  const label={children:'子任务',schedules:'只读定时任务',scheduleSnapshots:'PostgreSQL 只读巡检快照',pairing:'设备配对',
     deviceOffers:'模拟设备指派',artifacts:'私有产物',agentCatalog:'本机 Agent 声明',
     hostedReservations:'托管沙盒租约演练',hostedCredentialRehearsal:'合成凭据演练',fastText:'本机短文本'};
   const flags=Object.entries(label).map(([flag,title])=>title+'：'+(info.local?.[flag]===true?'可用':'未开启'));

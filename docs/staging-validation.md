@@ -126,3 +126,10 @@ SQLite 与可选 PostgreSQL 仅对已挂接原 Mock 执行的内部子任务提�
 ### Web 任务来源追溯
 
 「任务来源与结果」仅读取本人当前 Mock 任务在 SQLite 或 PostgreSQL 已落账的类别、审批状态、原执行是否挂接和是否记录终态。没有审批记录不等于已获批准；原执行未确认时不推断结果。页面不接收来源原文、私有标识、审批凭据、模型输出或决策理由。重新读取状态、切换任务、令牌变更或锁屏会清屏，迟到的追溯回复不会覆盖新选择。真实 Agent 的来源关联、持久化与可见性策略另行验收。
+
+
+### 可选 PostgreSQL Mock 巡检快照
+
+`RUNDO_MOCK_PG_SCHEDULE_SNAPSHOTS=1` 只为 PostgreSQL Mock 预览启用只读快照。它不启用 `schedules` 能力，不迁移 SQLite 巡检任务，没有导入、创建、停止、审批或执行接口。只有当前任务所有者的合成快照可读；按记录时间倒序、同一时间按 ID 排序，最多 16 条，未到记录时间的快照不显示。过期只影响显示，不更新记录或触发任务。
+
+`scripts/postgres-preview-proof.ts --isolated-synthetic --schedule-snapshots` 在隔离的 PostgreSQL 17 中用 SQL 装载合成快照并核对只读权限、过期及重启后的原记录。若已准备构建版 Web 资产、受信任的 Chromium 和固定 Playwright 1.62.0，另传 `RUNDO_PG_PROOF_BROWSER` 与 `RUNDO_PG_PROOF_PLAYWRIGHT_ROOT` 的规范绝对路径，可验证真实沙箱浏览器只发 GET、隐藏写操作和锁屏清空。没有真实定时执行或外部发送。

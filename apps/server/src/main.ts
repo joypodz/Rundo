@@ -12,7 +12,7 @@ import { ControlPlane } from './control-plane.ts';
 import { makeApp } from './app.ts';
 import {makeProtocolFixture} from './protocol-fixture.ts';
 import { makeMockIngress } from './mock-channel.ts';
-import { readStorageConfig,readPostgresSteeringFlag } from './storage.ts';
+import { readStorageConfig,readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag } from './storage.ts';
 import { isLocalPreviewRequest } from './loopback.ts';
 import {MockHostedLeases} from './cloud-runner/mock-leases.ts';
 import {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
@@ -23,6 +23,7 @@ import {createRedisIngress} from './redis-ingress.ts';
 
 const storage=readStorageConfig();
 readPostgresSteeringFlag(storage.kind);
+readPostgresScheduleSnapshotFlag(storage.kind);
 const redisIngress=createRedisIngress(process.env);
 const wake=createRedisTaskWake(process.env);
 process.umask(0o077);

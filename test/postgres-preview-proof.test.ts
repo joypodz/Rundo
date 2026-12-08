@@ -13,6 +13,7 @@ test('PostgreSQL preview proof gates the real process behind explicit synthetic 
   assert.match((await run(['--help'])).stdout,/--isolated-synthetic.*--abrupt-writer/);
   await assert.rejects(run(['--abrupt-writer']),/用法/);
   await assert.rejects(run(['--mock-steering']),/用法/);
+  await assert.rejects(run(['--schedule-snapshots']),/用法/);
   await assert.rejects(run(['--isolated-synthetic','--abrupt-writer','extra']),/用法/);
   await assert.rejects(run(['--isolated-synthetic','--abrupt-writer']),/合成密码/);
   await assert.rejects(run([], {RUNDO_PG_PROOF_PORT:'5432',RUNDO_PG_PROOF_PASSWORD:'a'.repeat(32)}),/用法/);

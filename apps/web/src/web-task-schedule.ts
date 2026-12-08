@@ -1,6 +1,8 @@
+import {webScheduleSnapshotsHtml,webScheduleSnapshotsScript} from './web-schedule-snapshots.ts';
+
 export const webTaskScheduleHtml=`
 <section aria-labelledby="schedule-heading"><h2 id="schedule-heading">定时巡检</h2>
-<p>仅 SQLite Mock 预览，服务端显式启用后可用。不调用真实服务。</p>
+<p>仅 Mock 预览。SQLite 巡检和 PostgreSQL 只读快照分别显式启用，不调用真实服务。</p>
 <button id="schedule-list" disabled>读取定时任务</button><ul id="schedule-items"></ul>
 <h3>观察提议（不执行）</h3><ul id="schedule-observations"></ul>
 <form id="schedule-form" autocomplete="off">
@@ -10,12 +12,14 @@ export const webTaskScheduleHtml=`
 <label for="schedule-mode">巡检方式</label><select id="schedule-mode">
 <option value="readonly">只读 Mock 任务</option><option value="observe">观察：仅留下待复核提议</option></select>
 <button id="schedule-save" type="submit" disabled>添加 Mock 定时任务</button>
-</form></section>`;
+</form>
+${webScheduleSnapshotsHtml}</section>`;
 
-export const webTaskScheduleScript=String.raw`
-let scheduleDraft,scheduleEnabled=false,scheduleItems=new Set();
+export const webTaskScheduleScript=webScheduleSnapshotsScript+String.raw`
+let scheduleDraft,scheduleEnabled=false,scheduleItems=new Set(),scheduleScope=0;
 const schedulePath='/v1/mock/schedules';
 function resetSchedules(){
+  scheduleScope++;clearScheduleSnapshots();by('schedule-form').hidden=false;
   scheduleDraft=undefined;scheduleEnabled=false;scheduleItems=new Set();
   by('schedule-items').textContent='';by('schedule-observations').textContent='';by('schedule-mode').value='readonly';by('schedule-prompt').value='';
   by('schedule-seconds').value='60';by('schedule-runs').value='1';
@@ -43,9 +47,23 @@ async function listObservations(run){
   if(result.hasMore){const more=document.createElement('li');more.textContent='还有观察提议；可忽略已查阅的条目继续看。';list.append(more);}
 }
 async function listSchedules(run,check){
+  const scope=scheduleScope,credential=token;
+  const current=()=>scheduleScope===scope&&token===credential&&!run.signal.aborted;
   if(check){
+    clearScheduleSnapshots();by('schedule-form').hidden=false;
+    scheduleEnabled=false;scheduleItems=new Set();
+    by('schedule-items').textContent='';by('schedule-observations').textContent='';
     const capability=await request(run,'/v1/mock/capabilities');
-    scheduleEnabled=capability?.mode==='mock-only'&&capability.realProviders===false&&capability.local?.schedules===true;
+    if(!current())throw Error('stale schedules');
+    const mock=capability?.mode==='mock-only'&&capability.realProviders===false;
+    scheduleEnabled=mock&&capability.local?.schedules===true&&capability.storage!=='postgres';
+    if(mock&&capability.storage==='postgres'&&capability.local?.schedules===false&&capability.local?.scheduleSnapshots===true){
+      by('schedule-form').hidden=true;
+      const snapshot=await request(run,'/v1/mock/schedule-snapshots');
+      if(!current())throw Error('stale schedule snapshots');
+      renderScheduleSnapshots(snapshot);
+      return '已读取只读巡检快照，不启动定时任务。';
+    }
     if(!scheduleEnabled){by('schedule-items').textContent='';by('schedule-observations').textContent='';scheduleItems=new Set();return '当前预览未启用定时任务。';}
   }
   const {schedules}=await request(run,schedulePath);

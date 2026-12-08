@@ -144,7 +144,8 @@ function openLocalSettings(panel='providers'){
         '普通 Mock 和直连 Mock 可用；此实例未启用模拟分派计划。'):
       '当前实例只提供普通 Mock 提交。';
     by('settings-schedules').textContent=cap.local.schedules===true?
-      '只读和 Observe 巡检可在工作台设置；Observe 只保存待复核提议。':'当前实例未开启本机巡检。';
+      '只读和 Observe 巡检可在工作台设置；Observe 只保存待复核提议。':
+      cap.local.scheduleSnapshots===true?'可在工作台读取 PostgreSQL 合成巡检快照，不创建或执行巡检。':'当前实例未开启本机巡检。';
     settingsTab(panel);
     settingsDialog.showModal();settingsActive=true;
     if(panel==='safety')by('mock-budget-heading').focus();
