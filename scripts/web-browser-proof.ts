@@ -48,14 +48,19 @@ async function proof(){
   if(!dependencyRoot||dependencyRoot!==argv[2]||!(await lstat(dependencyRoot)).isDirectory())
     throw Error('未找到已核对的独立 Playwright 依赖目录。');
   const require=createRequire(join(dependencyRoot,'rundo-visual-proof.cjs'));
-  const pkg=await (async()=>{
-    try{return await realpath(require.resolve('playwright/package.json'));}
-    catch{throw Error('独立测试环境未安装 Playwright。');}
-  })();
-  if(!within(dependencyRoot,pkg)||JSON.parse(await readFile(pkg,'utf8')).version!==version)
-    throw Error('需要隔离目录中已核对的 Playwright '+version+'，不会安装或联网。');
-  const entry=await realpath(require.resolve('playwright'));
-  if(!within(dirname(pkg),entry))throw Error('Playwright 入口不在已核对的依赖目录。');
+  let dependency:{name:string;packageFile:string}|undefined;
+  for(const name of ['playwright-core','playwright']){
+    try{
+      const packageFile=await realpath(require.resolve(name+'/package.json'));
+      const manifest=JSON.parse(await readFile(packageFile,'utf8')) as {name?:string;version?:string};
+      if(within(dependencyRoot,packageFile)&&manifest.name===name&&manifest.version===version){
+        dependency={name,packageFile};break;
+      }
+    }catch{/* Only a verified local package is accepted. */}
+  }
+  if(!dependency)throw Error('需要隔离目录中已核对的 Playwright '+version+'，不会安装或联网。');
+  const entry=await realpath(require.resolve(dependency.name));
+  if(!within(dirname(dependency.packageFile),entry))throw Error('Playwright 入口不在已核对的依赖目录。');
   const playwright=require(entry) as Playwright;
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};

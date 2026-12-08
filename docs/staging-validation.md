@@ -61,14 +61,14 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 
 ## 独立云端 Chromium 一键验收
 
-同机准备已获准的非 root Linux 隔离运行机、预装的 Chromium（保留沙箱）及独立目录中已核对的 Playwright 1.62.0。先构建 Web，再执行：
+同机准备已获准的非 root Linux 隔离运行机、预装的 Chromium（保留沙箱）及独立目录中已核对的 Playwright 或 Playwright Core 1.62.0。先构建 Web，再执行：
 
 ```sh
 pnpm build:web
 node scripts/web-browser-proof.ts --isolated-runner --playwright-root /absolute/approved-tools --browser /absolute/chromium
 ```
 
-命令不下载、不使用现有用户状态或仓库外工作区。它在临时目录里启动构建版 SQLite Mock 回环服务，使用合成令牌，拦截页面非回环请求，并在 Chromium 中检查桌面与窄屏网格、键盘引用及焦点、计划确认与任务审批、锁定清空。只有浏览器真的执行完成才输出通过结果；它不代表人工视觉审阅、真实 Agent 或真实服务联动通过。无 Chromium、沙箱不能启用、或浏览器不能访问同一回环时停止，不开放端口修补环境。当前云端环境未发现已安装的可运行浏览器；独立浏览器也不能访问该执行器的回环。
+命令不下载、不使用现有用户状态或仓库外工作区。它在临时目录里启动构建版 SQLite Mock 回环服务，使用合成令牌，拦截页面非回环请求，并在 Chromium 中检查桌面与窄屏网格、键盘引用及焦点、计划确认与任务审批、锁定清空。只有浏览器真的执行完成才输出通过结果；它不代表人工视觉审阅、真实 Agent 或真实服务联动通过。无 Chromium、沙箱不能启用、或浏览器不能访问同一回环时停止，不开放端口修补环境。本次已在同一云端执行器用 Debian 官方签名的 Chromium 156.0.8078.79 通过上述自动验收，保留浏览器沙箱；没有开放回环。未进行人工逐像素视觉评审，也未验证真实 Agent 或外部渠道。
 
 ## 可选 PostgreSQL 的合成回环验收
 
