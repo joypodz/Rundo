@@ -122,3 +122,16 @@ test('VS Code extension keeps its host-provided API and cannot import server int
   assert.match(violation(server,resolve(server.dir,'src/fake.ts'),'rundo-local-preview',all)!,/entry point/);
   assert.match(violation(editor,entry,'../../packages/db/src/index.ts',all)!,/relative path/);
 });
+
+test('relocated driver fixtures are not exported or transitively imported by the production workspaces',async()=>{
+  const all=await workspaces(),drivers=all.get('@rundo/agent-drivers')!;
+  const names=['http-mock','mock-sse','codex-mock-driver','codex-sealed-account-probe'];
+  const declared=Object.values(drivers.exports??{});
+  const sources=await readdir(resolve(drivers.dir,'src'));
+  for(const name of names){
+    assert.ok(!declared.some(value=>value.endsWith('/'+name+'.ts')));
+    assert.ok(!sources.includes(name+'.ts'));
+    await readFile(resolve(root,'tests/helpers/agent-drivers',name+'.ts'));
+  }
+  assert.match(violation(drivers,resolve(drivers.dir,'src/fake.ts'),'../../../tests/helpers/agent-drivers/http-mock.ts',all)!,/relative path/);
+});

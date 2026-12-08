@@ -8,20 +8,22 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test \"test/*.test.ts\" && vitest run --project unit",
     "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
     "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts && pnpm --filter @rundo/web test",
     "dev": "node apps/server/src/main.ts",
-    "smoke": "node scripts/smoke.ts",
+    "smoke": "node scripts/smoke.ts && vitest run --project smoke",
     "demo:web": "node scripts/web-demo.ts",
     "rundo": "node scripts/rundo.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/ws": "8.18.2",
+    "msw": "3.0.9",
     "turbo": "^2.6.0",
     "typescript": "~5.9.3",
+    "vitest": "5.1.2",
     "ws": "8.23.1"
   }
 }

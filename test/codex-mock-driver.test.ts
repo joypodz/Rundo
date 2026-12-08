@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {listenFixtureWeb} from './fixtures/loopback-web.ts';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {CodexMockDriver} from '../packages/agent-drivers/src/codex-mock-driver.ts';
+import {CodexMockDriver} from '../tests/helpers/agent-drivers/codex-mock-driver.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 import {inspectCodexHandshake} from '../packages/agent-drivers/src/codex-probe.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';

@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import test from 'node:test';
-import {HttpMockDriver} from '../packages/agent-drivers/src/http-mock.ts';
+import {HttpMockDriver} from '../tests/helpers/agent-drivers/http-mock.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {ControlPlane} from '../apps/server/src/control-plane.ts';
 

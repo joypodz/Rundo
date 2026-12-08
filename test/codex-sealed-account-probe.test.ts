@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {inspectSealedCodexSignedOut} from '../packages/agent-drivers/src/codex-sealed-account-probe.ts';
+import {inspectSealedCodexSignedOut} from '../tests/helpers/agent-drivers/codex-sealed-account-probe.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 
 function fixture(response:unknown,failed=false){

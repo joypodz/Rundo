@@ -45,7 +45,7 @@ SQLite 预览明确设定 `RUNDO_MOCK_DEVICE_WS=1` 后，原生测试客户端�
 
 ## 回环 Agent 传输替身
 
-`@rundo/agent-drivers/http-mock` 仅用于测试本地 HTTP 执行端的接单、按原幂等键查询、状态观察和取消确认。地址固定为 `127.0.0.1`，拒绝跳转和无效响应。当前预览仍用内置 Mock；回环替身不连接真实 Agent，也不实现厂商协议或 HTTP/SSE。
+`tests/helpers/agent-drivers/http-mock.ts` 仅用于测试本地 HTTP 执行端的接单、按原幂等键查询、状态观察和取消确认。地址固定为 `127.0.0.1`，拒绝跳转和无效响应。当前预览仍用内置 Mock；回环替身不连接真实 Agent，也不实现厂商协议或 HTTP/SSE。
 
 ## 离线 Agent 登记
 
