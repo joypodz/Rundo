@@ -15,11 +15,17 @@ if(process.platform==='win32')throw Error('This source-start proof requires a Un
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
+const guard=file('./guard-production-imports.mjs'), run=promisify(execFile);
 try{
   const directory=join(root,'owner'),workspace=join(root,'test-workspace');
   await mkdir(workspace,{mode:0o700});
   const env={HOME:root,PATH:'',LANG:'C.UTF-8',RUNDO_DAEMON_DIR:directory,RUNDO_WEB_ASSETS:'built'};
-  const init=await promisify(execFile)(executable,[file('../apps/cli/dist/rundo.mjs'),'daemon','init'],{env,cwd:root,timeout:5000});
+  // Prove the preload actually rejects a known preview module, including when application code catches it.
+  await assert.rejects(run(executable,['--import',guard,'--input-type=module','--eval',
+    'try { await import(process.argv[1]); } catch (error) { console.error(error.message); }',
+    new URL('../packages/protocol/src/preview.ts',import.meta.url).href],{env,cwd:root,timeout:5000}),
+    error=>error instanceof Error&&'stderr' in error&&String(error.stderr).includes('RUNDO_PRODUCTION_IMPORT_GUARD: packages/protocol/src/preview.ts'));
+  const init=await run(executable,[file('../apps/cli/dist/rundo.mjs'),'daemon','init'],{env,cwd:root,timeout:5000});
   assert.deepEqual(JSON.parse(init.stdout),{ready:true,created:true});
   const tokenFile=join(directory,'local.token');
   assert.equal((await lstat(tokenFile)).mode&0o777,0o600);
@@ -30,15 +36,22 @@ try{
     workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),'proved-terminal'],
     searchPath:[workspace],
   }}),{mode:0o600,flag:'wx'});
-  const child=spawn(executable,[file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
+  const child=spawn(executable,['--import',guard,file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
     {env,cwd:root,stdio:['ignore','pipe','pipe']});
   const closed=once(child,'close');
   void closed.catch(()=>{});
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
-  child.stderr.resume();
+  let blocked='';
+  child.stderr.setEncoding('utf8').on('data',chunk=>{
+    // Keep only bounded diagnostics from the synthetic process, never its config.
+    if(blocked.length<2048)blocked+=String(chunk).slice(0,2048-blocked.length);
+  });
   const signal=AbortSignal.timeout(12_000);
   try{
-    const [line]=await once(lines,'line',{signal});
+    const [line]=await Promise.race([once(lines,'line',{signal}),closed.then(()=>{
+      const rejected=blocked.match(/RUNDO_PRODUCTION_IMPORT_GUARD:[^\r\n]{0,200}/)?.[0];
+      throw Error(rejected??'The isolated production Web process closed before reporting readiness.');
+    })]);
     const {ready,url}=JSON.parse(line) as {ready:boolean;url:string};
     assert.equal(ready,true);
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -66,8 +79,10 @@ try{
     const {chunks}=await (await send(path+'/output')).json() as {chunks:{text:string}[]};
     assert.equal(chunks[0]?.text,'fixture output');
     assert.equal((await lstat(join(directory,'runtime.sqlite'))).mode&0o777,0o600);
-    child.kill('SIGTERM');assert.deepEqual(await closed,[0,null]);
-    console.log('源码启动验收通过：生产 CLI 初始化、独立回环 Web、SQLite 启动审批与合成 ACP 终态。');
+    child.kill('SIGTERM');
+    assert.doesNotMatch(blocked,/RUNDO_PRODUCTION_IMPORT_GUARD/);
+    assert.deepEqual(await closed,[0,null]);
+    console.log('源码启动验收通过：生产 CLI 初始化、独立回环 Web、SQLite 启动审批与合成 ACP 终态；生产进程未加载验收替身模块。');
   }finally{
     lines.close();
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
