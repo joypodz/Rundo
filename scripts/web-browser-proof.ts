@@ -552,6 +552,30 @@ async function proof(){
       document.querySelector('#action-limit-current')?.textContent===''&&
       document.querySelector('#watchdog-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
+    step='SQLite 停止后续巡检不取消已经提交的 Mock 任务';
+    await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
+    await contains('#web-pulse','本机 Mock 已连接');
+    await enabled('#schedule-list');await loc('#schedule-list').press('Enter');
+    await enabled('#schedule-save');
+    await loc('#schedule-prompt').fill('合成只读巡检，记录保留');
+    await loc('#schedule-seconds').fill('5');await loc('#schedule-runs').fill('8');
+    await loc('#schedule-save').click();await contains('#web-status','已保存只读定时任务');
+    const lastRun='#schedule-items button:has-text("查看上次任务")';
+    for(let attempt=0;attempt<8;attempt++){
+      await delay(975);
+      await enabled('#schedule-list');await loc('#schedule-list').press('Enter');await enabled('#schedule-list');
+      if(await page.evaluate(()=>[...document.querySelectorAll('#schedule-items button')].some(b=>b.textContent==='查看上次任务')))break;
+    }
+    await loc(lastRun).press('Enter');await contains('#web-output','pending');
+    const previous=await page.evaluate(()=>document.querySelector<HTMLInputElement>('#web-id')?.value);
+    if(!previous||!/^[-a-f0-9]{36}$/.test(previous))throw Error('未打开原模拟任务');
+    await loc('#schedule-items button:has-text("停止定时任务")').press('Enter');
+    await contains('#web-status','已经提交的任务不受影响');
+    await contains('#schedule-items','已停止');
+    await loc(lastRun).press('Enter');await contains('#web-output','pending');
+    await until(id=>document.querySelector<HTMLInputElement>('#web-id')?.value===id,previous);
+    await loc('#lock').click();
+    await until(()=>document.querySelector('#schedule-items')?.textContent==='',null);
     step='SQLite 模拟观察提议只呈现文本并允许显式忽略';
     await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
     await contains('#web-pulse','本机 Mock 已连接');
@@ -602,7 +626,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,syntheticPgScheduleProjection:true,sqliteObserveReview:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,syntheticPgScheduleProjection:true,sqliteObserveReview:true,sqliteScheduleStopScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

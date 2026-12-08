@@ -1,3 +1,4 @@
+import type {ScheduleListProps} from '../apps/web/src/web-schedule-list-view.ts';
 import type {ObserveProposalProps} from '../apps/web/src/web-observe-proposal-view.ts';
 import type {PairInventoryProps} from '../apps/web/src/web-pair-inventory-view.ts';
 import type {CatalogViewProps} from '../apps/web/src/web-agent-catalog-view.ts';
@@ -132,7 +133,15 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const pairNodeDisplay:string[]=[];
   const pairNodeList={set textContent(_value:string){pairNodeDisplay.length=0;},
     append(row:{textContent:string}){pairNodeDisplay.push(row.textContent);}};
-  const rundoInboxView={mountObserveProposals(){
+  const rundoInboxView={mountScheduleList(){
+    return {render(view:ScheduleListProps){
+      buttons.delete('停止定时任务');buttons.delete('查看上次任务');
+      for(const row of view.rows)if(view.enabled){
+        if(row.stoppable)buttons.set('停止定时任务',()=>view.stop(row.id));
+        if(row.hasLast)buttons.set('查看上次任务',()=>view.openLast(row.id));
+      }
+    }};
+  },mountObserveProposals(){
     return {render(view:ObserveProposalProps){
       buttons.delete('忽略这条观察提议');
       for(const row of view.rows)if(view.dismissEnabled)buttons.set('忽略这条观察提议',()=>view.dismiss(row.id));
@@ -1159,8 +1168,14 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await latest({preventDefault(){}});
   assert.equal(details().state,'queued');
   const stopSchedule=buttons.get('停止定时任务');assert.ok(stopSchedule);
+  await fire('schedule-list');
   await stopSchedule({preventDefault(){}});
+  assert.equal(db.mockSchedules(who)[0]?.state,'scheduled');
+  const currentStop=buttons.get('停止定时任务');assert.ok(currentStop);
+  await currentStop({preventDefault(){}});
   assert.match(element('web-status').textContent,/以后不再触发/);
+  assert.equal(details().state,'queued');
+  assert.equal(db.mockSchedules(who)[0]?.state,'stopped');
   now+=5000;
   assert.equal(db.tickMockSchedules(),0);
   const beforeObserve=db.receipts(who,'accepted').length;

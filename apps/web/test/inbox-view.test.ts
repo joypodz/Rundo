@@ -1,3 +1,4 @@
+import {ScheduleListView} from '../src/web-schedule-list-view.ts';
 import {ObserveProposalView} from '../src/web-observe-proposal-view.ts';
 import {ScheduleSnapshotView} from '../src/web-schedule-snapshot-view.ts';
 import {ThreadReceiptView} from '../src/web-thread-receipt-view.ts';
@@ -213,4 +214,18 @@ test('React Observe proposals escape suggestion text and show only the explicit 
   assert.match(markup,/<button type="button" disabled="">忽略这条观察提议<\/button>/);
   assert.doesNotMatch(markup,/<form|<em>|<a /);
   assert.match(view([]),/暂无待复核的观察提议/);
+});
+
+
+test('React SQLite Mock schedule controls separate future stops from viewing existed tasks',()=>{
+  const render=(enabled:boolean)=>renderToStaticMarkup(createElement(ScheduleListView,{enabled,rows:[
+    {id:'live',label:'只读 <test> 已安排',stoppable:true,hasLast:true},
+    {id:'done',label:'只读 已停止',stoppable:false,hasLast:true},
+  ],stop:()=>assert.fail('Rendering must not stop a schedule'),openLast:()=>assert.fail('Rendering must not open a task')}));
+  const markup=render(false);
+  assert.match(markup,/&lt;test&gt;/);
+  assert.equal((markup.match(/停止定时任务/g)??[]).length,1);
+  assert.equal((markup.match(/查看上次任务/g)??[]).length,2);
+  assert.equal((markup.match(/disabled=""/g)??[]).length,3);
+  assert.doesNotMatch(render(true),/disabled|<test>/);
 });

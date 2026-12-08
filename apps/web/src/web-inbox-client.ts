@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {ScheduleListView,type ScheduleListProps} from './web-schedule-list-view.ts';
 import {ObserveProposalView,type ObserveProposalProps} from './web-observe-proposal-view.ts';
 import {ScheduleSnapshotView,type ScheduleSnapshotProps} from './web-schedule-snapshot-view.ts';
 import {ThreadReceiptView,type ThreadReceiptProps} from './web-thread-receipt-view.ts';
@@ -30,6 +31,10 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountScheduleList(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:ScheduleListProps){flushSync(()=>root.render(h(ScheduleListView,view)));}});
   },
   mountObserveProposals(element:Element){
     const root=createRoot(element);

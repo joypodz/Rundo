@@ -3,7 +3,7 @@ import {webScheduleSnapshotsHtml,webScheduleSnapshotsScript} from './web-schedul
 export const webTaskScheduleHtml=`
 <section aria-labelledby="schedule-heading"><h2 id="schedule-heading">定时巡检</h2>
 <p>仅 Mock 预览。SQLite 巡检和 PostgreSQL 只读快照分别显式启用，不调用真实服务。</p>
-<button id="schedule-list" disabled>读取定时任务</button><ul id="schedule-items"></ul>
+<button id="schedule-list" disabled>读取定时任务</button><div id="schedule-list-view"><ul id="schedule-items" aria-label="SQLite 模拟巡检计划"></ul></div>
 <h3>观察提议（不执行）</h3><div id="observe-proposal-view"><ul id="schedule-observations" aria-label="待人工复核的模拟观察提议"></ul></div>
 <form id="schedule-form" autocomplete="off">
 <label for="schedule-prompt">定时任务内容</label><textarea id="schedule-prompt" maxlength="3000" rows="2" required></textarea>
@@ -16,9 +16,51 @@ export const webTaskScheduleHtml=`
 ${webScheduleSnapshotsHtml}</section>`;
 
 export const webTaskScheduleScript=webScheduleSnapshotsScript+String.raw`
-let scheduleDraft,scheduleEnabled=false,scheduleItems=new Set(),scheduleScope=0;
+let scheduleDraft,scheduleEnabled=false,scheduleRows=new Map(),scheduleScope=0,scheduleEpoch=0;
 const schedulePath='/v1/mock/schedules';
 const observePath='/v1/mock/observe-proposals';
+const scheduleListView=inboxView?globalThis.rundoInboxView.mountScheduleList?.(by('schedule-list-view')):null;
+function clearScheduleList(){
+  scheduleEpoch++;scheduleRows=new Map();renderScheduleList(false);
+}
+function renderScheduleList(ready){
+  const epoch=scheduleEpoch,credential=token,enabled=Boolean(ready&&token&&scheduleEnabled);
+  const rows=[...scheduleRows.entries()].map(([id,row])=>({
+    id,label:id+' · '+row.modeLabel+' · '+row.stateLabel+' · '+row.count+' 次',
+    stoppable:row.state==='scheduled',hasLast:Boolean(row.lastTaskId),
+  }));
+  const stop=id=>scheduleAction('stop',id,epoch,credential);
+  const openLast=id=>scheduleAction('last',id,epoch,credential);
+  if(scheduleListView){scheduleListView.render({rows,enabled,stop,openLast});return;}
+  const list=by('schedule-items');list.textContent='';
+  for(const row of rows){
+    const item=document.createElement('li');item.textContent=row.label+' ';
+    for(const [allowed,label,actOn] of [[row.stoppable,'停止定时任务',stop],[row.hasLast,'查看上次任务',openLast]]){
+      if(!allowed)continue;
+      const button=document.createElement('button');button.type='button';button.textContent=label;button.disabled=!enabled;
+      button.addEventListener('click',()=>actOn(row.id));item.append(button);
+    }
+    list.append(item);
+  }
+}
+function scheduleAction(action,id,epoch,credential){
+  const scope=scheduleScope;
+  const current=()=>scope===scheduleScope&&epoch===scheduleEpoch&&token===credential&&Boolean(token&&scheduleEnabled);
+  if(operation||!current())return;
+  const row=scheduleRows.get(id);if(!row)return;
+  if(action==='last'&&row.lastTaskId){target.value=row.lastTaskId;return view();}
+  if(action!=='stop'||row.state!=='scheduled')return;
+  return act(async run=>{
+    clearScheduleList();
+    const receipt=await request(run,schedulePath+'/'+id+'/stop','POST');
+    if(scope!==scheduleScope||token!==credential||run.signal.aborted||!scheduleEnabled)return '原巡检列表已关闭。';
+    if(receipt?.schedule?.id!==id||!['stopped','complete'].includes(receipt.schedule.state))throw Error('schedule stop result');
+    await listSchedules(run,false);
+    return receipt.schedule.state==='complete'?'这个巡检已结束；已经提交的任务不受影响。':
+      '以后不再触发；已经提交的任务不受影响。';
+  });
+}
+
 const observeView=inboxView?globalThis.rundoInboxView.mountObserveProposals?.(by('observe-proposal-view')):null;
 let observeEpoch=0,observeRows=[],observeLoaded=false,observeMore=false;
 function clearObservations(){
@@ -57,13 +99,13 @@ function dismissObservation(id,epoch,credential){
 
 function resetSchedules(){
   scheduleScope++;clearScheduleSnapshots();by('schedule-form').hidden=false;
-  scheduleDraft=undefined;scheduleEnabled=false;scheduleItems=new Set();
-  by('schedule-items').textContent='';clearObservations();by('schedule-mode').value='readonly';by('schedule-prompt').value='';
+  scheduleDraft=undefined;scheduleEnabled=false;
+  clearScheduleList();clearObservations();by('schedule-mode').value='readonly';by('schedule-prompt').value='';
   by('schedule-seconds').value='60';by('schedule-runs').value='1';
 }
 function scheduleControls(ready){
   by('schedule-list').disabled=!ready;by('schedule-save').disabled=by('schedule-mode').disabled=!(ready&&scheduleEnabled);
-  renderObservations(ready);
+  renderScheduleList(ready);renderObservations(ready);
 }
 async function listObservations(run){
   clearObservations();
@@ -85,14 +127,14 @@ async function listObservations(run){
 async function listSchedules(run,check){
   const scope=scheduleScope,credential=token;
   const current=()=>scheduleScope===scope&&token===credential&&!run.signal.aborted;
+  clearScheduleList();
   if(check){
     clearScheduleSnapshots();by('schedule-form').hidden=false;
-    scheduleEnabled=false;scheduleItems=new Set();
-    by('schedule-items').textContent='';clearObservations();
+    scheduleEnabled=false;clearObservations();
     const capability=await request(run,'/v1/mock/capabilities');
     if(!current())throw Error('stale schedules');
     const mock=capability?.mode==='mock-only'&&capability.realProviders===false;
-    scheduleEnabled=mock&&capability.local?.schedules===true&&capability.storage!=='postgres';
+    scheduleEnabled=mock&&capability.local?.schedules===true&&capability.storage==='sqlite';
     if(mock&&capability.storage==='postgres'&&capability.local?.schedules===false&&capability.local?.scheduleSnapshots===true){
       by('schedule-form').hidden=true;
       const snapshot=await request(run,'/v1/mock/schedule-snapshots');
@@ -100,37 +142,23 @@ async function listSchedules(run,check){
       renderScheduleSnapshots(snapshot);
       return '已读取只读巡检快照，不启动定时任务。';
     }
-    if(!scheduleEnabled){by('schedule-items').textContent='';clearObservations();scheduleItems=new Set();return '当前预览未启用定时任务。';}
+    if(!scheduleEnabled)return '当前预览未启用定时任务。';
   }
+  if(!scheduleEnabled)throw Error('SQLite Mock schedule unavailable');
+  const epoch=scheduleEpoch;
   const {schedules}=await request(run,schedulePath);
+  if(!current()||epoch!==scheduleEpoch||!scheduleEnabled)throw Error('stale schedule list');
   if(!Array.isArray(schedules)||schedules.length>16)throw Error('schedules');
-  const list=by('schedule-items');list.textContent='';scheduleItems=new Set();
+  const rows=new Map(),labels={scheduled:'已安排',stopped:'已停止',complete:'已结束'};
   for(const row of schedules){
-    if(!row||!uuid.test(row.id)||!['readonly','observe'].includes(row.mode)||!['scheduled','stopped','complete'].includes(row.state)||
-      !Number.isInteger(row.issuedRuns)||!Number.isInteger(row.maxRuns)||row.issuedRuns<0||row.issuedRuns>row.maxRuns||row.maxRuns>8)
-      throw Error('schedule');
-    scheduleItems.add(row.id);
-    const item=document.createElement('li');
-    item.textContent=row.id+' · '+(row.mode==='observe'?'观察':'只读')+' · '+row.state+' · '+row.issuedRuns+'/'+row.maxRuns+' 次 ';
-    if(row.state==='scheduled'){
-      const stop=document.createElement('button');stop.type='button';stop.textContent='停止定时任务';
-      stop.addEventListener('click',()=>{
-        if(!scheduleItems.has(row.id)||!scheduleEnabled)return;
-        return act(async active=>{
-          await request(active,schedulePath+'/'+row.id+'/stop','POST');
-          await listSchedules(active,false);
-          return '以后不再触发；已经提交的任务不受影响。';
-        });
-      });
-      item.append(stop);
-    }
-    if(uuid.test(row.lastTaskId??'')){
-      const last=document.createElement('button');last.type='button';last.textContent='查看上次任务';
-      last.addEventListener('click',()=>{if(operation||!token||!scheduleItems.has(row.id))return;target.value=row.lastTaskId;return view();});
-      item.append(last);
-    }
-    list.append(item);
+    if(!row||typeof row.id!=='string'||!uuid.test(row.id)||rows.has(row.id)||!['readonly','observe'].includes(row.mode)||
+      typeof row.state!=='string'||!Object.hasOwn(labels,row.state)||!Number.isInteger(row.issuedRuns)||!Number.isInteger(row.maxRuns)||
+      row.issuedRuns<0||row.issuedRuns>row.maxRuns||row.maxRuns<1||row.maxRuns>8||
+      (row.lastTaskId!=null&&(typeof row.lastTaskId!=='string'||!uuid.test(row.lastTaskId))))throw Error('schedule');
+    rows.set(row.id,{modeLabel:row.mode==='observe'?'观察':'只读',state:row.state,stateLabel:labels[row.state],
+      count:row.issuedRuns+'/'+row.maxRuns,lastTaskId:row.mode==='readonly'&&row.issuedRuns>0?row.lastTaskId:undefined});
   }
+  scheduleRows=rows;renderScheduleList(false);
   await listObservations(run);
   return schedules.length?'已读取定时任务。':'没有定时任务。';
 }
