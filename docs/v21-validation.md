@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 生产与演练隔离 | 独立生产 CLI 单文件 ESM；真实执行入口不加载演练组合；沙盒替身由测试目录注入 | 保留旧 Smoke 与 Mock 回环。旧预览仍有 App/DB 演练模块，不能宣称全仓库零 Mock |
 | 本地 ACP 2.0 | 标准 SDK + stdio、一次性只读审批、受控会话工具、同会话插话/排队、确认取消 | 固定 stdio 对端覆盖；未验证实际 Codex、Qoder、Claude 登录或安装。目录护栏不是操作系统沙盒 |
+| 本地 Docker 沙盒驱动 | 仅显式配置 Linux 本地 Docker 和预装镜像摘要，预检拒绝卷声明、禁网络和自动拉取；只有预登记向量经授权可执行 | 用仿真传输验证生命周期、隔离参数和失败闭锁；当前没有 Docker 守护进程，未接生产调度或 E2B |
 | 自定义本机 JS 插件 | Unix 上用 `rundo plugin run <私有配置> --trusted-local` 显式调用已审核、按 SHA-256 锁定的独立 .mjs／.cjs，独立进程处理有界 stdin/IPC | 合成插件和单文件 CLI 已验证；进程隔离不是 OS 沙盒，不接受不可信插件，暂未接 Web 调度、Windows 或第三方安装 |
 | 设备与端云 | 已登记设备的租约、回执、排序、可重连内存缓冲和有限任务中继 | 同机及合成 SSE/POST、Mock WSS。未证明真实跨网络迁移、Windows ACL 或当前云环境的原生 Unix 路径绑定 |
 | SQLite 默认 / PostgreSQL 可选 | 两种受控直连生产入口；PostgreSQL 私有设置、持久时间线、可选受控产物、一次性路径读取审批与事务提交后的匿名唤醒，断线仍轮询 | SQLite 与内存 PGlite 合成 ACP；真实生产 PostgreSQL 实例未验证。PostgreSQL 暂不支持智能分派、设备隧道 |
