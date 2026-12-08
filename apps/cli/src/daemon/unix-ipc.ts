@@ -2,22 +2,30 @@ import {timingSafeEqual} from 'node:crypto';
 import {chmod,lstat,realpath} from 'node:fs/promises';
 import {createServer,type Socket} from 'node:net';
 import {isAbsolute,join,parse} from 'node:path';
+import {localTaskId,type LocalTaskStatus} from './runtime-bridge.ts';
 
 const fail=()=>Error('本机 Daemon 套接字配置无效');
 const validToken=(token:string)=>typeof token==='string'&&/^[a-f0-9]{64}$/.test(token);
-export function isDaemonHealthFrame(body:Uint8Array,expected:Uint8Array){
-  if(body.length>1024||expected.length!==64)return false;
+type Frame={op:'ping'}|{op:'task-status';id:string};
+export function daemonFrame(body:Uint8Array,expected:Uint8Array):Frame|undefined{
+  if(body.length>1024||expected.length!==64)return undefined;
   try{
     const line=new TextDecoder('utf-8',{fatal:true}).decode(body);
-    if(!line.endsWith('\n')||line.indexOf('\n')!==line.length-1)return false;
+    if(!line.endsWith('\n')||line.indexOf('\n')!==line.length-1)return undefined;
     const request=JSON.parse(line);
-    return Boolean(request&&!Array.isArray(request)&&typeof request==='object'&&Object.keys(request).length===2&&
-      request.op==='ping'&&validToken(request.token)&&timingSafeEqual(expected,Buffer.from(request.token,'ascii')));
-  }catch{return false;}
+    if(!request||Array.isArray(request)||typeof request!=='object'||!validToken(request.token)||
+      !timingSafeEqual(expected,Buffer.from(request.token,'ascii')))return;
+    const count=Object.keys(request).length;
+    if(count===2&&request.op==='ping')return {op:'ping'};
+    if(count===3&&request.op==='task-status'&&localTaskId(request.id))return {op:'task-status',id:request.id};
+  }catch{return undefined;}
 }
-type Options=Readonly<{directory:string;token:string}>;
+export function isDaemonHealthFrame(body:Uint8Array,expected:Uint8Array){
+  return daemonFrame(body,expected)?.op==='ping';
+}
+type Options=Readonly<{directory:string;token:string;taskStatus?:(id:string)=>Promise<LocalTaskStatus|undefined>}>;
 
-/** Local Unix health control socket. It accepts no execution, paths, task, or asset input. */
+/** Local Unix control socket; the optional bridge accepts only scoped task status lookups. */
 export async function listenUnixDaemonHealth(options:Options){
   const owner=process.getuid?.();
   if(process.platform==='win32'||owner===undefined)throw Error('当前平台需要专用的本机套接字后端');
@@ -30,18 +38,25 @@ export async function listenUnixDaemonHealth(options:Options){
   if(Buffer.byteLength(path)>=100)throw fail();
   const expected=Buffer.from(token,'ascii');
   const open=new Set<Socket>();let ready=false,closing:Promise<void>|undefined;
-  const server=createServer(socket=>{
+  const server=createServer({allowHalfOpen:true},socket=>{
     if(!ready||open.size>=16){socket.destroy();return;}
     open.add(socket);socket.once('close',()=>open.delete(socket));
     socket.once('error',()=>socket.destroy());
     socket.setTimeout(1000,()=>socket.destroy());
-    let body=Buffer.alloc(0);
+    let body=Buffer.alloc(0),handled=false;
     socket.on('data',value=>{
-      if(body.length+value.length>1024){socket.destroy();return;}
+      if(handled||body.length+value.length>1024){socket.destroy();return;}
       body=Buffer.concat([body,value]);
       const newline=body.indexOf(10);
       if(newline<0)return;
-      socket.end(isDaemonHealthFrame(body,expected)?'{"ok":true,"transport":"unix"}\n':'{"ok":false}\n');
+      handled=true;
+      const frame=daemonFrame(body,expected);
+      if(frame?.op==='ping'){socket.end('{"ok":true,"transport":"unix"}\n');return;}
+      if(frame?.op!=='task-status'||!options.taskStatus){socket.end('{"ok":false}\n');return;}
+      // Exactly one request in flight per socket; unauthenticated input never reaches the bridge.
+      void Promise.resolve().then(()=>options.taskStatus?.(frame.id)).then(task=>{
+        if(!socket.destroyed)socket.end(JSON.stringify(task?{ok:true,task}:{ok:false})+'\n');
+      },()=>{if(!socket.destroyed)socket.end('{"ok":false}\n');});
     });
   });
   const close=()=>{
