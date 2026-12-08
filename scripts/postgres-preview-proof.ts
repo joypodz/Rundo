@@ -11,6 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {sampleWorkbook} from './sample-workbook.ts';
+import {seedMockChildLog} from './fixtures/child-log.ts';
 
 const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic [--abrupt-writer | --mock-steering]（固定回环主机和测试角色）';
 if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);process.exit(0);}
@@ -416,6 +417,15 @@ try{
   const awaited=await call('/v1/tasks/'+task.id+'/await',{ids:[childId],seconds:0});
   assert.deepEqual(await awaited.json(),{tasks:[{id:childId,state:'cancelled'}],complete:true});
   assert.equal((await call('/v1/tasks/'+task.id+'/await',{ids:[task.id],seconds:0})).status,404);
+  const childLog=await seedMockChildLog(call),childLogPath='/v1/mock/tasks/'+childLog.childId+'/child-log';
+  assert.equal((await call(childLogPath,undefined,false)).status,401);
+  const journal=await (await call(childLogPath)).json() as {entries:Array<{seq:number;code:string}>;nextAfter:number};
+  assert.ok(journal.entries.some(row=>row.code==='running'));
+  assert.equal(journal.entries[0]?.seq,1);
+  assert.ok(!JSON.stringify(journal).includes(childLog.marker));
+  const resumed=await (await call(childLogPath+'?after=2')).json() as {entries:Array<{seq:number;code:string}>};
+  assert.equal(resumed.entries[0]?.seq,3);
+  assert.equal((await call(childLogPath+'?after=1e0')).status,400);
   const mcp=(id:string,body:object,session?:string)=>fetch(origin+'/v1/mock/tasks/'+id+'/mcp',{
     method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',
       ...(session?{'MCP-Session-Id':session}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(3000),

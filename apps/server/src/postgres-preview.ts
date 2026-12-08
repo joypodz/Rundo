@@ -16,6 +16,7 @@ import {makeProtocolFixture} from './protocol-fixture.ts';
 import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
 import {PostgresMockDriver,postgresMockExecutionMigration,postgresMockSteeringAcknowledgementMigration} from './postgres-mock-driver.ts';
+import {mockChildLogRoutes} from './mock-child-log.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {PostgresMockCompletion,postgresMockCompletionMigration,readPostgresCompletionSecret} from './postgres-mock-completion.ts';
 import {ExecutionWorker} from './execution-worker.ts';
@@ -149,9 +150,12 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const result=await inbox.receive(owner,input,driverId,approvalTtl);
     return c.json(result,result.duplicate?200:201);
   });
+  app.route('/',mockChildLogRoutes(()=>owner,(who,id,after)=>db.mockChildLogTrace(who,id,after)));
   app.get('/v1/tasks/:id',async c=>{
-    const task=await db.get(owner,c.req.param('id'));
-    return task?c.json({task}):c.json({error:'任务不存在'},404);
+    const id=c.req.param('id'),task=await db.get(owner,id);
+    if(!task)return c.json({error:'任务不存在'},404);
+    const childLog=task.externalId&&await db.mockChildLogTrace(owner,id,Number.MAX_SAFE_INTEGER);
+    return c.json({task,...(childLog?{mockChildLog:true}:{})});
   });
   app.post('/v1/tasks/:id/approval',async c=>{
     const task=await db.decideApproval(owner,c.req.param('id'),ApprovalDecision.parse(await c.req.json()));

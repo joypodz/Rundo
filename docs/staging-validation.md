@@ -112,3 +112,8 @@ RUNDO_STORAGE_BACKEND=postgres PORT=8790 node scripts/postgres-observer.ts --loc
 ### PostgreSQL 合成转向队列
 
 `scripts/postgres-concurrency-proof.ts` 在临时测试 schema 显式加载独立合成转向表，不随正常预览迁移。它核对双连接并发、为人类保留一席、待发送的人类指令优先、确认超时转人工复核而不重发，以及取消时去除原文。默认不迁移、不启用转向。设置 `RUNDO_MOCK_PG_STEERING=1` 可在 PostgreSQL 预览通过 Web 提交并读取运行中 Mock 指令状态，回执只绑定原执行并记录不可逆摘要，不执行文本。未确认的转向可在原任务 Web 页面放弃。凭据绑定操作者、任务、原执行及指令，同一请求可安全重试。放弃不代表确认，之后可发送新指令；另设独立 `RUNDO_MOCK_PG_COMPLETION_SECRET`（64 位小写十六进制，不与预览令牌、渠道密钥相同），可验证签名 Mock 完成申请。人工指令待发送、发送中或待复核时只暂缓新申请，不消耗序号，也不写终态回执。放弃复核后可重试；重复申请只返回原结果。该接口不接受通用 Agent 回调，不拦截实已观察到的终态。可用 `scripts/postgres-preview-proof.ts --isolated-synthetic --mock-steering` 复验。
+
+
+### Web 子任务合成日志
+
+SQLite 与可选 PostgreSQL 仅对已挂接原 Mock 执行的内部子任务提供合成日志。接口从当前所有者的子任务记录读取有限序号，输出固定事件代码；不读真实终端、提示词、命令、路径、密钥或后台推理。首次显式读取后可续读，跟随原任务状态流时同步刷新；切换任务、令牌或锁屏立即清空。合成日志与普通状态时间线独立。真实输出需要另行验收可信来源、按原执行授权、保留与删除策略，不能复用此接口上传真实内容。

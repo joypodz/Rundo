@@ -1,5 +1,5 @@
 import type {ApprovalDecision,PreviewReceiptScope,Principal,RemoteStatus} from '@rundo/protocol';
-import {WebChannelSource} from '@rundo/protocol';
+import {MockScheduleInstallation,WebChannelSource} from '@rundo/protocol';
 import {Conflict,type Approval,type Task} from './index.ts';
 import type {PostgresMockSteering} from './postgres-mock-steering.ts';
 import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
@@ -200,6 +200,20 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       WHERE e.task_id=$3 AND t.tenant=$1 AND t.actor=$2 AND e.seq::bigint>$4::bigint ORDER BY e.seq LIMIT 51
     `,[who.tenant,who.actor,id,after]);
     return rows;
+  }
+  async mockChildLogTrace(who:Principal,id:string,after:number){
+    const {rows}=await this.database.query<{seq:number;kind:string;state:string}>(`
+      SELECT e.seq,e.kind,e.state FROM rundo_tasks t
+      JOIN rundo_task_children c ON c.task_id=t.id
+      JOIN rundo_tasks p ON p.id=c.parent_id AND p.tenant=t.tenant AND p.actor=t.actor
+      JOIN rundo_mock_executions m ON m.id=t.external_id AND m.idempotency_key=t.id||':start'
+      LEFT JOIN rundo_task_trace e ON e.task_id=t.id AND e.seq::bigint>$4::bigint
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.driver_id='preview-mock'
+        AND NOT t.external_source AND t.channel IN ('web','cli','vscode') AND t.installation<>$5
+      ORDER BY e.seq LIMIT 21
+    `,[who.tenant,who.actor,id,after,MockScheduleInstallation]);
+    if(!rows.length)return undefined;
+    return rows.filter(row=>row.seq!==null);
   }
   async runnable(after:string){
     const {rows}=await this.database.query<{id:string;tenant:string;actor:string}>(`

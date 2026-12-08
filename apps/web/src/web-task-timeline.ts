@@ -1,3 +1,5 @@
+import {webChildLogHtml,webChildLogScript} from './web-child-log.ts';
+
 export const webTaskTimelineHtml=`
 <section aria-labelledby="timeline-heading"><h2 id="timeline-heading">任务时间线</h2>
 <p>按接单、审批、执行和结束折叠。只显示已记录的状态事件，不是终端输出。</p>
@@ -11,9 +13,10 @@ export const webMockExecutionHtml=`
 <button type="button" id="execution-stop" disabled>停止跟随</button></div>
 <p id="execution-status" role="status"></p>
 <pre id="execution-records" aria-label="当前节点的模拟状态记录"></pre>
+${webChildLogHtml}
 </section>`;
 
-export const webTaskTimelineScript=String.raw`
+export const webTaskTimelineScript=webChildLogScript+String.raw`
 let timelineTask,timelineRows=[],mockExecutionTask,executionRun;
 const timelineElement=by('web-timeline');
 const timelineView=globalThis.rundoInboxView?.mountTimeline?.(timelineElement);
@@ -30,6 +33,7 @@ function timelineLabel(row){
   }
 }
 function resetTimelinePresentation(){
+  clearChildLog();
   if(timelineView)timelineView.clear();
   else timelineElement.textContent='';
 }
@@ -83,5 +87,6 @@ function renderMockExecution(){
   // This panel only reads the bounded, validated projection. No provider fields or text reach it.
   const records=visible?timelineRows.slice(-20).map(row=>'#'+row.seq+' '+timelineLabel(row).join(' · ')):[];
   by('execution-records').textContent=records.join('\n');
+  childLogControls();
 }
 `;

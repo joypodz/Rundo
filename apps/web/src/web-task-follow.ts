@@ -41,6 +41,7 @@ async function followTask(run,id,after){
           if(lines.length===2&&lines[0]==='event: terminal'&&lines[1].startsWith('data: ')){
             const {state}=JSON.parse(lines[1].slice(6));
             if(!terminal.has(state)||selected.state!==state)throw Error('terminal');
+            void readChildLog(true);
             return true;
           }
           if(lines.length!==3||lines[1]!=='event: task'||!lines[2].startsWith('data: '))
@@ -55,6 +56,7 @@ async function followTask(run,id,after){
           recordTimeline(id,[{seq,kind,state}]);
           status.textContent=kind==='approval'?'审批状态：'+state:'任务状态：'+state;
         }
+        void readChildLog(true);
         if(buffer.length>1024)throw Error('incomplete frame');
       }
     }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}

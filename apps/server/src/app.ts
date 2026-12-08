@@ -18,6 +18,7 @@ import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
 import {mockHostedRoutes} from './cloud-runner/mock-routes.ts';
 import type {MockCredentialRehearsal} from './cloud-runner/mock-credential-rehearsal.ts';
 import type {MockHostedLeases} from './cloud-runner/mock-leases.ts';
+import {mockChildLogRoutes} from './mock-child-log.ts';
 import {mockAgentStatusRoutes} from './mock-agent-status.ts';
 import {mockFastTextRoutes} from './mock-fast-text.ts';
 import {previewConsole} from './console.ts';
@@ -374,9 +375,14 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     }):[];
     return c.json({mockOnly:true,source:'synthetic-acp-v2',readOnly:true,taskId:task.id,groups});
   });
+  const childLogEnabled=api.allowMockChildren&&api.driverId==='preview-mock';
+  if(childLogEnabled)app.route('/',mockChildLogRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),
+    (who,id,after)=>api.ledger.mockChildLogTrace(who,id,after)));
   app.get('/v1/tasks/:id',c=>{
-    const task=api.get(c.get('principal'),c.req.param('id'));
-    return task?c.json({task,...(inAcpFixture(task)?{mockSessionModels:true}:{})}):c.json({error:'任务不存在'},404);
+    const who=c.get('principal'),id=c.req.param('id'),task=api.get(who,id);
+    if(!task)return c.json({error:'任务不存在'},404);
+    const childLog=childLogEnabled&&task.externalId&&api.ledger.mockChildLogTrace(who,id,Number.MAX_SAFE_INTEGER);
+    return c.json({task,...(inAcpFixture(task)?{mockSessionModels:true}:{}),...(childLog?{mockChildLog:true}:{})});
   });
   app.post('/v1/tasks/:id/approval',async c=>{
     try{

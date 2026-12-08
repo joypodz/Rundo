@@ -344,6 +344,19 @@ export class Ledger implements Outbox {
         seq:number; kind:'snapshot'|'state'|'approval'; state:string;
       }>;
   }
+  mockChildLogTrace(who:Principal,id:string,after:number){
+    const rows=this.db.prepare(`SELECT e.seq,e.kind,e.state FROM tasks t
+      JOIN task_children c ON c.task_id=t.id
+      JOIN tasks p ON p.id=c.parent_id AND p.tenant=t.tenant AND p.actor=t.actor
+      LEFT JOIN task_trace e ON e.task_id=t.id AND e.seq>?
+      WHERE t.id=? AND t.tenant=? AND t.actor=? AND t.driver_id='preview-mock'
+        AND t.external_id IS NOT NULL AND t.channel IN ('web','cli','vscode') AND t.installation<>?
+        AND NOT EXISTS(SELECT 1 FROM external_sources x WHERE x.task_id=t.id)
+      ORDER BY e.seq LIMIT 21`).all(after,id,who.tenant,who.actor,MockScheduleInstallation) as unknown as
+        Array<{seq:number;kind:string;state:string}>;
+    if(!rows.length)return undefined;
+    return rows.filter(row=>row.seq!==null);
+  }
   mockCoreTreeSnapshot(who:Principal,rootId:string){
     // Deferred read transaction pins one view across the bounded tree and traces.
     // The source ledger never receives writes from the compatibility workflow.
