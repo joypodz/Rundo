@@ -88,3 +88,9 @@ node scripts/postgres-preview-proof.ts --isolated-synthetic
 ### GitHub 模拟议题入口
 
 默认 SQLite 或可选 PostgreSQL 演练配置模拟渠道密钥后，`/v1/mock/channels/github` 只验收固定合成安装、私有仓库、操作者及议题，且只接受新建评论中的单行 `/rundo`。除本机令牌外，要用专用夹具密钥按 [GitHub 签名契约](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)生成原始请求签名。正文中的评论身份是主要去重键；投递头从来不能单独授权或产生新任务。任务需人工审批，原议题只有本机元数据回执；无 HTTP 外发、GitHub 应用注册或真实评论写入。两种存储都把任务、审批与投递关联写入同一个事务；不意味着可用于真实 GitHub。
+
+### Qoder ACP 离线握手
+
+`scripts/qoder-offline-initialize-proof.ts --isolated-runner --preflight` 先核对独立网络、进程和文件系统；未通过则不会启动 Qoder。用 `--archive /absolute/qodercli-1.1.107.tgz` 才会检查固定包的 SHA-512，并只解出已核对的两个入口文件，不安装依赖或运行安装脚本。独立的空工作目录、用户配置和临时目录不会读到项目、真实认证或宿主私有目录；根据 [Qoder 设置文档](https://docs.qoder.com/cli/installation#auto-upgrade-settings)关闭自动更新。只尝试 ACP v1 的 `initialize`，不创建会话或调用模型。
+
+本次云端隔离预检通过，固定包完整性通过，但没有收到有效的初始化回执；**实机 Qoder 未验收**。现有 ACP v2 合成测试不能代替这个验证，也不能据此推断真实账号可用模型。
