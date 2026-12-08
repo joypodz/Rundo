@@ -1,3 +1,4 @@
+import {WorkspaceAliasView} from '../src/web-workspace-alias-view.ts';
 import {BudgetPreferenceView} from '../src/web-budget-preference-view.ts';
 import {ActionLimitView,WatchdogView} from '../src/web-run-guard-views.ts';
 import {DepthPreferenceView,TemplatePreferenceView} from '../src/web-plan-preference-views.ts';
@@ -140,4 +141,15 @@ test('React Mock budget uses distinct numeric-save and clear actions without ren
   assert.match(html,/mock-budget-clear" type="button">清除模拟额度/);
   assert.match(html,/&lt;fixture&gt; 模拟点数/);
   assert.doesNotMatch(html,/<fixture>/);
+});
+
+
+test('React workspace aliases render an inert status and a native read button only',()=>{
+  const show=(readEnabled:boolean)=>renderToStaticMarkup(createElement(WorkspaceAliasView,{
+    readEnabled,output:'demo-safe：可用 <test>',read:()=>assert.fail('Rendering must not request aliases'),
+  }));
+  assert.match(show(false),/<button id="settings-workspace-read" type="button" disabled="">/);
+  assert.match(show(true),/<button id="settings-workspace-read" type="button">/);
+  assert.match(show(true),/<pre id="settings-workspace-output" role="status">demo-safe：可用 &lt;test&gt;<\/pre>/);
+  assert.doesNotMatch(show(true),/<input|<form|<a |<test>/);
 });

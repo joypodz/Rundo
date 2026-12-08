@@ -1,3 +1,4 @@
+import type {WorkspaceAliasViewProps} from '../apps/web/src/web-workspace-alias-view.ts';
 import type {BudgetPreferenceProps} from '../apps/web/src/web-budget-preference-view.ts';
 import type {ActionLimitViewProps,WatchdogViewProps} from '../apps/web/src/web-run-guard-views.ts';
 import type {DepthPreferenceProps,TemplatePreferenceProps} from '../apps/web/src/web-plan-preference-views.ts';
@@ -88,6 +89,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   let blockMentions:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
+  let exposeAliases=false,aliasReads=0,invalidAliases=false;
+  let blockAlias:{started:()=>void;release:Promise<void>}|undefined;
   let blockBudget:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
@@ -120,7 +123,13 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountBudgetPreference(){
+  const rundoInboxView={mountWorkspaceAliases(){
+    return {render(view:WorkspaceAliasViewProps){
+      const read=element('settings-workspace-read');
+      read.disabled=!view.readEnabled;element('settings-workspace-output').textContent=view.output;
+      read.addEventListener('click',view.read);
+    }};
+  },mountBudgetPreference(){
     return {render(view:BudgetPreferenceProps){
       const limit=element('mock-budget-limit'),read=element('mock-budget-read'),save=element('mock-budget-save'),
         clear=element('mock-budget-clear');
@@ -276,6 +285,16 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         const captured=await app.request(url,config);blocked.started();await blocked.release;
         return captured; // Deliberately ignore abort to exercise the stale-response fence.
       }
+      if(url==='/v1/mock/local-workspace-aliases'){
+        assert.equal(config.method,'GET');assert.equal(config.body,undefined);
+        assert.equal(new Headers(config.headers).get('authorization'),'Bearer '+token);
+        aliasReads++;
+        if(blockAlias){const gate=blockAlias;blockAlias=undefined;gate.started();await gate.release;}
+        return Response.json({mockOnly:true,workspaces:[
+          {alias:invalidAliases?'/never-render-this':'sample-on',state:'available',path:'fixture-should-not-leak'},
+          {alias:'sample-off',state:'unavailable'},
+        ]});
+      }
       if(blockBudget&&url==='/v1/mock/hosted/budget'&&config.method==='GET'){
         const held=blockBudget;blockBudget=undefined;
         const response=await app.request(url,config);held.started();await held.release;return response;
@@ -323,6 +342,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         if(loseOfferAck){loseOfferAck=false;throw Error('lost Mock offer reply');}
       }
       if(unsafeSettings&&url==='/v1/mock/capabilities'&&response.ok)return Response.json({...(await response.json()),realProviders:true});
+      if(exposeAliases&&url==='/v1/mock/capabilities'&&response.ok){
+        const cap=await response.json();
+        return Response.json({...cap,local:{...cap.local,workspaceAliases:true}});
+      }
       if(corruptTree&&url.endsWith('/tree?mockTiming=1')&&response.ok){
         const unsafe=await response.json() as {nodes:{depth:number;parentId:string|null}[]};
         const child=unsafe.nodes.find(row=>row.depth>0);
@@ -398,6 +421,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('settings-open');
   assert.equal(settingsDialog.open,false);
   unsafeSettings=false;
+  exposeAliases=true;
   await fire('settings-open');
   assert.equal(settingsDialog.open,true);
   assert.equal(element('settings-providers').hidden,false);
@@ -435,11 +459,36 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('settings-pairing').hidden,false);
   assert.equal(element('settings-channels').hidden,true);
   assert.equal(element('pair-inventory').hidden,false);
+  const aliasButton=element('settings-workspace-read'),aliasResult=element('settings-workspace-output');
+  assert.equal(aliasButton.disabled,false);
+  await fire('settings-workspace-read');
+  assert.equal(aliasResult.textContent,'sample-on：可用\nsample-off：不可用');
+  assert.equal(aliasReads,1);
+  await fire('settings-show-orchestration');
+  assert.equal(aliasResult.textContent,'');
+  assert.equal(aliasButton.disabled,true);
+  await fire('settings-workspace-read');
+  assert.equal(aliasReads,1);
+  await fire('settings-show-nodes');
+  invalidAliases=true;await fire('settings-workspace-read');invalidAliases=false;
+  assert.equal(aliasResult.textContent,'');
+  const aliasStarted=Promise.withResolvers<void>(),aliasRelease=Promise.withResolvers<void>();
+  blockAlias={started:aliasStarted.resolve,release:aliasRelease.promise};
+  const staleAlias=fire('settings-workspace-read');await aliasStarted.promise;
+  await fire('settings-show-safety');await fire('settings-show-nodes');
+  aliasRelease.resolve();await staleAlias;
+  assert.equal(aliasResult.textContent,'');
+  await fire('settings-workspace-read');
+  assert.equal(aliasResult.textContent,'sample-on：可用\nsample-off：不可用');
+  assert.equal(aliasReads,4);
   await fire('pair-nodes-read');
   assert.match(element('pair-nodes-status').textContent,/暂无已配对/);
   await fire('settings-close');
   assert.equal(settingsDialog.open,false);
+  assert.equal(aliasResult.textContent,'');
+  exposeAliases=false;
   await fire('settings-open');
+  assert.equal(element('settings-workspace-aliases').hidden,true);
   if(reactInbox){
     await previousSettingsAction({preventDefault(){}});
     assert.equal(element('settings-providers').hidden,false);

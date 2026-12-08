@@ -53,6 +53,10 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
     headers:{authorization:'Bearer '+token,...(body===undefined?{}:{'content-type':'application/json'})},
     body:body===undefined?undefined:JSON.stringify(body),
   });
+  const aliases=await local('/v1/mock/local-workspace-aliases');
+  assert.equal(aliases.status,200);
+  assert.deepEqual(await aliases.json(),{mockOnly:true,workspaces:[{alias:'demo-workspace',state:'available'}]});
+  assert.equal((await local('/v1/mock/local-workspace-aliases',{})).status,404);
   const picks=(await (await local('/v1/mock/web-project-artifacts?projectId=demo-project')).json()) as
     {artifacts:{name:string;ref:string;bytes:number}[]};
   assert.equal(picks.artifacts.length,2);

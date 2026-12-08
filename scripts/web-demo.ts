@@ -1,12 +1,13 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
-import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
 import {agentCommand} from '../apps/cli/src/commands/agent.ts';
 import {sampleWorkbook} from './sample-workbook.ts';
 
@@ -97,7 +98,7 @@ async function main(){
     // Do not inherit database URLs, API keys, Node hooks, preview tokens or user workspaces.
     child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,stdio:'ignore',env:{
       PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,PORT:String(port),RUNDO_DATA_DIR:data,RUNDO_STORAGE_BACKEND:'sqlite',
-      RUNDO_WEB_ASSETS:builtWeb?'built':'source',
+      RUNDO_WEB_ASSETS:builtWeb?'built':'source',RUNDO_WEB_WORKSPACE_ALIASES:projectSample?'1':'0',
       RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_DEVICE_WS:'1',RUNDO_MOCK_REQUIRE_PAIRING:'1',
       RUNDO_MOCK_SCHEDULES:'1',RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,RUNDO_MOCK_HOSTED:'1',RUNDO_MOCK_HOSTED_CREDENTIALS:'1',
     }});
@@ -119,6 +120,9 @@ async function main(){
     const workbook=join(root,'demo-workbook.xlsx');
     if(projectSample){
       await seedProject(origin,tokenFile);await seedAgent(root,data);
+      const scratch=join(root,'synthetic-workspace');
+      await mkdir(scratch,{mode:0o700});
+      await workspaceCommand(['add','demo-workspace',scratch],root,{RUNDO_DATA_DIR:data});
       await writeFile(workbook,sampleWorkbook(),{flag:'wx',mode:0o600});
     }
     if(stopping)return;

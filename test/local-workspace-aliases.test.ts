@@ -72,16 +72,22 @@ test('settings render only validated aliases and discard a late reply once close
   function by(name:string){
     const node=nodes.get(name)??{textContent:'',hidden:false};
     nodes.set(name,node);
-    return Object.assign(node,{addEventListener(_event:string,action:Action){handlers.set(name,action);}});
+    return Object.assign(node,{setAttribute(){},addEventListener(_event:string,action:Action){handlers.set(name,action);}});
   }
   let waitForReply:Promise<unknown>;
+  type Controller={open():void;close():void;refresh():void};
+  let controller:Controller;
   const sandbox={
-    by,token:'Owner',inboxView:undefined,lock(){},
+    by,token:'Owner',inboxView:undefined,operation:undefined as AbortController|undefined,lock(){},
     request:()=>waitForReply,
-    act:(work:(run:AbortController)=>unknown)=>work(new AbortController()),
+    async act(work:(run:AbortController)=>unknown){
+      const run=new AbortController();sandbox.operation=run;controller.refresh();
+      try{return await work(run);}
+      finally{sandbox.operation=undefined;controller.refresh();}
+    },
   };
-  const controller=vm.runInNewContext(webSettingsScript+
-    '\n({open(){settingsActive=true;},close(){settingsRevision++;settingsActive=false;}})',sandbox) as {open():void;close():void};
+  controller=vm.runInNewContext(webSettingsScript+
+    '\n({open(){settingsActive=true;settingsTab("nodes");},close(){settingsRevision++;settingsActive=false;settingsTab("");},refresh(){aliasControls(!operation);}})',sandbox) as Controller;
   controller.open();
   waitForReply=Promise.resolve({mockOnly:true,workspaces:[{alias:'fixture',state:'available',path:'/private'}]});
   await handlers.get('settings-workspace-read')!();

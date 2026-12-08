@@ -309,6 +309,13 @@ async function proof(){
     await until(()=>document.activeElement?.id==='mention-close',null);
     await loc('#mention-close').press('Escape');
     await until(()=>document.activeElement?.id==='web-prompt'&&Boolean(document.querySelector('#mention-picker')?.hasAttribute('hidden')),null);
+    step='只读工作区别名可键盘核对并在离开分区时清除';
+    await loc('#settings-open').click();await loc('#settings-show-nodes').click();
+    await enabled('#settings-workspace-read');await loc('#settings-workspace-read').press('Enter');
+    await until(()=>document.querySelector('#settings-workspace-output')?.textContent==='demo-workspace：可用',null);
+    await loc('#settings-show-orchestration').press('Enter');await loc('#settings-show-nodes').press('Enter');
+    await until(()=>document.querySelector('#settings-workspace-output')?.textContent==='',null);
+    await loc('#settings-close').click();
     step='键盘选择新草稿默认分派，保留正在编辑的草稿';
     await loc('#web-prompt').fill('synthetic draft to preserve');
     await loc('#settings-open').click();await loc('#settings-show-orchestration').click();

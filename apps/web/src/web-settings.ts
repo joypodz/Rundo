@@ -39,8 +39,10 @@ ${webStepSettingsHtml}
 <section id="settings-workspace-aliases" hidden aria-labelledby="settings-workspace-heading">
 <h4 id="settings-workspace-heading">本机已授权工作区别名</h4>
 <p>仅显示别名和可用状态，不显示目录路径。这里不能修改授权或读取文件。</p>
+<div id="settings-workspace-controls">
 <button id="settings-workspace-read" type="button" disabled>核对工作区别名</button>
-<pre id="settings-workspace-output" aria-live="polite"></pre>
+<pre id="settings-workspace-output" role="status"></pre>
+</div>
 </section>
 <div id="settings-pairing" hidden>${webTaskPairingHtml}</div>
 <div id="settings-channels" hidden>${webThreadPreviewHtml}</div>
@@ -79,6 +81,18 @@ const settingsLabels=['Agent 声明','主会话与分派','设备与渠道','审
 const settingsDialog=by('local-settings');
 const settingsView=inboxView?globalThis.rundoInboxView.mountSettings(by('settings-nav')):null;
 let settingsRevision=0,settingsActive=false;
+let aliasVisit=0,aliasOutput='';
+const aliasView=inboxView?globalThis.rundoInboxView.mountWorkspaceAliases?.(by('settings-workspace-controls')):null;
+function aliasPanelActive(){
+  return Boolean(token&&settingsActive&&!by('settings-nodes').hidden&&!by('settings-workspace-aliases').hidden);
+}
+function aliasControls(ready){
+  const readEnabled=Boolean(ready&&aliasPanelActive());
+  if(aliasView){aliasView.render({readEnabled,output:aliasOutput,read:readWorkspaceAliases});return;}
+  by('settings-workspace-read').disabled=!readEnabled;
+  by('settings-workspace-output').textContent=aliasOutput;
+}
+
 let mockBudget,mockBudgetText='',mockBudgetOutput='';
 const mockBudgetPath='/v1/mock/hosted/budget';
 const mockBudgetView=globalThis.rundoInboxView?.mountBudgetPreference?.(by('mock-budget-controls'));
@@ -107,7 +121,7 @@ function settingsControls(ready){
   by('settings-open').disabled=!ready;
   const pulseEntry=by('web-pulse-budget');
   pulseEntry.disabled=!ready||settingsActive||pulseEntry.hidden;
-  by('settings-workspace-read').disabled=!(ready&&settingsActive&&!by('settings-workspace-aliases').hidden);
+  aliasControls(ready);
   mockBudgetControls(ready);
 }
 function settingsTab(name){
@@ -121,6 +135,8 @@ function settingsTab(name){
       panel,id:'settings-show-'+panel,label:settingsLabels[index],active:panel===name,
     })),panel=>{if(token&&settingsActive&&revision===settingsRevision&&settingsPanels.includes(panel))settingsTab(panel);});
   }
+  if(name!=='nodes'){aliasVisit++;aliasOutput='';}
+  aliasControls(Boolean(token&&!operation));
   mockBudgetControls(Boolean(token&&!operation));
 }
 function resetSettings(){
@@ -130,7 +146,7 @@ function resetSettings(){
   resetCatalog();
   clearMockBudget();
   by('settings-mock-budget').hidden=true;
-  by('settings-workspace-aliases').hidden=true;by('settings-workspace-output').textContent='';
+  by('settings-workspace-aliases').hidden=true;
   for(const id of ['settings-catalog','catalog-web-declarations','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
@@ -177,20 +193,23 @@ function openLocalSettings(panel='providers'){
   });
 }
 by('settings-open').addEventListener('click',()=>openLocalSettings());
-by('settings-workspace-read').addEventListener('click',()=>{
-  if(!token||!settingsActive||by('settings-workspace-aliases').hidden)return;
-  const revision=settingsRevision,output=by('settings-workspace-output');
+function readWorkspaceAliases(){
+  if(!aliasPanelActive()||operation)return;
+  const visit=aliasVisit,active=()=>visit===aliasVisit&&aliasPanelActive();
+  aliasOutput='';
   return act(async run=>{
-    output.textContent='';
-    const value=await request(run,'/v1/mock/local-workspace-aliases');
-    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
+    let value;
+    try{value=await request(run,'/v1/mock/local-workspace-aliases');}
+    catch(error){if(!active())return '已离开工作区别名面板。';throw error;}
+    if(!active())return '已离开工作区别名面板。';
     if(value?.mockOnly!==true||!Array.isArray(value.workspaces)||value.workspaces.length>32||
       !value.workspaces.every(row=>typeof row?.alias==='string'&&/^[a-z0-9][a-z0-9-]{0,39}$/.test(row.alias)&&
         ['available','unavailable'].includes(row.state)))throw Error('workspace aliases');
-    output.textContent=value.workspaces.map(row=>row.alias+'：'+(row.state==='available'?'可用':'不可用')).join('\n')||'没有已授权工作区。';
+    aliasOutput=value.workspaces.map(row=>row.alias+'：'+(row.state==='available'?'可用':'不可用')).join('\n')||'没有已授权工作区。';
     return '只读核对完成，没有打开工作区文件。';
   });
-});
+}
+if(!aliasView)by('settings-workspace-read').addEventListener('click',readWorkspaceAliases);
 function showMockBudget(value){
   const integer=n=>Number.isSafeInteger(n)&&n>=0;
   if(value?.mockOnly!==true||value.unit!=='mock-credit'||value.timeZone!=='UTC'||!integer(value.dayStart)||
