@@ -5,7 +5,8 @@ import {mountRuntimeAssets} from './runtime-assets-routes.ts';
 import type {Principal} from '@rundo/protocol';
 import {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
-import type {SqliteTunnelStore} from '@rundo/db/tunnel-store';
+import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
+import {deviceOwnerRoutes} from './runtime-device-owner.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
 import {makeSqliteTunnelRoutes} from './tunnel-sqlite.ts';
@@ -14,15 +15,16 @@ import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;hooks:Hooks;
-  tunnel?:SqliteTunnelStore;clock?:()=>number;enableReadReview?:boolean;orchestration?:Readonly<{workspace:string}>}>;
+  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;orchestration?:Readonly<{workspace:string}>}>;
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Production composition root; the host owns the DB, listener and wake schedule. */
 export function createRuntimeApp(options:Options){
-  const {ownerToken,driverId,db,hooks,tunnel,clock}=options;
+  const {ownerToken,driverId,db,hooks,clock}=options;
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant)throw Error('运行端授权配置无效');
+  const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
   const ledger=new SqliteRuntimeLedger(db,clock);
@@ -40,14 +42,18 @@ export function createRuntimeApp(options:Options){
   });
   app.get('/healthz',c=>c.json({ok:true}));
   mountRuntimeAssets(app);
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,orchestration:options.orchestration,async authenticate(request){
+  async function authenticate(request:Request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
-  }}));
-  if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
+  }
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,orchestration:options.orchestration,authenticate}));
+  if(tunnel){
+    app.route('/',makeSqliteTunnelRoutes(tunnel));
+    app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
+  }
   if(sessions)app.route('/',sessions.app);
   const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,
     followups:(run,externalId,actor)=>actor?{

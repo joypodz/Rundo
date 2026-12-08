@@ -25,7 +25,7 @@ export async function startLocalRuntime(config:LocalRuntimeConfig){
   const db=await openPrivateDb(enrolled.directory);
   try{
     const runtime=createRuntimeApp({db,ownerToken:enrolled.ownerToken,owner:enrolled.owner,driverId:'local-acp',
-      enableReadReview:enrolled.allowRead,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
+      enableReadReview:enrolled.allowRead,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);
     let closing:Promise<void>|undefined;

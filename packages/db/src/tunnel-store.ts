@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
+import type {Principal} from '@rundo/protocol';
 
 export type TunnelScope=Readonly<{nodeId:string;leaseId:string}>;
 export type TunnelCommand=Readonly<{seq:number;kind:'TASK_DISPATCH'|'TASK_STEER'|'TASK_CANCEL';taskId:string}>;
@@ -23,6 +24,14 @@ export class SqliteTunnelStore{
       CREATE TABLE IF NOT EXISTS tunnel_leases(
         node TEXT NOT NULL,lease TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
         expires INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(node,lease)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS tunnel_owner_bindings(
+        node TEXT NOT NULL,lease TEXT NOT NULL,tenant TEXT NOT NULL,actor TEXT NOT NULL,
+        PRIMARY KEY(node,lease)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS tunnel_command_receipts(
+        node TEXT NOT NULL,lease TEXT NOT NULL,request_id TEXT NOT NULL,kind TEXT NOT NULL,task TEXT NOT NULL,seq INTEGER NOT NULL,
+        PRIMARY KEY(node,lease,request_id)
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS tunnel_commands(
         node TEXT NOT NULL,lease TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,task TEXT NOT NULL,
@@ -55,6 +64,7 @@ export class SqliteTunnelStore{
       const args=[String(row.node),String(row.lease)] as const;
       this.#db.prepare('DELETE FROM tunnel_events WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_commands WHERE node=? AND lease=?').run(...args);
+      this.#db.prepare('DELETE FROM tunnel_command_receipts WHERE node=? AND lease=?').run(...args);
       // Keep token hashes as tombstones so a stale token or lease cannot be reissued.
       this.#db.prepare('UPDATE tunnel_leases SET revoked=2 WHERE node=? AND lease=?').run(...args);
     }
@@ -70,16 +80,25 @@ export class SqliteTunnelStore{
     return this.#db.prepare('SELECT 1 FROM tunnel_leases WHERE node=? AND lease=? AND revoked=0 AND expires>?')
       .get(...this.#scope(scope),now)!==undefined;
   }
+  #owned(who:Principal,scope:TunnelScope){
+    return this.#db.prepare('SELECT 1 FROM tunnel_owner_bindings WHERE node=? AND lease=? AND tenant=? AND actor=?')
+      .get(...this.#scope(scope),who.tenant,who.actor)!==undefined;
+  }
   // Called only from the trusted pairing service with a freshly generated per-lease token.
-  grant(scope:TunnelScope,token:string){
+  grant(scope:TunnelScope,token:string,owner?:Principal){
     if(!secret(token))throw failure();
     return this.#tx(()=>{
       const now=this.#clock();
       this.#purgeExpired(now);
       const count=Number(this.#db.prepare('SELECT COUNT(*) AS total FROM tunnel_leases WHERE expires>? AND revoked=0').get(now)?.total);
       if(!Number.isSafeInteger(count)||count>=64)throw failure();
+      if(owner&&this.#db.prepare('SELECT 1 FROM tunnel_leases WHERE node=? AND expires>? AND revoked=0').get(scope.nodeId,now))
+        throw failure();
       this.#db.prepare('INSERT INTO tunnel_leases(node,lease,token_hash,expires) VALUES(?,?,?,?)')
         .run(...this.#scope(scope),digest(token),now+windowMs);
+      if(owner)this.#db.prepare('INSERT INTO tunnel_owner_bindings VALUES(?,?,?,?)')
+        .run(...this.#scope(scope),owner.tenant,owner.actor);
+      return now+windowMs;
     });
   }
   authenticate(header:string){
@@ -92,17 +111,27 @@ export class SqliteTunnelStore{
     if(!scope)return undefined;
     return Object.freeze({...scope,valid:()=>this.#tx(()=>this.#valid(scope,this.#clock()))});
   }
-  revoke(scope:TunnelScope){
-    return this.#tx(()=>this.#db.prepare('UPDATE tunnel_leases SET revoked=1 WHERE node=? AND lease=? AND revoked=0').run(...this.#scope(scope)).changes===1);
+  revoke(scope:TunnelScope,owner?:Principal){
+    return this.#tx(()=>(!owner||this.#owned(owner,scope))&&
+      this.#db.prepare('UPDATE tunnel_leases SET revoked=1 WHERE node=? AND lease=? AND revoked=0')
+        .run(...this.#scope(scope)).changes===1);
   }
-  append(scope:TunnelScope,kind:TunnelCommand['kind'],taskId:string){
-    if(!commands.includes(kind)||!slug(taskId))throw failure();
+  append(scope:TunnelScope,kind:TunnelCommand['kind'],taskId:string,intent?:Readonly<{owner:Principal;requestId:string}>){
+    if(!commands.includes(kind)||!slug(taskId)||(intent&&!slug(intent.requestId)))throw failure();
     return this.#tx(()=>{
-      if(!this.#valid(scope,this.#clock()))return undefined;
+      if(!this.#valid(scope,this.#clock())||(intent&&!this.#owned(intent.owner,scope)))return undefined;
       const key=this.#scope(scope);
+      if(intent){
+        const receipt=this.#db.prepare('SELECT kind,task,seq FROM tunnel_command_receipts WHERE node=? AND lease=? AND request_id=?')
+          .get(...key,intent.requestId);
+        if(receipt)return receipt.kind===kind&&receipt.task===taskId?Number(receipt.seq):undefined;
+      }
       const seq=Number(this.#db.prepare('SELECT COALESCE(MAX(seq),0)+1 AS next FROM tunnel_commands WHERE node=? AND lease=?').get(...key)?.next);
       if(!validSeq(seq)||seq>128)throw failure();
       this.#db.prepare('INSERT INTO tunnel_commands VALUES(?,?,?,?,?)').run(...key,seq,kind,taskId);
+      // Publish a command and its replay key together; an HTTP retry cannot enqueue another one.
+      if(intent)this.#db.prepare('INSERT INTO tunnel_command_receipts VALUES(?,?,?,?,?,?)')
+        .run(...key,intent.requestId,kind,taskId,seq);
       return seq;
     });
   }
