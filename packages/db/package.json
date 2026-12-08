@@ -26,7 +26,8 @@
     "./postgres-runtime-artifacts": "./src/postgres-runtime-artifacts.ts",
     "./runtime-followups": "./src/runtime-followups.ts",
     "./runtime-status-delivery": "./src/runtime-status-delivery.ts",
-    "./runtime-artifacts": "./src/runtime-artifacts.ts"
+    "./runtime-artifacts": "./src/runtime-artifacts.ts",
+    "./sandbox-create-fence": "./src/sandbox-create-fence.ts"
   },
   "dependencies": {
     "@rundo/channels": "workspace:*",

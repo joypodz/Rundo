@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {SandboxScope} from '@rundo/protocol/sandbox';
+import type {SandboxCreateFence,SandboxScope} from '@rundo/protocol/sandbox';
 
 const endpoint='https://api.e2b.app';
 const scopePart=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -11,7 +11,7 @@ const denied=()=>Error('云沙盒操作未确认');
 const discard=(response:Response)=>{void response.body?.cancel().catch(()=>{});};
 type Row={scope:string;expiresAt:number;providerId?:string;state:'active'|'paused'|'unconfirmed'|'destroyed';busy:boolean;
   cleanup?:ReturnType<typeof setTimeout>};
-type Config=Readonly<{apiKey:string;template:string;authorize(scope:SandboxScope,operation:'create'|'pause'|'resume'):boolean;clock?:()=>number}>;
+type Config=Readonly<{apiKey:string;template:string;createFence:SandboxCreateFence;authorize(scope:SandboxScope,operation:'create'|'pause'|'resume'):boolean;clock?:()=>number}>;
 const key=(scope:SandboxScope)=>{
   if(!scope||![scope.tenant,scope.actor,scope.leaseId].every(x=>typeof x==='string'&&scopePart.test(x)))throw denied();
   return JSON.stringify([scope.tenant,scope.actor,scope.leaseId]);
@@ -38,8 +38,8 @@ async function readId(response:Response){
 
 /** Opt-in E2B control-plane adapter. No command, guest files, credentials or preview URL are exposed. */
 export function makeE2bLeaseClient(config:Config){
-  const {apiKey,template,authorize,clock=Date.now}=config;
-  if(!/^[A-Za-z0-9_-]{16,256}$/.test(apiKey)||!templateId.test(template)||typeof authorize!=='function')throw denied();
+  const {apiKey,template,createFence,authorize,clock=Date.now}=config;
+  if(!/^[A-Za-z0-9_-]{16,256}$/.test(apiKey)||!templateId.test(template)||typeof authorize!=='function'||typeof createFence?.reserve!=='function')throw denied();
   const rows=new Map<string,Row>(),byScope=new Set<string>();
   let watermark=0;
   const now=()=>{
@@ -80,7 +80,13 @@ export function makeE2bLeaseClient(config:Config){
     async create(scope:SandboxScope,ttlMs:number){
       const owner=key(scope);
       if(!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>maxAge||rows.size>=64||byScope.has(owner)||!authorize(scope,'create'))throw denied();
-      const id=randomUUID(),row:Row={scope:owner,expiresAt:now()+ttlMs,state:'unconfirmed',busy:true};
+      const id=randomUUID(),createdAt=now(),expiresAt=createdAt+ttlMs;
+      // If the host dies even before receiving a sandbox ID, the same submitted lease
+      // must never get a new key or deadline. A reserved but unsent intent stays fenced.
+      try{
+        if(createFence.reserve({scope,key:id,createdAt,expiresAt})!==true)throw denied();
+      }catch{throw denied();}
+      const row:Row={scope:owner,expiresAt,state:'unconfirmed',busy:true};
       rows.set(id,row);byScope.add(owner);
       try{
         const response=await request('POST','/v2/sandboxes',{

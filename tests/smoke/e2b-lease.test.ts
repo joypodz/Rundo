@@ -1,3 +1,9 @@
+import {mkdtempSync} from 'node:fs';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {sqliteSandboxCreateFence} from '../../packages/db/src/sandbox-create-fence.ts';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
 import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
@@ -8,6 +14,15 @@ beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
 afterEach(()=>server.resetHandlers());
 afterAll(()=>server.close());
 const scope={tenant:'tenant-fixture',actor:'owner-fixture',leaseId:'approved-run-fixture'};
+let connection:DatabaseSync|undefined,directory:string|undefined;
+afterEach(async()=>{
+  connection?.close();connection=undefined;
+  if(directory){await rm(directory,{recursive:true,force:true});directory=undefined;}
+});
+function createFence(){
+  directory=mkdtempSync(join(tmpdir(),'rundo-e2b-test-'));
+  return sqliteSandboxCreateFence(connection=new DatabaseSync(join(directory,'state.sqlite')));
+}
 const origin='https://api.e2b.app',apiKey='synthetic_e2b_key_not_live';
 
 it('allows only lease-scoped lifecycle, disables access and never returns vendor credentials',async()=>{
@@ -20,7 +35,10 @@ it('allows only lease-scoped lifecycle, disables access and never returns vendor
   http.post(origin+'/v2/sandboxes/owned-fixture-sandbox/connect',async({request})=>{
     resume(await request.json());return HttpResponse.json({sandboxID:'owned-fixture-sandbox'},{status:201});
   }),http.delete(origin+'/sandboxes/owned-fixture-sandbox',()=>{destroy();return new HttpResponse(null,{status:204});}));
-  const client=makeE2bLeaseClient({apiKey,template:'restricted-template',authorize,clock:()=>clock});
+  const transient=new DatabaseSync(':memory:');
+  try{expect(()=>sqliteSandboxCreateFence(transient)).toThrow('持久的 SQLite');}
+  finally{transient.close();}
+  const client=makeE2bLeaseClient({apiKey,template:'restricted-template',createFence:createFence(),authorize,clock:()=>clock});
   await expect(client.create(scope,181_000)).rejects.toThrow('未确认');
   const lease=await client.create(scope,30_000);
   expect(lease).toEqual({id:expect.stringMatching(/^[a-f0-9-]{36}$/),state:'active',expiresAt:clock+30_000});
@@ -51,7 +69,7 @@ it('fences ambiguous creation and wrong-resource resume without repeating extern
     resume();return HttpResponse.json({sandboxID:'fixture-foreign'},{status:201});
   }),http.delete(origin+'/sandboxes/fixture-own',()=>new HttpResponse(null,{status:204})),
   http.delete(origin+'/sandboxes/fixture-foreign',()=>{foreign();return new HttpResponse(null,{status:204});}));
-  const client=makeE2bLeaseClient({apiKey,template:'restricted-template',authorize:()=>true});
+  const client=makeE2bLeaseClient({apiKey,template:'restricted-template',createFence:createFence(),authorize:()=>true});
   await expect(client.create(scope,60_000)).rejects.toThrow('未确认');
   await expect(client.create(scope,60_000)).rejects.toThrow('未确认');
   expect(create).toHaveBeenCalledTimes(1);
@@ -62,4 +80,36 @@ it('fences ambiguous creation and wrong-resource resume without repeating extern
   expect(resume).toHaveBeenCalledTimes(1);
   await client.destroy(other,lease.id);
   expect(foreign).not.toHaveBeenCalled();
+},15_000);
+
+it('commits the original intent before calling the provider and never reissues it after a lost reply and restart',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'rundo-e2b-fence-')),file=join(directory,'state.sqlite');
+  const row=(db:DatabaseSync)=>db.prepare('SELECT * FROM sandbox_create_intents').get();
+  let db=new DatabaseSync(file),clock=10_000;
+  const outbound=vi.fn();
+  try{
+    const build=()=>makeE2bLeaseClient({apiKey,template:'restricted-template',createFence:sqliteSandboxCreateFence(db),
+      authorize:()=>true,clock:()=>clock});
+    const client=build();
+    server.use(http.post(origin+'/v2/sandboxes',({request})=>{
+      const other=new DatabaseSync(file);
+      try{outbound(request.headers.get('idempotency-key'),row(other));}
+      finally{other.close();}
+      return HttpResponse.error();
+    }));
+    // An outer rollback must never erase an intent whose provider request already went out.
+    db.exec('BEGIN');
+    await expect(client.create(scope,30_000)).rejects.toThrow('未确认');
+    expect(outbound).not.toHaveBeenCalled();
+    db.exec('ROLLBACK');
+    await expect(client.create(scope,30_000)).rejects.toThrow('未确认');
+    const saved=row(db);
+    expect(saved).toMatchObject({tenant:scope.tenant,actor:scope.actor,lease_id:scope.leaseId,created_at:10_000,expires_at:40_000});
+    expect(outbound).toHaveBeenCalledExactlyOnceWith(saved?.idempotency_key,saved);
+    db.close();
+    db=new DatabaseSync(file);clock=75_000;
+    await expect(build().create(scope,60_000)).rejects.toThrow('未确认');
+    expect(row(db)).toEqual(saved);
+    expect(outbound).toHaveBeenCalledTimes(1);
+  }finally{db.close();await rm(directory,{recursive:true,force:true});}
 },15_000);

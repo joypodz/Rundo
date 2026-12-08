@@ -1,6 +1,12 @@
 /** Platform-neutral port; this declaration alone never authorizes an execution. */
 export type SandboxProviderName='mock'|'docker'|'e2b';
 export type SandboxScope=Readonly<{tenant:string;actor:string;leaseId:string}>;
+export type SandboxCreateIntent=Readonly<{scope:SandboxScope;key:string;createdAt:number;expiresAt:number}>;
+/** Must atomically and durably reserve each logical lease before sending a provider request. */
+export interface SandboxCreateFence{
+  reserve(intent:SandboxCreateIntent):boolean;
+}
+
 export type SandboxMode='read-only'|'writable';
 export type SandboxState='active'|'paused'|'destroyed';
 export type SandboxCreateOptions=Readonly<{mode:SandboxMode;ttlMs:number}>;
