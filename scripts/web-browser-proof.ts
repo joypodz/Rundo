@@ -7,7 +7,7 @@ import {dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -34,10 +34,81 @@ type Browser={
 };
 type Playwright={chromium:{launch(options:Record<string,unknown>):Promise<Browser>}};
 
+async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<string,string>){
+  let fixture:Awaited<ReturnType<typeof import('./fixtures/browser-acp.ts')['startSyntheticAcpBrowserFixture']>>|undefined;
+  let browser:Browser|undefined,step='合成 ACP 回环服务';
+  const assets=process.env.RUNDO_WEB_ASSETS;
+  process.env.RUNDO_WEB_ASSETS='built';
+  try{
+    const {startSyntheticAcpBrowserFixture}=await import('./fixtures/browser-acp.ts');
+    fixture=await startSyntheticAcpBrowserFixture();
+    const {origin,token,ids}=fixture;
+    step='Chromium 沙箱';
+    browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
+      args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
+    const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:false});
+    let denied=false,unexpectedDialog=false;
+    await context.route('**/*',route=>{
+      if(new URL(route.request().url()).origin===origin)return route.continue();
+      denied=true;return route.abort();
+    });
+    const page=await context.newPage(),loc=(selector:string)=>page.locator(selector);
+    page.on('dialog',dialog=>{unexpectedDialog=true;void dialog.dismiss().catch(()=>{});});
+    page.setDefaultTimeout(5500);
+    const until=<A,>(check:(arg:A)=>boolean,arg:A)=>page.waitForFunction(check,arg,{timeout:5500});
+    async function showTask(id:string){
+      await loc('#web-id').fill(id);await loc('#find').click();
+      await until(expected=>{
+        const idField=document.querySelector<HTMLInputElement>('#web-id');
+        const panel=document.querySelector<HTMLElement>('#session-model-panel');
+        return idField?.value===expected&&!!panel&&!panel.hidden;
+      },id);
+      await loc('#canvas-tab-execution').click();await loc('#session-model-read').click();
+    }
+    const contains=(expected:[string,string])=>until(([model,effort])=>{
+      const box=document.querySelector<HTMLElement>('#session-model-result');
+      return !!box&&!box.hidden&&!!box.textContent?.includes('当前：'+model)&&
+        box.textContent.includes('当前：'+effort)&&!box.querySelector('select,input,button,textarea');
+    },expected);
+    step='构建版 Web 授权';
+    const web=origin+'/web';
+    if(!(await page.goto(web))?.ok()||page.url()!==web)throw Error('回环页面不可用');
+    await until(()=>Boolean(document.querySelector('main.rundo-web-built')),null);
+    await loc('#web-token').fill(token);
+    await loc('#unlock-form button:not(#lock)').click();
+    step='当前合成模型和推理档位';
+    await showTask(ids[0]!);
+    await contains(['示例模型甲','示例快速']);
+    fixture.change();
+    await contains(['示例模型乙','示例深入']);
+    step='断开合成连接后清除';
+    fixture.disconnect();
+    await until(()=>document.querySelector<HTMLElement>('#session-model-result')?.hidden===true&&
+      document.querySelector('#session-model-result')?.textContent==='',null);
+    step='切换任务并锁屏';
+    await showTask(ids[1]!);
+    await contains(['示例模型甲','示例快速']);
+    await loc('#lock').click();
+    await until(()=>document.querySelector<HTMLElement>('#session-model-panel')?.hidden===true&&
+      document.querySelector('#session-model-result')?.textContent==='',null);
+    const chromium=browser.version();
+    if(denied||unexpectedDialog||!fixture.onlyRead()||!/^\d+(?:\.\d+){1,4}$/.test(chromium))throw Error('运行不满足隔离要求');
+    console.log(JSON.stringify({v:1,chromium,backend:'sqlite-synthetic-acp-loopback',builtAssets:true,
+      advertisedModelsAndEffort:true,liveOptionReplacement:true,disconnectedCleanup:true,lockCleanup:true,
+      readOnly:true,realAgent:false,manualVisualReview:false}));
+  }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
+  finally{
+    if(assets===undefined)delete process.env.RUNDO_WEB_ASSETS;else process.env.RUNDO_WEB_ASSETS=assets;
+    await browser?.close().catch(()=>{});
+    await fixture?.close();
+  }
+}
+
 async function proof(){
   const argv=process.argv.slice(2);
   if(argv.length===1&&argv[0]==='--help'){console.log(usage);return;}
-  if(argv.length!==5||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
+  const synthetic=argv.length===6&&argv[5]==='--synthetic-acp';
+  if((argv.length!==5&&!synthetic)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
   if(process.getuid?.()===0)throw Error('验收需使用保留 Chromium 沙箱的非 root 运行用户。');
@@ -64,6 +135,11 @@ async function proof(){
   const playwright=require(entry) as Playwright;
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
+  if(synthetic){
+    try{await proveSyntheticAcp(playwright,binary,env);}
+    finally{await rm(root,{recursive:true,force:true});}
+    return;
+  }
   const demo=fileURLToPath(new URL('./web-demo.ts',import.meta.url));
   let browser:Browser|undefined;
   const service=spawn(process.execPath,[demo,'--project-sample','--built-web'],{env,cwd:root,stdio:['ignore','pipe','ignore']});
@@ -149,6 +225,7 @@ async function proof(){
     await loc('#execution-follow').click();
     await contains('#execution-records','已完成');
     await contains('#execution-status','节点已结束');
+    await until(()=>document.querySelector<HTMLElement>('#session-model-panel')?.hidden===true,null);
     step='窄屏与锁定';
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
