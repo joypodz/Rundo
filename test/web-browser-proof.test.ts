@@ -14,7 +14,8 @@ const run=(...args:string[])=>promisify(execFile)(process.execPath,[entry,...arg
 test('browser proof never tries to download Chromium and requires an explicit isolated runner',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-browser-check-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const help=(await run('--help')).stdout;
-  assert.match(help,/--isolated-runner/);assert.match(help,/--synthetic-acp/);
+  assert.match(help,/--isolated-runner/);assert.match(help,/--synthetic-acp/);assert.match(help,/--synthetic-overlap/);
+  await assert.rejects(run('--synthetic-overlap'),/用法/);
   await assert.rejects(run('--browser','/bin/sh'),/用法/);
   await assert.rejects(run('--isolated-runner','--playwright-root',dir,'--browser','/bin/sh','--unrecognized'),/用法/);
   await assert.rejects(run('--isolated-runner','--playwright-root',dir,'--browser','relative-browser'),/用法/);

@@ -6,9 +6,10 @@ import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-overlap]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -106,11 +107,104 @@ async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<
   }
 }
 
+async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Record<string,string>){
+  const assets=process.env.RUNDO_WEB_ASSETS;
+  process.env.RUNDO_WEB_ASSETS='built';
+  let browser:Browser|undefined,step='浏览器沙箱';
+  const diagnostics:number[]=[];
+  try{
+    browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
+      args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
+    const {overlapInput,startSyntheticOverlap}=await import('./fixtures/browser-overlap.ts');
+    for(const fail of [false,true]){
+      step=fail?'模拟首个详情读取失败':'挂起原任务并继续接单';
+      const fixture=await startSyntheticOverlap(fail);
+      try{
+        const {origin,token,first,sentinel}=fixture;
+        const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:false});
+        let denied=false,dialog=false;
+        await context.route('**/*',route=>{
+          if(new URL(route.request().url()).origin===origin)return route.continue();
+          denied=true;return route.abort();
+        });
+        const page=await context.newPage(),loc=(selector:string)=>page.locator(selector);
+        page.on('dialog',event=>{dialog=true;void event.dismiss().catch(()=>{});});
+        page.setDefaultTimeout(6000);
+        const until=<A,>(check:(arg:A)=>boolean,arg:A)=>page.waitForFunction(check,arg,{timeout:6000});
+        const enabled=(selector:string)=>until(s=>!!document.querySelector<HTMLButtonElement>(s)&&
+          !document.querySelector<HTMLButtonElement>(s)!.disabled,selector);
+        const contains=(selector:string,text:string)=>until(p=>
+          (document.querySelector(p.selector)?.textContent??'').includes(p.text),{selector,text});
+        if(!(await page.goto(origin+'/web'))?.ok()||page.url()!==origin+'/web')throw Error('未打开构建版 Mock');
+        await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
+        await loc('#web-id').fill(first);await loc('#find').click();
+        await contains('#web-output',first);
+        await loc('#canvas-tab-execution').click();
+        await enabled('#execution-follow');await loc('#execution-follow').click();
+        await contains('#execution-status','正在跟随');
+        for(let i=0;i<60&&fixture.snapshot().follows===0;i++)await delay(20);
+        if(fixture.snapshot().follows<1)throw Error('未打开原任务 SSE');
+        if(await page.evaluate(()=>(document.querySelector<HTMLTextAreaElement>('#web-prompt')?.value??'')!==''))throw Error('工作区带入旧任务');
+        await loc('#web-prompt').fill(overlapInput);
+        await enabled('#send');
+        const submittedAt=performance.now();
+        await loc('#send').click();
+        const expectedStatus=fail?'已接单，暂时无法读取详情':'已接单。状态和审批要求见下方。';
+        await contains('#web-status',expectedStatus);
+        const before=fixture.snapshot();
+        if(!before.accepted||before.accepted===first||before.submissions!==1||before.originalState!=='running'||
+          !before.originalExecutionPreserved||before.cancelAsked||before.starts!==1||before.acceptedState!=='queued'||
+          !before.independentApproval||!before.sameSource||!before.correctInput||before.syntheticErrors!==(fail?1:0))
+          throw Error('B 的原接单或 A 的独立运行没有核实');
+        diagnostics.push(Math.round(performance.now()-submittedAt));
+        await contains('#web-output',before.accepted);
+        await until(value=>document.querySelector<HTMLInputElement>('#web-id')?.value===value,before.accepted);
+        if(fail){
+          step='重读接单 ID，不重复提交';
+          await loc('#find').click();
+          await contains('#web-status','已读取状态。');
+          await enabled('#approve');
+          const after=fixture.snapshot();
+          if(after.details<2||after.submissions!==1||after.accepted!==before.accepted||after.originalState!=='running')
+            throw Error('详情重读改变接单');
+        }else await enabled('#approve');
+        await until(privateA=>!(document.querySelector('#web-output')?.textContent??'').includes(privateA),sentinel);
+        step='独立审批与后台任务分组';
+        await loc('#inbox-read').click();
+        await until(({a,b})=>{
+          const groups=[...document.querySelectorAll('#web-inbox > h3')];
+          const panel=(title:string)=>groups.find(group=>group.textContent===title)?.nextElementSibling?.textContent??'';
+          const attention=panel('需要核对'),running=panel('后台进行中');
+          return attention.includes(b)&&!attention.includes(a)&&running.includes(a)&&!running.includes(b);
+        },{a:first,b:before.accepted});
+        step='释放 A 原执行并清空浏览器';
+        await fixture.release();
+        const final=fixture.snapshot();
+        if(final.originalState!=='succeeded'||!final.originalExecutionPreserved||final.starts!==1||
+          final.cancelAsked||final.accepted!==before.accepted||final.acceptedState!=='queued')
+          throw Error('原执行释放或 B 审批隔离有误');
+        await loc('#lock').click();
+        await until(()=>document.querySelector<HTMLInputElement>('#web-id')?.value===''&&
+          document.querySelector('#web-output')?.textContent===''&&document.querySelector('#execution-records')?.textContent==='',null);
+        if(denied||dialog)throw Error('验收出现非回环请求或对话框');
+      }finally{await fixture.close();}
+    }
+    console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'sqlite-mock-loopback',
+      acknowledgedBeforeRelease:true,detailReadRetryWithoutResubmit:true,scopeCleared:true,
+      browserOutcomeDisplayMs:diagnostics,latencySla:false,realAgent:false}));
+  }catch{throw Error('并行接单浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
+  finally{
+    await browser?.close().catch(()=>{});
+    if(assets===undefined)delete process.env.RUNDO_WEB_ASSETS;else process.env.RUNDO_WEB_ASSETS=assets;
+  }
+}
+
 async function proof(){
   const argv=process.argv.slice(2);
   if(argv.length===1&&argv[0]==='--help'){console.log(usage);return;}
   const synthetic=argv.length===6&&argv[5]==='--synthetic-acp';
-  if((argv.length!==5&&!synthetic)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
+  const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
+  if((argv.length!==5&&!synthetic&&!overlap)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
   if(process.getuid?.()===0)throw Error('验收需使用保留 Chromium 沙箱的非 root 运行用户。');
@@ -137,8 +231,8 @@ async function proof(){
   const playwright=require(entry) as Playwright;
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
-  if(synthetic){
-    try{await proveSyntheticAcp(playwright,binary,env);}
+  if(synthetic||overlap){
+    try{await (overlap?proveSyntheticOverlap:proveSyntheticAcp)(playwright,binary,env);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }
