@@ -1,6 +1,6 @@
 # V1.8 交付与验收对照
 
-**结论：Web Mock 主流程可运行，V1.8 尚未全部实现。** 可运行的代码、Mock 测试通过和真实环境联调是不同状态。测试数量不代表需求完成比例。按范围快速查看[剩余实现及联调清单](v18-remaining.md)。
+**结论：Web Mock 主流程可运行，V1.8 尚未全部实现。** 可运行的代码、Mock 测试通过和真实环境联调是不同状态。测试数量不代表需求完成比例。参见[剩余实现及联调清单](v18-remaining.md)和 [DeepSeek SuperAgent 功能对照](deepseek-parity.md)。
 
 ## 四个实施阶段
 
@@ -16,6 +16,7 @@
 | 场景 | 可重复核对的结果 | 自动化证据 |
 |---|---|---|
 | 接单、审批、取消、续读 | 丢失回执后保持原请求 ID；取消请求不等于远端已确认停止；恢复待核对不重新派发。 | [Web 控制器](../test/web-channel.test.ts)、[控制平面](../test/control-plane.test.ts) |
+| 跟随时继续接单 | 跟随 A 时能提交 B；只脱离 A 的页面订阅，不取消原任务。B 有独立回执，详情加载失败也不要求重复提交。 | [Web 控制器](../test/web-channel.test.ts) |
 | 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
 | 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
 | 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。不填充终端或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../test/web-csv-preview.test.ts)、[Markdown](../test/web-markdown-preview.test.ts)、[XLSX](../test/mock-workbook.test.ts) |

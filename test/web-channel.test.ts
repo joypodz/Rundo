@@ -81,7 +81,7 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   const topologyList={set textContent(_value:string){topology.length=0;},append(item:DomNode){topology.push(item);}};
   const settingsDialog={open:false,showModal(){this.open=true;},close(){this.open=false;},
     addEventListener:(name:string,handler:Handler)=>element('local-settings').actions.set(name,handler)};
-  let confirmRevoke=false,truncateArtifact=false,corruptTree=false,unsafeSettings=false;
+  let confirmRevoke=false,truncateArtifact=false,corruptTree=false,unsafeSettings=false,loseNextTrace=false;
   const artifactPicker={textContent:'',append(entry:{textContent:string;handler?:Handler}){if(entry.handler)buttons.set(entry.textContent,entry.handler);}};
   const markdownBody=node('fixture-markdown-container');
   const markdownPanel={hidden:true};
@@ -114,6 +114,10 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
       }
       if(url.startsWith('/v1/mock/hosted/'))hostedRequests.push(config.method+' '+url);
       const response=await app.request(url,config);
+      if(loseNextTrace&&url.endsWith('/trace')){
+        loseNextTrace=false;
+        return new Response(null,{status:503});
+      }
       if(url==='/v1/mock/device-offers'&&config.method==='POST'){
         offerRequests.push(JSON.parse(String(config.body)).requestId);
         if(loseOfferAck){loseOfferAck=false;throw Error('lost Mock offer reply');}
@@ -583,6 +587,49 @@ test('Web Channel browser controller drives real Mock API approval, success, rej
   await previous;
   assert.equal(element('web-output').textContent,'');
   assert.equal(element('stop-wait').disabled,true);
+
+  // Keep A genuinely running and stall its stream. B must get an ID without
+  // waiting for that stream, and a late response from A must not take over B.
+  element('web-id').value=first.id;
+  await fire('find-form','submit');
+  const following=Promise.withResolvers<void>(),unblock=Promise.withResolvers<void>();
+  const stalled={started:following.resolve,release:unblock.promise,signal:undefined as AbortSignal|undefined};
+  blockStream=stalled;
+  const followA=fire('wait');
+  try{
+    await following.promise;
+    assert.equal(element('send').disabled,false);
+    assert.equal(element('web-project').disabled,false);
+    element('web-project').value='invalid/project';
+    await submit('parallel intake fixture');
+    assert.equal(stalled.signal?.aborted,false);
+    assert.equal(details().id,first.id);
+    element('web-project').value='parallel-intake';
+    loseNextTrace=true;
+    const second=await submit('parallel intake fixture');
+    assert.notEqual(second.id,first.id);
+    assert.equal(second.state,'queued');
+    assert.match(element('web-status').textContent,/已接单.*不必重新提交/);
+    assert.equal(element('web-id').value,second.id);
+    assert.equal(element('web-task-context').textContent,'');
+    assert.equal(stalled.signal?.aborted,true);
+    assert.equal(db.get(who,first.id)?.state,'running');
+    const intakeInbox=await recoveryInbox();
+    assert.deepEqual(intakeInbox.groups[0].tasks.map(row=>row.id),[second.id]);
+    assert.ok(intakeInbox.groups[1].tasks.some(row=>row.id===first.id));
+    assert.ok(!intakeInbox.groups[1].tasks.some(row=>row.id===second.id));
+    blockStream=undefined;unblock.resolve();
+    await followA;
+    assert.equal(details().id,second.id);
+    await fire('find-form','submit');
+    assert.equal(details().projectId,'parallel-intake');
+    assert.equal(details().approval,'pending');
+    await fire('reject');
+    element('web-project').value='';
+  }finally{
+    blockStream=undefined;unblock.resolve();
+    await followA;
+  }
   streams=0;cursors.length=0;
   element('web-id').value=first.id;
   await fire('find-form','submit');

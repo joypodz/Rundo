@@ -191,15 +191,19 @@ let token='',operation,selected,draft,historyCursor,projectCursor;
 let projectArtifacts=new Map(),agentMention,mentionEpoch=0;
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
+  // Watching a task is read-only and must not take the composer offline.
+  const canCompose=Boolean(token&&(!operation||operation===waiting));
   target.disabled=Boolean(operation&&operation!==waiting);
   by('inspect-runtime').disabled=by('inbox-read').disabled=!ready;
   approvalSettingsControls(ready);settingsControls(ready);composerPreferenceControls(ready);composerFastTextControls(ready);depthControls(ready);stepPoolControls(ready);actionSettingControls(ready);watchdogSettingControls(ready);
-  by('send').disabled=by('web-mode').disabled=!ready;
+  by('send').disabled=by('web-mode').disabled=!canCompose;
   const mode=by('web-mode').value||'manual';
-  by('web-project').disabled=!ready;
+  by('web-project').disabled=!canCompose;
   by('send').textContent=mode==='plan'?'生成待确认草案':'提交 Mock 任务';
   by('composer-mode-hint').textContent=mode==='plan'?'只生成草案，不提交任务；请先完成当前计划的编辑。':
     mode==='direct'?'直连不创建子任务。':'';
+  if(waiting&&operation===waiting)
+    by('composer-mode-hint').textContent+=' 提交新任务或草案会停止跟随当前任务，但不会取消它。';
 
   by('mention-open').disabled=!(ready&&mode!=='plan');by('agent-clear').disabled=!ready;by('agent-clear').hidden=!agentMention;
   by('project-artifacts').disabled=!(ready&&projectPattern.test(by('web-project').value.trim())&&['manual',''].includes(by('web-mode').value));
@@ -448,6 +452,8 @@ by('submit-form').addEventListener('submit',event=>{
   if(projectId&&(!projectPattern.test(projectId)||mode==='direct')){
     status.textContent='项目 ID 只接受小写字母、数字及连字符，仅用于普通 Mock。';return;
   }
+  // Validate first; an invalid attempt should not detach the existing stream.
+  if(waiting&&operation===waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
   return act(async run=>{
     // Never silently reroute a submission whose acknowledgement may have been lost.
     if(draft?.text===text&&(draft.mode!==mode||draft.projectId!==projectId||draft.agent!==agent||JSON.stringify(draft.artifactRefs)!==JSON.stringify(artifactRefs)))return '原提交尚未确认，请先用原方式重试。';
@@ -472,10 +478,17 @@ by('submit-form').addEventListener('submit',event=>{
       mode==='direct'?await request(run,'/v1/mock/web-direct','POST',{requestId:draft.messageId,prompt:text}):
       projectId?await request(run,'/v1/mock/web-project-tasks','POST',{requestId:draft.messageId,prompt:text,projectId,artifactRefs:draft.artifactRefs}):
       await request(run,'/v1/tasks','POST',{...${JSON.stringify(source)},text,messageId:draft.messageId});
-    const {id}=record(payload);
+    const {id,state}=record(payload);
     draft=undefined;clearProjectArtifacts();clearAgentMention();closeMentions();prompt.value='';clearComposerFastTextResult();target.value=id;
     composeModeTouched=false;applyComposerDefault();
-    await inspect(run,id);
+    if(selected?.id!==id){
+      selected=undefined;clearTimeline();by('web-task-context').textContent=by('web-recovery').textContent='';
+      clearTaskExtras();forgetMockOffer();resetHosted();resetSteering();
+    }
+    output.textContent=JSON.stringify({id,state},null,2);
+    status.textContent='已接单，正在读取详情。';
+    try{await inspect(run,id);}
+    catch{return '已接单，暂时无法读取详情。请用上方任务 ID 读取任务，不必重新提交。';}
     return '已接单。状态和审批要求见下方。';
   });
 });
