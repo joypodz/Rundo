@@ -3,6 +3,8 @@ import {formatApprovalReviewCard,formatStatusCard} from '@rundo/channels/reply-f
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
+import {feishuApprovalButtons} from './runtime-feishu-approval.ts';
+import {telegramApprovalButtons} from './runtime-telegram-approval.ts';
 import {slackApprovalButtons} from './runtime-slack-approval.ts';
 import {RuntimeStatusCardUrl} from './runtime-status-card-url.ts';
 import {TerminalRunState} from '@rundo/protocol/execution';
@@ -10,7 +12,7 @@ import {TerminalRunState} from '@rundo/protocol/execution';
 const rejected=()=>Error('渠道状态发送未确认');
 const slackTs=z.string().regex(/^[1-9][0-9]{9,12}\.[0-9]{6}$/);
 const slackConfirm=z.object({ok:z.literal(true),channel:z.string(),ts:slackTs,message:z.object({thread_ts:slackTs})});
-const feishuConfirm=z.object({code:z.literal(0),data:z.object({root_id:z.string().optional(),parent_id:z.string().optional()})});
+const feishuConfirm=z.object({code:z.literal(0),data:z.object({message_id:z.string().regex(/^om_[A-Za-z0-9_-]{2,96}$/).optional(),root_id:z.string().optional(),parent_id:z.string().optional()})});
 const telegramConfirm=z.object({ok:z.literal(true),result:z.object({message_id:z.number().int().positive(),
   message_thread_id:z.number().int().optional(),chat:z.object({id:z.number().int()}),reply_to_message:z.object({message_id:z.number().int()})})});
 
@@ -54,16 +56,19 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       const result=slackConfirm.safeParse(await post('https://slack.com'+intent.path,{authorization:'Bearer '+token},intent.body));
       if(!result.success||result.data.channel!==intent.body.channel||result.data.message.thread_ts!==intent.body.thread_ts||
         result.data.ts===intent.body.thread_ts)throw rejected();
+      return result.data.ts;
     }else if(intent.provider==='feishu'){
       const result=feishuConfirm.safeParse(await post('https://open.feishu.cn'+intent.path,{authorization:'Bearer '+token},intent.body));
       const root=task.thread.split(':')[1];
       if(!result.success||!root||(result.data.data.root_id??result.data.data.parent_id)!==root)throw rejected();
+      return result.data.data.message_id;
     }else{
       const target=parseTelegramThread(task.thread);
       if(!target)throw rejected();
       const result=telegramConfirm.safeParse(await post('https://api.telegram.org/bot'+token+'/'+intent.method,{},intent.body));
       if(!result.success||result.data.result.chat.id!==target.chat||(result.data.result.message_thread_id??0)!==target.topic||
         result.data.result.reply_to_message.message_id!==target.reply||result.data.result.message_id===target.reply)throw rejected();
+      return String(result.data.result.message_id);
     }
   }
   return Object.freeze({available,reviewAvailable,
@@ -71,10 +76,12 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       return deliver(task,formatStatusCard({...scoped(task,'terminal'),taskState:TerminalRunState.parse(task.state)},
         cardUrls[task.channel as keyof typeof cardUrls]));
     },
-    sendReview(task:Task){
+    async sendReview(task:Task){
       const url=cardUrls[task.channel as keyof typeof cardUrls];
       if(!url||task.state!=='queued'||task.approval?.state!=='pending')throw rejected();
-      return deliver(task,formatApprovalReviewCard(scoped(task,'approval'),url,slackApprovalButtons(config.slack,task)));
+      const receipt=await deliver(task,formatApprovalReviewCard(scoped(task,'approval'),url,slackApprovalButtons(config.slack,task)??telegramApprovalButtons(config.telegram,task)??feishuApprovalButtons(config.feishu,task)));
+      if(task.channel==='feishu'&&config.feishu?.directApproval&&!receipt)throw rejected();
+      return receipt;
     },
   });
 }

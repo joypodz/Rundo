@@ -63,7 +63,7 @@ export function slackApprovalHandler(config:RuntimeSlackRegistration,installatio
     if(!task||!task.approval||task.channel!=='slack'||task.installation!==installation||
       task.thread!==config.channel+':'+event.message.thread_ts||
       !timingSafeEqual(proof(config,task,decision),Buffer.from(match[2],'hex'))||
-      await store.view(owner,task.id,'approval')!=='sent')return 409;
+      !await store.matchesApprovalCard(owner,task.id,event.message.ts))return 409;
     // The shared ledger locks the exact gate, checks expiry, and makes same-decision retries idempotent.
     try{
       return await ledger.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision})?200:409;

@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createCipheriv,createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
@@ -170,5 +170,99 @@ it('sends a single owner-requested approval card, without granting approval or e
     expect(observed).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(observed.mock.calls)).not.toMatch(/confidential review prompt/);
     expect(JSON.stringify(observed.mock.calls)).not.toContain(proof.actionDigest);
+  }finally{await runtime.close();db.close();}
+});
+
+it('accepts Telegram native approvals only for the registered original reply, owner and confirmed card',async()=>{
+  const owner={tenant:'fixture',actor:'owner'},token='cd'.repeat(32),db=new DatabaseSync(':memory:');
+  const telegram={installation:'native-binding',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',directApproval:true,
+    webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live',statusCardUrl:workspaceUrl};
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',telegram,hooks:{async bind(){return undefined;},onText(){}}});
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'};
+  const chat={id:-200022,type:'supergroup'},topic=40,command='/rundo@samplebot';
+  let card:Record<string,unknown>|undefined;
+  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+    card=await request.json() as Record<string,unknown>;
+    return HttpResponse.json({ok:true,result:{message_id:328,chat,message_thread_id:topic,reply_to_message:{message_id:327}}});
+  }));
+  const incoming=(value:object,secret=telegram.webhookSecret)=>runtime.app.request('/v1/runtime/channels/telegram/events',{
+    method:'POST',headers:{'x-telegram-bot-api-secret-token':secret},body:JSON.stringify(value),
+  });
+  try{
+    expect((await incoming({update_id:1960,message:{message_id:327,chat,from:{id:1855,is_bot:false},message_thread_id:topic,
+      text:command+' native prompt',entities:[{offset:0,length:command.length,type:'bot_command'}]}})).status).toBe(200);
+    const {items}=await (await runtime.app.request(base,{headers})).json();
+    const id=items[0].id,detail=async()=>(await (await runtime.app.request(base+'/'+id,{headers})).json()).task;
+    const gate=(await detail()).approval;
+    expect((await runtime.app.request(base+'/'+id+'/send-approval-notice',{method:'POST',headers,
+      body:JSON.stringify({approvalId:gate.id,actionDigest:gate.actionDigest})})).status).toBe(200);
+    const [,actions]=(card?.reply_markup as {inline_keyboard:{callback_data:string}[][]}).inline_keyboard;
+    const [approve,reject]=actions.map(x=>x.callback_data);
+    expect(Buffer.byteLength(approve)).toBeLessThanOrEqual(64);
+    expect(JSON.stringify(card)).not.toContain(gate.actionDigest);
+    const from={id:1855,is_bot:false};
+    const msg={message_id:328,date:1700000001,chat,message_thread_id:topic,from:{is_bot:true,username:telegram.bot},
+      reply_to_message:{message_id:327,chat,message_thread_id:topic}};
+    const click=(data:string,override:object={},secret?:string)=>incoming({update_id:1961,
+      callback_query:{id:'client_approval_fixture',from,message:msg,data,...override}},secret);
+    expect((await click(approve,{},'incorrect_secret')).status).toBe(401);
+    expect((await click(approve,{from:{...from,id:99}})).status).toBe(403);
+    expect(await (await click(approve,{message:{...msg,reply_to_message:{...msg.reply_to_message,message_id:666}}})).json())
+      .toMatchObject({text:'审批未确认，请打开工作台核对。'});
+    expect((await detail()).approval.state).toBe('pending');
+    expect(await (await click(approve)).json()).toMatchObject({method:'answerCallbackQuery',text:'已批准执行'});
+    expect(await (await click(approve)).json()).toMatchObject({text:'已批准执行'});
+    expect(await (await click(reject)).json()).toMatchObject({text:'审批未确认，请打开工作台核对。'});
+    expect((await detail()).approval.state).toBe('approved');
+  }finally{await runtime.close();db.close();}
+});
+
+it('requires the verified Feishu card message ID and operator for native approval',async()=>{
+  const owner={tenant:'fixture',actor:'owner'},token='ce'.repeat(32),db=new DatabaseSync(':memory:');
+  const feishu={installation:'native-binding',app:'cli_fixture',tenant:'tenant_fixture',user:'ou_owner',bot:'ou_bot',
+    chat:'oc_fixture',encryptKey:'fixture-encryption-key',verificationToken:'fixture-verification',directApproval:true,
+    statusToken:'fixture_feishu_status_not_a_real_token',statusCardUrl:workspaceUrl};
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',feishu,hooks:{async bind(){return undefined;},onText(){}}});
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'};
+  const root='om_fixture_root',messageId='om_fixture_notice';
+  const timestamp=String(Math.floor(Date.now()/1000)),nonce='test-nonce';
+  type Button={behaviors:{value:{rundo_decision:string;rundo_value:string}}[]};
+  let card:{body:{elements:Button[]}}|undefined;
+  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/'+root+'/reply',async({request})=>{
+    const body=await request.json() as {content:string};card=JSON.parse(body.content);
+    return HttpResponse.json({code:0,data:{root_id:root,message_id:messageId}});
+  }));
+  const signed=(event_type:string,event:object,mode='signed')=>{
+    const header={event_type,app_id:feishu.app,tenant_key:feishu.tenant,token:feishu.verificationToken,event_id:'ev_notice'};
+    const key=createHash('sha256').update(feishu.encryptKey).digest(),iv=Buffer.alloc(16,11);
+    const cipher=createCipheriv('aes-256-cbc',key,iv);
+    const body=JSON.stringify({encrypt:Buffer.concat([iv,cipher.update(JSON.stringify({schema:'2.0',header,event})),cipher.final()]).toString('base64')});
+    const signature=createHash('sha256').update(timestamp+nonce+feishu.encryptKey).update(body).digest('hex');
+    return runtime.app.request('/v1/runtime/channels/feishu/events',{method:'POST',body,
+      headers:mode==='signed'?{'x-lark-request-timestamp':timestamp,'x-lark-request-nonce':nonce,'x-lark-signature':signature}:{}});
+  };
+  try{
+    const incoming={sender:{sender_type:'user',sender_id:{open_id:feishu.user}},message:{message_id:root,
+      chat_id:feishu.chat,chat_type:'p2p',message_type:'text',content:JSON.stringify({text:'private synthetic Feishu input'})}};
+    expect((await signed('im.message.receive_v1',incoming)).status).toBe(200);
+    const {items}=await (await runtime.app.request(base,{headers})).json();
+    const id=items[0].id,detail=async()=>(await (await runtime.app.request(base+'/'+id,{headers})).json()).task;
+    const gate=(await detail()).approval;
+    expect((await runtime.app.request(base+'/'+id+'/send-approval-notice',{method:'POST',headers,
+      body:JSON.stringify({approvalId:gate.id,actionDigest:gate.actionDigest})})).status).toBe(200);
+    const [,approve,reject]=card!.body.elements;
+    expect(JSON.stringify(card)).not.toContain(gate.actionDigest);
+    const action={operator:{open_id:feishu.user,tenant_key:feishu.tenant},
+      context:{open_chat_id:feishu.chat,open_message_id:messageId},action:{tag:'button',value:approve.behaviors[0].value}};
+    expect((await signed('card.action.trigger',action,'unsigned')).status).toBe(401);
+    expect((await signed('card.action.trigger',{...action,operator:{open_id:'ou_other'}})).status).toBe(401);
+    const different=await signed('card.action.trigger',{...action,context:{...action.context,open_message_id:'om_wrong'}});
+    expect(await different.json()).toMatchObject({toast:{type:'warning'}});
+    expect((await detail()).approval.state).toBe('pending');
+    expect(await (await signed('card.action.trigger',action)).json()).toMatchObject({toast:{type:'success'}});
+    expect(await (await signed('card.action.trigger',action)).json()).toMatchObject({toast:{type:'success'}});
+    const incompatible={...action,action:{tag:'button',value:reject.behaviors[0].value}};
+    expect(await (await signed('card.action.trigger',incompatible)).json()).toMatchObject({toast:{type:'warning'}});
+    expect((await detail()).approval.state).toBe('approved');
   }finally{await runtime.close();db.close();}
 });

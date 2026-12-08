@@ -83,7 +83,7 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
       const result=await handler(name,principal(c),new Uint8Array(await c.req.arrayBuffer()),key=>c.req.header(key)??'');
       if(result.kind==='unauthenticated')return c.json({error:'模拟渠道认证无效'},401);
       if(result.kind==='invalid')return c.json({error:'模拟渠道事件格式无效'},400);
-      if(result.kind==='ignored')return c.body(null,204);
+      if(result.kind==='ignored'||result.kind==='approval')return c.body(null,204);
       if(result.kind==='challenge')return c.json({challenge:result.challenge});
       if(result.kind==='control-unavailable')return c.json({error:'当前模拟渠道不支持停止指令'},409);
       if(result.kind==='control-missing')return c.json({error:'原渠道线程内没有此任务'},404);

@@ -63,6 +63,20 @@ export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string
         action('approve','批准执行'),action('reject','拒绝执行')]},
     ]}};
   }
+  if(decision&&reply.provider==='feishu'){
+    const link={tag:'button',text:{tag:'plain_text',content:'打开 Rundo 工作台'},type:'default',
+      behaviors:[{type:'open_url',default_url:workspaceUrl}]};
+    const action=(choice:'approve'|'reject',label:string)=>({tag:'button',type:'default',
+      text:{tag:'plain_text',content:label},
+      behaviors:[{type:'callback',value:{rundo_decision:choice,rundo_value:decision[choice]}}]});
+    return {...reply,body:{...reply.body,msg_type:'interactive',content:JSON.stringify({schema:'2.0',
+      header:{title:{tag:'plain_text',content:text}},
+      body:{elements:[link,action('approve','批准执行'),action('reject','拒绝执行')]}})}};
+  }
+  if(decision&&reply.provider==='telegram')return {...reply,body:{...reply.body,reply_markup:{inline_keyboard:[
+    [{text:'打开 Rundo 工作台',url:workspaceUrl}],
+    [{text:'批准执行',callback_data:decision.approve},{text:'拒绝执行',callback_data:decision.reject}],
+  ]}}};
   return card(reply,text,workspaceUrl);
 }
 

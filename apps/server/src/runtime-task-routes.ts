@@ -215,7 +215,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!await statusDelivery.store.reserveReview(who,task,now))
       return c.json({approvalNotice:await statusDelivery.store.view(who,task.id,'approval')??'review'},409);
     try{
-      await statusDelivery.sender.sendReview(task);
+      const receipt=await statusDelivery.sender.sendReview(task);
+      if(receipt&&!await statusDelivery.store.saveApprovalCard(who,task.id,receipt))throw Error('审批卡片回执未保存');
       await statusDelivery.store.settle(who,task.id,'sent','approval');
       return c.json({approvalNotice:'sent'});
     }catch{

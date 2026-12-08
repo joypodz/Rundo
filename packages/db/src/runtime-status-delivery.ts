@@ -9,12 +9,14 @@ export type StatusDeliveryPort=Readonly<{
   view(who:Principal,id:string,kind?:DeliveryKind):StatusDeliveryState|undefined|Promise<StatusDeliveryState|undefined>;
   reserve(who:Principal,task:Task):boolean|Promise<boolean>;
   reserveReview(who:Principal,task:Task,now:number):boolean|Promise<boolean>;
+  saveApprovalCard(who:Principal,id:string,messageId:string):boolean|Promise<boolean>;
+  matchesApprovalCard(who:Principal,id:string,messageId:string):boolean|Promise<boolean>;
   settle(who:Principal,id:string,state:'sent'|'review',kind?:DeliveryKind):void|Promise<void>;
 }>;
 const table=(prefix:string,kind:DeliveryKind)=>'CREATE TABLE IF NOT EXISTS '+prefix+kind+'_delivery ('+
   'task_id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN (\'reserved\',\'sent\',\'review\')))';
 const deliveryTable=(prefix:string,kind:DeliveryKind)=>prefix+(kind==='approval'?'approval_delivery':'status_delivery');
-const migration=(prefix:string)=>(['status','approval'] as const).map(kind=>table(prefix,kind)).join(';')+';';
+const migration=(prefix:string)=>(['status','approval'] as const).map(kind=>table(prefix,kind)).join(';')+';CREATE TABLE IF NOT EXISTS '+prefix+'approval_card(task_id TEXT PRIMARY KEY,message_id TEXT NOT NULL);';
 export const postgresStatusDeliveryMigration=migration('rundo_runtime_');
 const vars=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 
@@ -39,6 +41,16 @@ export function sqliteStatusDelivery(db:DatabaseSync):StatusDeliveryPort{
         WHERE t.tenant=? AND t.actor=? AND t.id=? AND t.state='queued' AND t.channel=? AND t.installation=? AND t.thread=?
           AND a.id=? AND a.action_digest=? AND a.state='pending' AND a.expires_at>?`)
         .run(...vars(who,task.id),task.channel,task.installation,task.thread,task.approval.id,task.approval.actionDigest,now).changes===1;
+    },
+    saveApprovalCard(who,id,messageId){
+      return db.prepare(`INSERT OR IGNORE INTO runtime_approval_card SELECT t.id,? FROM runtime_tasks t
+        JOIN runtime_approval_delivery d ON d.task_id=t.id WHERE t.tenant=? AND t.actor=? AND t.id=? AND d.state='reserved'`)
+        .run(messageId,...vars(who,id)).changes===1;
+    },
+    matchesApprovalCard(who,id,messageId){
+      return Boolean(db.prepare(`SELECT 1 FROM runtime_approval_card c JOIN runtime_tasks t ON t.id=c.task_id
+        JOIN runtime_approval_delivery d ON d.task_id=t.id WHERE t.tenant=? AND t.actor=? AND t.id=?
+          AND c.message_id=? AND d.state='sent'`).get(...vars(who,id),messageId));
     },
     settle(who,id,state,kind='status'){
       db.prepare(`UPDATE ${deliveryTable('runtime_',kind)} SET state=? WHERE task_id=?
@@ -67,6 +79,16 @@ export function pgStatusDelivery(db:RuntimePostgres):StatusDeliveryPort{
         WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.state='queued' AND t.channel=$4 AND t.installation=$5 AND t.thread=$6
           AND a.id=$7 AND a.action_digest=$8 AND a.state='pending' AND a.expires_at>$9 ON CONFLICT DO NOTHING RETURNING task_id`,
         [...vars(who,task.id),task.channel,task.installation,task.thread,task.approval.id,task.approval.actionDigest,now])).rows.length===1;
+    },
+    async saveApprovalCard(who,id,messageId){
+      return (await db.query(`INSERT INTO rundo_runtime_approval_card SELECT t.id,$4 FROM rundo_runtime_tasks t
+        JOIN rundo_runtime_approval_delivery d ON d.task_id=t.id WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3
+          AND d.state='reserved' ON CONFLICT DO NOTHING RETURNING task_id`,[...vars(who,id),messageId])).rows.length===1;
+    },
+    async matchesApprovalCard(who,id,messageId){
+      return (await db.query(`SELECT 1 FROM rundo_runtime_approval_card c JOIN rundo_runtime_tasks t ON t.id=c.task_id
+        JOIN rundo_runtime_approval_delivery d ON d.task_id=t.id WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3
+          AND c.message_id=$4 AND d.state='sent'`,[...vars(who,id),messageId])).rows.length===1;
     },
     async settle(who,id,state,kind='status'){
       await db.query(`UPDATE ${deliveryTable('rundo_runtime_',kind)} SET state=$4 WHERE task_id=$3

@@ -17,10 +17,16 @@ const Message=z.object({
     mentions:z.array(z.object({key:z.string().regex(/^@_user_[0-9]{1,5}$/),id:z.object({open_id:Identifier})})).max(50).optional(),
   }),
 });
+const CardAction=z.object({operator:z.object({open_id:Identifier,tenant_key:Identifier.optional()}),
+  context:z.object({open_chat_id:Identifier,open_message_id:z.string().regex(/^om_[A-Za-z0-9_-]{2,96}$/)}),
+  action:z.object({tag:z.literal('button'),value:z.strictObject({rundo_decision:z.enum(['approve','reject']),
+    rundo_value:z.string().max(110)})}),
+});
 const Text=z.strictObject({text:z.string().max(12_100)});
 
 export type FeishuIngressConfig={
   encryptKey:string;verificationToken:string;scope:ExternalScope;appId:string;tenantKey:string;botOpenId:string;
+  allowCardActions?:boolean;
   findActor:(openId:string)=>Principal|undefined;acceptsChat:(chatId:string)=>boolean;
 };
 export type FeishuIngress=
@@ -28,6 +34,7 @@ export type FeishuIngress=
   | {kind:'unauthenticated'}
   | {kind:'invalid'}
   | {kind:'ignored'}
+  | {kind:'approval';actor:Principal;chatId:string;messageId:string;decision:'approve'|'reject';value:string}
   | {kind:'accepted';scope:ExternalScope;actor:Principal;event:Inbound};
 
 const utf8=new TextDecoder('utf-8',{fatal:true});
@@ -76,6 +83,18 @@ export function feishuIngress(config:FeishuIngressConfig,clock=Date.now){
     if(!callback.success)return {kind:'invalid'};
     const {header,event}=callback.data;
     if(header.app_id!==app||header.tenant_key!==tenant||!matches(header.token,token))return {kind:'unauthenticated'};
+    if(config.allowCardActions&&header.event_type==='card.action.trigger'){
+      const action=CardAction.safeParse(event);
+      if(!action.success)return {kind:'invalid'};
+      const {operator,context}=action.data;
+      const actor=Principal.safeParse(config.findActor(operator.open_id));
+      if(!actor.success||actor.data.tenant!==scope.tenant||
+        (operator.tenant_key!==undefined&&operator.tenant_key!==tenant)||!config.acceptsChat(context.open_chat_id))
+        return {kind:'unauthenticated'};
+      const value=action.data.action.value;
+      return {kind:'approval',actor:actor.data,chatId:context.open_chat_id,messageId:context.open_message_id,
+        decision:value.rundo_decision,value:value.rundo_value};
+    }
     if(header.event_type!=='im.message.receive_v1')return {kind:'ignored'};
     const payload=Message.safeParse(event);
     if(!payload.success)return {kind:'invalid'};

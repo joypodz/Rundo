@@ -8,6 +8,16 @@ SQLite 和 PostgreSQL 使用同一接口。验收用仿真渠道和 PGlite，不
 
 ## Slack 内审批（显式启用）
 
-只有同时配置 `slack.directApproval: true`、`statusCardUrl` 和状态发送令牌时，Slack 审批通知才包含「批准执行／拒绝执行」。管理员在 Slack 应用中将 Interactivity Request URL 配置为 `/v1/runtime/channels/slack/actions` 对应的受信 HTTPS 地址。先在 Web 核对实际审批内容，再在 Slack 确认决定；群内不显示指令。未启用时以及其他渠道仍只能打开 Web。
+只有同时配置 `slack.directApproval: true`、`statusCardUrl` 和状态发送令牌时，Slack 审批通知才包含「批准执行／拒绝执行」。管理员在 Slack 应用中将 Interactivity Request URL 配置为 `/v1/runtime/channels/slack/actions` 对应的受信 HTTPS 地址。先在 Web 核对实际审批内容，再在 Slack 确认决定；群内不显示指令。未启用时仍只能打开 Web。
 
 回调校验时间签名、安装、应用、授权操作者、机器人发出的原线程消息、已确认发送的卡片与当前审批版本。相同决定重送不重复执行，冲突决定不覆盖。不会请求回调载荷中的 URL。用合成签名和 Slack API 边界验证，未使用实际账号。
+
+## Telegram 内审批（显式启用）
+
+可在 Telegram 私有配置中指定 `directApproval: true`。同一个受验证的 HTTPS webhook 接收 `callback_query`（注册 webhook 的 `allowed_updates` 应包含它）。卡片最多发送一个短审批引用；该引用不能单独用来批准任务。运行端核对 webhook 密钥、授权用户、机器人、已登记话题及原回复目标，并与已确认的发送记录和当前待审批版本匹配。只在 webhook 响应中确认点击，不向用户可控地址发起请求。请在 Web 核对指令后再使用按钮。
+
+## 飞书内审批（显式启用）
+
+在私有配置中指定 `feishu.directApproval: true`，配置加密与签名校验，并将新版卡片回传交给现有飞书 HTTPS 入口。运行端额外要求飞书回复确认了原线程，且回传消息 ID 与服务端确认发送时保存的 ID 相同。回传只更新当前审批，不使用事件里的任何外部 URL。无签名的加密回传不具备审批资格。
+
+三种渠道均保留 Web 核对入口，默认不开启渠道内审批。验收通过仿真，不代表已经配置或联通真实机器人。
