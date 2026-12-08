@@ -18,6 +18,9 @@ export const runtimeHtml=`<!doctype html>
 <div id="capsule-controls" hidden><button id="capsule-open" type="button">＠ 添加参考资料</button>
 <span id="capsule-selection" aria-live="polite"></span>
 <fieldset id="capsule-chooser" hidden><legend>选择要随任务送给 Agent 的只读快照</legend><div id="capsule-items"></div>
+<div id="capsule-file" hidden><label>或附加已登记工作区内的文件（最多 4 KiB）
+<input id="capsule-path" maxlength="512" placeholder="reports/notes.md"></label>
+<button type="button" id="capsule-add-file">将此文件作为只读快照添加</button></div>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
@@ -101,7 +104,7 @@ function clearNotes(){
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false;
-let capsuleItems=[],capsuleIntent=0;
+let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
 function clearDiff(){
@@ -118,7 +121,7 @@ async function call(path,body,method='POST'){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
-  taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  closeCapsules();taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
@@ -484,25 +487,43 @@ function renderCapsules(){
   }));
 }
 function closeCapsules(){
-  ++capsuleIntent;find('capsule-chooser').hidden=true;find('capsule-items').replaceChildren();
+  ++capsuleIntent;capsuleTyped=null;find('capsule-chooser').hidden=true;find('capsule-items').replaceChildren();
+  find('capsule-path').value='';find('capsule-add-file').disabled=false;
 }
+function attachCapsule(item){
+  if(capsuleItems.some(value=>value.id===item.id)){closeCapsules();return;}
+  if(capsuleItems.length>=3){status.textContent='每个任务最多附加 3 个快照。';return;}
+  const typed=capsuleTyped;
+  capsuleItems=[...capsuleItems,item];renderCapsules();closeCapsules();
+  const input=find('prompt');
+  if(typed&&input.selectionStart===typed.at&&input.value===typed.value)
+    input.setRangeText('',typed.at-1,typed.at,'end');
+  input.focus();
+}
+async function addCapsuleFile(){
+  const own=taskId,request=capsuleIntent,field=find('capsule-path'),control=find('capsule-add-file');
+  const relativePath=field.value.trim();
+  if(!own||!relativePath||control.disabled)return;
+  if(capsuleItems.length>=3){status.textContent='每个任务最多附加 3 个快照。';return;}
+  control.disabled=true;
+  try{
+    const {item}=await call('/v1/runtime/tasks/'+own+'/context-files',{relativePath});
+    if(own===taskId&&request===capsuleIntent){attachCapsule(item);status.textContent='已附加只读文件快照，尚未启动任务。';}
+  }catch{if(own===taskId&&request===capsuleIntent)status.textContent='无法添加此文件。请核对路径及 4 KiB 上限。';}
+  finally{if(request===capsuleIntent)control.disabled=false;}
+}
+find('capsule-add-file').addEventListener('click',addCapsuleFile);
+find('capsule-path').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();void addCapsuleFile();}});
 async function openCapsules(typed){
   if(!features.contextCapsules)return;
   const request=++capsuleIntent,chooser=find('capsule-chooser'),list=find('capsule-items');
-  chooser.hidden=false;list.textContent='正在查找私有快照…';
+  capsuleTyped=typed;chooser.hidden=false;find('capsule-file').hidden=!taskId;find('capsule-add-file').disabled=false;
+  list.textContent='正在查找私有快照…';
   try{
     const {items}=await call('/v1/runtime/tasks/context-capsules');
     if(request!==capsuleIntent)return;
     list.replaceChildren();
-    for(const item of items)list.append(button(item.name+' · '+item.sha256.slice(0,12),()=>{
-      if(capsuleItems.length>=3){status.textContent='每个任务最多附加 3 个快照。';return;}
-      if(capsuleItems.some(value=>value.id===item.id))return;
-      capsuleItems=[...capsuleItems,item];renderCapsules();closeCapsules();
-      const input=find('prompt');
-      if(typed&&input.selectionStart===typed.at&&input.value===typed.value)
-        input.setRangeText('',typed.at-1,typed.at,'end');
-      input.focus();
-    }));
+    for(const item of items)list.append(button(item.name+' · '+item.sha256.slice(0,12),()=>attachCapsule(item)));
     if(!items.length)list.textContent='没有可添加的小型产物快照。';
   }catch{if(request===capsuleIntent)list.textContent='暂时无法读取可用快照。';}
 }

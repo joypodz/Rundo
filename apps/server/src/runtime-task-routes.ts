@@ -154,6 +154,18 @@ export function makeRuntimeTaskRoutes(config:Config){
         return item?c.json({item}):c.json({error:'任务不存在'},404);
       }catch{return c.json({error:'无法读取已登记工作区内的文本产物'},409);}
     });
+    app.post('/v1/runtime/tasks/:id/context-files',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const input=importFile.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'参考文件格式无效'},400);
+      try{
+        const source=await artifacts.read(input.data.relativePath);
+        if(Buffer.byteLength(source.text)>4096)return c.json({error:'参考文件超过 4 KiB'},400);
+        const item=await artifacts.store.save(who,task.id,source);
+        return item?c.json({item:{...item,taskId:task.id}}):c.json({error:'任务不存在'},404);
+      }catch{return c.json({error:'无法读取已登记工作区的参考文件'},409);}
+    });
     app.get('/v1/runtime/tasks/:id/artifacts/:artifactId',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
       const item=task&&key.success?await artifacts.store.read(who,task.id,key.data):undefined;

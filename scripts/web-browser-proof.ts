@@ -220,6 +220,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     if(artifactMode){
       const options={flag:'wx',mode:0o600};
       await writeFile(join(root,'report.md'),'<script>synthetic inert report</script>',options);
+      await writeFile(join(root,'workspace-reference.md'),'synthetic selected file',options);
       await writeFile(join(root,'fixture.ts'),'old\nkeep\nbefore\n',options);
       await writeFile(join(root,'candidate.diff'),'--- a/fixture.ts\n+++ b/fixture.ts\n@@ -1 +1 @@\n-old\n+new\n@@ -3 +3 @@\n-before\n+after\n',options);
     }
@@ -327,6 +328,10 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#prompt').press('@');
       await loc('#capsule-items button:has-text("report.md")').click();
       await page.waitForFunction(()=>document.querySelector('#capsule-selection')?.textContent?.includes('report.md')===true,null);
+      await loc('#capsule-open').click();
+      await loc('#capsule-path').fill('workspace-reference.md');
+      await loc('#capsule-add-file').click();
+      await page.waitForFunction(()=>document.querySelector('#capsule-selection')?.textContent?.includes('workspace-reference.md')===true,null);
       await loc('#submit-button').click();
       await page.waitForFunction(()=>{
         const prompt=document.querySelector<HTMLTextAreaElement>('#prompt');
@@ -335,7 +340,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       },null,{timeout:6500});
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,canvasTabs:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,explicitFileCapsule:true,canvasTabs:true,realAgent:false}));
       return;
     }
     if(planMode){

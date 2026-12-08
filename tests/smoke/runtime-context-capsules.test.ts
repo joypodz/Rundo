@@ -8,7 +8,11 @@ import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime-artifacts.ts
 it('allows only explicit exact owner-scoped artifact capsules and pins them in the pending prompt',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'},token='da'.repeat(32);
   const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',
-    hooks:{async bind(){return undefined;},onText(){}},readArtifact:async()=>{throw Error('no filesystem in this fixture');}});
+    hooks:{async bind(){return undefined;},onText(){}},readArtifact:async relativePath=>{
+      if(relativePath==='requested.ts')return {name:relativePath,text:'small selected file'};
+      if(relativePath==='long.ts')return {name:relativePath,text:'x'.repeat(4097)};
+      throw Error('no filesystem in this fixture');
+    }});
   const ledger=new SqliteRuntimeLedger(db),artifacts=new SqliteRuntimeArtifacts(db,ledger);
   const path='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
   const request=(suffix='',body?:object)=>runtime.app.request(path+suffix,{headers,method:body?'POST':'GET',
@@ -40,5 +44,16 @@ it('allows only explicit exact owner-scoped artifact capsules and pins them in t
     expect((await request('',body)).status).toBe(200);
     expect((await request('',draft)).status).toBe(409);
     expect(ledger.begin(owner,result.task.id)).toBe(false);
+    const scoped='/'+mine.id+'/context-files';
+    expect((await request('/'+theirs.id+'/context-files',{relativePath:'requested.ts'})).status).toBe(404);
+    expect((await request(scoped,{relativePath:'long.ts'})).status).toBe(400);
+    expect((await request(scoped,{relativePath:'../unregistered.ts'})).status).toBe(409);
+    const loaded=await request(scoped,{relativePath:'requested.ts'});
+    expect(loaded.status).toBe(200);
+    const file=(await loaded.json() as {item:{id:string;taskId:string;name:string}}).item;
+    expect(file).toMatchObject({name:'requested.ts',taskId:mine.id});
+    expect(JSON.stringify(file)).not.toContain('small selected file');
+    expect((await request('/context-capsules')).status).toBe(200);
+    expect(artifacts.read(owner,mine.id,file.id)?.text).toBe('small selected file');
   }finally{await runtime.close();db.close();}
 });
