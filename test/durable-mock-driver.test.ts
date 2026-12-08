@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {DurableMockDriver} from '../packages/agent-drivers/src/durable-mock.ts';
+import {DurableMockDriver} from '../tests/helpers/agent-drivers/durable-mock.ts';
 
 test('durable Mock recovers the original ID and orders completion and cancellation across restart',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-durable-mock-'));

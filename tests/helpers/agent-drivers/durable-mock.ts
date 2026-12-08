@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import type {RemoteStatus} from '@rundo/protocol';
-import type {Driver,DriverCapabilities,StartRequest} from './index.ts';
+import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
+import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 
 export const mockExecutionTiming=Object.freeze({completionMs:1000,cancellationMs:120});
 export const mockExecutionFingerprint=(runId:string,prompt:string)=>

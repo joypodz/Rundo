@@ -9,7 +9,7 @@ import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgre
 import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
 import {PostgresMockSteering,postgresMockSteeringMigration} from '../packages/db/src/postgres-mock-steering.ts';
 import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../packages/db/src/postgres-workbook-notes.ts';
-import {PostgresMockDriver,postgresMockExecutionMigration} from '../apps/server/src/postgres-mock-driver.ts';
+import {PostgresMockDriver,postgresMockExecutionMigration} from '../tests/helpers/server/postgres-mock-driver.ts';
 
 const dir=process.argv[2],port=Number(process.env.RUNDO_PG_PROOF_PORT),password=process.env.RUNDO_PG_PROOF_PASSWORD;
 if(!dir||!Number.isSafeInteger(port)||port<=1024||port>65535||!password)

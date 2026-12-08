@@ -5,7 +5,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./durable-mock": "./src/durable-mock.ts",
     "./json-line-rpc": "./src/json-line-rpc.ts",
     "./acp-probe": "./src/acp-probe.ts",
     "./acp-v2-preview": "./src/acp-v2-preview.ts",

@@ -1,8 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto';
-import type {Driver,DriverCapabilities,StartRequest} from '@rundo/agent-drivers';
-import {mockExecutionFingerprint,mockExecutionTiming} from '@rundo/agent-drivers/durable-mock';
-import type {Queryable} from '@rundo/db/postgres-outbox';
-import type {RemoteStatus} from '@rundo/protocol';
+import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
+import {mockExecutionFingerprint,mockExecutionTiming} from '../agent-drivers/durable-mock.ts';
+import type {Queryable} from '../../../packages/db/src/postgres-outbox.ts';
+import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
 
 export const postgresMockExecutionMigration=`
   CREATE TABLE IF NOT EXISTS rundo_mock_executions(

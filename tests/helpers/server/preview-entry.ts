@@ -7,7 +7,7 @@ import type {ExternalScope,Inbound,Principal} from '../../../packages/protocol/s
 import {listLocalWorkspaceAliases} from '../../../packages/protocol/src/local-workspaces.ts';
 import { listRegisteredAgents,previewDataDir, previewToken } from '../../../packages/protocol/src/local-preview.ts';
 import { Ledger, MockDevices, MockPairing } from '../../../packages/db/src/index.ts';
-import { DurableMockDriver } from '../../../packages/agent-drivers/src/durable-mock.ts';
+import { DurableMockDriver } from '../agent-drivers/durable-mock.ts';
 import { ControlPlane } from '../../../apps/server/src/control-plane.ts';
 import { makeApp } from '../../../apps/server/src/app.ts';
 import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts';
@@ -45,7 +45,7 @@ if(workspaces!==undefined&&workspaces!=='0'&&workspaces!=='1')throw Error('RUNDO
 const readWorkspaceAliases=workspaces==='1'?()=>listLocalWorkspaceAliases(previewDataDir()):undefined;
 const secret=await previewToken();
 if(storage.kind==='postgres'){
-  const {startPostgresPreview}=await import('../../../apps/server/src/postgres-preview.ts');
+  const {startPostgresPreview}=await import('./postgres-preview.ts');
   await startPostgresPreview(storage,port,secret,redisIngress,wake,readWorkspaceAliases);
 }else{
   const path=previewDataDir();

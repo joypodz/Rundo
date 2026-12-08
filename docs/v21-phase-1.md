@@ -21,3 +21,7 @@ CLI 的 `agent catalog` 列出内置 ACP 适配器；`agent plan <name>` 仅探�
 本地演练的启动组合已移入 `tests/helpers/server/preview-entry.ts`。仓库开发命令与旧 Smoke 仍可启动原演练；这条路径不是生产发行入口。Server 仍有其他演练模块待迁移。
 
 同线程合并时间窗与子任务租约上限抽到无运行时依赖的 core；SQLite 使用共享计算，可选 PostgreSQL 使用同一租约参数。原事务、权限和回执规则未移出持久层。Vitest 假时钟验证合并上限与父租约边界。
+
+SQLite 持久执行替身、PostgreSQL 演练组合、模拟完成请求都归到测试目录，真实 PostgreSQL 连接池留在 Server。现有回归保留；这不代表其他演练路由已全部移除。
+
+本机 Unix 套接字新增鉴权探活适配器，只接受带令牌的探活消息，不收任务命令或路径。云端当前权限拒绝绑定文件路径的 Unix 套接字，因此这里只运行输入边界单测。受信本机可用 `RUNDO_VERIFY_UNIX_SOCKET=1 pnpm exec vitest run --project smoke tests/smoke/unix-daemon-ipc.test.ts` 单独验证实际绑定。尚未接入 Daemon 主命令，Windows Named Pipe 也未完成。

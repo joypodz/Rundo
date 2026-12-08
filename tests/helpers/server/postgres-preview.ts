@@ -1,48 +1,42 @@
-import {serve} from '@hono/node-server';
+import {serveHttp,Hono,bodyLimit,z} from '../../../apps/server/src/listen-http.ts';
+import {openPostgresPool,type PgConnection} from '../../../apps/server/src/postgres-pool.ts';
 import {timingSafeEqual} from 'node:crypto';
-import {createRequire} from 'node:module';
-import {Hono} from 'hono';
-import {bodyLimit} from 'hono/body-limit';
-import {z} from 'zod';
-import {Conflict} from '@rundo/db';
-import {PostgresArtifacts,postgresArtifactMigration} from '@rundo/db/postgres-artifacts';
-import {artifactRoutes} from './artifact-routes.ts';
-import {PostgresChildren} from '@rundo/db/postgres-children';
-import {PostgresExecutionRepository} from '@rundo/db/postgres-execution';
-import {PostgresMockScheduleSnapshots,postgresMockScheduleSnapshotMigration} from '@rundo/db/postgres-mock-schedule-snapshot';
-import {PostgresMockSteering,postgresMockSteeringMigration} from '@rundo/db/postgres-mock-steering';
-import {PostgresIntake,postgresIntakeMigration} from '@rundo/db/postgres-intake';
-import {PostgresOutbox,type Queryable} from '@rundo/db/postgres-outbox';
-import {makeProtocolFixture} from './protocol-fixture.ts';
-import {protocolFixtureRoutes} from './protocol-fixture-routes.ts';
-import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '@rundo/protocol';
+import {Conflict} from '../../../packages/db/src/index.ts';
+import {PostgresArtifacts,postgresArtifactMigration} from '../../../packages/db/src/postgres-artifacts.ts';
+import {artifactRoutes} from '../../../apps/server/src/artifact-routes.ts';
+import {PostgresChildren} from '../../../packages/db/src/postgres-children.ts';
+import {PostgresExecutionRepository} from '../../../packages/db/src/postgres-execution.ts';
+import {PostgresMockScheduleSnapshots,postgresMockScheduleSnapshotMigration} from '../../../packages/db/src/postgres-mock-schedule-snapshot.ts';
+import {PostgresMockSteering,postgresMockSteeringMigration} from '../../../packages/db/src/postgres-mock-steering.ts';
+import {PostgresIntake,postgresIntakeMigration} from '../../../packages/db/src/postgres-intake.ts';
+import {PostgresOutbox} from '../../../packages/db/src/postgres-outbox.ts';
+import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts';
+import {protocolFixtureRoutes} from '../../../apps/server/src/protocol-fixture-routes.ts';
+import {ApprovalDecision,Inbound,MockChildRequest,MockScheduleInstallation} from '../../../packages/protocol/src/index.ts';
 import {PostgresMockDriver,postgresMockExecutionMigration,postgresMockSteeringAcknowledgementMigration} from './postgres-mock-driver.ts';
-import {mockTaskProvenanceRoutes} from './mock-task-provenance.ts';
-import {mockChildLogRoutes} from './mock-child-log.ts';
-import {mockAgentStatusRoutes} from './mock-agent-status.ts';
+import {mockTaskProvenanceRoutes} from '../../../apps/server/src/mock-task-provenance.ts';
+import {mockChildLogRoutes} from '../../../apps/server/src/mock-child-log.ts';
+import {mockAgentStatusRoutes} from '../../../apps/server/src/mock-agent-status.ts';
 import {PostgresMockCompletion,postgresMockCompletionMigration,readPostgresCompletionSecret} from './postgres-mock-completion.ts';
-import {ExecutionWorker} from './execution-worker.ts';
-import {sessionMcpRoutes} from './session-mcp.ts';
-import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
-import {localWorkspaceAliases,type ReadWorkspaceAliases} from './local-workspace-aliases.ts';
-import {isTaskWakeMutation,type TaskWake} from './redis-task-wake.ts';
-import {makeTaskEvents,parseEventCadence,parseEventCursor} from './task-events.ts';
-import {mockFastTextRoutes} from './mock-fast-text.ts';
-import {mockWorkbookRoutes} from './mock-workbook-routes.ts';
-import {mockWorkbookNoteRoutes} from './mock-workbook-notes.ts';
-import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '@rundo/db/postgres-workbook-notes';
-import {previewConsole} from './console.ts';
-import {previewDataDir,listRegisteredAgents} from '@rundo/protocol/local-preview';
-import {mockAgentCatalog} from './web-agent-catalog.ts';
-import {webChannel,webTaskFeed} from './web-channel.ts';
-import {mockWorkspaceRisk} from './web-workspace-risk.ts';
-import {isLocalPreviewRequest} from './loopback.ts';
-import {readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag,type StorageConfig} from './storage.ts';
-import type {RedisIngress} from './redis-ingress.ts';
+import {ExecutionWorker} from '../../../apps/server/src/execution-worker.ts';
+import {sessionMcpRoutes} from '../../../apps/server/src/session-mcp.ts';
+import {makeSessionWait,WaitLimit,WaitRequest} from '../../../apps/server/src/session-wait.ts';
+import {localWorkspaceAliases,type ReadWorkspaceAliases} from '../../../apps/server/src/local-workspace-aliases.ts';
+import {isTaskWakeMutation,type TaskWake} from '../../../apps/server/src/redis-task-wake.ts';
+import {makeTaskEvents,parseEventCadence,parseEventCursor} from '../../../apps/server/src/task-events.ts';
+import {mockFastTextRoutes} from '../../../apps/server/src/mock-fast-text.ts';
+import {mockWorkbookRoutes} from '../../../apps/server/src/mock-workbook-routes.ts';
+import {mockWorkbookNoteRoutes} from '../../../apps/server/src/mock-workbook-notes.ts';
+import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../../../packages/db/src/postgres-workbook-notes.ts';
+import {previewConsole} from '../../../apps/server/src/console.ts';
+import {previewDataDir,listRegisteredAgents} from '../../../packages/protocol/src/local-preview.ts';
+import {mockAgentCatalog} from '../../../apps/server/src/web-agent-catalog.ts';
+import {webChannel,webTaskFeed} from '../../../apps/server/src/web-channel.ts';
+import {mockWorkspaceRisk} from '../../../apps/server/src/web-workspace-risk.ts';
+import {isLocalPreviewRequest} from '../../../apps/server/src/loopback.ts';
+import {readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag,type StorageConfig} from '../../../apps/server/src/storage.ts';
+import type {RedisIngress} from '../../../apps/server/src/redis-ingress.ts';
 
-type Connection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
-type Pool=Queryable&{connect():Promise<Connection>;end():Promise<void>;on(event:'error',callback:()=>void):void};
-const require=createRequire(import.meta.url);
 const owner={tenant:'preview',actor:'owner'},driverId='preview-mock';
 const lockNamespace=2_015_127_887;
 
@@ -55,10 +49,8 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     throw Error('模拟渠道须使用独立的 64 位十六进制密钥');
   const completionSecret=readPostgresCompletionSecret(steeringEnabled,token,mockChannelSecret);
   let closing=false;
-  const {Pool}=require('pg') as {Pool:new(settings:Record<string,unknown>)=>Pool};
-  const pool=new Pool({connectionString:config.url,options:'-c search_path='+config.schema,
-    max:6,connectionTimeoutMillis:3000,statement_timeout:5000});
-  let lock:Connection|undefined;
+  const pool=openPostgresPool(config);
+  let lock:PgConnection|undefined;
   pool.on('error',()=>{if(!closing)console.error('PostgreSQL 预览连接失效');});
   try{
     lock=await pool.connect();
@@ -217,7 +209,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
   });
   let active:Promise<void>|undefined,cursor='',nextSweep=0;
-  const server=serve({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?app.fetch(request,...rest):
+  const server=serveHttp({fetch:(request,...rest)=>isLocalPreviewRequest(request,port)?app.fetch(request,...rest):
     new Response('This preview only accepts direct local requests.',{status:403}),hostname:'127.0.0.1',port},
     ()=>console.log('Rundo local PostgreSQL Mock API ready'));
   const timer=setInterval(()=>{

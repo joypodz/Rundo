@@ -1,6 +1,6 @@
-import {Conflict} from '@rundo/db';
-import type {Queryable} from '@rundo/db/postgres-outbox';
-import type {MockTransportEvent,Principal} from '@rundo/protocol';
+import {Conflict} from '../../../packages/db/src/index.ts';
+import type {Queryable} from '../../../packages/db/src/postgres-outbox.ts';
+import type {MockTransportEvent,Principal} from '../../../packages/protocol/src/index.ts';
 
 export function readPostgresCompletionSecret(steering:boolean,token:string,channelSecret?:string,env=process.env){
   const secret=env.RUNDO_MOCK_PG_COMPLETION_SECRET;

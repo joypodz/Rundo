@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
-import {PostgresMockDriver} from '../apps/server/src/postgres-mock-driver.ts';
+import {PostgresMockDriver} from '../tests/helpers/server/postgres-mock-driver.ts';
 import {readPostgresSteeringFlag} from '../apps/server/src/storage.ts';
 import type {Queryable} from '../packages/db/src/postgres-outbox.ts';
 

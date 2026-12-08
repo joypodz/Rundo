@@ -4,7 +4,7 @@ import test from 'node:test';
 import {Conflict} from '../packages/db/src/index.ts';
 import type {Queryable} from '../packages/db/src/postgres-outbox.ts';
 import {mockAgentStatusRoutes} from '../apps/server/src/mock-agent-status.ts';
-import {PostgresMockCompletion,readPostgresCompletionSecret} from '../apps/server/src/postgres-mock-completion.ts';
+import {PostgresMockCompletion,readPostgresCompletionSecret} from '../tests/helpers/server/postgres-mock-completion.ts';
 
 test('PostgreSQL Mock completion is explicitly gated with its own independent secret',()=>{
   const token='a'.repeat(64),channel='b'.repeat(64),fixture='c'.repeat(64);
