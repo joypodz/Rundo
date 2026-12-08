@@ -14,7 +14,8 @@
     "./acp-mock-driver": "./src/acp-mock-driver.ts",
     "./codex-probe": "./src/codex-probe.ts",
     "./codex-readonly-contract": "./src/codex-readonly-contract.ts",
-    "./codex-mock-driver": "./src/codex-mock-driver.ts"
+    "./codex-mock-driver": "./src/codex-mock-driver.ts",
+    "./mock-sandbox": "./src/mock-sandbox.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*"
