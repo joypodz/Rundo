@@ -17,13 +17,28 @@ test('Web thread preview displays scoped metadata and drops stale or private val
   const taskId=randomUUID(),id='CFIXTURE:1000000000.000001',other='CFIXTURE:1000000000.000002';
   const requests:string[]=[];
   let move=false;
+  let resultMode:'inline'|'attachment'|'forged'='inline';
+  const active=new AbortController(),downloads:string[]=[];
+  const resultPath='/v1/mock/channels/slack/tasks/'+taskId+'/result',query='?thread='+encodeURIComponent(id);
   const bound=vm.runInNewContext(webThreadPreviewScript+'\n({resetThreadPreview,threadPreviewControls})',{
-    by,controls:()=>{},act:(work:(run:unknown)=>unknown)=>work({}),
+    by,controls:()=>{},act:(work:(run:unknown)=>unknown)=>work(active),operation:active,token:'private-fixture',
+    Blob,setTimeout:(run:()=>void)=>run(),
+    URL:{createObjectURL(blob:Blob){assert.equal(blob.size,4001);return 'blob:fixture';},revokeObjectURL(){}},
+    document:{createElement(){return {href:'',download:'',click(){downloads.push(this.href+' '+this.download);}};}},
+    fetch:async(path:string,options:RequestInit)=>{
+      assert.equal(path,resultPath+'/attachment'+query);
+      assert.deepEqual(new Headers(options.headers).get('authorization'),'Bearer private-fixture');
+      assert.equal(options.redirect,'error');
+      return new Response('x'.repeat(4001),{headers:{'content-type':'text/plain; charset=utf-8','content-disposition':'attachment; filename="result.log"'}});
+    },
     uuid:/^[a-f0-9-]{36}$/,terminal:new Set(['succeeded','failed','cancelled']),
     request:async(_run:unknown,path:string)=>{
       requests.push(path);
       if(path.endsWith('/capabilities'))return {mode:'mock-only',realProviders:false,local:{channelFixture:true}};
       if(move)by('thread-preview-id').value=other;
+      if(path===resultPath+query)return {v:1,mockOnly:true,taskId,state:'succeeded',result:resultMode==='inline'?
+        {kind:'inline',text:'<b>test</b>'}:{kind:'attachment',bytes:4001,name:'result.log',
+          path:resultMode==='forged'?'https://malicious.invalid':resultPath+'/attachment'+query}};
       return {v:1,mockOnly:true,provider:'slack',thread:id,pending:[],ready:[],
         review:[{taskId,taskState:'succeeded',attempts:1,secret:'must not display'}]};
     },
@@ -44,4 +59,21 @@ test('Web thread preview displays scoped metadata and drops stale or private val
   await submit({preventDefault(){}});
   assert.equal(input.value,other);
   assert.equal(output.textContent,'');
+  move=false;input.value=id;by('thread-result-task').value=taskId;
+  bound.threadPreviewControls(true);
+  assert.equal(by('thread-result-open').disabled,false);
+  const resultSubmit=by('thread-result-form').events.get('submit')!;
+  await resultSubmit({preventDefault(){}});
+  assert.equal(by('thread-result-output').textContent,'<b>test</b>');
+  resultMode='attachment';
+  await resultSubmit({preventDefault(){}});
+  bound.threadPreviewControls(true);
+  assert.equal(by('thread-result-download').disabled,false);
+  assert.match(by('thread-result-output').textContent,/result.log.*4001/);
+  await by('thread-result-download').events.get('click')!({preventDefault(){}});
+  assert.deepEqual(downloads,['blob:fixture result.log']);
+  resultMode='forged';
+  await assert.rejects(resultSubmit({preventDefault(){}}) as Promise<unknown>,/thread attachment/);
+  bound.threadPreviewControls(true);
+  assert.equal(by('thread-result-download').disabled,true);
 });

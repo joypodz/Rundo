@@ -12,6 +12,8 @@ const terminal=new Set(['succeeded','failed','cancelled']);
 const encode=new TextEncoder();
 const pace={normal:160,live:50,batch:400} as const;
 type Cadence=keyof typeof pace;
+export type EventClock={now:()=>number;wait:(duration:number,signal:AbortSignal)=>Promise<void>};
+const liveClock:EventClock={now:()=>performance.now(),wait:(duration,signal)=>delay(duration,undefined,{signal})};
 export function parseEventCadence(value:string|undefined):Cadence|undefined{
   if(value===undefined)return 'normal';
   return Object.hasOwn(pace,value)?value as Cadence:undefined;
@@ -19,7 +21,7 @@ export function parseEventCadence(value:string|undefined):Cadence|undefined{
 export const parseEventCursor=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&Number.isSafeInteger(Number(value))
   ?Number(value):undefined;
 
-export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
+export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000,clock=liveClock){
   let total=0;
   const held=new Map<string,number>();
   return async(who:Principal,id:string,after:number,signal:AbortSignal,cadence:Cadence='normal',scope?:()=>Result<boolean>)=>{
@@ -60,10 +62,10 @@ export function makeTaskEvents(ledger:TaskEvents,windowMs=10_000){
           while(!stopped){
             // Limit both empty polling and back-to-back replay pages. A new cursor
             // can reconnect without losing any durable event at a window boundary.
-            const remaining=nextPoll-performance.now();
-            if(remaining>0)await delay(Math.ceil(remaining),undefined,{signal:local.signal});
+            const remaining=nextPoll-clock.now();
+            if(remaining>0)await clock.wait(Math.ceil(remaining),local.signal);
             if(stopped)return;
-            nextPoll=performance.now()+pace[cadence];
+            nextPoll=clock.now()+pace[cadence];
             let rows=(await ledger.trace(who,id,cursor)).slice(0,30);
             const state=await ledger.taskState(who,id);
             if(stopped)return;

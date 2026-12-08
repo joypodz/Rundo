@@ -7,7 +7,13 @@ export const webThreadPreviewHtml=`
 <label for="thread-preview-id">原线程标识</label>
 <input id="thread-preview-id" maxlength="128" required spellcheck="false">
 <button id="thread-preview-submit" disabled type="submit">查询本机原线程</button></form>
-<pre id="thread-preview-output"></pre></section>`;
+<pre id="thread-preview-output"></pre>
+<form id="thread-result-form" autocomplete="off">
+<label for="thread-result-task">飞书或 Slack 已结束的 Mock 任务 ID</label>
+<input id="thread-result-task" maxlength="36" spellcheck="false" required>
+<button id="thread-result-open" disabled type="submit">查看原线程模拟结果</button></form>
+<button id="thread-result-download" disabled type="button">下载私有模拟附件</button>
+<pre id="thread-result-output" aria-live="polite"></pre></section>`;
 
 export const webThreadPreviewScript=String.raw`
 const threadProvider=by('thread-preview-provider'),threadInput=by('thread-preview-id'),threadOutput=by('thread-preview-output');
@@ -16,9 +22,26 @@ function threadPreviewQuery(){
   const provider=threadProvider.value,id=threadInput.value.trim();
   return threadProviders.has(provider)&&/^[A-Za-z0-9_.:-]{1,128}$/.test(id)?{provider,id}:null;
 }
-function threadPreviewControls(ready){by('thread-preview-submit').disabled=!(ready&&threadPreviewQuery());}
-function resetThreadPreview(){threadProvider.value='slack';threadInput.value='';threadOutput.textContent='';}
-for(const input of [threadProvider,threadInput])input.addEventListener('input',()=>{threadOutput.textContent='';controls();});
+const resultTask=by('thread-result-task'),resultOutput=by('thread-result-output');
+let threadAttachment,threadResultEpoch=0;
+function resultQuery(){
+  const target=threadPreviewQuery(),taskId=resultTask.value.trim();
+  return target&&target.provider!=='telegram'&&uuid.test(taskId)?{...target,taskId}:null;
+}
+const resultKey=target=>JSON.stringify([target?.provider,target?.id,target?.taskId]);
+const resultPath=target=>'/v1/mock/channels/'+target.provider+'/tasks/'+target.taskId+'/result';
+const resultArgs=target=>'?thread='+encodeURIComponent(target.id);
+function threadPreviewControls(ready){
+  by('thread-preview-submit').disabled=!(ready&&threadPreviewQuery());
+  by('thread-result-open').disabled=!(ready&&resultQuery());
+  by('thread-result-download').disabled=!(ready&&threadAttachment&&threadAttachment.key===resultKey(resultQuery()));
+}
+function clearThreadResult(){threadResultEpoch++;threadAttachment=undefined;resultOutput.textContent='';}
+function resetThreadPreview(){threadProvider.value='slack';threadInput.value=resultTask.value='';threadOutput.textContent='';clearThreadResult();}
+for(const input of [threadProvider,threadInput,resultTask])input.addEventListener('input',()=>{
+  if(input!==resultTask)threadOutput.textContent='';
+  clearThreadResult();controls();
+});
 by('thread-preview-form').addEventListener('submit',event=>{
   event.preventDefault();
   const target=threadPreviewQuery();
@@ -53,6 +76,56 @@ by('thread-preview-form').addEventListener('submit',event=>{
     });
     threadOutput.textContent=JSON.stringify({待审批:pending,本机待领取:ready,需人工核对:review},null,2);
     return pending.length+ready.length+review.length?'已读取原线程 Mock 状态，没有发送消息。':'此原线程没有待处理的 Mock 状态。';
+  });
+});
+by('thread-result-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const target=resultQuery();if(!target)return;
+  const key=resultKey(target);
+  return act(async run=>{
+    clearThreadResult();
+    const epoch=threadResultEpoch;
+    const result=await request(run,resultPath(target)+resultArgs(target));
+    if(epoch!==threadResultEpoch||key!==resultKey(resultQuery()))return '原线程或任务已更改。';
+    if(result?.v!==1||result.mockOnly!==true||result.taskId!==target.taskId||!['succeeded','failed'].includes(result.state))
+      throw Error('thread result scope');
+    const value=result.result;
+    if(value?.kind==='inline'&&typeof value.text==='string'&&[...value.text].length<=4000){
+      resultOutput.textContent=value.text;
+    }else{
+      const path=resultPath(target)+'/attachment'+resultArgs(target);
+      if(value?.kind!=='attachment'||!['result.log','result.diff'].includes(value.name)||value.path!==path||
+        !Number.isSafeInteger(value.bytes)||value.bytes<4001||value.bytes>48000)throw Error('thread attachment');
+      threadAttachment={key,path,name:value.name,bytes:value.bytes};
+      resultOutput.textContent=value.name+' · '+value.bytes+' 字节（私有附件）';
+    }
+    return '已读取原线程模拟结果，没有发送消息。';
+  });
+});
+by('thread-result-download').addEventListener('click',()=>{
+  const chosen=threadAttachment;
+  if(!chosen||chosen.key!==resultKey(resultQuery()))return;
+  return act(async run=>{
+    const response=await fetch(chosen.path,{signal:run.signal,headers:{authorization:'Bearer '+token},
+      redirect:'error',credentials:'omit',cache:'no-store'});
+    if(!response.ok||response.headers.get('content-disposition')!=='attachment; filename="'+chosen.name+'"'||
+      !response.headers.get('content-type')?.startsWith('text/plain')||!response.body)throw Error('thread attachment unavailable');
+    const reader=response.body.getReader(),chunks=[];let total=0;
+    try{
+      while(true){
+        const chunk=await reader.read();
+        if(chunk.done)break;
+        total+=chunk.value.byteLength;
+        if(total>chosen.bytes)throw Error('thread attachment too large');chunks.push(chunk.value);
+      }
+    }finally{await reader.cancel().catch(()=>{});}
+    if(total!==chosen.bytes)throw Error('thread attachment incomplete');
+    if(operation!==run||run.signal.aborted||chosen!==threadAttachment||chosen.key!==resultKey(resultQuery()))
+      return '原线程或任务已更改，未下载。';
+    const url=URL.createObjectURL(new Blob(chunks,{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download=chosen.name;
+    try{link.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    return '已发起私有模拟附件下载，没有发送消息。';
   });
 });
 `;

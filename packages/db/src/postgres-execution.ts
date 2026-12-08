@@ -125,6 +125,14 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       [who.tenant,who.actor,id])).rows[0]?.state;
   }
   async ownsTask(who:Principal,id:string){return Boolean(await this.taskState(who,id));}
+  async scopedMockChannelResult(who:Principal,id:string,thread:string,source:PreviewReceiptScope){
+    const {rows}=await this.database.query<{state:'succeeded'|'failed';summary:string}>(`
+      SELECT state,summary FROM rundo_tasks
+      WHERE tenant=$1 AND actor=$2 AND id=$3 AND channel=$4 AND installation=$5 AND thread=$6
+      AND external_source AND driver_id='preview-mock' AND state IN ('succeeded','failed') AND summary IS NOT NULL`,
+      [who.tenant,who.actor,id,source.channel,source.installation,thread]);
+    return rows[0];
+  }
   async mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope){
     const {rows}=await this.database.query<{taskId:string;approvalId:string;actionDigest:string;expiresAt:string|number}>(`
       SELECT t.id AS "taskId",g.id AS "approvalId",g.action_digest AS "actionDigest",g.expires_at AS "expiresAt"

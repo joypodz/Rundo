@@ -864,6 +864,14 @@ export class Ledger implements Outbox {
       AND g.state='pending' AND g.expires_at>? ORDER BY g.expires_at,g.id LIMIT 25`)
       .all(who.tenant,who.actor,source.channel,source.installation,thread,Date.now());
   }
+  scopedMockChannelResult(who:Principal,id:string,thread:string,source:PreviewReceiptScope){
+    const row=this.db.prepare(`SELECT t.state,t.summary FROM tasks t
+      JOIN external_sources x ON x.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND t.channel=? AND t.installation=? AND t.thread=?
+      AND t.driver_id='preview-mock' AND t.state IN ('succeeded','failed') AND t.summary IS NOT NULL`)
+      .get(who.tenant,who.actor,id,source.channel,source.installation,thread);
+    return row as {state:'succeeded'|'failed';summary:string}|undefined;
+  }
   reviewMockReceipts(who:Principal,thread:string,source:PreviewReceiptScope){
     // An ambiguous send is a separate read-only worklist, never a pending mock acknowledgement.
     return this.db.prepare(`SELECT d.id,t.id AS taskId,o.state AS taskState,d.attempts

@@ -1,6 +1,6 @@
 import type {Principal,PreviewReceiptScope} from '@rundo/protocol';
 import type {Task} from '@rundo/db';
-import {makeTaskEvents} from './task-events.ts';
+import {makeTaskEvents,type EventClock} from './task-events.ts';
 
 type Maybe<T>=T|Promise<T>;
 export type ChannelProgressStore={
@@ -11,8 +11,8 @@ export type ChannelProgressStore={
 };
 
 /** Only project status events from the original Mock channel/thread. Never formats or sends a provider message. */
-export function scopedChannelProgress(store:ChannelProgressStore){
-  const events=makeTaskEvents(store);
+export function scopedChannelProgress(store:ChannelProgressStore,clock?:EventClock){
+  const events=makeTaskEvents(store,undefined,clock);
   return (who:Principal,source:PreviewReceiptScope,thread:string,id:string,after:number,signal:AbortSignal)=>
     events(who,id,after,signal,'batch',async()=>{
       const task=await store.get(who,id);

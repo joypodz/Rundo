@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {Conflict,type Task} from '@rundo/db';
 import {formatMockApprovalCard} from '@rundo/channels/approval-card';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
+import {mockResultCard} from '@rundo/channels/result-card';
 import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '@rundo/protocol';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
@@ -19,6 +20,8 @@ type Approvals=ChannelProgressStore&{
   mockPendingApprovals(who:Principal,thread:string,source:PreviewReceiptScope):Maybe<unknown[]>;
   get(who:Principal,taskId:string):Maybe<Task|undefined>;
   decideApproval(who:Principal,id:string,input:ApprovalDecision):Maybe<Task|undefined>;
+  scopedMockChannelResult(who:Principal,id:string,thread:string,source:PreviewReceiptScope):
+    Maybe<{state:'succeeded'|'failed';summary:string}|undefined>;
 };
 const selection=ChannelCardAction;
 const provider=(name:string):name is keyof typeof ProtocolFixtureSources=>Object.hasOwn(ProtocolFixtureSources,name);
@@ -44,6 +47,31 @@ export function protocolFixtureRoutes<E extends Env>(principal:(c:Context<E>)=>P
     c.header('X-Content-Type-Options','nosniff');
     return c.body(result.body);
   });
+  for(const download of [false,true]){
+    const route='/v1/mock/channels/:provider/tasks/:id/result'+(download?'/attachment':'');
+    app.get(route,async c=>{
+      const name=c.req.param('provider'),sourceThread=c.req.query('thread'),id=z.uuid().safeParse(c.req.param('id'));
+      const missing=()=>c.json({error:'原渠道线程内没有此模拟结果'},404);
+      if((name!=='slack'&&name!=='feishu')||!id.success||!thread(name,sourceThread))return missing();
+      try{
+        const result=await approvals.scopedMockChannelResult(principal(c),id.data,sourceThread,ProtocolFixtureSources[name]);
+        if(!result)return missing();
+        const card=mockResultCard(result.summary);
+        c.header('Cache-Control','private, no-store');
+        c.header('X-Content-Type-Options','nosniff');
+        c.header('Referrer-Policy','no-referrer');
+        c.header('Content-Security-Policy',"default-src 'none'; sandbox");
+        if(download){
+          if(card.kind!=='attachment')return missing();
+          c.header('Content-Disposition','attachment; filename="'+card.name+'"');
+          return c.text(result.summary);
+        }
+        const path='/v1/mock/channels/'+name+'/tasks/'+id.data+'/result/attachment?thread='+encodeURIComponent(sourceThread);
+        return c.json({v:1,mockOnly:true,taskId:id.data,state:result.state,result:
+          card.kind==='inline'?card:{...card,path}});
+      }catch{return c.json({error:'暂时无法读取模拟结果'},503);}
+    });
+  }
 
   const intake=(handler:ReturnType<typeof makeProtocolFixture>)=>async(c:Context<E>)=>{
     const name=c.req.param('provider')??'';
