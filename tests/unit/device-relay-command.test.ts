@@ -1,0 +1,41 @@
+import {expect,it,vi} from 'vitest';
+import {parseRelayConfig,scopedDeviceAction} from '../../apps/cli/src/daemon/device-relay-command.ts';
+import type {TunnelCommand} from '../../apps/cli/src/daemon/sse-post-client.ts';
+
+const listed='418c54d2-46ca-4c40-987f-dc723993398a';
+const localId='a45eeee5-084c-4c1a-8f03-eae50bbcc013';
+const otherId='1d813789-2f59-420f-bf65-d75a9abcf041';
+const config={origin:'https://control.example.test',nodeId:'my-node',leaseId:'test-lease',token:'aa'.repeat(32),
+  lastCommand:0,lastEvent:0,port:8765,bindings:[{remoteTaskId:listed,localTaskId:localId,allowCancel:true}]};
+const stop=new AbortController().signal;
+const base={v:1,seq:1,kind:'TASK_DISPATCH',taskId:listed,nodeId:config.nodeId,leaseId:config.leaseId} as const;
+
+it('accepts an exact approved binding on the local runtime, not raw remote task instructions',async()=>{
+  const parsed=parseRelayConfig(config);
+  const local=vi.fn()
+    .mockResolvedValueOnce({id:localId,state:'queued',cancellationRequested:false})
+    .mockResolvedValueOnce({id:localId,state:'running',cancellationRequested:false})
+    .mockResolvedValueOnce({id:localId,state:'cancel_requested',cancellationRequested:true});
+  const action=scopedDeviceAction(parsed,local);
+  expect(await action({...base,taskId:otherId},stop)).toBe('refused');
+  expect(await action({...base,leaseId:'unknown'},stop)).toBe('refused');
+  expect(await action({...base,kind:'TASK_STEER'},stop)).toBe('refused');
+  expect(local).not.toHaveBeenCalled();
+  expect(await action(base,stop)).toBe('refused');
+  expect(await action(base,stop)).toBe('accepted');
+  expect(await action({...base,kind:'TASK_CANCEL'},stop)).toBe('accepted');
+  expect(local.mock.calls).toEqual([[localId],[localId],[localId,'cancel']]);
+});
+
+it('requires an explicit cancel grant and freezes on an unconfirmed local mutation',async()=>{
+  const task:Readonly<TunnelCommand>={...base,kind:'TASK_CANCEL'};
+  const local=vi.fn(async()=>undefined);
+  const denied=scopedDeviceAction(parseRelayConfig({...config,bindings:[{...config.bindings[0],allowCancel:false}]}),local);
+  expect(await denied(task,stop)).toBe('refused');
+  expect(local).not.toHaveBeenCalled();
+  const granted=scopedDeviceAction(parseRelayConfig(config),local);
+  await expect(granted(task,stop)).rejects.toThrow();
+  expect(local).toHaveBeenCalledExactlyOnceWith(localId,'cancel');
+  expect(()=>parseRelayConfig({...config,origin:'http://control.example.test'})).toThrow();
+  expect(()=>parseRelayConfig({...config,bindings:[...config.bindings,...config.bindings]})).toThrow();
+});

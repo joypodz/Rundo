@@ -3,6 +3,7 @@ import {daemonCommand} from './daemon/command.ts';
 
 const usage=[
   'rundo init',
+  'rundo daemon tunnel <私有配置文件>',
   'rundo daemon task-submit <请求 ID> （从标准输入读取任务）',
   'rundo up --local | daemon status | daemon task-status <任务 ID> | daemon task-cancel <任务 ID>',
   'rundo agent catalog | plan <name> | add --builtin <name>',

@@ -3,6 +3,7 @@ import {lstat,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {isAbsolute,join,parse} from 'node:path';
 import {initLocalToken,readLocalToken} from '@rundo/protocol/local-token';
+import {runDeviceRelay} from './device-relay-command.ts';
 import {listenUnixDaemonHealth} from './unix-ipc.ts';
 import {daemonRuntimeStatus,localTaskId,localTaskPrompt,readLocalTaskStatus,type LocalTaskStatus,type LocalTaskOperation} from './runtime-bridge.ts';
 
@@ -15,6 +16,7 @@ type DaemonPort=Readonly<{
   probe(binding:Binding):Promise<void>;
   lookup?(binding:Binding,id:string,operation?:LocalTaskOperation,text?:string):Promise<LocalTaskStatus>;
   stdin?():Promise<string>;
+  tunnel?(file:string,localToken:string):Promise<{stopped:boolean;lastCommand:number}>;
   stopped():Promise<void>;
 }>;
 const unconfigured=()=>Error('本机 Daemon 不可用或未授权');
@@ -81,20 +83,22 @@ const defaults:DaemonPort={
   async lookup(binding,id,operation,text){const task=await exchangeUnix(binding,id,operation,text);if(!task)throw unconfigured();return task;},
   stopped:waitForStop,
   stdin:readTaskPrompt,
+  tunnel:runDeviceRelay,
 };
 
 export async function daemonCommand(args:readonly string[],env:NodeJS.ProcessEnv=process.env,
   port:DaemonPort=defaults,platform=process.platform,
 ){
   const mode=args[0];
-  if(((mode==='task-status'||mode==='task-cancel'||mode==='task-submit')?(args.length!==2||!localTaskId(args[1])):(args.length!==1||!['init','serve','status'].includes(mode))))
-    throw Error('用法：daemon init | serve | status | task-status <任务 ID> | task-cancel <任务 ID> | task-submit <请求 ID>');
+  if((mode==='tunnel'?args.length!==2||!isAbsolute(args[1]):((mode==='task-status'||mode==='task-cancel'||mode==='task-submit')?(args.length!==2||!localTaskId(args[1])):(args.length!==1||!['init','serve','status'].includes(mode)))))
+    throw Error('用法：daemon init | serve | status | task-status <任务 ID> | task-cancel <任务 ID> | task-submit <请求 ID> | tunnel <私有配置文件>');
   if(platform==='win32')throw Error('Windows Daemon 还需要经过权限验证的 Named Pipe 后端');
   const directory=env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo');
   if(!isAbsolute(directory)||directory===parse(directory).root||/[\x00-\x1f\x7f]/.test(directory))throw unconfigured();
   if(mode==='init')return {ready:true,created:(await port.prepare(directory)).created};
   const token=await port.token(directory);
   if(!/^[a-f0-9]{64}$/.test(token))throw unconfigured();
+  if(mode==='tunnel'){if(!port.tunnel)throw unconfigured();return port.tunnel(args[1],token);}
   const taskStatus=mode==='serve'?daemonRuntimeStatus(env.RUNDO_DAEMON_RUNTIME_PORT,token):undefined;
   const binding=Object.freeze(taskStatus?{directory,token,taskStatus}:{directory,token});
   if(mode==='status'){
