@@ -376,7 +376,21 @@ async function proof(){
     await loc('#watchdog-value').press('Space');
     await enabled('#watchdog-save');await loc('#watchdog-save').click();
     await contains('#watchdog-current','当前已开启 Mock 连续错误保护');
+    step='模拟额度的零值与独立清除';
+    await loc('#mock-budget-read').click();await contains('#mock-budget-output','模拟点数');
+    await loc('#mock-budget-limit').fill('1001');
+    await until(()=>document.querySelector<HTMLButtonElement>('#mock-budget-save')?.disabled===true,null);
+    await loc('#mock-budget-limit').fill('20');await enabled('#mock-budget-save');await loc('#mock-budget-save').click();
+    await contains('#mock-budget-output','"上限": 20');
+    await loc('#mock-budget-limit').fill('');
+    await until(()=>document.querySelector<HTMLButtonElement>('#mock-budget-save')?.disabled===true,null);
+    await contains('#mock-budget-output','"上限": 20');
+    await loc('#mock-budget-limit').fill('0');await enabled('#mock-budget-save');await loc('#mock-budget-save').click();
+    await contains('#mock-budget-output','"上限": 0');
+    await enabled('#mock-budget-clear');await loc('#mock-budget-clear').click();
+    await contains('#mock-budget-output','"上限": null');
     await loc('#settings-close').click();
+    await until(()=>document.querySelector('#mock-budget-output')?.textContent==='',null);
     await loc('#refresh').click();await contains('#web-status','已读取状态。');
     await contains('#web-task-context','/ 30');
     await contains('#web-output','pending');await enabled('#approve');
@@ -464,7 +478,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

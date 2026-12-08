@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {BudgetPreferenceView,type BudgetPreferenceProps} from './web-budget-preference-view.ts';
 import {ActionLimitView,WatchdogView,type ActionLimitViewProps,type WatchdogViewProps} from './web-run-guard-views.ts';
 import {DepthPreferenceView,TemplatePreferenceView,type DepthPreferenceProps,type TemplatePreferenceProps} from './web-plan-preference-views.ts';
 import {ApprovalPreferenceView,type ApprovalPreferenceProps} from './web-approval-preference-view.ts';
@@ -23,6 +24,10 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountBudgetPreference(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:BudgetPreferenceProps){flushSync(()=>root.render(h(BudgetPreferenceView,view)));}});
   },
   mountActionLimit(element:Element){
     const root=createRoot(element);

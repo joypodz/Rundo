@@ -1,3 +1,4 @@
+import type {BudgetPreferenceProps} from '../apps/web/src/web-budget-preference-view.ts';
 import type {ActionLimitViewProps,WatchdogViewProps} from '../apps/web/src/web-run-guard-views.ts';
 import type {DepthPreferenceProps,TemplatePreferenceProps} from '../apps/web/src/web-plan-preference-views.ts';
 import type {ApprovalPreferenceProps} from '../apps/web/src/web-approval-preference-view.ts';
@@ -87,6 +88,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   let blockMentions:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
   let blockDefault:{started:()=>void;release:Promise<void>}|undefined;
+  let blockBudget:{started:()=>void;release:Promise<void>}|undefined;
   type DomNode={tag:string;type:string;textContent:string;checked:boolean;handler?:Handler;children:DomNode[];attributes:Map<string,string>;
     append(open:DomNode|string):void;addEventListener(event:string,handler:Handler):void;setAttribute(name:string,value:string):void;};
   const diffChecks:{checked:boolean}[]=[];
@@ -118,7 +120,17 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountActionLimit(){
+  const rundoInboxView={mountBudgetPreference(){
+    return {render(view:BudgetPreferenceProps){
+      const limit=element('mock-budget-limit'),read=element('mock-budget-read'),save=element('mock-budget-save'),
+        clear=element('mock-budget-clear');
+      limit.value=view.text;limit.disabled=!view.choiceEnabled;read.disabled=!view.readEnabled;
+      save.disabled=!view.saveEnabled;clear.disabled=!view.clearEnabled;element('mock-budget-output').textContent=view.output;
+      limit.addEventListener('input',()=>view.change(limit.value));
+      read.addEventListener('click',view.read);element('mock-budget-form').addEventListener('submit',view.save);
+      clear.addEventListener('click',view.clear);
+    }};
+  },mountActionLimit(){
     return {render(view:ActionLimitViewProps){
       const value=element('action-limit-value'),read=element('action-limit-read'),save=element('action-limit-save');
       value.value=view.value;value.disabled=!view.choiceEnabled;read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
@@ -263,6 +275,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         const blocked=blockInbox;blockInbox=undefined;
         const captured=await app.request(url,config);blocked.started();await blocked.release;
         return captured; // Deliberately ignore abort to exercise the stale-response fence.
+      }
+      if(blockBudget&&url==='/v1/mock/hosted/budget'&&config.method==='GET'){
+        const held=blockBudget;blockBudget=undefined;
+        const response=await app.request(url,config);held.started();await held.release;return response;
       }
       if(blockDefault&&url==='/v1/mock/web-composer-default'&&config.method==='GET'){
         const blocked=blockDefault;blocked.started();await blocked.release;
@@ -1335,11 +1351,32 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('mock-budget-save').disabled,true);
   await fire('mock-budget-read');
   assert.match(element('mock-budget-output').textContent,/模拟点数/);
-  assert.equal(element('mock-budget-save').disabled,false);
-  element('mock-budget-limit').value='60';
+  assert.equal(element('mock-budget-save').disabled,true);
+  assert.equal(element('mock-budget-clear').disabled,true);
+  const enterBudget=async(text:string)=>{element('mock-budget-limit').value=text;await fire('mock-budget-limit','input');};
+  await enterBudget('1001');assert.equal(element('mock-budget-save').disabled,true);
+  await enterBudget('60');assert.equal(element('mock-budget-save').disabled,false);
   await fire('mock-budget-form','submit');
   assert.equal(JSON.parse(element('mock-budget-output').textContent).上限,60);
   assert.match(element('settings-feedback').textContent,/不会产生真实费用/);
+  await enterBudget('');assert.equal(element('mock-budget-save').disabled,true);
+  await fire('mock-budget-form','submit');assert.equal(hosted.budget(who).dailyLimit,60);
+  hosted.setBudget(who,60,70);
+  await enterBudget('0');await fire('mock-budget-form','submit');
+  assert.equal(element('mock-budget-output').textContent,'');
+  assert.equal(element('mock-budget-clear').disabled,true);
+  assert.equal(hosted.budget(who).dailyLimit,70);
+  await fire('mock-budget-read');await enterBudget('0');await fire('mock-budget-form','submit');
+  assert.equal(JSON.parse(element('mock-budget-output').textContent).上限,0);
+  await fire('mock-budget-clear');assert.equal(hosted.budget(who).dailyLimit,null);
+  assert.equal(element('mock-budget-clear').disabled,true);
+  const budgetRead=Promise.withResolvers<void>(),budgetReply=Promise.withResolvers<void>();
+  blockBudget={started:budgetRead.resolve,release:budgetReply.promise};
+  const staleBudget=fire('mock-budget-read');await budgetRead.promise;
+  await fire('settings-close');budgetReply.resolve();await staleBudget;
+  assert.equal(element('mock-budget-output').textContent,'');
+  assert.equal(element('mock-budget-limit').value,'');
+  await fire('settings-open');await fire('settings-show-safety');
   assert.equal(element('settings-watchdog').hidden,false);
   await fire('watchdog-read');
   assert.equal(element('watchdog-value').checked,false);

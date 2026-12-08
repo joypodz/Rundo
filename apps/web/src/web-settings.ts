@@ -55,13 +55,16 @@ ${webWatchdogSettingsHtml}
 <section id="settings-mock-budget" hidden aria-labelledby="mock-budget-heading">
 <h4 id="mock-budget-heading" tabindex="-1">每日模拟额度（UTC）</h4>
 <p>单位为虚构点数，并非金额。启动演练后按预约日记为模拟已用；未启动即释放或到期的预约归还占用。</p>
+<div id="mock-budget-controls">
 <button id="mock-budget-read" type="button" disabled>读取模拟额度</button>
-<form id="mock-budget-form">
-<label for="mock-budget-limit">每日额度（留空表示不限）</label>
+<form id="mock-budget-form" autocomplete="off">
+<label for="mock-budget-limit">每日模拟点数上限（0–1000）</label>
 <input id="mock-budget-limit" type="number" min="0" max="1000" step="1" disabled>
 <button id="mock-budget-save" type="submit" disabled>保存模拟额度</button>
+<button id="mock-budget-clear" type="button" disabled>清除模拟额度</button>
 </form>
 <pre id="mock-budget-output" aria-live="polite"></pre>
+</div>
 </section>
 <p>此预览不设置真实花费，也不会调用收费服务。</p>
 </section>
@@ -76,16 +79,36 @@ const settingsLabels=['Agent 声明','主会话与分派','设备与渠道','审
 const settingsDialog=by('local-settings');
 const settingsView=inboxView?globalThis.rundoInboxView.mountSettings(by('settings-nav')):null;
 let settingsRevision=0,settingsActive=false;
-let mockBudget;
-const mockBudgetPath='/v1/mock/hosted/budget',mockBudgetLimit=by('mock-budget-limit');
+let mockBudget,mockBudgetText='',mockBudgetOutput='';
+const mockBudgetPath='/v1/mock/hosted/budget';
+const mockBudgetView=globalThis.rundoInboxView?.mountBudgetPreference?.(by('mock-budget-controls'));
+const mockBudgetLimit=mockBudgetView?undefined:by('mock-budget-limit');
+const chosenBudget=()=>mockBudgetView?mockBudgetText:mockBudgetLimit.value;
+const parseBudget=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(value)&&Number(value)<=1000?Number(value):undefined;
+function setBudgetInput(value){mockBudgetText=value;if(mockBudgetLimit)mockBudgetLimit.value=value;}
+function budgetPanelActive(){return Boolean(token&&settingsActive&&!by('settings-safety').hidden&&!by('settings-mock-budget').hidden);}
+function clearMockBudget(){mockBudget=undefined;setBudgetInput('');mockBudgetOutput='';mockBudgetControls(false);}
+function mockBudgetControls(ready){
+  const allowed=Boolean(ready&&budgetPanelActive()),choiceEnabled=Boolean(allowed&&mockBudget);
+  const text=chosenBudget(),next=parseBudget(text);
+  const saveEnabled=Boolean(choiceEnabled&&next!==undefined&&next!==mockBudget.dailyLimit);
+  const clearEnabled=Boolean(choiceEnabled&&mockBudget.dailyLimit!==null);
+  if(mockBudgetView){
+    mockBudgetView.render({text,readEnabled:allowed,choiceEnabled,saveEnabled,clearEnabled,output:mockBudgetOutput,
+      read:readMockBudget,change:changeMockBudget,save:saveMockBudget,clear:clearSavedMockBudget});
+    return;
+  }
+  by('mock-budget-read').disabled=!allowed;
+  mockBudgetLimit.disabled=!choiceEnabled;
+  by('mock-budget-save').disabled=!saveEnabled;by('mock-budget-clear').disabled=!clearEnabled;
+  by('mock-budget-output').textContent=mockBudgetOutput;
+}
 function settingsControls(ready){
   by('settings-open').disabled=!ready;
   const pulseEntry=by('web-pulse-budget');
   pulseEntry.disabled=!ready||settingsActive||pulseEntry.hidden;
-  const allowed=ready&&settingsActive&&!by('settings-mock-budget').hidden;
-  by('mock-budget-read').disabled=!allowed;
   by('settings-workspace-read').disabled=!(ready&&settingsActive&&!by('settings-workspace-aliases').hidden);
-  by('mock-budget-save').disabled=mockBudgetLimit.disabled=!(allowed&&mockBudget);
+  mockBudgetControls(ready);
 }
 function settingsTab(name){
   for(const panel of settingsPanels){
@@ -98,13 +121,14 @@ function settingsTab(name){
       panel,id:'settings-show-'+panel,label:settingsLabels[index],active:panel===name,
     })),panel=>{if(token&&settingsActive&&revision===settingsRevision&&settingsPanels.includes(panel))settingsTab(panel);});
   }
+  mockBudgetControls(Boolean(token&&!operation));
 }
 function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
   settingsTab('');clearPairInventory();resetThreadPreview();by('pair-inventory').hidden=true;
   resetCatalog();
-  mockBudget=undefined;mockBudgetLimit.value=by('mock-budget-output').textContent='';
+  clearMockBudget();
   by('settings-mock-budget').hidden=true;
   by('settings-workspace-aliases').hidden=true;by('settings-workspace-output').textContent='';
   for(const id of ['settings-catalog','catalog-web-declarations','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
@@ -172,30 +196,51 @@ function showMockBudget(value){
   if(value?.mockOnly!==true||value.unit!=='mock-credit'||value.timeZone!=='UTC'||!integer(value.dayStart)||
     !integer(value.used)||!integer(value.held)||(value.dailyLimit!==null&&(!integer(value.dailyLimit)||value.dailyLimit>1000))||
     value.remaining!==(value.dailyLimit===null?null:Math.max(0,value.dailyLimit-value.used-value.held)))throw Error('mock budget');
-  mockBudget={dailyLimit:value.dailyLimit};
-  mockBudgetLimit.value=value.dailyLimit===null?'':String(value.dailyLimit);
-  by('mock-budget-output').textContent=JSON.stringify({上限:value.dailyLimit,已用:value.used,已预约:value.held,
+  const output=JSON.stringify({上限:value.dailyLimit,已用:value.used,已预约:value.held,
     可用:value.remaining,单位:'模拟点数',日期UTC:new Date(value.dayStart).toISOString().slice(0,10)},null,2);
+  mockBudget={dailyLimit:value.dailyLimit};
+  setBudgetInput(value.dailyLimit===null?'':String(value.dailyLimit));mockBudgetOutput=output;
 }
-by('mock-budget-read').addEventListener('click',()=>{
-  if(!settingsActive||by('settings-mock-budget').hidden)return;
+function changeMockBudget(value){
+  if(!budgetPanelActive()||operation||!mockBudget||typeof value!=='string')return;
+  setBudgetInput(value);controls();
+}
+function readMockBudget(){
+  if(!budgetPanelActive())return;
   const revision=settingsRevision;
   return act(async run=>{
     const value=await request(run,mockBudgetPath);
-    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
+    if(revision!==settingsRevision||!budgetPanelActive())return '已关闭额度设置。';
     showMockBudget(value);return '已读取模拟额度，没有真实费用。';
   });
-});
-by('mock-budget-form').addEventListener('submit',event=>{
-  event.preventDefault();
-  const text=mockBudgetLimit.value.trim();
-  if(!settingsActive||!mockBudget||by('settings-mock-budget').hidden||
-    (text!==''&&(!/^(0|[1-9][0-9]{0,3})$/.test(text)||Number(text)>1000)))return;
-  const revision=settingsRevision,expected=mockBudget.dailyLimit,limit=text===''?null:Number(text);
+}
+function persistMockBudget(limit){
+  if(!budgetPanelActive()||!mockBudget||limit===mockBudget.dailyLimit)return;
+  const revision=settingsRevision,expected=mockBudget.dailyLimit;
   return act(async run=>{
-    const value=await request(run,mockBudgetPath,'POST',{expected,limit});
-    if(revision!==settingsRevision||!settingsActive)return '已关闭设置。';
-    showMockBudget(value);startPulse(token);return '已保存模拟额度，不会产生真实费用。';
+    try{
+      const value=await request(run,mockBudgetPath,'POST',{expected,limit});
+      if(revision!==settingsRevision||!budgetPanelActive())return '已关闭额度设置。';
+      showMockBudget(value);startPulse(token);
+      return limit===null?'已清除模拟额度，不会产生真实费用。':'已保存模拟额度，不会产生真实费用。';
+    }catch(error){
+      if(operation===run&&!run.signal.aborted&&revision===settingsRevision&&budgetPanelActive()&&error.status===409)
+        clearMockBudget();
+      throw error;
+    }
   });
-});
+}
+function saveMockBudget(){
+  const value=parseBudget(chosenBudget());
+  if(value!==undefined)return persistMockBudget(value);
+}
+function clearSavedMockBudget(){
+  if(mockBudget&&mockBudget.dailyLimit!==null)return persistMockBudget(null);
+}
+if(!mockBudgetView){
+  by('mock-budget-read').addEventListener('click',readMockBudget);
+  mockBudgetLimit.addEventListener('input',()=>changeMockBudget(mockBudgetLimit.value));
+  by('mock-budget-form').addEventListener('submit',event=>{event.preventDefault();return saveMockBudget();});
+  by('mock-budget-clear').addEventListener('click',clearSavedMockBudget);
+}
 `;

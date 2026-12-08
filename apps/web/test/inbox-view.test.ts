@@ -1,3 +1,4 @@
+import {BudgetPreferenceView} from '../src/web-budget-preference-view.ts';
 import {ActionLimitView,WatchdogView} from '../src/web-run-guard-views.ts';
 import {DepthPreferenceView,TemplatePreferenceView} from '../src/web-plan-preference-views.ts';
 import {ApprovalPreferenceView} from '../src/web-approval-preference-view.ts';
@@ -127,4 +128,16 @@ test('React Mock guard views render bounded inputs and feedback without changing
   assert.match(watchdog,/id="watchdog-value" type="checkbox"/);
   assert.doesNotMatch(watchdog,/checked=""/);
   assert.match(watchdog,/&lt;fixture&gt;/);
+});
+
+test('React Mock budget uses distinct numeric-save and clear actions without rendering real fees',()=>{
+  const untouched=()=>assert.fail('render cannot set Mock budget');
+  const html=renderToStaticMarkup(createElement(BudgetPreferenceView,{text:'',readEnabled:true,
+    choiceEnabled:true,saveEnabled:false,clearEnabled:true,output:'<fixture> 模拟点数',
+    read:untouched,change:untouched,save:untouched,clear:untouched}));
+  assert.match(html,/mock-budget-limit" type="number" min="0" max="1000" step="1"/);
+  assert.match(html,/mock-budget-save" type="submit" disabled="">/);
+  assert.match(html,/mock-budget-clear" type="button">清除模拟额度/);
+  assert.match(html,/&lt;fixture&gt; 模拟点数/);
+  assert.doesNotMatch(html,/<fixture>/);
 });
