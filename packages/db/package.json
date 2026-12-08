@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:core": "node --test test/core-schema.test.ts test/postgres-workbook-notes.test.ts"
+    "test:core": "node --test test/core-schema.test.ts test/core-mock-import.test.ts test/postgres-workbook-notes.test.ts",
+    "proof:core-mock": "node --test test/core-mock-import.test.ts"
   },
   "exports": {
     ".": "./src/index.ts",
@@ -14,6 +15,7 @@
     "./postgres-artifacts": "./src/postgres-artifacts.ts",
     "./postgres-children": "./src/postgres-children.ts",
     "./postgres-workbook-notes": "./src/postgres-workbook-notes.ts",
+    "./core-mock-import": "./src/core-mock-import.ts",
     "./core-schema": "./src/core-schema.ts"
   },
   "dependencies": {

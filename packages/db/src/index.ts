@@ -337,6 +337,19 @@ export class Ledger implements Outbox {
         seq:number; kind:'snapshot'|'state'|'approval'; state:string;
       }>;
   }
+  mockCoreTreeSnapshot(who:Principal,rootId:string){
+    // Deferred read transaction pins one view across the bounded tree and traces.
+    // The source ledger never receives writes from the compatibility workflow.
+    this.db.exec('BEGIN');
+    try{
+      if(!this.mayAnnotateMockWorkbook(who,rootId)||
+        this.db.prepare('SELECT 1 FROM task_children WHERE task_id=?').get(rootId))return undefined;
+      const rows=this.taskTree(who,rootId);
+      if(!rows.length||rows.some(row=>!this.mayAnnotateMockWorkbook(who,row.id)))return undefined;
+      return rows.map(row=>({id:row.id,parentId:row.parentId,depth:row.depth,state:row.state,
+        approval:row.approvalState,events:this.trace(who,row.id,0).map(({seq,kind,state})=>({seq,kind,state}))}));
+    }finally{this.db.exec('ROLLBACK');}
+  }
   writeMockArtifact(who:Principal,taskId:string,input:MockArtifact){
     return this.tx(()=>{
       if(!this.ownsTask(who,taskId)||this.db.prepare('SELECT 1 FROM external_sources WHERE task_id=?').get(taskId))return undefined;
