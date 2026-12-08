@@ -3,8 +3,18 @@ export const webTaskTimelineHtml=`
 <p>按接单、审批、执行和结束折叠。只显示已记录的状态事件，不是终端输出。</p>
 <div id="web-timeline"></div></section>`;
 
+export const webMockExecutionHtml=`
+<section id="mock-execution" hidden aria-labelledby="mock-execution-heading">
+<h3 id="mock-execution-heading">当前节点的 Mock 执行记录</h3>
+<p>最近 20 条已记录的状态，非终端输出。停止跟随不会取消任务。</p>
+<div class="actions"><button type="button" id="execution-follow" disabled>跟随此节点</button>
+<button type="button" id="execution-stop" disabled>停止跟随</button></div>
+<p id="execution-status" role="status"></p>
+<pre id="execution-records" aria-label="当前节点的模拟状态记录"></pre>
+</section>`;
+
 export const webTaskTimelineScript=String.raw`
-let timelineTask,timelineRows=[];
+let timelineTask,timelineRows=[],mockExecutionTask,executionRun;
 const timelineState={
   queued:['接单','已排队'],submitting:['执行','等待原执行确认'],running:['执行','正在执行'],
   cancel_requested:['取消','已请求取消，尚未确认停止'],cancelled:['结束','已取消'],
@@ -18,16 +28,18 @@ function timelineLabel(row){
   }
 }
 function clearTimeline(){
-  timelineTask=undefined;timelineRows=[];by('web-timeline').textContent='';
+  timelineTask=mockExecutionTask=undefined;timelineRows=[];by('web-timeline').textContent='';
+  renderMockExecution();
 }
 function recordTimeline(id,rows){
-  if(timelineTask!==id){clearTimeline();timelineTask=id;}
+  if(timelineTask!==id){timelineTask=id;timelineRows=[];by('web-timeline').textContent='';}
   const merged=new Map(timelineRows.map(row=>[row.seq,row]));
   for(const row of rows){
     if(!Number.isSafeInteger(row?.seq)||row.seq<1||!timelineLabel(row))continue;
-    merged.set(row.seq,{seq:row.seq,kind:row.kind,state:row.state});
+    if(!merged.has(row.seq))merged.set(row.seq,{seq:row.seq,kind:row.kind,state:row.state});
   }
   timelineRows=[...merged.values()].sort((a,b)=>a.seq-b.seq).slice(-50);
+  renderMockExecution();
   const chunks=[];
   for(const row of timelineRows){
     const [phase,label]=timelineLabel(row),last=chunks.at(-1);
@@ -47,5 +59,19 @@ function recordTimeline(id,rows){
     }
     section.append(heading);section.append(lines);box.append(section);
   }
+}
+
+function renderMockExecution(){
+  const visible=Boolean(token&&mockExecutionTask&&mockExecutionTask===timelineTask&&
+    mockExecutionTask===selected?.id&&mockExecutionTask===target.value.trim());
+  by('mock-execution').hidden=!visible;
+  const following=visible&&Boolean(executionRun&&executionRun===operation);
+  by('execution-follow').disabled=!visible||Boolean(operation);
+  by('execution-stop').disabled=!following;
+  by('execution-status').textContent=!visible?'':following?'正在跟随此节点的状态…':
+    terminal.has(selected.state)?'节点已结束。':'未跟随；节点继续按原状态运行。';
+  // This panel only reads the bounded, validated projection. No provider fields or text reach it.
+  const records=visible?timelineRows.slice(-20).map(row=>'#'+row.seq+' '+timelineLabel(row).join(' · ')):[];
+  by('execution-records').textContent=records.join('\n');
 }
 `;

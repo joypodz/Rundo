@@ -69,7 +69,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
       get selectionEnd(){return el!.selectionEnd;},set selectionEnd(v){el!.selectionEnd=v;},
     };
   };
-  const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  let fixtureTrace=false,injectedStream:string|undefined,fixtureDriver=false;
   let dropSteerReviewAck=false;
   const steerReviewPosts:string[]=[];
   let approvalCheck:'unauthorized'|'expired'|'changed'|undefined;
@@ -181,10 +182,9 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
       if(url.includes('/events?')){
         streams++;cursors.push(new Headers(config.headers).get('last-event-id')!);
         if(blockStream){const block=blockStream;block.signal=config.signal??undefined;block.started();await block.release;}
-        if(cutStream){
-          cutStream=false;
-          // A truncated SSE frame must not advance the persisted cursor.
-          return new Response('id: incomplete',{headers:{'Content-Type':'text/event-stream'}});
+        if(injectedStream!==undefined){
+          const data=injectedStream;injectedStream=undefined;
+          return new Response(data,{headers:{'Content-Type':'text/event-stream'}});
         }
         const finish=finishOnStream;finishOnStream=undefined;
         if(finish)await finish();
@@ -203,6 +203,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
       }
       if(url.startsWith('/v1/mock/hosted/'))hostedRequests.push(config.method+' '+url);
       if(config.method==='GET'&&/^\/v1\/tasks\/[0-9a-f-]+$/.test(url)){
+        if(fixtureDriver){
+          const data=await (await app.request(url,config)).json();
+          return Response.json({task:{...data.task,driverId:'synthetic-non-mock-adapter'}});
+        }
         if(approvalCheck==='unauthorized'){approvalCheck=undefined;return new Response(null,{status:401});}
         if(approvalCheck==='expired'||approvalCheck==='changed'){
           const variant=approvalCheck;approvalCheck=undefined;
@@ -224,6 +228,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         steerReviewPosts.push(JSON.parse(String(config.body)).requestId);
         if(dropSteerReviewAck){dropSteerReviewAck=false;throw Error('lost steering review acknowledgement');}
       }
+      if(fixtureTrace&&url.endsWith('/trace')&&response.ok)
+        return Response.json({events:Array.from({length:50},(_,i)=>({
+          seq:i+1,kind:'state',state:'running',stdout:'synthetic-forbidden-output',
+        }))});
       if(loseNextTrace&&url.endsWith('/trace')){
         loseNextTrace=false;
         return new Response(null,{status:503});
@@ -745,20 +753,59 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('child-wait');
   assert.match(element('web-status').textContent,/已全部结束/);
   assert.equal(db.get(who,first.id)?.state,'running');
+  fixtureTrace=true;
+  await fire('refresh');
+  assert.equal(element('mock-execution').hidden,false);
+  const executionRecords=()=>element('execution-records').textContent;
+  const rowsInPanel=executionRecords().split('\n');
+  assert.equal(rowsInPanel.length,20);
+  assert.match(rowsInPanel[0],/^#31 /);
+  assert.match(rowsInPanel.at(-1)!,/^#50 执行 · 正在执行$/);
+  assert.doesNotMatch(executionRecords(),/synthetic-forbidden-output/);
+  fixtureTrace=false;
+  fixtureDriver=true;
+  await fire('refresh');
+  assert.equal(element('mock-execution').hidden,true);
+  assert.equal(executionRecords(),'');
+  fixtureDriver=false;
+  // Reset after the oversized trace fixture; reload only from the real cursor.
+  element('web-id').value='';
+  await fire('web-id','input');
+  element('web-id').value=first.id;
+  await fire('find-form','submit');
+  const stopped=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+  const stoppedStream={started:stopped.resolve,release:resume.promise,signal:undefined as AbortSignal|undefined};
+  blockStream=stoppedStream;
+  const executionFollow=fire('execution-follow');
+  await stopped.promise;
+  assert.match(element('execution-status').textContent,/正在跟随/);
+  assert.equal(element('execution-stop').disabled,false);
+  await fire('execution-stop');
+  assert.equal(stoppedStream.signal?.aborted,true);
+  assert.match(element('execution-status').textContent,/未跟随/);
+  assert.equal(db.get(who,first.id)?.state,'running');
+  blockStream=undefined;resume.resolve();await executionFollow;
+  assert.doesNotMatch(executionRecords(),/已取消|已完成/);
+
   const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
   const held={started:entered.resolve,release:release.promise,signal:undefined as AbortSignal|undefined};
   blockStream=held;
   const previous=fire('wait');
   await entered.promise;
-  element('web-id').value=child.id;
-  await fire('web-id','input');
+  const childButton=topology[0].children[1].children.map(row=>row.children[0])
+    .find(button=>button.textContent.includes(child.id));
+  assert.ok(childButton?.handler);
+  const switchToChild=childButton.handler;
+  await switchToChild({preventDefault(){}});
   assert.equal(held.signal?.aborted,true);
-  assert.equal(element('web-output').textContent,'');
-  assert.match(element('web-status').textContent,/没有取消原任务/);
+  assert.equal(details().id,child.id);
+  assert.match(executionRecords(),/已取消/);
+  const childRecords=executionRecords();
   assert.equal(db.get(who,first.id)?.state,'running');
   blockStream=undefined;release.resolve();
   await previous;
-  assert.equal(element('web-output').textContent,'');
+  assert.equal(details().id,child.id);
+  assert.equal(executionRecords(),childRecords);
   assert.equal(element('stop-wait').disabled,true);
 
   // Keep A genuinely running and stall its stream. B must get an ID without
@@ -806,7 +853,11 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   streams=0;cursors.length=0;
   element('web-id').value=first.id;
   await fire('find-form','submit');
-  cutStream=true;
+  const originalCursor=details().cursor as number;
+  const duplicate='id: '+originalCursor+'\nevent: task\ndata: '+JSON.stringify({
+    seq:originalCursor,kind:'state',state:'failed',stdout:'synthetic-duplicate-output',
+  })+'\n\n';
+  injectedStream=duplicate+'id: incomplete';
   finishOnStream=async()=>{
     driver.finish(running!.externalId!);
     await plane.tick(who,first.id);
@@ -815,6 +866,10 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(streams,2);
   assert.equal(cursors[0],cursors[1]);
   assert.equal(details().state,'succeeded');
+  assert.match(element('execution-status').textContent,/已结束/);
+  assert.equal(executionRecords().split('\n').filter(line=>line.startsWith('#'+originalCursor+' ')).length,1);
+  assert.doesNotMatch(executionRecords(),/执行失败|synthetic-duplicate-output/);
+  assert.match(executionRecords(),/已完成/);
   assert.match(element('web-status').textContent,/已结束/);
   assert.equal(element('stop-wait').disabled,true);
   assert.equal(element('cancel').disabled,true);
@@ -1223,6 +1278,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const lateApproval=fire('approve');
   await approvalEntered.promise;
   await fire('lock');
+  assert.equal(element('mock-execution').hidden,true);
+  assert.equal(executionRecords(),'');
   approvalRelease.resolve();
   await lateApproval;
   await savedClick({preventDefault(){}});

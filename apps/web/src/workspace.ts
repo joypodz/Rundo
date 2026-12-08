@@ -7,7 +7,7 @@ import {webComposerPreferenceScript} from './web-composer-preferences.ts';
 import {webWorkspaceRiskHtml,webWorkspaceRiskScript} from './web-workspace-risk.ts';
 import {webSettingsHtml,webSettingsScript} from './web-settings.ts';
 import {webTaskTreeHtml,webTaskDetailHtml,webTaskDetailScript} from './web-task-detail.ts';
-import {webTaskTimelineHtml,webTaskTimelineScript} from './web-task-timeline.ts';
+import {webTaskTimelineHtml,webTaskTimelineScript,webMockExecutionHtml} from './web-task-timeline.ts';
 import {webApprovalSettingsScript} from './web-approval-settings.ts';
 import {webPulseScript} from './web-pulse.ts';
 import {workspaceHeader,workspaceNavigation} from './workspace-shell.ts';
@@ -106,6 +106,7 @@ ${webTaskDetailHtml}
 </div>
 <div id="canvas-execution" role="tabpanel" aria-labelledby="canvas-tab-execution" tabindex="0" hidden>
 ${webTaskTreeHtml}
+${webMockExecutionHtml}
 ${webTaskSteerHtml}
 ${webTaskRoutingHtml}
 ${webWorkspaceRiskHtml}
@@ -245,7 +246,7 @@ function controls(){
   showTaskApproval(current);
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
+  detailControls(current,selected);followControls();renderMockExecution();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
@@ -306,7 +307,7 @@ async function request(run,url,method='GET',body){
   });
   if(!response.ok){const error=Error('request');error.status=response.status;throw error;}
   const value=await response.json();
-  if(operation!==run)throw Error('stale');
+  if(operation!==run||run.signal.aborted)throw Error('stale');
   return value;
 }
 function record(value,expected){
@@ -331,10 +332,10 @@ function validatedTopology(root,rows){
   return [...known.values()];
 }
 async function inspect(run,id){
-  if(selected?.id!==id){by('web-recovery').textContent='';by('web-task-context').textContent='';}
+  if(selected?.id!==id){clearTimeline();by('web-recovery').textContent='';by('web-task-context').textContent='';}
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree?mockTiming=1'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
-  if(target.value.trim()!==id)throw Error('stale task');
+  if(operation!==run||run.signal.aborted||target.value.trim()!==id)throw Error('stale task');
   const pausedUntil=task.recovery?.pausedUntil;
   const paused=!terminal.has(task.state)&&Number.isSafeInteger(pausedUntil)&&pausedUntil>0;
   by('web-recovery').textContent=paused?'正在等原执行恢复确认；不会重新派发。':task.state==='submitting'?
@@ -349,7 +350,7 @@ async function inspect(run,id){
   }
   if(typeof task.projectId==='string'&&projectPattern.test(task.projectId)){
     const value=await request(run,'/v1/mock/web-project-tasks/'+id+'/context');
-    if(target.value.trim()!==id||!Array.isArray(value?.artifacts)||value.artifacts.length>3||
+    if(operation!==run||run.signal.aborted||target.value.trim()!==id||!Array.isArray(value?.artifacts)||value.artifacts.length>3||
       !value.artifacts.every(validProjectArtifact))throw Error('project context');
     context.push(...value.artifacts.map(r=>r.name+' · '+r.bytes+' 字节（引用）'));
   }
@@ -363,6 +364,7 @@ async function inspect(run,id){
     context.push('Mock 动作已用 '+used+' / '+limit+'（仅子任务与转向，不是计费）');
   }
   by('web-task-context').textContent=context.join('\n');
+  const previous=selected?.id===id?selected:undefined;
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const binding=pendingApproval(task);
@@ -372,7 +374,9 @@ async function inspect(run,id){
     (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
     .map(e=>({seq:e.seq,kind:e.kind,state:e.state}));
   const cursor=events.every((e,i)=>e.seq===i+1)?events.length:0;
-  selected.cursor=cursor;
+  selected.cursor=Math.max(cursor,previous?.cursor??0);
+  selected.traceMore=c.hasMore===true;
+  mockExecutionTask=task.driverId==='preview-mock'?id:undefined;
   recordTimeline(id,events);
 
   output.textContent=JSON.stringify({...selected,
@@ -391,6 +395,7 @@ async function act(work,ms=5000){
     const message=await work(run);
     if(operation===run){status.textContent=message;settingsFeedback(message);}
   }catch(error){
+    if(operation===run&&[401,404].includes(error.status))clearTimeline();
     if(operation===run)status.textContent=error.status===401?'令牌未通过验证。':
       error.status===409?'状态已变化，请刷新后再操作。':
       '没有取得确认。可刷新任务；若提交未确认，保持原内容再次提交会使用同一个请求 ID。';
@@ -762,22 +767,28 @@ function change(kind){
 }
 if(!approvalView)for(const kind of ['approve','reject'])by(kind).addEventListener('click',()=>change(kind));
 by('cancel').addEventListener('click',()=>change('cancel'));
-by('wait').addEventListener('click',()=>{
+function startFollowing(mockOnly=false){
   const id=target.value.trim();
-  if(!selected||selected.id!==id)return;
+  if(!selected||selected.id!==id||(mockOnly&&mockExecutionTask!==id))return;
   return act(async run=>{
-    waiting=run;
+    executionRun=waiting=run;
     controls();
     try{
       const state=await inspect(run,id);
-      if(terminal.has(state))return '任务已结束。';
+      if(mockOnly&&mockExecutionTask!==id)return '此节点没有 Mock 执行记录。';
+      if(terminal.has(state)&&!selected.traceMore)return '任务已结束。';
       if(selected.approval==='pending')return '任务在等待审批。';
       status.textContent='正在接收实时状态…';
       await followTask(run,id,selected.cursor);
       const finalState=await inspect(run,id);
       return terminal.has(finalState)?'任务已结束。':'等待窗口已结束，可再次刷新。';
-    }finally{if(waiting===run)waiting=undefined;}
+    }finally{
+      if(waiting===run)waiting=undefined;
+      if(executionRun===run)executionRun=undefined;
+    }
   },23_000);
-});
+}
+by('wait').addEventListener('click',()=>startFollowing());
+by('execution-follow').addEventListener('click',()=>startFollowing(true));
 `+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webActionSettingsScript+webWatchdogSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 }

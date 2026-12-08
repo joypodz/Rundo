@@ -104,7 +104,13 @@ function renderDetail(id,nodes){
   }));
   const branches=project(groups.get(null)??[]);
   const epoch=++treeEpoch;
-  const open=nodeId=>{if(!token||epoch!==treeEpoch||detailId!==id||operation||!nodes.some(row=>row.id===nodeId))return;target.value=nodeId;return view();};
+  const open=nodeId=>{
+    if(!token||epoch!==treeEpoch||detailId!==id||(operation&&operation!==waiting)||
+      !nodes.some(row=>row.id===nodeId))return;
+    if(nodeId===id&&waiting)return;
+    if(waiting)stopWaiting('已停止跟随原任务；没有取消原任务。');
+    target.value=nodeId;return view();
+  };
   if(treeView){treeView.render(branches,open);return;}
   treeRoot.textContent='';
   function draw(parent,rows){

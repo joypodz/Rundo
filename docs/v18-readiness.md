@@ -31,7 +31,7 @@
 | Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../test/web-agent-declarations.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 | 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
 | 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
-| 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。不填充终端或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../test/web-csv-preview.test.ts)、[Markdown](../test/web-markdown-preview.test.ts)、[XLSX](../test/mock-workbook.test.ts) |
+| 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。所选 Mock 节点可以复用状态流跟随最近 20 条固定标签记录，按原序号续接并去重；停止跟随不取消任务，切换节点或锁定时隔离记录。不显示真实终端、命令、提示词或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../test/web-csv-preview.test.ts)、[Markdown](../test/web-markdown-preview.test.ts)、[XLSX](../test/mock-workbook.test.ts) |
 | 私有差异与批注 | 选中差异片段后生成独立的私有预览；认可后只能在内存预演，不写文件。报告批注绑定原文；可明确复制一条到空白 Mock 草稿，既有草稿不覆盖，不自动提交或转发。单独的 XLSX 预览不保存工作簿，不支持批注、公式计算、宏、外链或格式化。 | [差异计划](../test/mock-diff-plan.test.ts)、[报告批注](../test/mock-report-annotations.test.ts) |
 | 本机短文本 | 显式计数或清除行尾空格；没有任务、沙盒或模型，不会把待确认的提交自动换道。 | [短文本接口](../test/mock-fast-text.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 

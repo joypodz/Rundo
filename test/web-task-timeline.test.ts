@@ -18,7 +18,8 @@ class Node {
 test('Web timeline folds recorded phases, preserves valid replay, and never renders task content',()=>{
   const box=new Node('section');
   const callbacks=vm.runInNewContext(webTaskTimelineScript+'\n({recordTimeline,clearTimeline})',{
-    by:()=>box,document:{createElement:(tag:string)=>new Node(tag)},
+    by:(id:string)=>id==='web-timeline'?box:new Node('fixture'),
+    token:'',document:{createElement:(tag:string)=>new Node(tag)},
   });
   const observed=[
     {seq:1,kind:'snapshot',state:'queued',prompt:'private-not-shown'},
@@ -40,8 +41,9 @@ test('Web timeline folds recorded phases, preserves valid replay, and never rend
   assert.equal(box.children.at(-1)?.children[0].textContent,'结束 · 已取消（1 条）');
   assert.deepEqual(box.children[1].children[1].children.map(n=>n.textContent),['#2 待审批','#3 已批准']);
   assert.doesNotMatch(JSON.stringify(box),/private-not-shown/);
-  callbacks.recordTimeline('two',[{seq:1,kind:'state',state:'queued'}]);
+  callbacks.recordTimeline('two',[{seq:2,kind:'state',state:'queued'}]);
   assert.deepEqual(box.children.map(n=>n.children[0].textContent),['接单 · 已排队（1 条）']);
+  assert.equal(box.children[0].open,false);
   callbacks.clearTimeline();
   assert.deepEqual(box.children,[]);
 });

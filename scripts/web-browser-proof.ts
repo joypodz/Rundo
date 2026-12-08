@@ -142,18 +142,26 @@ async function proof(){
     await enabled('#approve');
     await loc('#approve').click();
     await contains('#web-output','approved');
+    step='Mock 执行记录';
+    await loc('#canvas-tab-execution').click();
+    await contains('#execution-records','已批准');
+    await enabled('#execution-follow');
+    await loc('#execution-follow').click();
+    await contains('#execution-records','已完成');
+    await contains('#execution-status','节点已结束');
     step='窄屏与锁定';
     await page.setViewportSize({width:390,height:860});
     await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
       document.documentElement.scrollWidth<=innerWidth+1,null);
     await loc('#lock').click();
     await until(()=>document.querySelector('#web-output')?.textContent===''&&
+      document.querySelector('#execution-records')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,planAndApproval:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,planAndApproval:true,mockExecutionProjection:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
