@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {methods} from '@agentclientprotocol/sdk/experimental/v2';
 import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 
@@ -14,6 +15,7 @@ export async function runApprovedAcpTurn(
   agent:LocalAgent,grant:WorkspaceGrant,intent:Intent,authorize:Authorization,
   onText:(event:{text:string;messageId:string})=>void,signal?:AbortSignal,
   onInserted?:(messageId:string)=>void,
+  onForeground?:(cancel:(()=>Promise<void>)|undefined)=>void,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
@@ -28,6 +30,7 @@ export async function runApprovedAcpTurn(
     const options={cancellationSignal:stop,stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);
+    let foregroundLive=false;
     try{
       await guard.assertRoot();
       const {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
@@ -42,9 +45,22 @@ export async function runApprovedAcpTurn(
           if(update.messageId!==messageId||running)throw Error('ACP 提示归属无法确认');
           echoed=true;
         }else if(update.sessionUpdate==='state_update'&&echoed){
-          if(update.state==='running')running=true;
-          if(update.state==='idle'&&running)return {foregroundEnded:true as const,stopReason:
-            typeof update.stopReason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(update.stopReason)?update.stopReason:'unknown'};
+          if(update.state==='running'&&!running){
+            running=true;foregroundLive=true;
+            onForeground?.(async()=>{
+              if(!foregroundLive||!active())throw stopUnsafe();
+              stop.throwIfAborted();
+              // ACP cancellation is a notification. Delivery alone is not a terminal result.
+              await ctx.notify(methods.agent.session.cancel,{sessionId:session.sessionId});
+            });
+          }
+          if(update.state==='idle'&&running){
+            const reason=update.stopReason;
+            const consistent=typeof reason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(reason);
+            // A foreground cancel does not stop listed background tools or subagents.
+            const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
+            return {foregroundEnded:true as const,stopReason:consistent&&scopeKnown?reason:'unknown'};
+          }
         }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
           const block=update.content;
           if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;
@@ -56,6 +72,6 @@ export async function runApprovedAcpTurn(
         }
       }
       throw Error('ACP 前台状态未确认');
-    }finally{session.dispose();}
+    }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
   });
 }

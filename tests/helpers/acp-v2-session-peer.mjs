@@ -28,7 +28,13 @@ for await(const line of lines){
     update({sessionUpdate:'user_message',messageId});
     update({sessionUpdate:'state_update',state:'running'});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
-    update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+    if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+  }else if(stage===3&&method==='session/cancel'&&id===undefined&&params.sessionId===sessionId&&
+    ['cancel','foreign-cancel','background-cancel'].includes(mode)){
+    update({sessionUpdate:'state_update',state:'idle',stopReason:'cancelled'},'other-session');
+    if(mode==='foreign-cancel')setTimeout(()=>{lines.close();process.stdin.destroy();},150);
+    else setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'cancelled',
+      background:mode==='background-cancel'?[{type:'terminal',terminalId:'fixture-bg'}]:[]}),150);
   }else{process.exitCode=1;break;}
   stage++;
 }

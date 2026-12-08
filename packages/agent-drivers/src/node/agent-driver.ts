@@ -15,7 +15,8 @@ type Hooks=Readonly<{
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence):Promise<FinalResult|undefined>;
 }>;
 type Entry={request:Readonly<StartRequest>;id:string;controller:AbortController;
-  receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean};
+  receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean;
+  cancelForeground?:()=>Promise<void>;cancelDelivery?:Promise<void>};
 const denied=()=>Error('ACP 执行尚未确认；不自动重试');
 const valid=(key:string)=>typeof key==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key);
 async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
@@ -31,7 +32,7 @@ async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
 }
 
 export class AcpLocalAgentDriver implements Driver {
-  readonly capabilities:DriverCapabilities=Object.freeze({protocolVersion:1,execution:'local',recoveryLookup:false,cancellation:false});
+  readonly capabilities:DriverCapabilities=Object.freeze({protocolVersion:1,execution:'local',recoveryLookup:false,cancellation:true});
   #stopped=false;
   readonly #attempts=new Map<string,Entry>();
   readonly #handles=new Map<string,Entry>();
@@ -61,10 +62,14 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
-          });
+          }, cancel=>{entry.cancelForeground=cancel;});
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome)):undefined);
-        if(final.success&&final.data.state!=='running')entry.result=final.data;
+        if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
+          (entry.cancelDelivery!==undefined&&outcome.stopReason==='cancelled'))){
+          if(final.data.state==='cancelled')await entry.cancelDelivery;
+          entry.result=final.data;
+        }
         else entry.ambiguous=true;
       }catch{
         entry.ambiguous=true;start.reject(denied());
@@ -79,6 +84,20 @@ export class AcpLocalAgentDriver implements Driver {
     const entry=this.#handles.get(externalId);
     if(this.#stopped||!entry?.observed||entry.ambiguous)throw denied();
     return entry.result??{state:'running'};
+  }
+
+  async requestCancel(externalId:string,key:string){
+    const entry=this.#handles.get(externalId);
+    if(this.#stopped||!entry?.observed||entry.ambiguous||key!==entry.request.runId+':cancel')throw denied();
+    if(entry.cancelDelivery)return entry.cancelDelivery;
+    const cancel=entry.cancelForeground;
+    if(entry.result||!cancel)throw denied();
+    // One emission for this turn; no retry on ambiguous transport errors.
+    entry.cancelDelivery=within(entry.controller.signal,cancel).catch(()=>{
+      entry.ambiguous=true;
+      throw denied();
+    });
+    return entry.cancelDelivery;
   }
 
   async close(){

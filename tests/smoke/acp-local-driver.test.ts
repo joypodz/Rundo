@@ -25,7 +25,7 @@ it('starts via approved real SDK, admits the original receipt once, and requires
     await expect(driver.getStatus(first.externalId)).rejects.toThrow(/未确认/);
     await expect(driver.start(intent)).rejects.toThrow(/不自动重试/);
     expect(hooks.resolve).toHaveBeenCalledTimes(1);
-    expect(driver.capabilities.cancellation).toBe(false);
+    expect(driver.capabilities.cancellation).toBe(true);
   }finally{
     await driver.close();
     await rm(root,{recursive:true,force:true});
@@ -44,4 +44,34 @@ it('closing the driver abandons a pending binding without any automatic second a
   await refused;
   await expect(driver.start(intent)).rejects.toThrow();
   expect(hooks.resolve).toHaveBeenCalledTimes(1);
+});
+
+it.each(['cancel','foreign-cancel','background-cancel'])('does not report cancellation until the original foreground confirms it (%s)',async mode=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-acp-cancel-')));
+  const executable=await realpath(process.execPath),peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const hooks={
+    resolve:vi.fn(async()=>({agent:{executable,cwd:root,args:[peer,mode]},grant:{owner:'owner',workspace:'fixture',root},authorize:()=>true})),
+    text:vi.fn(),
+    reconcileResult:vi.fn(async()=>({state:'cancelled' as const})),
+  };
+  const driver=new AcpLocalAgentDriver(hooks);
+  const intent={runId:'fixture-task',idempotencyKey:'fixture-task:start',prompt:'synthetic approved text'};
+  try{
+    const {externalId}=await driver.start(intent);
+    await vi.waitFor(()=>expect(hooks.text).toHaveBeenCalledTimes(1));
+    await expect(driver.requestCancel(externalId,'other:cancel')).rejects.toThrow();
+    await Promise.all([driver.requestCancel(externalId,'fixture-task:cancel'),driver.requestCancel(externalId,'fixture-task:cancel')]);
+    expect(await driver.getStatus(externalId)).toEqual({state:'running'});
+    if(mode==='cancel'){
+      await vi.waitFor(async()=>expect(await driver.getStatus(externalId)).toEqual({state:'cancelled'}));
+      expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'cancelled'});
+    }else{
+      await vi.waitFor(async()=>await expect(driver.getStatus(externalId)).rejects.toThrow());
+      if(mode==='background-cancel')expect(hooks.reconcileResult).toHaveBeenCalledExactlyOnceWith(intent,{foregroundEnded:true,stopReason:'unknown'});
+      else expect(hooks.reconcileResult).not.toHaveBeenCalled();
+    }
+  }finally{
+    await driver.close();
+    await rm(root,{recursive:true,force:true});
+  }
 });
