@@ -1,10 +1,11 @@
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
 import {access,lstat,mkdtemp,rm} from 'node:fs/promises';
+import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe} from './staging-contract.ts';
+import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe,type DisplayIpcProbe} from './staging-contract.ts';
 import {doctorOffline} from '../apps/cli/src/commands/doctor.ts';
 
 const run=promisify(execFile);
@@ -23,6 +24,20 @@ async function linuxIsolation():Promise<IsolationProbe>{
     return 'no-op-passed';
   }catch{return 'blocked';}
   finally{await rm(home,{recursive:true,force:true});}
+}
+async function displayIpc():Promise<DisplayIpcProbe>{
+  if(process.platform!=='linux')return 'not-linux';
+  const directory=await mkdtemp(join(tmpdir(),'rundo-display-'));
+  try{
+    // Independent primitive only: no access to actual DISPLAY, window server, or user data.
+    return await new Promise<DisplayIpcProbe>(resolve=>{
+      const probe=createServer();
+      probe.once('error',()=>resolve('private-unix-blocked'));
+      probe.listen(join(directory,'probe.sock'),()=>probe.close(error=>
+        resolve(error?'private-unix-blocked':'private-unix-available')));
+    });
+  }catch{return 'private-unix-blocked';}
+  finally{await rm(directory,{recursive:true,force:true});}
 }
 async function desktopPresent(candidate?:string){
   if(candidate){
@@ -43,13 +58,14 @@ async function desktopPresent(candidate?:string){
 async function main(){
   const selection=parseStagingArgs(process.argv.slice(2));
   if(selection.help){console.log(usage);return;}
-  const [agentProbe,isolatedNoOp,desktop]=await Promise.all([
+  const [agentProbe,isolatedNoOp,desktop,ipc]=await Promise.all([
     // Isolate the command discovery from Rundo credentials and custom Node configuration.
     doctorOffline({PATH:process.env.PATH,RUNDO_PREVIEW_TOKEN:''}),linuxIsolation(),desktopPresent(selection.editorExecutable),
+    selection.required.includes('editor-display-ipc')?displayIpc():undefined,
   ]);
   const evidence={linuxIsolation:isolatedNoOp,
     editor:{desktopDetected:desktop,displayDetected:Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY),
-      probeSource:selection.editorExecutable?'explicit-candidate':'system-paths'},
+      probeSource:selection.editorExecutable?'explicit-candidate':'system-paths',...(ipc?{ipc}:{})},
     agentCommands:agentProbe.detected,
   };
   const result=evaluateStaging(evidence,selection.required);

@@ -61,3 +61,27 @@ test('runner can specify a local editor candidate without starting it or exposin
     assert.equal(JSON.parse(run(alias)).editor.desktopDetected,false);
   }
 });
+
+test('private editor IPC is a separate Linux prerequisite, not proof of a live editor',()=>{
+  const selected=parseStagingArgs(['--require','editor-display-ipc']);
+  const base={linuxIsolation:'no-op-passed' as const,editor:{desktopDetected:true,displayDetected:true},agentCommands:[]};
+  assert.deepEqual(evaluateStaging(base,selected.required).missingRequired,['editor-display-ipc']);
+  assert.deepEqual(evaluateStaging({...base,editor:{...base.editor,ipc:'private-unix-blocked'}},selected.required).missingRequired,['editor-display-ipc']);
+  const ready=evaluateStaging({...base,editor:{...base.editor,ipc:'private-unix-available'}},selected.required);
+  assert.equal(ready.requiredPrerequisitesMet,true);
+  const script=fileURLToPath(new URL('../scripts/staging-readiness.ts',import.meta.url));
+  const execution=()=>execFileSync(process.execPath,[script,'--require','editor-display-ipc'],{
+    encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:8000,
+  });
+  let output:string;
+  try{output=execution();}
+  catch(error){
+    if(!error||typeof error!=='object'||!('status' in error)||error.status!==2||!('stdout' in error))throw error;
+    output=String(error.stdout);
+  }
+  const report=JSON.parse(output);
+  assert.equal(report.liveEditorValidation,false);
+  assert.equal(report.liveProviderCalls,false);
+  assert.ok(['private-unix-blocked','private-unix-available','not-linux'].includes(report.editor.ipc));
+  assert.doesNotMatch(output,/probe\.sock|rundo-display-/);
+});
