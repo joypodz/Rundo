@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {sampleWorkbook} from '../scripts/sample-workbook.ts';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -57,7 +58,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const element=(name:string)=>{
     let el=elements.get(name);
     if(!el){el={value:'',textContent:'',disabled:false,checked:false,hidden:false,selectionStart:0,selectionEnd:0,actions:new Map()};elements.set(name,el);}
-    return {...el,addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
+    return {...el,append(){},addEventListener:(type:string,h:Handler)=>el!.actions.set(type,h),
       get value(){return el!.value;},set value(v){el!.value=v;if(name==='artifact-file'&&v==='')el!.files=[];},
       get files(){return el!.files;},set files(v){el!.files=v;},
       get textContent(){return el!.textContent;},set textContent(v){el!.textContent=v;},
@@ -952,6 +953,19 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('project-history-form','submit');
   assert.match(element('web-status').textContent,/不会自动把历史加入任务/);
   assert.ok(buttons.has(tagged.id+' · queued'));
+  const xlsx=new Uint8Array(sampleWorkbook());
+  element('workbook-file').files=[{name:'fixture.xlsx',size:xlsx.byteLength,arrayBuffer:async()=>xlsx.buffer}];
+  await fire('workbook-file','change');
+  await fire('workbook-note-preview');
+  assert.equal(element('workbook-notes').hidden,false,element('web-status').textContent);
+  assert.equal(element('workbook-note-cell').value,'A1');
+  element('workbook-note-text').value='私有模拟批注';
+  await fire('workbook-note-form','submit');
+  await fire('workbook-note-read');
+  assert.equal(element('workbook-note-output').textContent,'A1：私有模拟批注');
+  await fire('workbook-file','change');
+  assert.equal(element('workbook-notes').hidden,true);
+  assert.equal(element('workbook-note-output').textContent,'');
   let fileReads=0;
   const sampleBytes=new TextEncoder().encode('sample bytes not forwarded');
   element('artifact-file').files=[{name:'../capsule.txt',size:sampleBytes.byteLength,arrayBuffer:async()=>{fileReads++;return sampleBytes.buffer;}}];

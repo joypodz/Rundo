@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {crc32,deflateRawSync} from 'node:zlib';
 import vm from 'node:vm';
@@ -68,6 +69,41 @@ test('workbook loopback requires authentication and never creates a task, artifa
   assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
   assert.deepEqual(await response.json(),shape);
   assert.deepEqual(ledger.webInbox(who),[]);assert.equal(driver.starts,0);
+});
+test('Private workbook notes require the original task, exact workbook and visible nonformula cell',async t=>{
+  const ledger=new Ledger(':memory:'),driver=new MockDriver(),who={tenant:'fixture',actor:'owner'};
+  t.after(()=>ledger.close());
+  const auth=(req:Request)=>{const actor=req.headers.get('authorization');return actor?{tenant:'fixture',actor}:undefined;};
+  const app=()=>makeApp(new ControlPlane(ledger,driver,'preview-mock'),auth);
+  const seed=(external=false)=>ledger.receive(who,{channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'fixture'},
+    'preview-mock',undefined,external).task.id;
+  const id=seed(),other=seed(),external=seed(true),first=app();
+  const base=(task:string)=>'/v1/mock/workbooks/'+task;
+  const upload=(api=first,task=id,file=zip(),actor='owner')=>api.request(base(task)+'/preview',{
+    method:'POST',body:new Uint8Array(file),headers:{authorization:actor,'content-type':'application/octet-stream'},
+  });
+  const post=(api:typeof first,task:string,suffix:string,value:object,actor='owner')=>api.request(base(task)+suffix,{
+    method:'POST',body:JSON.stringify(value),headers:{authorization:actor,'content-type':'application/json'},
+  });
+  assert.equal((await upload(first,id,zip(),'')).status,401);
+  assert.equal((await upload(first,id,zip(),'stranger')).status,404);
+  assert.equal((await upload(first,external)).status,404);
+  const preview=await (await upload()).json() as {previewId:string};
+  const requestId=randomUUID(),note={previewId:preview.previewId,requestId,cell:'A1',note:'fixture annotation'};
+  assert.equal((await post(first,other,'/notes',note)).status,404);
+  assert.equal((await post(first,id,'/notes',note,'stranger')).status,404);
+  for(const cell of ['B1','D1','Q1','A55'])assert.equal((await post(first,id,'/notes',{...note,cell})).status,400);
+  assert.equal((await post(first,id,'/notes',note)).status,201);
+  assert.equal((await post(first,id,'/notes',note)).status,200);
+  assert.equal((await post(first,id,'/notes',{...note,note:'different'})).status,409);
+  const second=app();
+  assert.equal((await post(second,id,'/notes/read',{previewId:preview.previewId})).status,404);
+  const original=await (await upload(second)).json() as {previewId:string};
+  assert.deepEqual(await (await post(second,id,'/notes/read',{previewId:original.previewId})).json(),{notes:[{cell:'A1',note:note.note}]});
+  const modified=zip(Object.entries({...parts,'xl/sharedStrings.xml':'<sst><si><t>changed fixture</t></si></sst>'}));
+  const changed=await (await upload(second,id,modified)).json() as {previewId:string};
+  assert.deepEqual(await (await post(second,id,'/notes/read',{previewId:changed.previewId})).json(),{notes:[]});
+  assert.deepEqual(ledger.mockArtifacts(who,id),[]);assert.equal(driver.starts,0);
 });
 test('workbook view creates only literal DOM text and refuses fabricated formula output',()=>{
   type Node={tag:string;textContent:string;children:Node[];append(node:Node):void;setAttribute(key:string,value:string):void;addEventListener(key:string,f:unknown):void};

@@ -21,6 +21,7 @@
 | 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../test/channel-result.test.ts)、[分批状态](../test/channel-progress.test.ts)、[Web 原线程](../test/web-thread-preview.test.ts) |
 | 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| XLSX 私有单元格批注 | SQLite 模拟任务所有者可批注首个可见表的可见非公式单元格。只存工作簿哈希、坐标和批注；以同一原文件重新预览可读取旧批注。不会存文件或计算公式。 | [XLSX 隔离验证](../test/mock-workbook.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 | 工作台样式 | 构建版同源加载 Tailwind 编译的局部 CSS，保留按钮语义、选中态和键盘焦点样式；源码版仍走原样式。不加载 CDN 或全局重置。 | [构建验证](../scripts/verify-web-build.ts)、[回环冒烟](../scripts/smoke.ts) |
 | Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../test/web-agent-declarations.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 | 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |

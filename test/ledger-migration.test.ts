@@ -24,11 +24,11 @@ test('unsupported version and unrelated SQLite file are refused without marking 
   const ledger=new Ledger(future);ledger.close();
   raw=new DatabaseSync(future);
   assert.equal(raw.prepare('PRAGMA application_id').get()?.application_id,0x52554e44);
-  raw.exec('PRAGMA user_version=12');
+  raw.exec('PRAGMA user_version=13');
   raw.close();
   assert.throws(()=>new Ledger(future),/不是受支持/);
   raw=new DatabaseSync(future);
-  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version,12);
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version,13);
   raw.close();
 });
 

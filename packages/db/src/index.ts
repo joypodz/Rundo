@@ -369,6 +369,34 @@ export class Ledger implements Outbox {
       WHERE a.id=? AND t.id=? AND t.tenant=? AND t.actor=? AND (a.name GLOB '*.txt' OR a.name GLOB '*.md' OR a.name GLOB '*.csv')`)
       .get(artifactId,taskId,who.tenant,who.actor) as {name:string;text:string}|undefined;
   }
+  mayAnnotateMockWorkbook(who:Principal,taskId:string){
+    return Boolean(this.db.prepare(`SELECT 1 FROM tasks t
+      WHERE t.id=? AND t.tenant=? AND t.actor=? AND t.driver_id='preview-mock'
+        AND NOT EXISTS(SELECT 1 FROM external_sources x WHERE x.task_id=t.id)`)
+      .get(taskId,who.tenant,who.actor));
+  }
+  mockWorkbookNotes(who:Principal,taskId:string,digest:string){
+    if(!this.mayAnnotateMockWorkbook(who,taskId))return undefined;
+    return this.db.prepare('SELECT cell,note FROM mock_workbook_notes WHERE task_id=? AND workbook_digest=? ORDER BY cell,request_id LIMIT 32')
+      .all(taskId,digest);
+  }
+  writeMockWorkbookNote(who:Principal,taskId:string,digest:string,input:{requestId:string;cell:string;note:string}){
+    return this.tx(()=>{
+      if(!this.mayAnnotateMockWorkbook(who,taskId))return undefined;
+      const previous=this.db.prepare('SELECT workbook_digest,cell,note FROM mock_workbook_notes WHERE task_id=? AND request_id=?')
+        .get(taskId,input.requestId);
+      if(previous){
+        if(previous.workbook_digest!==digest||previous.cell!==input.cell||previous.note!==input.note)
+          throw new Conflict('批注请求标识已用于其他内容');
+        return {duplicate:true};
+      }
+      const count=this.db.prepare('SELECT count(*) AS count FROM mock_workbook_notes WHERE task_id=?').get(taskId);
+      if(Number(count?.count)>=32)throw new Conflict('任务已达到本机工作簿批注上限');
+      this.db.prepare('INSERT INTO mock_workbook_notes VALUES(?,?,?,?,?)')
+        .run(taskId,input.requestId,digest,input.cell,input.note);
+      return {duplicate:false};
+    });
+  }
   mockReportAnnotations(who:Principal,taskId:string,artifactId:string){
     if(!this.mockReportForAnnotation(who,taskId,artifactId))return undefined;
     return this.db.prepare('SELECT id,start,end,quote,note FROM mock_report_annotations WHERE artifact_id=? ORDER BY start,end,id').all(artifactId);
