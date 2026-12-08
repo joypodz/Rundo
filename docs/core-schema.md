@@ -16,4 +16,17 @@ V1.8 的六张核心表定义在 [Drizzle 模型](../packages/db/src/core-schema
 
 兼容演练包含 SQLite 与 Drizzle 的只读双读核对：比对隔离目标中同一所有者的父子关系、映射状态、事件类型和每条原序号，并拒绝任何可执行审批、丢失或越界记录。两次读取源快照，发现验证期间源已改变则拒绝。结果仅返回通过与条数，不返回标识或内容。
 
-这是单独的兼容流程，不接管任务执行，不自动迁移，SQLite 仍为默认。外部 PostgreSQL 真实迁移、负载、实例切换和恢复需要另行验收。
+这是单独的兼容流程，不接管任务执行，不自动迁移，SQLite 仍为默认。生产数据库迁移、数据规模与负载、多实例切换和灾难恢复仍需另行验收。
+
+
+## 临时 PostgreSQL 17 原生验收
+
+在仅监听 `127.0.0.1`、禁用 Unix socket、使用 SCRAM 和一次性测试角色 `rundo_proof` 的全新 PostgreSQL 17 测试集群中，设置 `RUNDO_PG_PROOF_PORT` 与 `RUNDO_PG_PROOF_PASSWORD` 后运行：
+
+```sh
+node packages/db/proof/core-postgres.ts --isolated-synthetic --backup-restore
+```
+
+在同一临时集群内创建两个随机命名的数据库；不会修改预览或部署的 schema。用真实 node-postgres 驱动运行两次 Drizzle 迁移，核对只有一条迁移记录；从内存 SQLite 导入合成父子任务，检查原序号、无正文/真实身份/可执行审批、失败回滚、重复导入和篡改拒绝。可选的 `--backup-restore` 使用 PATH 上已核对的 PostgreSQL 17 `pg_dump` / `pg_restore`，只归档核心及迁移 schema，复核恢复后的任务关系、轨迹和原库无关表未随备份复制。完成后只删除本次创建的数据库和临时归档。
+
+合成 PostgreSQL 17.12 已通过导入与备份恢复；SQLite 仍是默认后端。这不是生产数据迁移或切换步骤。
