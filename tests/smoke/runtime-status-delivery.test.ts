@@ -4,6 +4,7 @@ import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
 import {afterAll,beforeAll,expect,it,vi} from 'vitest';
 import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {channelStatusSender} from '../../apps/server/src/runtime-channel-status.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
 
 const server=setupServer();
@@ -60,3 +61,43 @@ it('sends only a single, explicitly requested status to the signed original topi
     expect(observed).toHaveBeenCalledTimes(2);
   }finally{await runtime.close();db.close();}
 },20_000);
+
+it('keeps Slack and Feishu status requests minimal and refuses a receipt for a different thread',async()=>{
+  const slackToken='xoxb-fixture-not-a-real-token-0000',feishuToken='fixture_feishu_status_not_a_real_token';
+  const slackThread='1700000000.000003',messageId='om_fixture_root';
+  const chosen=channelStatusSender({
+    slack:{app:'A123',team:'T123',bot:'U123',user:'U222',channel:'C123',signingSecret:'SyntheticSigningOnly00',statusToken:slackToken},
+    feishu:{installation:'fixture',app:'cli_fixture',tenant:'tenant_fixture',user:'ou_sender',bot:'ou_bot',chat:'oc_fixture',
+      encryptKey:'fixture-encrypt-key',verificationToken:'fixture-verify-key',statusToken:feishuToken},
+  });
+  const identity={tenant:'fixture',actor:'owner'},db=new DatabaseSync(':memory:');
+  const ledger=new SqliteRuntimeLedger(db);
+  try{
+    function task(channel:'slack'|'feishu',thread:string){
+      const {task}=ledger.receive(identity,{channel,installation:'fixture',thread,messageId:'fixture-intake-channel',text:'never-send-prompt'},'local-acp');
+      return {...task,state:'failed' as const,summary:'never-send-summary'};
+    }
+    const slack=task('slack','C123:'+slackThread),feishu=task('feishu','oc_fixture:'+messageId);
+    const slackBody=vi.fn(),feishuBody=vi.fn();
+    let matching=true;
+    server.use(http.post('https://slack.com/api/chat.postMessage',async({request})=>{
+      slackBody(request.headers.get('authorization'),await request.json());
+      return HttpResponse.json({ok:true,channel:'C123',ts:'1700000000.000010',message:{thread_ts:matching?slackThread:'1700000000.000099'}});
+    }),http.post('https://open.feishu.cn/open-apis/im/v1/messages/'+messageId+'/reply',async({request})=>{
+      feishuBody(request.headers.get('authorization'),await request.json());
+      return HttpResponse.json({code:0,data:{root_id:matching?messageId:'om_other'}});
+    }));
+    await chosen!.send(slack);
+    await chosen!.send(feishu);
+    expect(slackBody).toHaveBeenCalledExactlyOnceWith('Bearer '+slackToken,{
+      channel:'C123',thread_ts:slackThread,text:'Rundo 任务 '+slack.id+'：未完成。',mrkdwn:false,unfurl_links:false,unfurl_media:false,
+    });
+    expect(feishuBody).toHaveBeenCalledExactlyOnceWith('Bearer '+feishuToken,{
+      msg_type:'text',reply_in_thread:true,content:JSON.stringify({text:'Rundo 任务 '+feishu.id+'：未完成。'}),
+      uuid:expect.stringMatching(/^[a-f0-9-]{36}$/),
+    });
+    matching=false;
+    await expect(chosen!.send(slack)).rejects.toThrow('渠道状态发送未确认');
+    await expect(chosen!.send(feishu)).rejects.toThrow('渠道状态发送未确认');
+  }finally{db.close();}
+});
