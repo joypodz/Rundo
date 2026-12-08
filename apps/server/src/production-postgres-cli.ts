@@ -1,0 +1,75 @@
+import {z} from 'zod';
+import type {Queryable} from '@rundo/db/postgres-outbox';
+import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
+import {readConfig} from './runtime-config-file.ts';
+import {openPostgresPool} from './postgres-pool.ts';
+import {createPostgresRuntimeApp} from './runtime-postgres-app.ts';
+import {listenRuntimeLoopback} from './runtime-loopback.ts';
+
+const config=z.strictObject({local:z.unknown(),postgres:z.strictObject({
+  schema:z.string().regex(/^rundo_[a-z0-9_]{1,39}$/),url:z.string().max(2048),
+})});
+
+const port=(connection:Queryable)=>({
+  async query<T>(sql:string,parameters:unknown[]=[]) {
+    const result=await connection.query<Record<string,unknown>>(sql,parameters);
+    return {rows:result.rows as T[]};
+  },
+});
+
+async function run(path:string){
+  const {local,postgres}=config.parse(await readConfig(path));
+  const address=new URL(postgres.url);
+  if(!['postgres:','postgresql:'].includes(address.protocol)||!address.hostname||
+    (address.hostname!=='127.0.0.1'&&address.hostname!=='localhost'&&address.searchParams.get('sslmode')!=='verify-full'))
+    throw Error('PostgreSQL 地址必须为本机，或使用经过验证的 TLS');
+  const enrolled=await enrollLocalRuntime(local);
+  // Explicitly reject rather than silently downgrading features in this adapter.
+  if(enrolled.allowRead||enrolled.orchestration)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
+  const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
+  let closeRuntime:(()=>Promise<void>)|undefined;
+  let finish:()=>void=()=>{};
+  const stopped=new Promise<void>(resolve=>{finish=resolve;});
+  process.once('SIGTERM',finish);process.once('SIGINT',finish);
+  try{
+    await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
+    await pool.query(postgresRuntimeMigration,[]);
+    const store:RuntimePostgres={
+      ...port(pool),
+      async transaction(body){
+        const connection=await pool.connect();
+        let healthy=false;
+        try{
+          await connection.query('BEGIN',[]);
+          const value=await body(port(connection));
+          await connection.query('COMMIT',[]);healthy=true;
+          return value;
+        }catch(error){
+          try{await connection.query('ROLLBACK',[]);healthy=true;}catch{/* Quarantine isolated connection. */}
+          throw error;
+        }finally{connection.release(!healthy);}
+      },
+    };
+    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',
+      hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
+    closeRuntime=runtime.close;
+    const listener=await listenRuntimeLoopback(runtime,enrolled.port);
+    closeRuntime=listener.close;
+    console.log(JSON.stringify({ready:true,url:listener.url,storage:'postgres'}));
+    await stopped;
+  }finally{
+    process.off('SIGTERM',finish);process.off('SIGINT',finish);
+    enrolled.close();
+    try{await closeRuntime?.();}finally{await pool.end();}
+  }
+}
+
+const [flag,path,...rest]=process.argv.slice(2);
+if(flag!=='--config'||!path||rest.length){
+  console.error('用法：node apps/server/src/production-postgres-cli.ts --config <私有配置的规范绝对路径>');
+  process.exitCode=1;
+}else try{await run(path);}catch{
+  console.error('未能启动 PostgreSQL 生产运行端；未退回 SQLite。');
+  process.exitCode=1;
+}

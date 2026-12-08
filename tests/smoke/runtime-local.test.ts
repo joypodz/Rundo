@@ -72,3 +72,24 @@ it.skipIf(process.platform==='win32')('runs the explicit production command with
     }
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it.skipIf(process.platform==='win32')('rejects an invalid optional PostgreSQL configuration without creating SQLite state',async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-no-fallback-')));
+  try{
+    const config=join(root,'postgres.json');
+    const credential='synthetic-secret-not-for-output';
+    await writeFile(config,JSON.stringify({local:{directory:root},
+      postgres:{url:'invalid://'+credential+'@example.test',schema:'rundo_runtime'}}),{mode:0o600});
+    const command=fileURLToPath(new URL('../../apps/server/src/production-postgres-cli.ts',import.meta.url));
+    const child=spawn(process.execPath,[command,'--config',config],{
+      cwd:root,env:{PATH:'',LANG:'C.UTF-8'},stdio:['ignore','pipe','pipe'],
+    });
+    let diagnostics='';
+    child.stderr.on('data',chunk=>{diagnostics+=String(chunk);});
+    const [code]=await once(child,'close');
+    expect(code).toBe(1);
+    expect(diagnostics).toContain('未退回 SQLite');
+    expect(diagnostics).not.toContain(credential);
+    await expect(lstat(join(root,'runtime.sqlite'))).rejects.toThrow();
+  }finally{await rm(root,{recursive:true,force:true});}
+});
