@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\" && vitest run --project unit",
+    "test": "vitest run --project contract --project unit",
     "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
     "verify:cli-build": "pnpm --filter @rundo/cli build && node scripts/proof-production-cli.ts",
