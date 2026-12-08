@@ -6,6 +6,7 @@ export const runtimeHtml=`<!doctype html>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>
+<div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
@@ -19,10 +20,14 @@ export const runtimeHtml=`<!doctype html>
 <button id="followup-submit">提交后续审批</button></form>
 <h3>后续审批</h3><div id="followup-list"></div>
 <h3>输出</h3><pre id="output" aria-live="polite"></pre>
-</section></main></body></html>`;
+</section></div></div></main></body></html>`;
 
 export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
-main{max-width:720px;margin:auto;padding:32px 20px}h1,h2,h3,p{margin:0 0 12px}.brand{letter-spacing:.15em;color:#435569;font-size:.85rem;font-weight:700}
+main{max-width:1100px;margin:auto;padding:32px 20px}
+.layout{display:grid;grid-template-columns:minmax(175px,27%) minmax(0,1fr);gap:20px;align-items:start}
+.layout:has(#inbox[hidden]){grid-template-columns:1fr}.workspace{min-width:0}aside{margin-top:16px;background:white;border:1px solid #dde3ea;border-radius:12px;padding:16px}
+aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
+@media(max-width:680px){.layout{grid-template-columns:1fr}aside{margin-bottom:0}}h1,h2,h3,p{margin:0 0 12px}.brand{letter-spacing:.15em;color:#435569;font-size:.85rem;font-weight:700}
 section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3ea;border-radius:12px}label{display:block}
 input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
@@ -38,6 +43,7 @@ const submit=find('submit'),taskSection=find('task'),approve=find('start'),cance
 const followForm=find('followup'),followList=find('followup-list'),tree=find('tree');
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
+let inboxConnection=0,inboxTimer,inboxRevision='';
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
 async function call(path,body){
   const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
@@ -52,6 +58,42 @@ function choose(id){
 }
 function button(label,callback){
   const node=document.createElement('button');node.type='button';node.textContent=label;node.addEventListener('click',callback);return node;
+}
+function clearInbox(){
+  ++inboxConnection;clearTimeout(inboxTimer);inboxRevision='';
+  find('inbox').hidden=true;find('inbox-lanes').replaceChildren();
+}
+function startInbox(){
+  const current=++inboxConnection;
+  async function update(){
+    if(current!==inboxConnection)return;
+    try{
+      const {items}=await call('/v1/runtime/tasks');
+      if(current!==inboxConnection)return;
+      const panel=find('inbox-lanes'),revision=JSON.stringify(items);
+      if(revision!==inboxRevision){
+        inboxRevision=revision;
+        panel.replaceChildren();
+        const lanes={attention:'等待人工介入',running:'正在处理',history:'历史任务'};
+        const labels={task:'任务审批',read:'文件读取审批',followup:'后续消息审批'};
+        for(const [lane,name] of Object.entries(lanes)){
+          const rows=items.filter(item=>item.lane===lane);
+          if(!rows.length)continue;
+          const group=document.createElement('div'),headline=document.createElement('h3');
+          group.dataset.lane=lane;headline.textContent=name;group.append(headline);
+          for(const item of rows){
+            const text=(labels[item.attention]??states[item.state]??'状态未确认')+' · '+item.id.slice(0,8);
+            group.append(button(text,()=>choose(item.id)));
+          }
+          panel.append(group);
+        }
+        if(!items.length)panel.textContent='还没有任务';
+      }
+      find('inbox').hidden=false;
+    }catch{/* Retain the last acknowledged view; a missed refresh is not an empty inbox. */}
+    if(current===inboxConnection)inboxTimer=setTimeout(update,1200);
+  }
+  void update();
 }
 function render(){
   taskSection.hidden=!task;
@@ -115,7 +157,7 @@ find('connect').addEventListener('submit',async event=>{
   event.preventDefault();
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
-  token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
+  clearInbox();token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
   const ownCycle=cycle;
   status.textContent='正在验证本机令牌。';
   try{
@@ -124,7 +166,7 @@ find('connect').addEventListener('submit',async event=>{
     features=config;
     find('orchestrate-option').disabled=!features.orchestration;
     find('task-mode').value='direct';
-    submit.hidden=false;status.textContent='已连接';
+    submit.hidden=false;status.textContent='已连接';startInbox();
   }catch{if(cycle===ownCycle){token='';status.textContent='未能连接，请核对令牌。';}}
 });
 submit.addEventListener('submit',async event=>{

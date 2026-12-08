@@ -115,6 +115,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
   }
+  inbox(who:Principal,driverId:string){
+    return this.#db.prepare(`SELECT t.id,t.state,t.cancel_pending AS cancelPending,a.state AS approvalState
+      FROM runtime_tasks t JOIN runtime_approvals a ON t.id=a.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.channel='web' AND t.installation='runtime' AND t.driver_id=?
+      ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
+        WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
+        a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId) as unknown as Array<{
+          id:string;state:RunState;cancelPending:number;approvalState:Approval['state'];
+        }>;
+  }
   sessionTree(who:Principal,id:string){
     const root=this.sessionNode(who,id);
     if(!root)return undefined;

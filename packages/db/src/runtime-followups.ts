@@ -71,6 +71,11 @@ export class SqliteRuntimeFollowups{
       return {item:this.#existing(taskId,id)!,duplicate:false};
     });
   }
+  pending(who:Principal,taskId:string){
+    if(!this.#task(who,taskId))return false;
+    return this.#tx(()=>this.#db.prepare("SELECT 1 FROM runtime_followups WHERE task_id=? AND state='pending' AND expires_at>? LIMIT 1")
+      .get(taskId,this.#now())!==undefined);
+  }
   list(who:Principal,taskId:string){
     if(!this.#ledger.get(who,taskId))return undefined;
     return this.#tx(()=>{

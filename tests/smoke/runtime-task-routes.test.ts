@@ -47,3 +47,36 @@ it('admits actual app requests and executes only the owning approval via synthet
     expect(bind).toHaveBeenCalledTimes(1);
   }finally{await close();connection.close();await rm(root,{recursive:true,force:true});}
 });
+
+it('serves a metadata-only attention inbox ordered by action and scoped to the current owner',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db,()=>1000),owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'};
+    const base='/v1/runtime/tasks';
+    const app=makeRuntimeTaskRoutes({driverId:'local',ledger,async authenticate(req){
+      if(req.headers.get('authorization')==='Bearer owner')return owner;
+      if(req.headers.get('authorization')==='Bearer another')return other;
+    }});
+    const event={channel:'web' as const,installation:'runtime',thread:'direct',messageId:'pending',text:'private prompt not in inbox'};
+    const pending=ledger.receive(owner,event,'local').task;
+    const active=ledger.receive(owner,{...event,messageId:'running'},'local').task;
+    ledger.decideApproval(owner,active.id,{approvalId:active.approval!.id,actionDigest:active.approval!.actionDigest,decision:'approve'});
+    ledger.begin(owner,active.id);ledger.attach(owner,active.id,'private handle');
+    const history=ledger.receive(owner,{...event,messageId:'completed'},'local').task;
+    ledger.flagCancel(owner,history.id);
+    ledger.receive(other,{...event,messageId:'foreign'},'local');
+    ledger.receive(owner,{...event,messageId:'other-driver'},'different');
+    const response=await app.request(base,{headers:{authorization:'Bearer owner'}});
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const text=await response.text();
+    expect(text).not.toMatch(/private prompt|private handle|actionDigest/);
+    expect(JSON.parse(text)).toMatchObject({items:[
+      {id:pending.id,lane:'attention',attention:'task'},
+      {id:active.id,lane:'running',attention:null},
+      {id:history.id,lane:'history',attention:null},
+    ]});
+    expect(JSON.parse(text).items).toHaveLength(3);
+    expect((await app.request(base)).status).toBe(401);
+  }finally{db.close();}
+});

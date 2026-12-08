@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import type {ApprovalDecision,Inbound,Principal,RemoteStatus} from '@rundo/protocol';
+import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,Task} from './index.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
@@ -167,6 +167,15 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       SELECT o.seq,o.message_id AS "messageId",o.body AS text FROM rundo_runtime_tasks t
       JOIN rundo_runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND o.seq>$4 ORDER BY o.seq LIMIT 32`,[...key(who,id),after])).rows;
+  }
+  async inbox(who:Principal,driverId:string){
+    return (await this.#db.query<{id:string;state:RunState;cancelPending:number;approvalState:Approval['state']}>(`
+      SELECT t.id,t.state,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
+      FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON t.id=a.task_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.channel='web' AND t.installation='runtime' AND t.driver_id=$3
+      ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
+        WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
+        a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId])).rows;
   }
   async sessionTree(who:Principal,id:string){
     const task=await this.get(who,id);

@@ -248,6 +248,8 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await loc('#submit-button').click();
     step='任务审批';
     await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='等待审批',null,{timeout:6500});
+    await page.waitForFunction(()=>document.querySelector('#inbox [data-lane="attention"] button')?.textContent?.includes('任务审批')===true,
+      null,{timeout:6500});
     await loc('#start').click();
     if(followup){
       step='同会话转向审批';
@@ -269,7 +271,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

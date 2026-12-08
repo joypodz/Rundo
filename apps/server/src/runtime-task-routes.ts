@@ -7,7 +7,7 @@ import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
-type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'>;
+type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
@@ -56,6 +56,18 @@ export function makeRuntimeTaskRoutes(config:Config){
         {workspace:orchestration?.workspace??'default',mode:parsed.data.mode??'direct'});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
+  });
+  app.get('/v1/runtime/tasks',async c=>{
+    const who=c.get('actor'),tasks=await ledger.inbox(who,driverId);
+    // Prioritize permissions on the live run, without exposing prompts, paths, or approval tokens.
+    const items=tasks.map(task=>{
+      const attention=task.state==='queued'&&task.approvalState==='pending'?'task':
+        readApprovals?.view(task.id)?'read':followups?.pending(who,task.id)?'followup':null;
+      const lane:'attention'|'running'|'history'=attention?'attention':(['queued','submitting','running','cancel_requested'].includes(task.state)?'running':'history');
+      return {id:task.id,state:task.state,lane,attention,cancellationRequested:Boolean(task.cancelPending)};
+    });
+    const rank={attention:0,running:1,history:2};
+    return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
   app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups)}));
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
