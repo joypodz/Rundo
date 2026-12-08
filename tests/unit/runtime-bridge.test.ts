@@ -46,3 +46,30 @@ it('queries a fixed owner-only loopback route and strips extra result fields',as
     ]);
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
+
+it('submits only bounded text with the caller request ID and leaves the task pending owner approval',async()=>{
+  const server=createServer(async(request,response)=>{
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('/v1/runtime/tasks');
+    expect(request.headers.authorization).toBe('Bearer rundo-owner-'+token);
+    const chunks:Buffer[]=[];
+    for await(const chunk of request)chunks.push(Buffer.from(chunk));
+    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    expect(body).toEqual({messageId:task,text:'synthetic task\n'});
+    response.writeHead(201,{'content-type':'application/json'});
+    response.end(JSON.stringify({task:{id:task,state:'queued',cancellationRequested:false}}));
+  });
+  try{
+    const ready=once(server,'listening');
+    server.listen({port:0,host:'127.0.0.1'});
+    await ready;
+    const bound=server.address();
+    if(!bound||typeof bound==='string')throw new Error('missing test listener');
+    const bridge=daemonRuntimeStatus(String(bound.port),token)!;
+    expect(await bridge(task,'submit','x'.repeat(12_001))).toBeUndefined();
+    expect(await bridge(task,'submit','bad\u0000')).toBeUndefined();
+    expect(await bridge(task,'submit','synthetic task\n')).toEqual({id:task,state:'queued',cancellationRequested:false});
+    const frame=Buffer.from(JSON.stringify({op:'task-submit',token,id:task,text:'synthetic task\n'})+'\n');
+    expect(daemonFrame(frame,Buffer.from(token))).toEqual({op:'task-submit',id:task,text:'synthetic task\n'});
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
