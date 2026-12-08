@@ -138,6 +138,9 @@ importers:
       '@rundo/channels':
         specifier: workspace:*
         version: link:../channels
+      '@rundo/core':
+        specifier: workspace:*
+        version: link:../core
       '@rundo/protocol':
         specifier: workspace:*
         version: link:../protocol

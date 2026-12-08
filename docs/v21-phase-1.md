@@ -19,3 +19,5 @@ CLI 的 `agent catalog` 列出内置 ACP 适配器；`agent plan <name>` 仅探�
 `agent install <name> <npm|pnpm|brew>` 只接收内置配方。它在交互终端显示管理器的规范路径和逐项参数，必须输入 `INSTALL` 才能在本机执行。确认后若管理器变化，则不安装。安装结束与成功检测适配器分开报告，不检查登录态。自动验收只注入替身，不运行实际安装。
 
 本地演练的启动组合已移入 `tests/helpers/server/preview-entry.ts`。仓库开发命令与旧 Smoke 仍可启动原演练；这条路径不是生产发行入口。Server 仍有其他演练模块待迁移。
+
+同线程合并时间窗与子任务租约上限抽到无运行时依赖的 core；SQLite 使用共享计算，可选 PostgreSQL 使用同一租约参数。原事务、权限和回执规则未移出持久层。Vitest 假时钟验证合并上限与父租约边界。

@@ -1,3 +1,4 @@
+import {ChildLeaseMs,ChildLifetimeMs,childLeaseAtStart,childLeaseAfterRenewal} from '@rundo/core';
 import { DatabaseSync } from 'node:sqlite';
 import {openLedgerSchema} from './schema.ts';
 import {mockGitHubSource,requireMockGitHub,requireMockGitHubApproval,requireMockGitHubStop} from './mock-github.ts';
@@ -24,7 +25,6 @@ export interface Task {
 }
 type TreeNode={id:string;parentId:string|null;depth:number;state:string;approvalState:string|null;mockObservedMs?:number};
 const defaultMockActionLimit=30;
-const childLeaseMs=300_000,childLifetimeMs=1_800_000;
 const columns='id,tenant,actor,channel,installation,thread,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 
 export class Ledger implements Outbox {
@@ -38,7 +38,7 @@ export class Ledger implements Outbox {
   constructor(path:string,now=Date.now){
     this.now=now;
     this.db=new DatabaseSync(path);
-    try{openLedgerSchema(this.db,this.now(),childLeaseMs,childLifetimeMs);}
+    try{openLedgerSchema(this.db,this.now(),ChildLeaseMs,ChildLifetimeMs);}
     catch(error){this.db.close();throw error;}
     this.schedules=new MockScheduleRows(this.db,this.now);
     this.fragments=new MockFragmentRows(this.db,this.now);
@@ -775,9 +775,8 @@ export class Ledger implements Outbox {
         VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,parent.channel,parent.installation,parent.thread,
           'child:'+id,text,digest,driverId);
       this.db.prepare('INSERT INTO task_children VALUES(?,?,?,?,?)').run(id,parentId,rootId,input.requestId,depth);
-      this.db.prepare('INSERT INTO child_leases VALUES(?,?,?)').run(id,
-        Math.min(now+childLeaseMs,Number(parentLease?.expires_at??Infinity)),
-        Math.min(now+childLifetimeMs,Number(parentLease?.deadline??Infinity)));
+      const limits=childLeaseAtStart(now,Number(parentLease?.expires_at??Infinity),Number(parentLease?.deadline??Infinity));
+      this.db.prepare('INSERT INTO child_leases VALUES(?,?,?)').run(id,limits.expiresAt,limits.deadline);
       for(const ref of refs)this.db.prepare('INSERT INTO mock_child_inputs VALUES(?,?)').run(id,ref);
       // Approval is task-specific. A parent's grant never authorizes execution of a child.
       const actionDigest=createHash('sha256').update(JSON.stringify(['start',who.tenant,who.actor,id,driverId,text,refs])).digest('hex');
@@ -829,7 +828,7 @@ export class Ledger implements Outbox {
       if(!lease)return undefined;
       if(Number(lease.expires_at)<=now||lease.cancel_pending===1||
         !['queued','submitting','running'].includes(String(lease.state)))throw new Conflict('子任务租约不可续期');
-      const expiresAt=Math.min(now+childLeaseMs,Number(lease.deadline),Number(lease.parent_expires_at??Infinity));
+      const expiresAt=childLeaseAfterRenewal(now,Number(lease.deadline),Number(lease.parent_expires_at??Infinity));
       this.db.prepare('UPDATE child_leases SET expires_at=? WHERE task_id=?').run(expiresAt,id);
       return {expiresAt};
     });

@@ -1,9 +1,10 @@
+import {ChildLeaseMs,ChildLifetimeMs} from '@rundo/core';
 import {createHash,randomUUID} from 'node:crypto';
 import type {MockChildRequest,Principal} from '@rundo/protocol';
 import {Conflict} from './index.ts';
 import type {Queryable} from './postgres-outbox.ts';
 
-const leaseMs=300_000,lifeMs=1_800_000;
+
 export const postgresChildrenMigration=`
   CREATE TABLE IF NOT EXISTS rundo_task_children(
     task_id text PRIMARY KEY REFERENCES rundo_tasks(id),parent_id text NOT NULL REFERENCES rundo_tasks(id),
@@ -93,8 +94,8 @@ export const postgresChildrenMigration=`
     INSERT INTO rundo_tasks(id,tenant,actor,channel,installation,thread,text,driver_id)
       VALUES(p_id,p_tenant,p_actor,parent_task.channel,parent_task.installation,parent_task.thread,p_text,p_driver);
     INSERT INTO rundo_task_children(task_id,parent_id,root_id,request_id,depth,expires_at,deadline,artifact_ids)
-      VALUES(p_id,p_parent,root_task,p_request,depth_value,LEAST(p_now+${leaseMs},parent_link.expires_at),
-        LEAST(p_now+${lifeMs},parent_link.deadline),p_artifacts);
+      VALUES(p_id,p_parent,root_task,p_request,depth_value,LEAST(p_now+${ChildLeaseMs},parent_link.expires_at),
+        LEAST(p_now+${ChildLifetimeMs},parent_link.deadline),p_artifacts);
     INSERT INTO rundo_approvals VALUES(p_approval,p_id,p_digest,p_now+900000,'pending');
     RETURN QUERY SELECT 'created'::text,p_id;
   END;
@@ -145,7 +146,7 @@ export class PostgresChildren {
   async renew(who:Principal,id:string){
     const args=[who.tenant,who.actor,id,this.now()];
     const {rows}=await this.db.query<{expiresAt:string|number}>(`
-      UPDATE rundo_task_children c SET expires_at=LEAST($4::bigint+${leaseMs},c.deadline,
+      UPDATE rundo_task_children c SET expires_at=LEAST($4::bigint+${ChildLeaseMs},c.deadline,
         (SELECT p.expires_at FROM rundo_task_children p WHERE p.task_id=c.parent_id))
       FROM rundo_tasks t WHERE t.id=c.task_id AND t.tenant=$1 AND t.actor=$2 AND t.id=$3
         AND c.expires_at>$4 AND NOT t.cancel_pending AND t.state IN ('queued','submitting','running')

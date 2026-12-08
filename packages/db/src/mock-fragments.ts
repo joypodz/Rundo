@@ -1,9 +1,10 @@
+import {messageWindowDueAt} from '@rundo/core';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {MockFragmentPrefix,type Inbound,type Principal} from '@rundo/protocol';
 import {Conflict} from './index.ts';
 
-const slidingMs=1500,hardMs=2000,maxParts=8,maxChars=12_000,maxBytes=16*1024;
+const maxParts=8,maxChars=12_000,maxBytes=16*1024;
 export const mockFragmentsMigration=`
   CREATE TABLE IF NOT EXISTS mock_fragment_groups(
     id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,installation TEXT NOT NULL,
@@ -54,11 +55,11 @@ export class MockFragmentRows {
     const joined=group?group.text+'\n'+event.text:event.text;
     let id:string,dueAt:number;
     if(group&&group.parts<maxParts&&fits(joined)){
-      id=group.id;dueAt=Math.min(now+slidingMs,group.firstAt+hardMs);
+      id=group.id;dueAt=messageWindowDueAt(group.firstAt,now);
       this.db.prepare('UPDATE mock_fragment_groups SET text=?,parts=parts+1,due_at=? WHERE id=?').run(joined,dueAt,id);
     }else{
       if(group)this.db.prepare('UPDATE mock_fragment_groups SET due_at=? WHERE id=?').run(now,group.id);
-      id=randomUUID();dueAt=now+slidingMs;
+      id=randomUUID();dueAt=messageWindowDueAt(now,now);
       this.db.prepare(`INSERT INTO mock_fragment_groups VALUES(?,?,?,?,?,?,?,1,?,?,NULL)`)
         .run(id,...scope,event.text,now,dueAt);
     }
