@@ -20,10 +20,18 @@ it('keeps an exact scoped claim across a database restart without starting an am
     expect(()=>ledger.decideApproval(who,task.id,{approvalId:gate.id,actionDigest:'bad',decision:'approve'})).toThrow();
     ledger.decideApproval(who,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
     expect(ledger.begin(who,task.id)).toBe(true);
+    expect(ledger.appendOutput({...who,actor:'other'},task.id,'original-execution','m1','foreign')).toBe(false);
+    expect(ledger.appendOutput(who,task.id,'unattached','m1','must stay hidden')).toBe(true);
+    expect(ledger.appendOutput(who,task.id,'original-execution','m1','receipt pending')).toBe(true);
+    expect(ledger.readOutput(who,task.id,0)).toEqual([]);
     db.close();db=new DatabaseSync(path);ledger=new SqliteRuntimeLedger(db,()=>1050);
     expect(ledger.get(who,task.id)?.state).toBe('submitting');
     expect(ledger.begin(who,task.id)).toBe(false);
     ledger.attach(who,task.id,'original-execution');
+    expect(ledger.appendOutput(who,task.id,'foreign','m2','rejected')).toBe(false);
+    expect(ledger.readOutput(who,task.id,0)).toEqual([{seq:2,messageId:'m1',text:'receipt pending'}]);
+    expect(ledger.readOutput(who,task.id,2)).toEqual([]);
+    expect(ledger.readOutput({...who,actor:'other'},task.id,0)).toEqual([]);
     ledger.finish(who,task.id,'foreign',{state:'succeeded',summary:'invalid'});
     expect(ledger.get(who,task.id)?.state).toBe('running');
     ledger.finish(who,task.id,'original-execution',{state:'succeeded',summary:'confirmed'});

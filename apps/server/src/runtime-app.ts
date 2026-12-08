@@ -39,7 +39,10 @@ export function createRuntimeApp(options:Options){
     return owner;
   }}));
   if(tunnel)app.route('/',makeSqliteTunnelRoutes(tunnel));
-  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,hooks);
+  const {worker,acceptsNewRun,close:closeWorker}=createLocalAcpWorker(ledger,driverId,{...hooks,onText(event){
+    ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
+    hooks.onText(event);
+  }});
   function pump(){
     if(closed)return Promise.resolve(0);
     pumping??=(async()=>{

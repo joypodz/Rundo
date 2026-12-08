@@ -7,6 +7,9 @@ import type {ExecutionRepository} from './execution-port.ts';
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
 const error=()=>Error('任务状态未确认');
 const recoverMs=2000;
+const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const outputBytes=32_000;
+const outputFrames=128;
 const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS messageId,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
 const ownerFilter='tenant=? AND actor=? AND id=?';
 const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
@@ -30,7 +33,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_clock(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
     );
-    INSERT OR IGNORE INTO runtime_clock VALUES(1,0);`);
+    INSERT OR IGNORE INTO runtime_clock VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS runtime_output(
+      task_id TEXT NOT NULL,seq INTEGER NOT NULL,external_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,body TEXT NOT NULL,size INTEGER NOT NULL,
+      PRIMARY KEY(task_id,seq)
+    ) WITHOUT ROWID;`);
   }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
@@ -113,6 +121,30 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL`).run(externalId,...whoKey(who,id));
+  }
+  appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
+    if(!outputId.test(externalId)||!outputId.test(messageId)||typeof text!=='string')return false;
+    const size=Buffer.byteLength(text);
+    if(size===0||size>outputBytes)return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      // A first chunk can beat the start receipt. It stays hidden until the exact run is attached.
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const previous=this.#db.prepare(`SELECT COALESCE(MAX(seq),0) AS cursor,
+        COALESCE(SUM(size),0) AS bytes FROM runtime_output WHERE task_id=?`).get(id);
+      const seq=Number(previous?.cursor)+1;
+      if(!Number.isSafeInteger(seq)||seq>outputFrames||Number(previous?.bytes)+size>outputBytes)return false;
+      this.#db.prepare('INSERT INTO runtime_output VALUES(?,?,?,?,?,?)').run(id,seq,externalId,messageId,text,size);
+      return true;
+    });
+  }
+  readOutput(who:Principal,id:string,after:number){
+    if(!Number.isSafeInteger(after)||after<0||after>outputFrames)throw error();
+    return this.#db.prepare(`SELECT o.seq,o.message_id AS messageId,o.body AS text
+      FROM runtime_tasks t JOIN runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND o.seq>? ORDER BY o.seq LIMIT 32`)
+      .all(...whoKey(who,id),after) as unknown as Array<{seq:number;messageId:string;text:string}>;
   }
   due(driverId:string,limit=16,acceptsNewRun=true){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();

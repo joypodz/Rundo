@@ -43,6 +43,13 @@ it('separates owner credentials from device leases and pumps only approved work'
     });
     expect(bind).toHaveBeenCalledTimes(1);
     expect(onText).toHaveBeenCalledTimes(1);
+    const output=path+'/'+task.id+'/output';
+    const authorized=await request(output);
+    expect(authorized.headers.get('cache-control')).toBe('no-store');
+    expect(await authorized.json()).toEqual({chunks:[{seq:1,messageId:'fixture-agent',text:'fixture output'}],nextAfter:1});
+    expect(await (await request(output+'?after=1')).json()).toEqual({chunks:[],nextAfter:1});
+    expect((await request(output+'?after=129')).status).toBe(400);
+    expect((await request(output,undefined,'Bearer '+token)).status).toBe(401);
     await runtime.close();
     expect(await runtime.pump()).toBe(0);
     expect((await request('/healthz')).status).toBe(503);

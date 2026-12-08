@@ -5,7 +5,7 @@ import type {Task} from '@rundo/db';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {Principal} from '@rundo/protocol';
 
-type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'>;
+type RuntimeLedger=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'>;
 type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger}>;
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000)});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
@@ -54,6 +54,14 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.get('/v1/runtime/tasks/:id',c=>{
     const task=owned(c.get('actor'),c.req.param('id'));
     return task?c.json({task:detail(task)}):c.json({error:'任务不存在'},404);
+  });
+  app.get('/v1/runtime/tasks/:id/output',c=>{
+    const who=c.get('actor'),task=owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    const cursor=c.req.query('after')??'0';
+    if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>128)return c.json({error:'输出游标无效'},400);
+    const chunks=ledger.readOutput(who,task.id,Number(cursor));
+    return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
   });
   app.post('/v1/runtime/tasks/:id/approval',async c=>{
     const who=c.get('actor'),task=owned(who,c.req.param('id'));
