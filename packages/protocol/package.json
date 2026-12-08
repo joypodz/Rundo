@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./local-preview": "./src/local-preview.ts",
+    "./local-token": "./src/local-token.ts",
     "./local-workspaces": "./src/local-workspaces.ts",
     "./sandbox": "./src/sandbox.ts",
     "./agent-catalog": "./src/agent-catalog.ts",

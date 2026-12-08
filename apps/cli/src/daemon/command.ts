@@ -2,7 +2,7 @@ import {createConnection} from 'node:net';
 import {lstat,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {isAbsolute,join,parse} from 'node:path';
-import {initLocalPreview,previewToken} from '@rundo/protocol/local-preview';
+import {initLocalToken,readLocalToken} from '@rundo/protocol/local-token';
 import {listenUnixDaemonHealth} from './unix-ipc.ts';
 
 type Binding=Readonly<{directory:string;token:string}>;
@@ -54,8 +54,8 @@ function waitForStop(){
 }
 
 const defaults:DaemonPort={
-  prepare:directory=>initLocalPreview({RUNDO_DATA_DIR:directory}),
-  token:directory=>previewToken({RUNDO_DATA_DIR:directory}),
+  prepare:initLocalToken,
+  token:readLocalToken,
   listen:listenUnixDaemonHealth,
   probe:probeUnix,
   stopped:waitForStop,
