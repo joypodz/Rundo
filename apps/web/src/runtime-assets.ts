@@ -6,6 +6,7 @@ export const runtimeHtml=`<!doctype html>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>
+<div id="pulse" role="status" hidden>设备尚未上报</div>
 <div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
@@ -23,7 +24,7 @@ export const runtimeHtml=`<!doctype html>
 </section></div></div></main></body></html>`;
 
 export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
-main{max-width:1100px;margin:auto;padding:32px 20px}
+main{max-width:1100px;margin:auto;padding:32px 20px}#pulse{min-height:32px;padding:4px 10px;border-radius:8px;background:#edf2f6}
 .layout{display:grid;grid-template-columns:minmax(175px,27%) minmax(0,1fr);gap:20px;align-items:start}
 .layout:has(#inbox[hidden]){grid-template-columns:1fr}.workspace{min-width:0}aside{margin-top:16px;background:white;border:1px solid #dde3ea;border-radius:12px;padding:16px}
 aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
@@ -61,14 +62,15 @@ function button(label,callback){
 }
 function clearInbox(){
   ++inboxConnection;clearTimeout(inboxTimer);inboxRevision='';
-  find('inbox').hidden=true;find('inbox-lanes').replaceChildren();
+  find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
 }
 function startInbox(){
   const current=++inboxConnection;
   async function update(){
     if(current!==inboxConnection)return;
     try{
-      const {items}=await call('/v1/runtime/tasks');
+      const [{items},observations]=await Promise.all([call('/v1/runtime/tasks'),
+        call('/v1/runtime/devices/leases').catch(error=>{if(error.message==='404')return undefined;throw error;})]);
       if(current!==inboxConnection)return;
       const panel=find('inbox-lanes'),revision=JSON.stringify(items);
       if(revision!==inboxRevision){
@@ -90,6 +92,12 @@ function startInbox(){
         if(!items.length)panel.textContent='还没有任务';
       }
       find('inbox').hidden=false;
+      const pulse=find('pulse');
+      pulse.hidden=!observations;
+      if(observations){
+        const ages=observations.devices.map(device=>device.observedAgeMs).filter(age=>age!==null);
+        pulse.textContent=ages.length?'最近设备上报：'+Math.floor(Math.min(...ages)/1000)+' 秒前':'设备尚未上报';
+      }
     }catch{/* Retain the last acknowledged view; a missed refresh is not an empty inbox. */}
     if(current===inboxConnection)inboxTimer=setTimeout(update,1200);
   }

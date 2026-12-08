@@ -25,6 +25,7 @@ export function deviceOwnerRoutes(store:SqliteTunnelStore,ledger:SqliteRuntimeLe
     return next();
   });
   app.use(endpoint+'*',bodyLimit({maxSize:4096,onError:c=>c.json({error:'请求过大'},413)}));
+  app.get(endpoint,c=>c.json({devices:store.ownerStatus(c.get('owner'))}));
   app.post(endpoint,async c=>{
     const body=z.strictObject({nodeId:node}).safeParse(await c.req.json().catch(()=>null));
     if(!body.success)return c.json({error:'设备格式无效'},400);

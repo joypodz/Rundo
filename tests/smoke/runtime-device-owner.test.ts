@@ -10,7 +10,8 @@ const endpoint='/v1/runtime/devices/leases';
 
 it('issues and revokes an owner-bound lease, keeping command retries scoped and idempotent',async()=>{
   const db=new DatabaseSync(':memory:');
-  const store=new SqliteTunnelStore(db,()=>1000);
+  let now=1000;
+  const store=new SqliteTunnelStore(db,()=>now);
   const ledger=new SqliteRuntimeLedger(db,()=>1000);
   const app=deviceOwnerRoutes(store,ledger,async request=>{
     const value=request.headers.get('authorization');
@@ -20,6 +21,7 @@ it('issues and revokes an owner-bound lease, keeping command retries scoped and 
   const post=(path:string,body:unknown,authorization='fixture owner')=>app.request(path,{
     method:'POST',headers:{authorization,'content-type':'application/json'},body:JSON.stringify(body),
   });
+  const status=(authorization='fixture owner')=>app.request(endpoint,{headers:{authorization}});
   try{
     expect((await post(endpoint,{nodeId:'fixture-node'},'invalid')).status).toBe(401);
     const issued=await post(endpoint,{nodeId:'fixture-node'});
@@ -41,7 +43,11 @@ it('issues and revokes an owner-bound lease, keeping command retries scoped and 
     expect(await (await post(endpoint+'/commands',command)).json()).toEqual({seq:1});
     expect((await post(endpoint+'/commands',{...command,kind:'TASK_CANCEL'})).status).toBe(409);
     expect(store.after(scope,0)).toEqual([{seq:1,kind:'TASK_DISPATCH',taskId:task.id}]);
+    expect(await (await status()).json()).toEqual({devices:[{...scope,expiresAt,lastSeen:null,observedAgeMs:null}]});
+    expect(await (await status('fixture other')).json()).toEqual({devices:[]});
     expect(store.authenticate('Bearer '+token)?.valid()).toBe(true);
+    now=2500;
+    expect(await (await status()).json()).toEqual({devices:[{...scope,expiresAt,lastSeen:1000,observedAgeMs:1500}]});
     expect((await post(endpoint+'/revoke',scope)).status).toBe(200);
     expect(store.authenticate('Bearer '+token)).toBeUndefined();
   }finally{db.close();}

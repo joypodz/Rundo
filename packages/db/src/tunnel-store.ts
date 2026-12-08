@@ -25,6 +25,10 @@ export class SqliteTunnelStore{
         node TEXT NOT NULL,lease TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
         expires INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(node,lease)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS tunnel_observations(
+        node TEXT NOT NULL,lease TEXT NOT NULL,last_seen INTEGER NOT NULL,
+        PRIMARY KEY(node,lease)
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS tunnel_owner_bindings(
         node TEXT NOT NULL,lease TEXT NOT NULL,tenant TEXT NOT NULL,actor TEXT NOT NULL,
         PRIMARY KEY(node,lease)
@@ -63,6 +67,7 @@ export class SqliteTunnelStore{
     for(const row of leases){
       const args=[String(row.node),String(row.lease)] as const;
       this.#db.prepare('DELETE FROM tunnel_events WHERE node=? AND lease=?').run(...args);
+      this.#db.prepare('DELETE FROM tunnel_observations WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_commands WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_command_receipts WHERE node=? AND lease=?').run(...args);
       // Keep token hashes as tombstones so a stale token or lease cannot be reissued.
@@ -101,12 +106,27 @@ export class SqliteTunnelStore{
       return now+windowMs;
     });
   }
+  ownerStatus(owner:Principal){
+    return this.#tx(()=>{
+      const now=this.#clock();
+      this.#purgeExpired(now);
+      const rows=this.#db.prepare(`SELECT l.node AS nodeId,l.lease AS leaseId,l.expires AS expiresAt,o.last_seen AS lastSeen
+        FROM tunnel_leases l JOIN tunnel_owner_bindings a ON a.node=l.node AND a.lease=l.lease
+        LEFT JOIN tunnel_observations o ON o.node=l.node AND o.lease=l.lease
+        WHERE a.tenant=? AND a.actor=? AND l.revoked=0 AND l.expires>? ORDER BY l.node,l.lease LIMIT 64`)
+        .all(owner.tenant,owner.actor,now) as unknown as Array<{nodeId:string;leaseId:string;expiresAt:number;lastSeen:number|null}>;
+      return rows.map(row=>({...row,observedAgeMs:row.lastSeen===null?null:now-row.lastSeen}));
+    });
+  }
   authenticate(header:string){
     if(typeof header!=='string'||!/^Bearer [a-f0-9]{64}$/.test(header))return undefined;
     const scope=this.#tx(()=>{
       const now=this.#clock();
-      return this.#db.prepare('SELECT node AS nodeId,lease AS leaseId FROM tunnel_leases WHERE token_hash=? AND revoked=0 AND expires>?')
+      const found=this.#db.prepare('SELECT node AS nodeId,lease AS leaseId FROM tunnel_leases WHERE token_hash=? AND revoked=0 AND expires>?')
         .get(digest(header.slice(7)),now) as TunnelScope|undefined;
+      if(found)this.#db.prepare(`INSERT INTO tunnel_observations VALUES(?,?,?)
+        ON CONFLICT(node,lease) DO UPDATE SET last_seen=excluded.last_seen`).run(...this.#scope(found),now);
+      return found;
     });
     if(!scope)return undefined;
     return Object.freeze({...scope,valid:()=>this.#tx(()=>this.#valid(scope,this.#clock()))});
