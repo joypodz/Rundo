@@ -69,3 +69,13 @@ node scripts/web-browser-proof.ts --isolated-runner --playwright-root /absolute/
 ```
 
 命令不下载、不使用现有用户状态或仓库外工作区。它在临时目录里启动构建版 SQLite Mock 回环服务，使用合成令牌，拦截页面非回环请求，并在 Chromium 中检查桌面与窄屏网格、键盘引用及焦点、计划确认与任务审批、锁定清空。只有浏览器真的执行完成才输出通过结果；它不代表人工视觉审阅、真实 Agent 或真实服务联动通过。无 Chromium、沙箱不能启用、或浏览器不能访问同一回环时停止，不开放端口修补环境。当前云端环境未发现已安装的可运行浏览器；独立浏览器也不能访问该执行器的回环。
+
+## 可选 PostgreSQL 的合成回环验收
+
+只在已授权的独立 Linux 测试机，由非 root 用户使用可信 PostgreSQL 17 初始化新测试集群，限制监听 `127.0.0.1`，使用 SCRAM 与临时角色 `rundo_proof`。不要用已有业务集群或真实密码。设置 `RUNDO_PG_PROOF_PORT` 及一次性随机 `RUNDO_PG_PROOF_PASSWORD` 后运行：
+
+```sh
+node scripts/postgres-preview-proof.ts --isolated-synthetic
+```
+
+脚本核对版本、回环和测试角色，使用新随机 schema，验证同 schema 排他、连接失败不回退，以及合成 XLSX 的并发批注幂等、重启后原文件可重读且更改文件不能重用批注。进程内预览 ID 不跨重启，文件字节不写库。用完销毁测试集群。本次在云端临时 PostgreSQL 17.12 上验证了上述回环服务；同时用独立双连接验证批注上限和并发幂等。仍不等于真实供应商、生产部署、运行时 Drizzle 切换或跨主机验收。

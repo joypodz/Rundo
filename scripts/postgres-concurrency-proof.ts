@@ -7,6 +7,7 @@ import {PostgresChildren} from '../packages/db/src/postgres-children.ts';
 import {PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
 import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgres-intake.ts';
 import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../packages/db/src/postgres-workbook-notes.ts';
 import {PostgresMockDriver,postgresMockExecutionMigration} from '../apps/server/src/postgres-mock-driver.ts';
 
 const dir=process.argv[2],port=Number(process.env.RUNDO_PG_PROOF_PORT),password=process.env.RUNDO_PG_PROOF_PASSWORD;
@@ -210,7 +211,20 @@ try{
   assert.deepEqual(await outboxes[1].reviewMockReceipts({...owner,actor:'foreign'},winner.value.task.thread,telegram),[]);
   assert.deepEqual(await outboxes[1].reviewMockReceipts(owner,'-1000712345:42:99',telegram),[]);
   assert.equal(await outboxes[1].ackMockReceipt(owner,winner.value.task.thread,send!.id,telegram),undefined);
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测与 SKIP LOCKED 回执领取。');
+  await first.query(postgresWorkbookNoteMigration,[]);
+  const {task:workbookTask}=await a.receive(owner,{channel:'cli',installation:'proof',thread:'internal',messageId:randomUUID(),text:'synthetic workbook'},
+    'preview-mock');
+  const notes=[new PostgresWorkbookNotes(first),new PostgresWorkbookNotes(second)];
+  const digest='a'.repeat(64),draft={requestId:randomUUID(),cell:'A1',note:'synthetic private note'};
+  const noteReplay=await Promise.all(notes.map(repo=>repo.writeMockWorkbookNote(owner,workbookTask.id,digest,draft)));
+  assert.deepEqual(noteReplay.map(row=>row?.duplicate).sort(),[false,true]);
+  const filled=await Promise.allSettled(Array.from({length:33},(_,i)=>
+    notes[i%2].writeMockWorkbookNote(owner,workbookTask.id,digest,{...draft,requestId:randomUUID()})));
+  assert.equal(filled.filter(result=>result.status==='fulfilled').length,31);
+  assert.ok(filled.filter(result=>result.status==='rejected').every(result=>/批注上限/.test(String(result.reason))));
+  assert.equal((await notes[0].mockWorkbookNotes(owner,workbookTask.id,digest))?.length,32);
+  assert.equal(await notes[1].mockWorkbookNotes({...owner,actor:'other'},workbookTask.id,digest),undefined);
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取及 XLSX 批注并发上限。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);

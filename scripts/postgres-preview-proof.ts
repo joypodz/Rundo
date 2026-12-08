@@ -4,6 +4,7 @@ import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp,rm,stat} from 'node:fs/promises';
 import {createServer} from 'node:net';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -11,8 +12,12 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {sampleWorkbook} from './sample-workbook.ts';
 
+const usage='用法：node scripts/postgres-preview-proof.ts --isolated-synthetic（固定回环主机和测试角色）';
+if(process.argv.length===3&&process.argv[2]==='--help'){console.log(usage);process.exit(0);}
+if(process.argv.length!==3||process.argv[2]!=='--isolated-synthetic')throw Error(usage);
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,pgPort=Number(process.env.RUNDO_PG_PROOF_PORT);
-if(!password||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)throw Error('请先启动独立回环测试库');
+if(!password||!(/^[A-Za-z0-9_-]{24,128}$/).test(password)||!Number.isSafeInteger(pgPort)||pgPort<1025||pgPort>65535)
+  throw Error('请先启动独立回环测试库并提供一次性的合成密码。');
 async function availablePort(){
   const holder=createServer().listen(0,'127.0.0.1');
   await once(holder,'listening');
@@ -21,13 +26,29 @@ async function availablePort(){
   return port;
 }
 const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'scripts','rundo.ts');
+const requirePg=createRequire(join(root,'apps','server','package.json'));
+const {Client}=requirePg('pg') as {Client:new(options:Record<string,unknown>)=>{
+  connect():Promise<void>;query(sql:string):Promise<{rows:Array<{version:number;host:string;role:string}>}>;end():Promise<void>;
+}};
+const connectionString='postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres';
+const engine=new Client({connectionString,connectionTimeoutMillis:2000,statement_timeout:2000});
+let engineVersion=0;
+try{
+  await engine.connect();
+  const result=await engine.query("SELECT current_setting('server_version_num')::int AS version,host(inet_server_addr()) AS host,current_user AS role");
+  const target=result.rows[0];
+  if(!target||target.host!=='127.0.0.1'||target.role!=='rundo_proof'||target.version<170000||target.version>=180000)
+    throw Error('目标不是隔离 PostgreSQL 17 测试库');
+  engineVersion=target.version;
+}catch{throw Error('无法确认独立回环 PostgreSQL 17 测试库。没有启动应用或回退到 SQLite。');}
+finally{await engine.end().catch(()=>{});}
 const work=await mkdtemp(join(tmpdir(),'rundo-pg-preview-proof-'));
 const port=await availablePort(),origin='http://127.0.0.1:'+port;
 const schema='rundo_proof_'+randomBytes(10).toString('hex'),token=randomBytes(32).toString('hex');
 const fixtureSecret=randomBytes(32).toString('hex');
-const env={...process.env,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
+const env={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:work,TMPDIR:work,PORT:String(port),RUNDO_STORAGE_BACKEND:'postgres',RUNDO_POSTGRES_SCHEMA:schema,
   RUNDO_MOCK_CHANNEL_SECRET:fixtureSecret,
-  RUNDO_POSTGRES_URL:'postgresql://rundo_proof:'+encodeURIComponent(password)+'@127.0.0.1:'+pgPort+'/postgres',
+  RUNDO_POSTGRES_URL:connectionString,
   RUNDO_PREVIEW_TOKEN:token,RUNDO_DATA_DIR:join(work,'unused'),RUNDO_PREVIEW_APPROVAL:'1',RUNDO_MOCK_MCP_WRITE:'1'};
 const start=()=>spawn(process.execPath,[entry,'up','--local'],{cwd:root,env,stdio:'ignore'});
 let child=start(),exited=once(child,'exit');
@@ -39,7 +60,7 @@ async function stop(){
 const exec=promisify(execFile);
 const call=async(path:string,data?:unknown,authorized=true,extra:Record<string,string>={})=>{
   return fetch(origin+path,{method:data===undefined?'GET':'POST',body:data===undefined?undefined:JSON.stringify(data),
-    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json',...extra},signal:AbortSignal.timeout(3000)});
+    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/json',...extra},redirect:'error',signal:AbortSignal.timeout(3000)});
 };
 async function ready(){
   let healthy=false;
@@ -66,9 +87,9 @@ try{
   });
   assert.equal((await call('/v1/mock/capabilities',undefined,false)).status,401);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
-  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean};realProviders:boolean};
+  const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;local:{devices:boolean;channelFixture:boolean;workbookNotes?:boolean};realProviders:boolean};
   assert.equal(viewCaps.storage,'postgres');assert.equal(viewCaps.local.devices,false);
-  assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.realProviders,false);
+  assert.equal(viewCaps.local.channelFixture,true);assert.equal(viewCaps.local.workbookNotes,true);assert.equal(viewCaps.realProviders,false);
   const fast=await call('/v1/mock/fast-text',{v:1,operation:'count',text:'Rundo'});
   assert.deepEqual(await fast.json(),{v:1,lane:'mock-text-only',sandboxAllocated:false,modelCalled:false,
     result:{codePoints:5,lines:1,bytes:5}});
@@ -83,6 +104,31 @@ try{
   const first=await call('/v1/tasks',message);assert.equal(first.status,201);
   const {task}=await first.json() as {task:{id:string;approval:{id:string;actionDigest:string;state:string}}};
   assert.equal(task.approval.state,'pending');
+  // Every preview is process-local; the note is bound to the task and exact workbook bytes in PostgreSQL.
+  const notesPath='/v1/mock/workbooks/'+task.id;
+  const renderWorkbook=(bytes:Buffer,authorized=true)=>fetch(origin+notesPath+'/preview',{
+    method:'POST',body:new Uint8Array(bytes),redirect:'error',signal:AbortSignal.timeout(1500),
+    headers:{authorization:authorized?'Bearer '+token:'','content-type':'application/octet-stream'},
+  });
+  const canonical=sampleWorkbook();
+  assert.equal((await renderWorkbook(canonical,false)).status,401);
+  const extractPreview=async(bytes:Buffer)=>{
+    const response=await renderWorkbook(bytes);
+    assert.equal(response.status,200);
+    const record=await response.json() as {previewId:string;formulasEvaluated:boolean;workbookSaved:boolean};
+    assert.match(record.previewId,/^[a-f0-9-]{36}$/);
+    assert.equal(record.workbookSaved,false);assert.equal(record.formulasEvaluated,false);
+    return record.previewId;
+  };
+  const initialPreview=await extractPreview(canonical);
+  const note={previewId:initialPreview,requestId:randomUUID(),cell:'A1',note:'synthetic private cell note'};
+  assert.equal((await call(notesPath+'/notes',{...note,cell:'C1'})).status,400);
+  const writes=await Promise.all([call(notesPath+'/notes',note),call(notesPath+'/notes',note)]);
+  assert.deepEqual(writes.map(response=>response.status).sort(),[200,201]);
+  assert.equal((await call(notesPath+'/notes',{...note,note:'different body'})).status,409);
+  assert.deepEqual(await (await call(notesPath+'/notes/read',{previewId:initialPreview})).json(),
+    {notes:[{cell:'A1',note:note.note}]});
+
   const repeat=await call('/v1/tasks',message);
   assert.equal(repeat.status,200);
   assert.equal(((await repeat.json()) as {task:{id:string}}).task.id,task.id);
@@ -111,6 +157,11 @@ try{
   await stop();
   child=start();exited=once(child,'exit');
   await ready();
+  assert.equal((await call(notesPath+'/notes/read',{previewId:initialPreview})).status,404);
+  assert.deepEqual(await (await call(notesPath+'/notes/read',{previewId:await extractPreview(sampleWorkbook('different'))})).json(),{notes:[]});
+  const refreshedPreview=await extractPreview(canonical);
+  assert.deepEqual(await (await call(notesPath+'/notes/read',{previewId:refreshedPreview})).json(),{notes:[{cell:'A1',note:note.note}]});
+  assert.equal((await call(notesPath+'/notes',{...note,previewId:refreshedPreview})).status,200);
   let states:string[]=[];
   for(let i=0;i<100;i++){
     const data=await (await call('/v1/tasks/'+task.id+'/trace')).json() as {events:Array<{state:string}>};
@@ -230,7 +281,7 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
-  console.log('PostgreSQL 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、私有产物并发和拒绝静默回退。');
+  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }
