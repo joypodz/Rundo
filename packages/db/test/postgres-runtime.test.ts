@@ -434,3 +434,90 @@ test('PostgreSQL operator controls use an owner-scoped revision fence',async t=>
   assert.deepEqual(await postgresOperatorControls(db).read(owner),one);
   assert.deepEqual(await controls.read(other),{revision:0,pauseStarts:false,pausedChannels:[]});
 });
+
+test('PostgreSQL device tunnel fences lease scope and survives competing retries, revocation and clock rollback',async t=>{
+  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const pg=new PGlite();t.after(()=>pg.close());
+  await pg.exec(postgresTunnelMigration);await pg.exec(postgresTunnelMigration);
+  let now=1000;
+  const primary=new PostgresTunnelStore(pg,()=>now),replica=new PostgresTunnelStore(pg,()=>now);
+  const scope={nodeId:'device',leaseId:randomUUID()},otherScope={...scope,leaseId:randomUUID()};
+  const token='45'.repeat(32),otherToken='46'.repeat(32);
+  const allocations=await Promise.allSettled([primary.grant(scope,token,owner),replica.grant(otherScope,otherToken,other)]);
+  const [winner]=(await pg.query<{lease:string}>('SELECT lease FROM tunnel_leases')).rows;
+  assert.equal(allocations.filter(x=>x.status==='fulfilled').length,1);
+  const active=winner.lease===scope.leaseId?scope:otherScope;
+  const identity=active===scope?owner:other,foreign=identity===owner?other:owner;
+  const activeToken=active===scope?token:otherToken;
+  const authorization='Bearer '+activeToken;
+  const lease=await replica.authenticate(authorization);
+  assert(lease&&await lease.valid());
+  assert.deepEqual(await primary.ownerStatus(foreign),[]);
+  assert.deepEqual(await primary.ownerStatus(identity),[{...active,expiresAt:181000,lastSeen:1000,observedAgeMs:0}]);
+  assert.equal(await primary.revoke(active,foreign),false);
+  const taskId=randomUUID(),requestId=randomUUID();
+  const command={owner:identity,requestId};
+  assert.equal(await primary.append(active,'TASK_CANCEL',taskId,{owner:foreign,requestId}),undefined);
+  assert.deepEqual(await Promise.all([primary.append(active,'TASK_CANCEL',taskId,command),replica.append(active,'TASK_CANCEL',taskId,command)]),[1,1]);
+  assert.equal(await replica.append(active,'TASK_DISPATCH',taskId,command),undefined);
+  assert.deepEqual(await replica.after(active,0),[{seq:1,kind:'TASK_CANCEL',taskId}]);
+  assert.equal(await replica.after(active,2),undefined);
+  const events=[{seq:1,kind:'accepted',taskId},{seq:2,kind:'finished',taskId}] as const;
+  assert.equal(await primary.accept(active,[{...events[0],taskId:randomUUID()}]),undefined);
+  assert.equal(await primary.accept(active,[events[1]]),undefined);
+  assert.deepEqual(await Promise.all([primary.accept(active,events),replica.accept(active,events)]),[2,2]);
+  assert.equal(await primary.accept(active,[{...events[0],kind:'refused'}]),undefined);
+  assert.equal(await primary.accept(active,[events[1],{...events[1],seq:3}]),undefined);
+  now=181000;
+  assert.equal(await lease.valid(),false);
+  now=1100;
+  assert.equal(await primary.authenticate(authorization),undefined);
+  assert.deepEqual(await primary.ownerStatus(identity),[]);
+  assert.equal((await pg.query('SELECT seq FROM tunnel_events')).rows.length,0);
+  assert.equal((await pg.query('SELECT token_hash FROM tunnel_leases')).rows.length,1);
+  assert(!JSON.stringify((await pg.query('SELECT token_hash FROM tunnel_leases')).rows).includes(activeToken));
+  await assert.rejects(replica.grant({...active,leaseId:randomUUID()},activeToken,identity));
+});
+
+test('PostgreSQL production app forwards an owner-bound SSE command and acknowledges matching POST once',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const pg=new PGlite();
+  await pg.exec(postgresRuntimeMigration);await pg.exec(postgresTunnelMigration);
+  const ownerToken='17'.repeat(32),driverId='local-acp';
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken,driverId,enableTunnel:true,hooks:{
+    async bind(){return undefined;},onText(){},
+  }});
+  const stop=new AbortController();
+  t.after(async()=>{stop.abort();await runtime.close();await pg.close();});
+  const endpoint='/v1/runtime/devices/leases',origin='https://postgres-device.fixture';
+  const send=(path:string,authorization:string,body:unknown)=>runtime.app.request(path,{method:'POST',
+    headers:{authorization,'content-type':'application/json'},body:JSON.stringify(body)});
+  const admin='Bearer rundo-owner-'+ownerToken;
+  assert.equal((await send(endpoint,'Bearer '+ownerToken,{nodeId:'node'})).status,401);
+  const issue=await send(endpoint,admin,{nodeId:'node'});
+  assert.equal(issue.status,201);
+  const {token,nodeId,leaseId}=await issue.json() as {token:string;nodeId:string;leaseId:string};
+  const key={nodeId,leaseId};
+  const task=(await new PostgresRuntimeRepository(pg).receive(owner,first,driverId)).task;
+  const command={...key,taskId:task.id,requestId:randomUUID(),kind:'TASK_CANCEL'};
+  assert.equal((await send(endpoint+'/commands','Bearer '+token,command)).status,401);
+  assert.deepEqual(await (await send(endpoint+'/commands',admin,command)).json(),{seq:1});
+  const {tunnelClient}=await import('../../../apps/cli/src/daemon/sse-post-client.ts');
+  const client=tunnelClient(origin,key,token,async(input,options)=>runtime.app.fetch(new Request(input,options)));
+  const stream=client.stream(0,stop.signal);
+  const commands=stream[Symbol.asyncIterator]();
+  try{
+    const received=await commands.next();
+    assert.equal(received.done,false);
+    assert.equal(received.value.taskId,task.id);
+    assert.equal(received.value.kind,'TASK_CANCEL');
+    const events=[{seq:1,kind:'accepted',taskId:task.id}] as const;
+    assert.equal((await send('/api/tunnel/events','Bearer '+token,{...key,nodeId:'other',v:1,events})).status,403);
+    assert.deepEqual(await client.post(events,stop.signal),{acceptedThrough:1});
+    assert.deepEqual(await client.post(events,stop.signal),{acceptedThrough:1});
+    assert.equal((await send(endpoint+'/revoke',admin,key)).status,200);
+    await assert.rejects(client.stream(1,stop.signal).next());
+    assert.equal((await commands.next()).done,true);
+  }finally{stop.abort();await commands.return?.();}
+});

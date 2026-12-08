@@ -3,6 +3,7 @@ import {loadRundoPlugins} from '@rundo/sdk/node';
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
 import {postgresStatusDeliveryMigration} from '@rundo/db/runtime-status-delivery';
+import {postgresTunnelMigration} from '@rundo/db/postgres-tunnel-store';
 import {postgresArtifactsMigration} from '@rundo/db/postgres-runtime-artifacts';
 import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
@@ -34,8 +35,8 @@ async function run(path:string,hosted:boolean){
     {type:'local' as const,runtime:await enrollLocalRuntime(local),plugins:await loadRundoPlugins()};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
-  if(enrolled?.orchestration||enrolled?.deviceTunnel)
-    throw Error('此 PostgreSQL 入口不支持编排或设备隧道');
+  if(enrolled?.orchestration)
+    throw Error('此 PostgreSQL 入口不支持会话编排');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -45,6 +46,7 @@ async function run(path:string,hosted:boolean){
   try{
     await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
     await pool.query(postgresRuntimeMigration,[]);
+    if(enrolled?.deviceTunnel)await pool.query(postgresTunnelMigration,[]);
     if(enrolled?.readArtifact)await pool.query(postgresArtifactsMigration,[]);
     if(enrolled?.slack?.statusToken||enrolled?.feishu?.statusToken||enrolled?.telegram?.statusToken)
       await pool.query(postgresStatusDeliveryMigration,[]);
@@ -66,7 +68,7 @@ async function run(path:string,hosted:boolean){
     };
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime}):
       createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,driverId:'local-acp',
-        readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,slack:selection.runtime.slack,
+        readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;

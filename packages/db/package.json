@@ -20,6 +20,7 @@
     "./postgres-workbook-notes": "./src/postgres-workbook-notes.ts",
     "./core-mock-import": "./src/core-mock-import.ts",
     "./core-schema": "./src/core-schema.ts",
+    "./postgres-tunnel-store": "./src/postgres-tunnel-store.ts",
     "./tunnel-store": "./src/tunnel-store.ts",
     "./runtime-ledger": "./src/runtime-ledger.ts",
     "./postgres-runtime": "./src/postgres-runtime.ts",

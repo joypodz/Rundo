@@ -81,3 +81,20 @@ it('stops a held server stream when its consumer aborts',async()=>{
   await closed;
   await vi.waitFor(()=>expect(stop).toHaveBeenCalledTimes(1));
 });
+
+it('rechecks an async lease while streaming and closes when it is revoked',async()=>{
+  const {makeTunnelRoutes}=await import('../../apps/server/src/tunnel-routes.ts');
+  let granted=true;
+  const revoke=vi.fn(async()=>{granted=false;return {done:false as const,value:{seq:1,kind:'TASK_CANCEL' as const,taskId:'task-1'}};});
+  const stop=vi.fn(async()=>({done:true as const,value:undefined}));
+  const app=makeTunnelRoutes({
+    async authenticate(){return {...scope,valid:async()=>granted};},
+    async subscribe(){return {[Symbol.asyncIterator]:()=>({next:revoke,return:stop})};},
+    async post(){return undefined;},
+  });
+  const response=await app.request(origin+'/api/tunnel/stream',{headers:{Authorization:'Bearer '+token}});
+  expect(response.status).toBe(200);
+  expect(await response.body?.getReader().read()).toEqual({done:true,value:undefined});
+  await vi.waitFor(()=>expect(stop).toHaveBeenCalledOnce());
+  expect(revoke).toHaveBeenCalledOnce();
+});

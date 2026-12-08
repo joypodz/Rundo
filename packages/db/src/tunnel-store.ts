@@ -1,20 +1,10 @@
-import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from '@rundo/protocol';
+import {tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,tunnelLeaseWindowMs as windowMs,
+  tunnelSecret as secret,tunnelSlug as slug,tunnelValidSequence as validSeq,type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelStore} from './tunnel-contract.ts';
+export type {TunnelScope,TunnelCommand,TunnelEvent,TunnelLease,TunnelStore} from './tunnel-contract.ts';
 
-export type TunnelScope=Readonly<{nodeId:string;leaseId:string}>;
-export type TunnelCommand=Readonly<{seq:number;kind:'TASK_DISPATCH'|'TASK_STEER'|'TASK_CANCEL';taskId:string}>;
-export type TunnelEvent=Readonly<{seq:number;kind:'accepted'|'refused'|'finished';taskId:string}>;
-const slug=(s:string)=>typeof s==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(s);
-const secret=(s:string)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
-const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
-const failure=()=>Error('设备租约或批次无法核对');
-const windowMs=180_000;
-const validSeq=(v:number)=>Number.isSafeInteger(v)&&v>0;
-const commands=['TASK_DISPATCH','TASK_STEER','TASK_CANCEL'] as const;
-const events=['accepted','refused','finished'] as const;
-
-export class SqliteTunnelStore{
+export class SqliteTunnelStore implements TunnelStore{
   readonly #db:DatabaseSync;
   readonly #now:()=>number;
   constructor(db:DatabaseSync,clock=Date.now){
