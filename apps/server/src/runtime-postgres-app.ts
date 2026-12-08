@@ -46,7 +46,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,clock,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;

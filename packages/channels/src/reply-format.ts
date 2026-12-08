@@ -6,10 +6,11 @@ import type {DeliveryClaim} from './index.ts';
 const labels={succeeded:'已完成',failed:'未完成',cancelled:'已取消'} as const;
 const identifier=/^[A-Za-z0-9:_-]{1,128}$/;
 type Intent=Pick<DeliveryClaim,'id'|'taskId'|'tenant'|'channel'|'installation'|'thread'|'taskState'>;
-export function formatStatusReply(intent:Intent){
+type ThreadIntent=Omit<Intent,'taskState'>;
+const statusText=(taskId:string,state:unknown)=>'Rundo 任务 '+taskId+'：'+labels[TerminalRunState.parse(state)]+'。';
+
+function formatThreadReply(intent:ThreadIntent,text:string){
   if(!identifier.test(intent.taskId)||!/^[A-Za-z0-9:_-]{1,256}$/.test(intent.id))throw Error('回执标识无效');
-  const state=TerminalRunState.parse(intent.taskState);
-  const text='Rundo 任务 '+intent.taskId+'：'+labels[state]+'。';
   if(intent.channel==='slack'){
     const match=/^([A-Za-z0-9]{2,48}):([1-9][0-9]{9,12}\.[0-9]{6})$/.exec(intent.thread);
     if(!match)throw Error('Slack 原线程无效');
@@ -38,13 +39,22 @@ export function formatStatusReply(intent:Intent){
   throw Error('该渠道没有状态回执格式');
 }
 
+export const formatStatusReply=(intent:Intent)=>formatThreadReply(intent,statusText(intent.taskId,intent.taskState));
+
 /** Decorates the same bound receipt, never changing the destination or delivery identity. */
 export function formatStatusCard(intent:Intent,workspaceUrl?:string){
   const reply=formatStatusReply(intent);
-  if(!workspaceUrl)return reply;
+  return workspaceUrl?card(reply,statusText(intent.taskId,intent.taskState),workspaceUrl):reply;
+}
+
+export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string){
+  const text='Rundo 任务 '+intent.taskId+'：请打开工作台查看审批状态。';
+  return card(formatThreadReply(intent,text),text,workspaceUrl);
+}
+
+function card(reply:ReturnType<typeof formatThreadReply>,text:string,workspaceUrl:string){
   // Caller validates an administrator-chosen workspace address. It must carry no approval or access grant.
   const button='打开 Rundo 工作台';
-  const text='Rundo 任务 '+intent.taskId+'：'+labels[intent.taskState]+'。';
   if(reply.provider==='slack')return {...reply,body:{...reply.body,blocks:[
     {type:'section',text:{type:'plain_text',text}},
     {type:'actions',elements:[{type:'button',text:{type:'plain_text',text:button},

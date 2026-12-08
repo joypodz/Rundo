@@ -21,7 +21,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{driverId:string;clock?:()=>number;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -42,7 +42,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,clock=Date.now,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -163,13 +163,16 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!task)return c.json({error:'任务不存在'},404);
     const eligible=statusDelivery?.sender.available(task.channel)&&['succeeded','failed','cancelled'].includes(task.state);
     const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;
+    const noticeEligible=statusDelivery?.sender.reviewAvailable(task.channel)&&task.state==='queued'&&
+      task.approval?.state==='pending'&&task.approval.expiresAt>clock();
+    const approvalNotice=noticeEligible?await statusDelivery?.store.view(who,task.id,'approval')??null:undefined;
     // Only this authenticated, no-store detail response exposes the immutable Web prompt.
     // It includes the exact snapshot bytes incorporated into the existing action digest.
     const review=task.channel==='web'&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
-    return c.json({task:{...detail(task),...review,...receiptSummary},...(eligible?{statusDelivery:receipt}:{})});
+    return c.json({task:{...detail(task),...review,...receiptSummary},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
@@ -185,6 +188,26 @@ export function makeRuntimeTaskRoutes(config:Config){
     }catch{
       try{await statusDelivery.store.settle(who,task.id,'review');}catch{/* Reserved still fences a retry. */}
       return c.json({statusDelivery:'review'},502);
+    }
+  });
+  if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-approval-notice',async c=>{
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    if(!task||!statusDelivery.sender.reviewAvailable(task.channel))return c.json({error:'审批通知不可用'},404);
+    const request=z.strictObject({approvalId:id,actionDigest:hash}).safeParse(await c.req.json().catch(()=>null));
+    const now=clock(),gate=task.approval;
+    if(!request.success||task.state!=='queued'||gate?.state!=='pending'||gate.expiresAt<=now||
+      gate.id!==request.data.approvalId||gate.actionDigest!==request.data.actionDigest)
+      return c.json({error:'待审批内容已经变更'},409);
+    // Bind the notice to this exact pending version. A lost provider reply must not resend it.
+    if(!await statusDelivery.store.reserveReview(who,task,now))
+      return c.json({approvalNotice:await statusDelivery.store.view(who,task.id,'approval')??'review'},409);
+    try{
+      await statusDelivery.sender.sendReview(task);
+      await statusDelivery.store.settle(who,task.id,'sent','approval');
+      return c.json({approvalNotice:'sent'});
+    }catch{
+      try{await statusDelivery.store.settle(who,task.id,'review','approval');}catch{/* Reservation remains durable. */}
+      return c.json({approvalNotice:'review'},502);
     }
   });
   if(timeline)app.get('/v1/runtime/tasks/:id/timeline',async c=>{

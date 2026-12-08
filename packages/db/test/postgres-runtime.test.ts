@@ -337,6 +337,14 @@ test('PostgreSQL terminal reply reservations survive repeated owners and uncerta
   const {task}=await ledger.receive(owner,{...first,channel:'telegram',installation:'telegram-live-fixture',
     messageId:'pending-status',thread:'45:0:67'},'local-acp');
   assert.equal(await runtime.reserve(owner,task),false);
+  assert.equal(await runtime.reserveReview(other,task,Date.now()),false);
+  assert.equal(await runtime.reserveReview(owner,task,task.approval.expiresAt),false);
+  assert.equal(await runtime.reserveReview(owner,{...task,approval:{...task.approval,actionDigest:'0'.repeat(64)}},Date.now()),false);
+  assert.deepEqual((await Promise.all([runtime.reserveReview(owner,task,Date.now()),
+    runtime.reserveReview(owner,task,Date.now())])).sort(),[false,true]);
+  await runtime.settle(owner,task.id,'sent','approval');
+  assert.equal(await runtime.view(owner,task.id,'approval'),'sent');
+  assert.equal(await runtime.view(owner,task.id),undefined);
   await ledger.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
   await ledger.begin(owner,task.id);await ledger.attach(owner,task.id,'fixture-run');
   await ledger.finish(owner,task.id,'fixture-run',{state:'succeeded',summary:'private fixture'});

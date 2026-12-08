@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {formatStatusCard} from '@rundo/channels/reply-format';
+import {formatApprovalReviewCard,formatStatusCard} from '@rundo/channels/reply-format';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
@@ -40,11 +40,13 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
   const tokens={slack:config.slack?.statusToken,feishu:config.feishu?.statusToken,telegram:config.telegram?.statusToken};
   const available=(channel:string)=>channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
   if(!Object.values(tokens).some(Boolean))return undefined;
-  return Object.freeze({available,async send(task:Task){
-    // Do not send prompt, summary, project files, or credentials embedded in text.
-    const state=TerminalRunState.parse(task.state);
-    const intent=formatStatusCard({id:task.id+':terminal',taskId:task.id,tenant:task.tenant,
-      channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread,taskState:state},cardUrls[task.channel as keyof typeof cardUrls]);
+  const reviewAvailable=(channel:string)=>available(channel)&&Boolean(cardUrls[channel as keyof typeof cardUrls]);
+  function scoped(task:Task,suffix:'terminal'|'approval'){
+    return {id:task.id+':'+suffix,taskId:task.id,tenant:task.tenant,
+      channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
+  }
+  // Do not send task instructions, approval IDs, digests, or authentication material.
+  async function deliver(task:Task,intent:ReturnType<typeof formatStatusCard>){
     const token=tokens[intent.provider];
     if(!token)throw rejected();
     if(intent.provider==='slack'){
@@ -62,5 +64,16 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       if(!result.success||result.data.result.chat.id!==target.chat||(result.data.result.message_thread_id??0)!==target.topic||
         result.data.result.reply_to_message.message_id!==target.reply||result.data.result.message_id===target.reply)throw rejected();
     }
-  }});
+  }
+  return Object.freeze({available,reviewAvailable,
+    send(task:Task){
+      return deliver(task,formatStatusCard({...scoped(task,'terminal'),taskState:TerminalRunState.parse(task.state)},
+        cardUrls[task.channel as keyof typeof cardUrls]));
+    },
+    sendReview(task:Task){
+      const url=cardUrls[task.channel as keyof typeof cardUrls];
+      if(!url||task.state!=='queued'||task.approval?.state!=='pending')throw rejected();
+      return deliver(task,formatApprovalReviewCard(scoped(task,'approval'),url));
+    },
+  });
 }

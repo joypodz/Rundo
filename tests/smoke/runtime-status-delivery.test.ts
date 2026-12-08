@@ -120,3 +120,55 @@ it('only accepts a fixed HTTPS workspace address, with no credentials or task pa
     'https://example.test/\\other','https://EXAMPLE.test/'])expect(RuntimeStatusCardUrl.safeParse(input).success,input).toBe(false);
   expect(RuntimeStatusCardUrl.parse('https://rundo.example.test/workspace')).toBe('https://rundo.example.test/workspace');
 });
+
+it('sends a single owner-requested approval card, without granting approval or exposing the prompt',async()=>{
+  const owner={tenant:'fixture',actor:'owner'},token='bc'.repeat(32),db=new DatabaseSync(':memory:');
+  const telegram={installation:'review-binding',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',
+    webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live',statusCardUrl:workspaceUrl};
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',telegram,hooks:{async bind(){return undefined;},onText(){}}});
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
+  const observed=vi.fn(),command='/rundo@samplebot';
+  let accepted=true;
+  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+    observed(await request.json());
+    return accepted?HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},
+      message_thread_id:40,reply_to_message:{message_id:327}}}):HttpResponse.json({ok:false},{status:502});
+  }));
+  async function receive(updateId:number){
+    const value={update_id:updateId,message:{message_id:327+updateId-1910,chat:{id:-200022,type:'supergroup'},
+      from:{id:1855,is_bot:false},message_thread_id:40,text:command+' confidential review prompt',
+      entities:[{offset:0,length:command.length,type:'bot_command'}]}};
+    const response=await runtime.app.request('/v1/runtime/channels/telegram/events',{
+      method:'POST',body:JSON.stringify(value),headers:{'x-telegram-bot-api-secret-token':telegram.webhookSecret}});
+    expect(response.status).toBe(200);
+    const listed=await (await runtime.app.request(base,{headers})).json() as {items:{id:string}[]};
+    return await Promise.all(listed.items.map(async ({id})=>await (await runtime.app.request(base+'/'+id,{headers})).json() as
+      {task:{id:string;approval:{id:string;actionDigest:string;state:string}};approvalNotice:null|string}));
+  }
+  const notify=(id:string,body:object,authorization=headers.authorization)=>runtime.app.request(base+'/'+id+'/send-approval-notice',{
+    method:'POST',headers:{authorization},body:JSON.stringify(body),
+  });
+  try{
+    const [{task,approvalNotice}]=await receive(1910);
+    const proof={approvalId:task.approval.id,actionDigest:task.approval.actionDigest};
+    expect(approvalNotice).toBeNull();
+    expect((await notify(task.id,proof,'fixture unauthorized')).status).toBe(401);
+    expect((await notify(task.id,{...proof,actionDigest:'0'.repeat(64)})).status).toBe(409);
+    expect(observed).not.toHaveBeenCalled();
+    expect((await Promise.all([notify(task.id,proof),notify(task.id,proof)])).map(x=>x.status).sort()).toEqual([200,409]);
+    expect(observed).toHaveBeenCalledExactlyOnceWith({chat_id:-200022,message_thread_id:40,
+      reply_parameters:{message_id:327,allow_sending_without_reply:false},reply_markup:{inline_keyboard:[[{text:'打开 Rundo 工作台',url:workspaceUrl}]]},
+      text:'Rundo 任务 '+task.id+'：请打开工作台查看审批状态。'});
+    expect(await (await runtime.app.request(base+'/'+task.id,{headers})).json()).toMatchObject({
+      task:{state:'queued',approval:{state:'pending'}},approvalNotice:'sent',
+    });
+    const next=(await receive(1911)).find(x=>x.task.id!==task.id)!.task;
+    accepted=false;
+    const second={approvalId:next.approval.id,actionDigest:next.approval.actionDigest};
+    expect((await notify(next.id,second)).status).toBe(502);
+    expect((await notify(next.id,second)).status).toBe(409);
+    expect(observed).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(observed.mock.calls)).not.toMatch(/confidential review prompt/);
+    expect(JSON.stringify(observed.mock.calls)).not.toContain(proof.actionDigest);
+  }finally{await runtime.close();db.close();}
+});
