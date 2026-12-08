@@ -5,6 +5,22 @@ import {recoveryWatchdog,type ExecutionRepository} from './execution-port.ts';
 import {postgresChildrenMigration} from './postgres-children.ts';
 import {postgresOutboxMigration,type Queryable} from './postgres-outbox.ts';
 
+const scoped='tenant=$1 AND actor=$2 AND id=$3';
+const terminalDelivery=`
+  , receipt AS (
+    INSERT INTO rundo_task_receipts
+      SELECT id||':terminal',id,'terminal',state FROM changed WHERE state IN ('succeeded','failed','cancelled')
+    ON CONFLICT DO NOTHING
+  ), delivery AS (
+    INSERT INTO rundo_outbox(id,task_id,tenant,actor,channel,installation,thread,task_state,due_at)
+      SELECT id||':terminal',id,tenant,actor,channel,installation,thread,state,$4
+      FROM changed WHERE external_source AND state IN ('succeeded','failed','cancelled')
+    ON CONFLICT DO NOTHING
+  ), clear_delay AS (
+    DELETE FROM rundo_recovery_delays d USING changed c
+      WHERE d.task_id=c.id AND c.state IN ('succeeded','failed','cancelled')
+  )
+`;
 export const postgresExecutionMigration=postgresOutboxMigration+`
   CREATE TABLE IF NOT EXISTS rundo_tasks (
     id text PRIMARY KEY, tenant text NOT NULL, actor text NOT NULL,
@@ -60,24 +76,20 @@ export const postgresExecutionMigration=postgresOutboxMigration+`
     WHERE NOT EXISTS(SELECT 1 FROM rundo_task_trace e WHERE e.task_id=t.id)
     ON CONFLICT DO NOTHING;
 
+  CREATE OR REPLACE FUNCTION rundo_request_task_cancel(text,text,text,bigint) RETURNS bigint LANGUAGE sql AS $cancel$
+
+      WITH changed AS (
+        UPDATE rundo_tasks SET cancel_pending=true,state=CASE WHEN state='queued' THEN 'cancelled'
+          WHEN state='running' THEN 'cancel_requested' ELSE state END
+        WHERE ${scoped} AND state IN ('queued','submitting','running','cancel_requested') RETURNING *
+      ), withdrawn AS (
+        UPDATE rundo_approvals g SET state='withdrawn' FROM changed c
+        WHERE g.task_id=c.id AND g.state='pending' AND c.state='cancelled'
+      ) ${terminalDelivery} SELECT count(*) FROM changed
+
+  $cancel$;
 `+postgresChildrenMigration;
 
-const scoped='tenant=$1 AND actor=$2 AND id=$3';
-const terminalDelivery=`
-  , receipt AS (
-    INSERT INTO rundo_task_receipts
-      SELECT id||':terminal',id,'terminal',state FROM changed WHERE state IN ('succeeded','failed','cancelled')
-    ON CONFLICT DO NOTHING
-  ), delivery AS (
-    INSERT INTO rundo_outbox(id,task_id,tenant,actor,channel,installation,thread,task_state,due_at)
-      SELECT id||':terminal',id,tenant,actor,channel,installation,thread,state,$4
-      FROM changed WHERE external_source AND state IN ('succeeded','failed','cancelled')
-    ON CONFLICT DO NOTHING
-  ), clear_delay AS (
-    DELETE FROM rundo_recovery_delays d USING changed c
-      WHERE d.task_id=c.id AND c.state IN ('succeeded','failed','cancelled')
-  )
-`;
 type Row=Omit<Task,'approval'|'recovery'> & {
   pausedUntil:string|number|null;
   approvalId:string|null;actionDigest:string|null;expiresAt:string|number|null;approvalState:Approval['state']|null;
@@ -246,16 +258,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
     `,[who.tenant,who.actor,id,externalId]);
   }
   async flagCancel(who:Principal,id:string){
-    await this.database.query(`
-      WITH changed AS (
-        UPDATE rundo_tasks SET cancel_pending=true,state=CASE WHEN state='queued' THEN 'cancelled'
-          WHEN state='running' THEN 'cancel_requested' ELSE state END
-        WHERE ${scoped} AND state IN ('queued','submitting','running','cancel_requested') RETURNING *
-      ), withdrawn AS (
-        UPDATE rundo_approvals g SET state='withdrawn' FROM changed c
-        WHERE g.task_id=c.id AND g.state='pending' AND c.state='cancelled'
-      ) ${terminalDelivery} SELECT state FROM changed
-    `,[who.tenant,who.actor,id,this.now()]);
+    await this.database.query('SELECT rundo_request_task_cancel($1,$2,$3,$4)',[who.tenant,who.actor,id,this.now()]);
     return this.get(who,id);
   }
   async finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){

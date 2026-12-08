@@ -224,7 +224,52 @@ try{
   assert.ok(filled.filter(result=>result.status==='rejected').every(result=>/批注上限/.test(String(result.reason))));
   assert.equal((await notes[0].mockWorkbookNotes(owner,workbookTask.id,digest))?.length,32);
   assert.equal(await notes[1].mockWorkbookNotes({...owner,actor:'other'},workbookTask.id,digest),undefined);
-  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取及 XLSX 批注并发上限。');
+  const channel={channel:'slack',installation:'slack-fixture',thread:'CFIXTURE:proof',text:'synthetic stop suite'} as const;
+  const authentic=(messageId=randomUUID())=>({...channel,messageId});
+  const target=(await a.receive(owner,authentic(),'preview-mock',undefined,true)).task.id;
+  const other=(await a.receive(owner,authentic(),'preview-mock',50_000,true)).task.id;
+  const replay=authentic();
+  assert.equal(await a.stopFromMockThread({...owner,actor:'stranger'},replay,target),undefined);
+  assert.equal(await a.stopFromMockThread(owner,{...replay,thread:'CFIXTURE:other'},target),undefined);
+  assert.equal(await a.stopFromMockThread(owner,{...replay,installation:'wrong'},target),undefined);
+  assert.equal(await aa.begin(owner,target),true);
+  // Submission acknowledgement was lost: record stop intent without a terminal event.
+  const stopped=await Promise.all([a,b].map(db=>db.stopFromMockThread(owner,replay,target)));
+  assert.deepEqual(stopped.map(row=>row?.duplicate).sort(),[false,true]);
+  assert.ok(stopped.every(row=>row?.state==='submitting'));
+  assert.equal((await aa.get(owner,target))?.cancelPending,1);
+  assert.equal((await aa.get(owner,target))?.externalId,null);
+  await assert.rejects(b.stopFromMockThread(owner,replay,other),/已绑定/);
+  await assert.rejects(b.receive(owner,replay,'preview-mock',undefined,true),/用于控制/);
+  await aa.attach(owner,target,'original-stop-execution');
+  assert.equal((await aa.get(owner,target))?.state,'cancel_requested');
+  assert.equal((await aa.get(owner,other))?.approval?.state,'pending');
+  await aa.finish(owner,target,'wrong-execution',{state:'cancelled'});
+  assert.equal((await aa.get(owner,target))?.state,'cancel_requested');
+  await aa.finish(owner,target,'original-stop-execution',{state:'cancelled'});
+  assert.deepEqual(await b.stopFromMockThread(owner,replay,target),{taskId:target,state:'cancelled',duplicate:true});
+  const collision=authentic();
+  const raceStop=await Promise.allSettled([a.receive(owner,collision,'preview-mock',50_000,true),b.stopFromMockThread(owner,collision,other)]);
+  assert.equal(raceStop.filter(result=>result.status==='fulfilled').length,1);
+  if(raceStop[0].status==='fulfilled'){
+    assert.match(String((raceStop[1] as PromiseRejectedResult).reason),/已绑定/);
+    assert.equal((await aa.get(owner,other))?.state,'queued');
+  }else assert.match(String(raceStop[0].reason),/用于控制/);
+  const stoppedQueued=await b.stopFromMockThread(owner,authentic(),other);
+  assert.equal(stoppedQueued?.state,'cancelled');
+  assert.equal((await aa.get(owner,other))?.approval?.state,'withdrawn');
+  const isolatedEvent=authentic();
+  const internalTask=(await a.receive(owner,{channel:'web',installation:'preview',thread:'web-console',text:'internal fixture',
+    messageId:randomUUID()},'preview-mock')).task;
+  assert.equal(await a.stopFromMockThread(owner,isolatedEvent,internalTask.id),undefined);
+  assert.equal((await aa.get(owner,internalTask.id))?.state,'queued');
+  const history=await first.query<{count:number}>('SELECT count(*)::int AS count FROM rundo_mock_channel_controls WHERE task_id=$1',[target]);
+  assert.equal(history.rows[0].count,1);
+  const cap=await Promise.allSettled(Array.from({length:33},(_,index)=>[a,b][index%2].stopFromMockThread(owner,authentic(),target)));
+  assert.equal(cap.filter(result=>result.status==='fulfilled').length,31);
+  assert.ok(cap.filter(result=>result.status==='rejected').every(result=>/达到上限/.test(String(result.reason))));
+  assert.equal((await aa.trace(owner,target,0)).filter(row=>row.state==='cancelled').length,1);
+  console.log('真实回环 PostgreSQL 双连接验证通过：接单去重、审批重投、单次执行、Mock 执行并发去重、子任务并发预算、熔断探测、SKIP LOCKED 回执领取、XLSX 批注并发上限、签名原线程控制的接单竞争和停止重放。');
 }finally{
   if(created)await first.query('DROP SCHEMA '+schema+' CASCADE',[]);
   await Promise.allSettled([first.end(),second.end()]);

@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {ExternalScope,Inbound,Principal} from '@rundo/protocol';
+import {ExternalScope,Inbound,Principal,ProtocolFixtureSources,type RunState} from '@rundo/protocol';
 import {Conflict} from './index.ts';
 import {PostgresExecutionRepository,postgresExecutionMigration} from './postgres-execution.ts';
 import type {Queryable} from './postgres-outbox.ts';
@@ -13,8 +13,70 @@ export const postgresIntakeMigration=postgresExecutionMigration+`
   );
   CREATE UNIQUE INDEX IF NOT EXISTS rundo_inbox_telegram_update ON rundo_inbox(tenant,channel,installation,message_id)
     WHERE channel='telegram' AND external_source;
+  CREATE TABLE IF NOT EXISTS rundo_mock_channel_controls(
+    tenant text NOT NULL,channel text NOT NULL,installation text NOT NULL,message_id text NOT NULL,
+    actor text NOT NULL, thread text NOT NULL, task_id text NOT NULL REFERENCES rundo_tasks(id),
+    PRIMARY KEY(tenant,channel,installation,message_id)
+  );
+  CREATE INDEX IF NOT EXISTS rundo_mock_channel_control_task ON rundo_mock_channel_controls(task_id);
+
+  CREATE OR REPLACE FUNCTION rundo_lock_channel_event(text,text,text,text) RETURNS void LANGUAGE sql AS $event_lock$
+    SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1,$2,$3,$4)::text,4780138951));
+  $event_lock$;
+
+  CREATE OR REPLACE FUNCTION rundo_enforce_channel_admission() RETURNS trigger LANGUAGE plpgsql AS $channel_admit$
+  BEGIN
+    IF NEW.external_source THEN
+      PERFORM rundo_lock_channel_event(NEW.tenant,NEW.channel,NEW.installation,NEW.message_id);
+      IF EXISTS(SELECT 1 FROM rundo_mock_channel_controls c WHERE c.tenant=NEW.tenant AND c.channel=NEW.channel
+        AND c.installation=NEW.installation AND c.message_id=NEW.message_id) THEN
+        RAISE EXCEPTION 'Mock channel event already used for control' USING ERRCODE='RU001';
+      END IF;
+    END IF;
+    RETURN NEW;
+  END;
+  $channel_admit$;
+  CREATE OR REPLACE TRIGGER rundo_mock_channel_admission BEFORE INSERT ON rundo_inbox
+    FOR EACH ROW EXECUTE FUNCTION rundo_enforce_channel_admission();
+
+  CREATE OR REPLACE FUNCTION rundo_stop_mock_thread(
+    p_tenant text,p_actor text,p_channel text,p_installation text,p_thread text,p_message text,p_id text,p_now bigint
+  ) RETURNS TABLE(task_state text,is_duplicate boolean) LANGUAGE plpgsql AS $channel_stop$
+  DECLARE
+    prior_control rundo_mock_channel_controls%ROWTYPE;
+    target_task rundo_tasks%ROWTYPE;
+  BEGIN
+    PERFORM rundo_lock_channel_event(p_tenant,p_channel,p_installation,p_message);
+    SELECT * INTO prior_control FROM rundo_mock_channel_controls c WHERE c.tenant=p_tenant AND c.channel=p_channel
+      AND c.installation=p_installation AND c.message_id=p_message;
+    IF prior_control.task_id IS NOT NULL AND
+      (prior_control.actor<>p_actor OR prior_control.thread<>p_thread OR prior_control.task_id<>p_id) THEN
+      RAISE EXCEPTION 'Mock control replay scope mismatch' USING ERRCODE='RU001';
+    END IF;
+    -- Serializes changes and the per-target cap; no lock is taken for an unauthorized target.
+    SELECT * INTO target_task FROM rundo_tasks t WHERE t.id=p_id AND t.tenant=p_tenant AND t.actor=p_actor
+      AND t.channel=p_channel AND t.installation=p_installation AND t.thread=p_thread
+      AND t.external_source AND t.driver_id='preview-mock' FOR UPDATE;
+    IF target_task.id IS NULL THEN RETURN; END IF;
+    IF prior_control.task_id IS NOT NULL THEN
+      RETURN QUERY SELECT target_task.state,true;
+      RETURN;
+    END IF;
+    IF EXISTS(SELECT 1 FROM rundo_inbox i WHERE i.tenant=p_tenant AND i.channel=p_channel
+      AND i.installation=p_installation AND i.message_id=p_message) THEN
+      RAISE EXCEPTION 'Mock channel event already used for admission' USING ERRCODE='RU001';
+    END IF;
+    IF (SELECT count(*) FROM rundo_mock_channel_controls c WHERE c.task_id=p_id)>=32 THEN
+      RAISE EXCEPTION 'Mock control history full' USING ERRCODE='RU002';
+    END IF;
+    INSERT INTO rundo_mock_channel_controls VALUES(p_tenant,p_channel,p_installation,p_message,p_actor,p_thread,p_id);
+    PERFORM rundo_request_task_cancel(p_tenant,p_actor,p_id,p_now);
+    RETURN QUERY SELECT t.state,false FROM rundo_tasks t WHERE t.id=p_id;
+  END;
+  $channel_stop$;
 `;
 
+const sqlState=(error:unknown)=>error&&typeof error==='object'&&'code' in error?error.code:undefined;
 const source='tenant=$1 AND channel=$2 AND installation=$3 AND thread=$4 AND message_id=$5';
 const fingerprint=(parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
@@ -50,7 +112,10 @@ export class PostgresIntake {
         INSERT INTO rundo_task_receipts SELECT id||':accepted',id,'accepted','queued' FROM task
       )
       SELECT id FROM task
-    `,[...bind,id,digest,external,actor.actor,input.text,driverId,gate,actionDigest,expires]);
+    `,[...bind,id,digest,external,actor.actor,input.text,driverId,gate,actionDigest,expires]).catch(error=>{
+      if(sqlState(error)==='RU001')throw new Conflict('渠道消息已用于控制');
+      throw error;
+    });
     let taskId=created.rows[0]?.id;
     const duplicate=!taskId;
     if(!taskId){
@@ -70,4 +135,22 @@ export class PostgresIntake {
     if(!task)throw Error('无法读取接单结果');
     return {task,duplicate};
   }
+  async stopFromMockThread(who:Principal,event:Inbound,id:string){
+    const person=Principal.parse(who),message=Inbound.parse(event);
+    const declared=Object.values(ProtocolFixtureSources).find(source=>source.channel===message.channel);
+    if(!declared||declared.installation!==message.installation||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))return undefined;
+    try{
+      const {rows}=await this.database.query<{state:RunState;duplicate:boolean}>(`
+        SELECT task_state AS state,is_duplicate AS duplicate FROM rundo_stop_mock_thread($1,$2,$3,$4,$5,$6,$7,$8)
+      `,[person.tenant,person.actor,message.channel,message.installation,message.thread,message.messageId,id,this.now()]);
+      const result=rows[0];
+      return result?{taskId:id,...result}:undefined;
+    }catch(error){
+      if(sqlState(error)==='RU001')throw new Conflict('渠道消息已绑定其他请求、任务或线程');
+      if(sqlState(error)==='RU002')throw new Conflict('模拟渠道控制记录达到上限');
+      throw error;
+    }
+  }
+
 }

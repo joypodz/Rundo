@@ -272,6 +272,33 @@ try{
   assert.deepEqual((await Promise.all(replies.map(x=>x.json() as Promise<{duplicate:boolean}>))).map(x=>x.duplicate).sort(),[false,true]);
   assert.deepEqual(await (await call(pull)).json(),{messages:[]});
   await assert.rejects(stat(env.RUNDO_DATA_DIR));
+  const slackPath='/v1/mock/channels/slack',stamp=String(Math.floor(Date.now()/1000));
+  const signatureKey=createHmac('sha256',Buffer.from(fixtureSecret,'hex')).update('rundo/fixture/slack/v1').digest('hex');
+  const sendSlack=(eventId:string,sourceThread:string,text:string,valid=true)=>{
+    const envelope={type:'event_callback',team_id:'TFIXTURE',api_app_id:'AFIXTURE',event_id:eventId,
+      event:{type:'app_mention',user:'UFIXTURE',channel:'CFIXTURE',ts:stamp+'.000001',thread_ts:sourceThread,text:'<@UBOTFIXTURE> '+text}};
+    const signature='v0='+createHmac('sha256',signatureKey).update('v0:'+stamp+':').update(JSON.stringify(envelope)).digest('hex');
+    return call(slackPath,envelope,true,{'x-slack-request-timestamp':stamp,'x-slack-signature':valid?signature:'invalid'});
+  };
+  const fixtureThread=stamp+'.000001',otherThread=stamp+'.000002';
+  const messageId=()=>randomUUID().replaceAll('-','');
+  const stopWork=await sendSlack(messageId(),fixtureThread,'queued synthetic fixture');
+  assert.equal(stopWork.status,201);
+  const {id:stopTask}=await stopWork.json() as {id:string};
+  const command='/stop '+stopTask,controlId=messageId();
+  assert.equal((await sendSlack(controlId,fixtureThread,command,false)).status,401);
+  assert.equal((await sendSlack(controlId,otherThread,command)).status,404);
+  const control=await sendSlack(controlId,fixtureThread,command);
+  assert.equal(control.status,200);
+  assert.deepEqual(await control.json(),{action:'stop',taskId:stopTask,state:'cancelled',duplicate:false});
+  await stop();
+  child=start();exited=once(child,'exit');
+  await ready();
+  assert.deepEqual(await (await sendSlack(controlId,fixtureThread,command)).json(),
+    {action:'stop',taskId:stopTask,state:'cancelled',duplicate:true});
+  assert.equal((await sendSlack(controlId,fixtureThread,'already used')).status,409);
+  const stoppedRecord=(await (await call('/v1/tasks/'+stopTask)).json() as {task:{approval:{state:string}}}).task;
+  assert.equal(stoppedRecord.approval.state,'withdrawn');
   const webInput={channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden Web fixture'};
   const webMutation=await call('/v1/tasks',webInput);
   assert.equal(webMutation.status,201);
@@ -281,7 +308,7 @@ try{
   const historyText=await webHistory.text();
   assert.match(historyText,new RegExp(webTask.task.id));
   assert.doesNotMatch(historyText,/hidden Web fixture/);
-  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
+  console.log('PostgreSQL '+engineVersion+' 可选预览通过：回环启动、同 schema 排他、接单去重、审批、重启恢复原 Mock 执行、子任务取消、只读 MCP、合成渠道回执和签名停止重启重放、私有产物与 XLSX 批注并发、重启后按原文件重读批注，以及拒绝静默回退。');
 }finally{
   try{await stop();}finally{await rm(work,{recursive:true,force:true});}
 }

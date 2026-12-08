@@ -7,7 +7,8 @@ import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} f
 
 type Admission={task:{id:string};duplicate:boolean}|
   {fragment:{groupId:string;dueAt:number;taskId:string|null;duplicate:boolean}}|undefined;
-type Stop=(who:Principal,event:Inbound,id:string)=>{taskId:string;state:string;duplicate:boolean}|undefined;
+type Stopped={taskId:string;state:string;duplicate:boolean}|undefined;
+type Stop=(who:Principal,event:Inbound,id:string)=>Stopped|Promise<Stopped>;
 export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,event:Inbound)=>Admission|Promise<Admission>,
   secret:string,stop?:Stop){
   if(!/^[0-9a-f]{64}$/.test(secret))throw Error('RUNDO_MOCK_CHANNEL_SECRET 必须是 64 位小写十六进制');
@@ -38,7 +39,7 @@ export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,eve
       const command=/^\/stop\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(text);
       if(!command)return {kind:'invalid'} as const;
       if(!stop)return {kind:'control-unavailable'} as const;
-      const stopped=stop(owner,decoded.event,command[1].toLowerCase());
+      const stopped=await stop(owner,decoded.event,command[1].toLowerCase());
       return stopped?{kind:'controlled' as const,...stopped}:{kind:'control-missing' as const};
     }
     const result=await admit(decoded.scope,owner,decoded.event);

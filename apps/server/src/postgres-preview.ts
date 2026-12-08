@@ -68,7 +68,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
   const protocolFixture=mockChannelSecret===undefined?undefined:makeProtocolFixture((scope,who,event)=>{
     const admit=()=>inbox.receive(who,event,driverId,approvalTtl,true);
     return redisIngress?redisIngress.run(scope,event,admit):admit();
-  },mockChannelSecret);
+  },mockChannelSecret,(who,event,id)=>inbox.stopFromMockThread(who,event,id));
   const worker=new ExecutionWorker(db,mock,driverId);
   const app=new Hono();
   app.route('/',previewConsole());
