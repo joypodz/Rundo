@@ -153,3 +153,57 @@ test('Mock browser handoff is scoped, revision-fenced, durable and never opens a
   assert.equal((await request(route+'/decision',resume)).status,409);
   assert.equal((await request(route,{approved:true})).status,409);
 });
+
+test('HTTP hosted preflight preserves private, once-only rehearsal receipts, release and expiry',async t=>{
+  const {mockHostedRoutes}=await import('../apps/server/src/cloud-runner/mock-routes.ts');
+  const {listenFixtureWeb}=await import('./fixtures/loopback-web.ts');
+  const root=await mkdtemp(join(tmpdir(),'rundo-hosted-http-')),path=join(root,'ledger.sqlite');
+  const ledger=new Ledger(path),connection=new DatabaseSync(path);
+  t.after(async()=>{connection.close();ledger.close();await rm(root,{recursive:true,force:true});});
+  let now=Date.now();
+  const leases=new MockHostedLeases(connection,()=>now,true);
+  const app=mockHostedRoutes(c=>c.req.header('Authorization')==='Fixture'?who:{...who,actor:'other'},ledger,leases);
+  const http=await listenFixtureWeb(app);
+  t.after(()=>http.close());
+  async function reserve(){
+    const {task}=ledger.receive(who,{channel:'web',installation:'preview',thread:'local',messageId:randomUUID(),text:'fixture'},'preview-mock',60_000);
+    const requested={taskId:task.id,seconds:10};
+    const planned=await http.request('/v1/mock/hosted/plans',requested);
+    assert.equal(planned.status,200);
+    const {plan}=await planned.json() as {plan:{actionDigest:string}};
+    const confirmed={...requested,approved:true,actionDigest:plan.actionDigest};
+    const reserved=await http.request('/v1/mock/hosted/leases',confirmed);
+    assert.equal(reserved.status,201);
+    const {lease}=await reserved.json() as {lease:{id:string;expiresAt:number}};
+    return {task,confirmed,lease,path:'/v1/mock/hosted/leases/'+lease.id};
+  }
+  const approve=(task:ReturnType<Ledger['receive']>['task'])=>
+    ledger.decideApproval(who,task.id,{approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
+  const first=await reserve();
+  const launch=first.path+'/provision';
+  assert.equal((await http.request(launch,first.confirmed)).status,409);
+  assert.equal((await http.request(launch,undefined,'Other')).status,404);
+  approve(first.task);
+  assert.equal((await http.request(launch,{...first.confirmed,operation:'fixture-status'})).status,400);
+  const response=await http.request(launch,first.confirmed);
+  assert.equal(response.status,200);
+  const receipt=await response.json() as {resource:{state:string;resourceId:string};mockOnly:boolean;providerStarted:boolean};
+  assert.equal(receipt.mockOnly,true);
+  assert.equal(receipt.providerStarted,false);
+  assert.equal(receipt.resource.state,'ready');
+  assert.match(receipt.resource.resourceId,/^fixture_[a-f0-9-]{36}$/);
+  assert.deepEqual(await (await http.request(launch,first.confirmed)).json(),receipt);
+  assert.equal((await http.request(first.path+'/release',{},'Other')).status,404);
+  assert.deepEqual(await (await http.request(launch)).json(),receipt);
+  assert.equal((await http.request(first.path+'/release',{})).status,200);
+  const reviewed={resource:{state:'review'},mockOnly:true,providerStarted:false};
+  assert.deepEqual(await (await http.request(launch)).json(),reviewed);
+  assert.deepEqual(await (await http.request(launch,first.confirmed)).json(),reviewed);
+  const second=await reserve();
+  approve(second.task);
+  const later=second.path+'/provision';
+  assert.equal((await http.request(later,second.confirmed)).status,200);
+  now=second.lease.expiresAt;
+  assert.deepEqual(await (await http.request(later)).json(),reviewed);
+  assert.deepEqual(await (await http.request(later,second.confirmed)).json(),reviewed);
+});

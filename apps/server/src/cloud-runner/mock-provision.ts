@@ -12,7 +12,7 @@ type Options={
   mode:'readonly';timeoutMs:number;expiresBy:number;allowInternetAccess:false;
   network:Readonly<{allowPublicTraffic:false}>;
 };
-type MockTransport=(request:Readonly<Options>,signal:AbortSignal,who:Principal)=>Promise<unknown>;
+type MockTransport=(request:Readonly<Options>,signal:AbortSignal,who:Principal,leaseId:string)=>Promise<unknown>;
 const id=z.string().regex(/^fixture_[A-Za-z0-9_-]{3,90}$/);
 const reply=z.strictObject({resourceId:id,observation:z.looseObject({
   expiresAt:z.number().int().safe().nonnegative(),
@@ -85,7 +85,7 @@ export class MockHostedProvision {
       const proof=reply.safeParse(await Promise.race([this.createFixture(Object.freeze({
         templateId:plan.templateId,agentId:plan.agentId,imageDigest:plan.imageDigest,actionDigest:plan.actionDigest,workspaceId:plan.workspaceId,
         mode:'readonly',timeoutMs,expiresBy:startedAt+timeoutMs,allowInternetAccess:false,network:Object.freeze({allowPublicTraffic:false}),
-      }),signal,who),interrupted]));
+      }),signal,who,lease.id),interrupted]));
       signal.throwIfAborted();
       const current=this.lease(who,leaseId),now=this.now();
       if(proof.success&&current?.state==='active'&&current.expiresAt>now&&

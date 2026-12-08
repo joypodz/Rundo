@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
+import {MockSandboxProvider} from '@rundo/agent-drivers/mock-sandbox';
+import {checkMockSandbox} from './mock-sandbox-preflight.ts';
 import {approveHostedPlan} from './policy.ts';
 import {ensureMockHostedProvisionSchema,MockHostedProvision} from './mock-provision.ts';
 import {mockActiveTask,mockProvisionLeaseTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
@@ -27,8 +29,10 @@ export class MockHostedLeases {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
   private readonly taskBound:boolean;
+  private readonly sandbox:MockSandboxProvider;
   constructor(db:DatabaseSync,now=Date.now,taskBound=false){
     this.db=db;this.now=now;this.taskBound=taskBound;
+    this.sandbox=new MockSandboxProvider(now);
     db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_leases (
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,task_id TEXT NOT NULL,workspace_id TEXT NOT NULL,
       digest TEXT NOT NULL,reserved_credits INTEGER NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,
@@ -50,9 +54,11 @@ export class MockHostedLeases {
   fixedProvision(){
     // The route is always wired to this inert fixture, never a vendor transport.
     const cache=new MockTemplateCache(this.db);
-    return new MockHostedProvision(this.db,async (request,_signal,who)=>{
+    return new MockHostedProvision(this.db,async (request,signal,who,leaseId)=>{
       cache.resolve(who,{templateId:request.templateId,agentId:request.agentId,imageDigest:request.imageDigest,
         mode:request.mode,network:'none',credentials:'none'});
+      await checkMockSandbox(this.sandbox,who,leaseId,request.expiresBy,signal,this.now);
+      // Persist the rehearsal receipt, never the expired in-memory fixture's handle.
       return {resourceId:'fixture_'+randomUUID(),
         observation:{actionDigest:request.actionDigest,workspaceId:request.workspaceId,imageDigest:request.imageDigest,
           mode:request.mode,network:'none',credentials:'none',snapshot:'none',expiresAt:request.expiresBy}};
