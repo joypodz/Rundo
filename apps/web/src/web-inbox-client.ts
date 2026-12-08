@@ -4,7 +4,7 @@ import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
 import {PlanStepsView,type PlanStepView,type PlanEdit} from './web-plan-view.ts';
-import {ArtifactListView,SettingsNavView,TaskTreeView,type ArtifactChoice,type SettingsChoice,type TaskBranch} from './web-workspace-views.ts';
+import {ArtifactListView,SettingsNavView,TaskTreeView,TaskApprovalView,type TaskDecision,type ArtifactChoice,type SettingsChoice,type TaskBranch} from './web-workspace-views.ts';
 
 const bridge=Object.freeze({
   mount(element:Element){
@@ -17,6 +17,15 @@ const bridge=Object.freeze({
         // Locking must clear identity-scoped data before another token is used.
         flushSync(()=>root.render(null));
       },
+    });
+  },
+  mountTaskApproval(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({
+      render(enabled:boolean,decide:(kind:TaskDecision)=>void){
+        flushSync(()=>root.render(h(TaskApprovalView,{enabled,decide})));
+      },
+      clear(){flushSync(()=>root.render(null));},
     });
   },
   mountPlan(element:Element){

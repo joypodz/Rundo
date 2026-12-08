@@ -70,6 +70,9 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
     };
   };
   const sent:string[]=[],filePosts:string[]=[],planPosts:string[]=[],list:string[]=[],buttons=new Map<string,Handler>();let loseFileAck=false,losePlanAck=false,loseNext=false,streams=0,cutStream=false;const cursors:string[]=[];let finishOnStream:(()=>Promise<void>)|undefined;
+  let approvalCheck:'unauthorized'|'expired'|'changed'|undefined;
+  const approvalPosts:string[]=[];
+  let blockedApprovalRead:{id:string;started:()=>void;release:Promise<void>}|undefined;
   const hostedRequests:string[]=[],offerRequests:string[]=[];let loseOfferAck=false;
   let blockStream:{started:()=>void;release:Promise<void>;signal?:AbortSignal}|undefined;
   let blockInbox:{started:()=>void;release:Promise<void>}|undefined;
@@ -100,7 +103,15 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountArtifacts(){
+  const rundoInboxView={mountTaskApproval(){
+    return {clear(){for(const id of ['approve','reject'])element(id).disabled=true;},
+      render(enabled:boolean,decide:(kind:'approve'|'reject')=>unknown){
+        for(const kind of ['approve','reject'] as const){
+          element(kind).disabled=!enabled;
+          element(kind).addEventListener('click',()=>decide(kind) as void);
+        }
+      }};
+  },mountArtifacts(){
     const names=new Set<string>();
     const clear=()=>{for(const name of names)buttons.delete(name);names.clear();};
     return {clear,render(choices:ArtifactChoice[],take:(id:string,key:string)=>unknown){
@@ -179,6 +190,23 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
         const blocked=blockDefault;blocked.started();await blocked.release;
       }
       if(url.startsWith('/v1/mock/hosted/'))hostedRequests.push(config.method+' '+url);
+      if(config.method==='GET'&&/^\/v1\/tasks\/[0-9a-f-]+$/.test(url)){
+        if(approvalCheck==='unauthorized'){approvalCheck=undefined;return new Response(null,{status:401});}
+        if(approvalCheck==='expired'||approvalCheck==='changed'){
+          const variant=approvalCheck;approvalCheck=undefined;
+          const original=await app.request(url,config);
+          const data=await original.json() as {task:{approval:{state:string;actionDigest:string}}};
+          if(variant==='expired')data.task.approval.state='expired';
+          else data.task.approval.actionDigest=data.task.approval.actionDigest==='f'.repeat(64)?'0'.repeat(64):'f'.repeat(64);
+          return Response.json(data);
+        }
+        if(blockedApprovalRead&&url==='/v1/tasks/'+blockedApprovalRead.id){
+          const current=blockedApprovalRead;blockedApprovalRead=undefined;
+          const response=await app.request(url,config);current.started();await current.release;
+          return response; // Simulate a response already queued when the session was locked.
+        }
+      }
+      if(config.method==='POST'&&url.endsWith('/approval'))approvalPosts.push(url);
       const response=await app.request(url,config);
       if(loseNextTrace&&url.endsWith('/trace')){
         loseNextTrace=false;
@@ -742,7 +770,17 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('stop-wait').disabled,true);
   assert.equal(element('cancel').disabled,true);
   const rejected=await submit('reject synthetic');
+  assert.equal(element('task-approval').hidden,false);
+  const baselinePosts=approvalPosts.length;
+  for(const result of ['unauthorized','expired','changed'] as const){
+    approvalCheck=result;
+    await fire('reject');
+    assert.equal(approvalPosts.length,baselinePosts);
+    assert.match(element('web-status').textContent,result==='unauthorized'?/令牌未通过验证/:/审批已变化/);
+  }
   await fire('reject');
+  assert.equal(approvalPosts.length,baselinePosts+1);
+  assert.equal(element('task-approval').hidden,true);
   assert.equal(details().id,rejected.id);
   assert.equal(details().approval,'rejected');
   assert.equal(details().state,'cancelled');
@@ -1092,6 +1130,29 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(element('web-output').textContent,'');
   assert.equal(element('runtime-output').textContent,'');
   assert.equal(element('web-id').value,'');
+  const foundApproval=await app.request('/v1/tasks',{
+    method:'POST',headers:planHeaders,body:JSON.stringify({...WebChannelSource,messageId:randomUUID(),text:'lock approval fixture'}),
+  });
+  assert.equal(foundApproval.status,201);
+  const {task:lockedApproval}=await foundApproval.json() as {task:{id:string}};
+  element('web-token').value=token;
+  await fire('unlock-form','submit');
+  element('web-id').value=lockedApproval.id;
+  await fire('find-form','submit');
+  assert.equal(element('task-approval').hidden,false);
+  const savedClick=element('approve').actions.get('click')!;
+  const oldPosts=approvalPosts.length;
+  const approvalEntered=Promise.withResolvers<void>(),approvalRelease=Promise.withResolvers<void>();
+  blockedApprovalRead={id:lockedApproval.id,started:approvalEntered.resolve,release:approvalRelease.promise};
+  const lateApproval=fire('approve');
+  await approvalEntered.promise;
+  await fire('lock');
+  approvalRelease.resolve();
+  await lateApproval;
+  await savedClick({preventDefault(){}});
+  assert.equal(approvalPosts.length,oldPosts);
+  assert.equal(element('task-approval').hidden,true);
+  assert.equal(db.get(who,lockedApproval.id)?.approval?.state,'pending');
   const tasksBeforeReload=db.webTasks(who,'','all').length;
   element('web-token').value=token;
   await fire('unlock-form','submit');

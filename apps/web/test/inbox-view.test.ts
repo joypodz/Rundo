@@ -4,7 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {InboxView} from '../src/web-inbox-view.ts';
 import {PlanStepsView} from '../src/web-plan-view.ts';
-import {ArtifactListView,SettingsNavView,TaskTreeView} from '../src/web-workspace-views.ts';
+import {ArtifactListView,SettingsNavView,TaskTreeView,TaskApprovalView} from '../src/web-workspace-views.ts';
 
 test('React inbox renders ordered regions and actions as inert text without calling them',()=>{
   const render=renderToStaticMarkup(createElement(InboxView,{sections:[
@@ -53,4 +53,13 @@ test('React artifact actions keep private preview separate from explicit child i
     {key:'preview',label:'result<.log>'},{key:'grant',label:'授权给下一个子任务',pressed:false},
   ]}],take:()=>assert.fail('Rendering must not open or grant any artifact')}));
   assert.equal(html,'<li class="rundo-actions"><button type="button" class="rundo-action">result&lt;.log&gt;</button><button aria-pressed="false" type="button" class="rundo-action">授权给下一个子任务</button></li>');
+});
+
+test('React task approval renders disabled native controls and is not a plan confirmation',()=>{
+  const html=renderToStaticMarkup(createElement(TaskApprovalView,{enabled:false,decide:()=>assert.fail('Rendering cannot submit an approval')}));
+  assert.match(html,/role="group" aria-label="任务启动审批"/);
+  assert.match(html,/id="approve" disabled="" type="button"/);
+  assert.match(html,/id="reject" disabled="" type="button"/);
+  assert.match(html,/不确认分派计划/);
+  assert.doesNotMatch(html,/actionDigest|approvalId/);
 });

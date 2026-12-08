@@ -24,6 +24,7 @@ const inboxBundle=await readFile(new URL('../apps/web/dist/web-inbox.js',import.
 const sandbox=vm.createContext({console,TextEncoder,TextDecoder,URL,setTimeout,clearTimeout,queueMicrotask});
 vm.runInContext(inboxBundle,sandbox);
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mount',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTaskApproval',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountPlan',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTree',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountSettings',sandbox),'function');

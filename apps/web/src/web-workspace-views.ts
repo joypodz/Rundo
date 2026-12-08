@@ -26,3 +26,16 @@ export function SettingsNavView({choices,select}:{choices:SettingsChoice[];selec
     'aria-pressed':row.active,onClick:()=>select(row.panel),
   },row.label)));
 }
+
+export type TaskDecision='approve'|'reject';
+
+/** Only the controller can supply or submit the bound approval; the card gets no credential. */
+export function TaskApprovalView({enabled,decide}:{enabled:boolean;decide:(kind:TaskDecision)=>void}){
+  return h('div',{role:'group','aria-label':'任务启动审批'},
+    h('p',null,'批准启动当前任务，或拒绝此次启动。此处不确认分派计划。'),
+    h('div',{className:'rundo-actions'},
+      h(WorkspaceAction,{id:'approve',disabled:!enabled,onClick:()=>decide('approve')},'批准启动'),
+      h(WorkspaceAction,{id:'reject',disabled:!enabled,onClick:()=>decide('reject')},'拒绝'),
+    ),
+  );
+}

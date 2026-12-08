@@ -78,8 +78,11 @@ ${webPlanCardHtml}
 <section aria-labelledby="task-heading"><h2 id="task-heading">任务状态</h2>
 <form id="find-form" autocomplete="off"><label for="web-id">任务 ID</label>
 <input id="web-id" maxlength="36" required spellcheck="false"><button id="find" disabled>读取任务</button></form>
-<div class="actions"><button id="approve" disabled>批准启动</button><button id="reject" disabled>拒绝</button>
-<button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
+<div id="task-approval" hidden><div role="group" aria-label="任务启动审批">
+<p>批准启动当前任务，或拒绝此次启动。此处不确认分派计划。</p>
+<div class="actions"><button id="approve" type="button" disabled>批准启动</button><button id="reject" type="button" disabled>拒绝</button></div>
+</div></div>
+<div class="actions"><button id="cancel" disabled>取消任务</button><button id="refresh" disabled>刷新状态</button><button id="wait" disabled>等待结果</button><button id="stop-wait" disabled>停止等待</button></div>
 <p id="web-recovery" aria-live="polite"></p>
 <pre id="web-task-context" aria-label="此任务显式引用的内容"></pre>
 <p id="web-status" role="status">输入本机令牌后开始。</p><pre id="web-output" aria-label="任务状态、任务树和轨迹"></pre></section>
@@ -195,6 +198,23 @@ const states=new Set(['queued','submitting','running','cancel_requested',...term
 const decisions=new Set(['pending','approved','rejected','expired','withdrawn']);
 let token='',operation,selected,draft,historyCursor,projectCursor;
 let projectArtifacts=new Map(),agentMention,mentionEpoch=0;
+const approvalElement=by('task-approval');
+const approvalView=${reactInbox?'globalThis.rundoInboxView.mountTaskApproval(approvalElement)':'null'};
+const approvalBindings=new WeakMap();
+function pendingApproval(task){
+  const a=task.approval;
+  return task.state==='queued'&&a?.state==='pending'&&typeof a.id==='string'&&uuid.test(a.id)&&
+    typeof a.actionDigest==='string'&&digest.test(a.actionDigest)?{id:a.id,digest:a.actionDigest}:undefined;
+}
+function showTaskApproval(ready){
+  const snapshot=selected;
+  const visible=Boolean(token&&snapshot?.id===target.value.trim()&&approvalBindings.has(snapshot));
+  approvalElement.hidden=!visible;
+  if(approvalView){
+    if(!visible)approvalView.clear();
+    else approvalView.render(ready,kind=>{if(ready&&snapshot===selected)return change(kind);});
+  }else by('approve').disabled=by('reject').disabled=!(visible&&ready);
+}
 function controls(){
   const ready=Boolean(token&&!operation),current=Boolean(ready&&selected&&selected.id===target.value.trim());
   // Watching a task is read-only and must not take the composer offline.
@@ -216,7 +236,7 @@ function controls(){
   by('project-history-open').disabled=!ready;
   by('project-history-more').disabled=!(ready&&projectCursor);by('find').disabled=!ready;
   by('history').disabled=by('history-filter').disabled=!ready;by('more').disabled=!(ready&&historyCursor);
-  by('approve').disabled=by('reject').disabled=!(current&&selected.approval==='pending');
+  showTaskApproval(current);
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
   detailControls(current,selected);followControls();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
@@ -329,6 +349,8 @@ async function inspect(run,id){
   by('web-task-context').textContent=context.join('\n');
   selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
+  const binding=pendingApproval(task);
+  if(binding)approvalBindings.set(selected,binding);
   renderDetail(id,nodes);
   const events=c.events.slice(0,50).filter(e=>e&&Number.isSafeInteger(e.seq)&&
     (e.kind==='approval'?decisions.has(e.state):['state','snapshot'].includes(e.kind)&&states.has(e.state)))
@@ -655,23 +677,30 @@ by('more').addEventListener('click',()=>history(true));
 by('find-form').addEventListener('submit',view);
 by('refresh').addEventListener('click',view);
 function change(kind){
-  const id=target.value.trim();
-  if(!selected||selected.id!==id)return;
+  const id=target.value.trim(),snapshot=selected;
+  if(!snapshot||snapshot.id!==id||!['approve','reject','cancel'].includes(kind))return;
+  const presented=approvalBindings.get(snapshot);
+  if(kind!=='cancel'&&!presented)return;
   return act(async run=>{
     const current=record(await request(run,path(id)),id);
+    if(snapshot!==selected||target.value.trim()!==id||run.signal.aborted)throw Error('stale task');
     if(kind==='cancel'){
       if(!terminal.has(current.state)&&current.state!=='cancel_requested')await request(run,path(id)+'/cancel','POST');
-    }else{
-      const a=current.approval;
-      if(a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)){
-        await request(run,path(id)+'/approval','POST',{approvalId:a.id,actionDigest:a.actionDigest,decision:kind});
-      }
+      await inspect(run,id);
+      return '已重新读取任务。取消请求不等于任务已经停止。';
     }
+    const confirmed=pendingApproval(current);
+    if(confirmed?.id!==presented.id||confirmed?.digest!==presented.digest){
+      await inspect(run,id);
+      return '审批已变化，请重新核对任务。未提交决定。';
+    }
+    await request(run,path(id)+'/approval','POST',{approvalId:presented.id,actionDigest:presented.digest,decision:kind});
     await inspect(run,id);
-    return '已重新读取任务。取消请求不等于任务已经停止。';
+    return '已提交审批决定并重新读取任务。';
   });
 }
-for(const kind of ['approve','reject','cancel'])by(kind).addEventListener('click',()=>change(kind));
+if(!approvalView)for(const kind of ['approve','reject'])by(kind).addEventListener('click',()=>change(kind));
+by('cancel').addEventListener('click',()=>change('cancel'));
 by('wait').addEventListener('click',()=>{
   const id=target.value.trim();
   if(!selected||selected.id!==id)return;
