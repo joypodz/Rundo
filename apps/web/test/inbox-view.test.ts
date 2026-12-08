@@ -4,6 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {InboxView} from '../src/web-inbox-view.ts';
 import {PlanStepsView} from '../src/web-plan-view.ts';
+import {ArtifactListView,SettingsNavView,TaskTreeView} from '../src/web-workspace-views.ts';
 
 test('React inbox renders ordered regions and actions as inert text without calling them',()=>{
   const render=renderToStaticMarkup(createElement(InboxView,{sections:[
@@ -29,4 +30,27 @@ test('React plan lists editable Mock steps and disables unavailable or confirmed
   assert.match(view(true),/<input id="plan-step-inspect" type="checkbox" checked=""\/><label for="plan-step-inspect">检查 &lt;状态&gt;<\/label>/);
   assert.match(view(true),/<input id="plan-step-prepare" type="checkbox" disabled=""\/>/);
   assert.match(view(false),/<input id="plan-step-inspect" type="checkbox" disabled="" checked=""\/>/);
+});
+
+test('React task tree preserves nesting, selection, and inert labels',()=>{
+  const html=renderToStaticMarkup(createElement(TaskTreeView,{branches:[{
+    id:'parent',label:'<父>',current:true,children:[{id:'child',label:'子任务 · 待审批',current:false,children:[]}],
+  }],open:()=>assert.fail('Rendering must not select a task')}));
+  assert.equal(html,'<li><button type="button" aria-current="true">&lt;父&gt;</button><ul><li><button type="button">子任务 · 待审批</button></li></ul></li>');
+});
+
+test('React settings navigation anchors selection to the existing panel',()=>{
+  const html=renderToStaticMarkup(createElement(SettingsNavView,{choices:[
+    {id:'settings-show-providers',panel:'providers',label:'Agent 声明',active:true},
+    {id:'settings-show-safety',panel:'safety',label:'审批与安全',active:false},
+  ],select:()=>assert.fail('Rendering must not change settings')}));
+  assert.match(html,/id="settings-show-providers" type="button" aria-controls="settings-providers" aria-pressed="true"/);
+  assert.match(html,/id="settings-show-safety" type="button" aria-controls="settings-safety" aria-pressed="false"/);
+});
+
+test('React artifact actions keep private preview separate from explicit child input grants',()=>{
+  const html=renderToStaticMarkup(createElement(ArtifactListView,{choices:[{id:'artifact-fixture',actions:[
+    {key:'preview',label:'result<.log>'},{key:'grant',label:'授权给下一个子任务',pressed:false},
+  ]}],take:()=>assert.fail('Rendering must not open or grant any artifact')}));
+  assert.equal(html,'<li><button type="button">result&lt;.log&gt;</button><button type="button" aria-pressed="false">授权给下一个子任务</button></li>');
 });

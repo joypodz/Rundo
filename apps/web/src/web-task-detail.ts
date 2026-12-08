@@ -61,10 +61,18 @@ export const webTaskDetailScript=webMarkdownPreviewScript+webCsvPreviewScript+we
 let diffSelectionStale=false,reportFocus,reportDraft,reportNotesEpoch=0;
 let detailId,childDraft,artifactDraft,fileDraft,diffDraft,diffBlocks,diffReview,artifactRefs=new Set(),selectedRefs=new Set(),childrenInTree=[];
 const artifactRef=/^artifact:\/\/([0-9a-f-]{36})$/;
+const treeRoot=by('web-tree');
+const treeView=inboxView?globalThis.rundoInboxView.mountTree(treeRoot):null;
+const artifactRoot=by('web-artifacts');
+const artifactView=inboxView?globalThis.rundoInboxView.mountArtifacts(artifactRoot):null;
+let treeEpoch=0,artifactEpoch=0;
 function clearTaskExtras(){
+  treeEpoch++;artifactEpoch++;
   detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();clearCsvPreview();clearWorkbook();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
-  for(const name of ['web-tree','web-artifacts','artifact-output','child-status'])by(name).textContent='';
+  if(treeView)treeView.clear();else treeRoot.textContent='';
+  if(artifactView)artifactView.clear();else artifactRoot.textContent='';
+  for(const name of ['artifact-output','child-status'])by(name).textContent='';
   for(const name of ['child-prompt','artifact-name','artifact-text','artifact-file','diff-target','diff-before','diff-after','diff-simulate-base'])by(name).value='';
 }
 function detailControls(current,selected){
@@ -85,27 +93,34 @@ function renderDetail(id,nodes){
     by('detail-task').textContent='当前任务：'+id+(selected?.mode==='direct'?'（直连 Mock，不允许子任务）':'');
   }
   childrenInTree=[...new Set(nodes.filter(row=>row.depth>0).map(row=>row.id))].slice(0,8);
-  const tree=by('web-tree');tree.textContent='';
   const groups=new Map();
   for(const row of nodes){
     const branch=groups.get(row.parentId)??[];branch.push(row);groups.set(row.parentId,branch);
   }
+  const project=rows=>rows.map(row=>({id:row.id,current:row.id===id,
+    label:(row.depth?'子任务':'当前任务')+' '+row.id+' · '+row.state+
+      (row.approval==='pending'?' · 待审批':'')+(row.mockObservedMs===undefined?'':' · 已观察 '+row.mockObservedMs+' 毫秒'),
+    children:project(groups.get(row.id)??[]),
+  }));
+  const branches=project(groups.get(null)??[]);
+  const epoch=++treeEpoch;
+  const open=nodeId=>{if(!token||epoch!==treeEpoch||detailId!==id||operation||!nodes.some(row=>row.id===nodeId))return;target.value=nodeId;return view();};
+  if(treeView){treeView.render(branches,open);return;}
+  treeRoot.textContent='';
   function draw(parent,rows){
     for(const row of rows){
       const container=document.createElement('li'),button=document.createElement('button');
-      button.type='button';button.textContent=(row.depth?'子任务':'当前任务')+' '+row.id+' · '+row.state+
-        (row.approval==='pending'?' · 待审批':'')+(row.mockObservedMs===undefined?'':' · 已观察 '+row.mockObservedMs+' 毫秒');
-      if(row.id===id)button.setAttribute('aria-current','true');
-      button.addEventListener('click',()=>{if(detailId!==id||operation)return;target.value=row.id;return view();});
+      button.type='button';button.textContent=row.label;
+      if(row.current)button.setAttribute('aria-current','true');
+      button.addEventListener('click',()=>open(row.id));
       container.append(button);
-      const children=groups.get(row.id);
-      if(children?.length){
-        const list=document.createElement('ul');draw(list,children);container.append(list);
+      if(row.children.length){
+        const list=document.createElement('ul');draw(list,row.children);container.append(list);
       }
       parent.append(container);
     }
   }
-  draw(tree,groups.get(null)??[]);
+  draw(treeRoot,branches);
 
 }
 function chosenTask(){
@@ -145,65 +160,72 @@ by('child-form').addEventListener('submit',event=>{
 });
 async function showArtifactList(run,id){
   const {artifacts}=await request(run,path(id)+'/artifacts');
-  if(!Array.isArray(artifacts)||artifacts.length>8)throw Error('artifacts');
-  const list=by('web-artifacts');list.textContent='';artifactRefs=new Set();
+  if(chosenTask()!==id||!Array.isArray(artifacts)||artifacts.length>8)throw Error('artifacts');
+  const items=new Map();
   for(const item of artifacts){
     const match=artifactRef.exec(item?.ref);
-    if(!match||!uuid.test(match[1])||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md|csv)$/.test(item.name)||
+    if(!match||!uuid.test(match[1])||items.has(item.ref)||typeof item.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,60}\.(?:txt|log|diff|md|csv)$/.test(item.name)||
       !Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>16384)throw Error('artifact');
-    const [ref,resource]=match;artifactRefs.add(ref);
-    const cell=document.createElement('li'),open=document.createElement('button');
-    open.type='button';open.textContent=item.name;
-    open.addEventListener('click',()=>{
-      if(chosenTask()!==id||!artifactRefs.has(ref))return;
-      return act(async active=>{
-        diffReview=undefined;
-        const payload=await showArtifactPreview(active,resource,item.name);
-        if(/\.(?:txt|md|csv)$/.test(item.name)){
-          const text=payload.text.replace(/\r\n?/g,'\n');
-          reportFocus={task:id,resource,text};by('report-selection').value=text;by('report-notes').hidden=false;
-        }
-        return payload.truncated?'已显示截断预览。':'已显示产物预览。';
-      });
-    });
-    const grant=document.createElement('button');
-    grant.type='button';grant.textContent='授权给下一个子任务：'+item.name;
-    grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
-    grant.addEventListener('click',()=>{
-      if(chosenTask()!==id||operation||!artifactRefs.has(ref))return;
-      if(selectedRefs.has(ref))selectedRefs.delete(ref);else selectedRefs.add(ref);
-      grant.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
-    });
-    const full=document.createElement('button');
-    full.type='button';full.textContent='查看完整文本：'+item.name;
-    full.addEventListener('click',()=>{
-      if(chosenTask()!==id||!artifactRefs.has(ref))return;
-      return act(async active=>{
-        const text=await readPrivateArtifactText(active,resource,item.name,item.bytes);
-        if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
-        diffReview=undefined;clearReportNotes();clearMarkdownPreview();clearCsvPreview();by('artifact-output').textContent=text;
-        return '已读取完整的本机私有产物，没有外发。';
-      });
-    });
-    cell.append(open);cell.append(full);cell.append(grant);
-    if(item.name.endsWith('.diff')){
-      const review=document.createElement('button');
-      review.type='button';review.textContent='审查差异：'+item.name;
-      review.addEventListener('click',()=>{
-        if(chosenTask()!==id||!artifactRefs.has(ref))return;
-        return act(async run=>{
-          diffReview=undefined;
-          await showArtifactPreview(run,resource,item.name);
-          const pending=await request(run,reviewPath(id,resource),'POST',{});
-          diffReview=decodeReview(pending,id,resource);
-          return '已打开这份模拟差异。审查只记录决定，不修改文件。';
-        });
-      });
-      cell.append(review);
-    }
-    list.append(cell);
+    items.set(item.ref,{name:item.name,bytes:item.bytes,resource:match[1]});
   }
-  return artifacts.length;
+  artifactRefs=new Set(items.keys());
+  selectedRefs=new Set([...selectedRefs].filter(ref=>artifactRefs.has(ref)));
+  const epoch=++artifactEpoch;
+  function draw(){
+    const choices=[...items].map(([id,item])=>({id,actions:[
+      {key:'preview',label:item.name},
+      {key:'full',label:'查看完整文本：'+item.name},
+      {key:'grant',label:'授权给下一个子任务：'+item.name,pressed:selectedRefs.has(id)},
+      ...(item.name.endsWith('.diff')?[{key:'review',label:'审查差异：'+item.name}]:[]),
+    ]}));
+    if(artifactView){artifactView.render(choices,take);return;}
+    artifactRoot.textContent='';
+    for(const row of choices){
+      const cell=document.createElement('li');
+      for(const action of row.actions){
+        const button=document.createElement('button');
+        button.type='button';button.textContent=action.label;
+        if(action.pressed!==undefined)button.setAttribute('aria-pressed',String(action.pressed));
+        button.addEventListener('click',()=>take(row.id,action.key,button));
+        cell.append(button);
+      }
+      artifactRoot.append(cell);
+    }
+  }
+  function take(ref,key,button){
+    const item=items.get(ref);
+    if(epoch!==artifactEpoch||chosenTask()!==id||operation||!item||!artifactRefs.has(ref))return;
+    const {name,resource,bytes}=item;
+    if(key==='grant'){
+      if(selectedRefs.has(ref))selectedRefs.delete(ref);else selectedRefs.add(ref);
+      if(artifactView)draw();else button?.setAttribute('aria-pressed',String(selectedRefs.has(ref)));
+      return;
+    }
+    if(key==='preview')return act(async active=>{
+      diffReview=undefined;
+      const payload=await showArtifactPreview(active,resource,name);
+      if(/\.(?:txt|md|csv)$/.test(name)){
+        const text=payload.text.replace(/\r\n?/g,'\n');
+        reportFocus={task:id,resource,text};by('report-selection').value=text;by('report-notes').hidden=false;
+      }
+      return payload.truncated?'已显示截断预览。':'已显示产物预览。';
+    });
+    if(key==='full')return act(async active=>{
+      const text=await readPrivateArtifactText(active,resource,name,bytes);
+      if(operation!==active||chosenTask()!==id||!artifactRefs.has(ref))throw Error('stale');
+      diffReview=undefined;clearReportNotes();clearMarkdownPreview();clearCsvPreview();by('artifact-output').textContent=text;
+      return '已读取完整的本机私有产物，没有外发。';
+    });
+    if(key==='review'&&name.endsWith('.diff'))return act(async active=>{
+      diffReview=undefined;
+      await showArtifactPreview(active,resource,name);
+      const pending=await request(active,reviewPath(id,resource),'POST',{});
+      diffReview=decodeReview(pending,id,resource);
+      return '已打开这份模拟差异。审查只记录决定，不修改文件。';
+    });
+  }
+  draw();
+  return items.size;
 }
 async function readPrivateArtifactText(run,id,name,bytes){
   const response=await fetch('/v1/artifacts/'+id,{

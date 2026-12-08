@@ -13,7 +13,7 @@ export const webSettingsHtml=`
 <div class="settings-title"><h2 id="settings-heading">本机 Mock 设置</h2>
 <div class="actions"><button id="settings-lock" type="button">锁定</button><button id="settings-close" type="button">关闭设置</button></div></div>
 <div class="settings-grid">
-<nav aria-label="设置分区">
+<nav id="settings-nav" aria-label="设置分区">
 <button type="button" id="settings-show-providers" aria-controls="settings-providers" aria-pressed="false">Agent 声明</button>
 <button type="button" id="settings-show-orchestration" aria-controls="settings-orchestration" aria-pressed="false">主会话与分派</button>
 <button type="button" id="settings-show-nodes" aria-controls="settings-nodes" aria-pressed="false">设备与渠道</button>
@@ -55,19 +55,27 @@ ${webWatchdogSettingsHtml}
 
 export const webSettingsScript=String.raw`
 const settingsPanels=['providers','orchestration','nodes','safety'];
+const settingsLabels=['Agent 声明','主会话与分派','设备与渠道','审批与安全'];
 const settingsDialog=by('local-settings');
+const settingsView=inboxView?globalThis.rundoInboxView.mountSettings(by('settings-nav')):null;
 let settingsRevision=0,settingsActive=false;
 function settingsControls(ready){by('settings-open').disabled=!ready;}
 function settingsTab(name){
   for(const panel of settingsPanels){
     by('settings-'+panel).hidden=panel!==name;
-    by('settings-show-'+panel).setAttribute('aria-pressed',String(panel===name));
+    if(!settingsView)by('settings-show-'+panel).setAttribute('aria-pressed',String(panel===name));
+  }
+  if(settingsView){
+    const revision=settingsRevision;
+    settingsView.render(settingsPanels.map((panel,index)=>({
+      panel,id:'settings-show-'+panel,label:settingsLabels[index],active:panel===name,
+    })),panel=>{if(token&&settingsActive&&revision===settingsRevision&&settingsPanels.includes(panel))settingsTab(panel);});
   }
 }
 function resetSettings(){
   settingsRevision++;settingsActive=false;
   if(settingsDialog.open)settingsDialog.close();
-  settingsTab('');clearPairInventory();by('pair-inventory').hidden=true;
+  settingsTab('');clearPairInventory();resetThreadPreview();by('pair-inventory').hidden=true;
   for(const id of ['settings-catalog','settings-pairing','settings-channels','settings-approval','settings-composer-default','settings-depth','settings-steps','settings-action-budget','settings-watchdog'])by(id).hidden=true;
   by('settings-feedback').textContent=by('settings-modes').textContent=by('settings-schedules').textContent='';
 }
@@ -75,7 +83,7 @@ function settingsFeedback(message){if(settingsActive)by('settings-feedback').tex
 by('settings-close').addEventListener('click',resetSettings);
 by('settings-lock').addEventListener('click',lock);
 settingsDialog.addEventListener('close',()=>{if(settingsActive&&!settingsDialog.open)resetSettings();});
-for(const name of settingsPanels)by('settings-show-'+name).addEventListener('click',()=>{if(settingsActive)settingsTab(name);});
+if(!settingsView)for(const name of settingsPanels)by('settings-show-'+name).addEventListener('click',()=>{if(settingsActive)settingsTab(name);});
 by('settings-open').addEventListener('click',()=>{
   if(!token||operation||settingsActive)return;
   const revision=++settingsRevision;

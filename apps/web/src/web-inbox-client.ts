@@ -3,6 +3,7 @@ import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
 import {PlanStepsView,type PlanStepView,type PlanEdit} from './web-plan-view.ts';
+import {ArtifactListView,SettingsNavView,TaskTreeView,type ArtifactChoice,type SettingsChoice,type TaskBranch} from './web-workspace-views.ts';
 
 const bridge=Object.freeze({
   mount(element:Element){
@@ -22,6 +23,32 @@ const bridge=Object.freeze({
     return Object.freeze({
       render(steps:PlanStepView[],editable:boolean,edit:PlanEdit){
         flushSync(()=>root.render(h(PlanStepsView,{steps,editable,edit})));
+      },
+      clear(){flushSync(()=>root.render(null));},
+    });
+  },
+  mountTree(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({
+      render(branches:TaskBranch[],open:(id:string)=>void){
+        flushSync(()=>root.render(h(TaskTreeView,{branches,open})));
+      },
+      clear(){flushSync(()=>root.render(null));},
+    });
+  },
+  mountSettings(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({
+      render(choices:SettingsChoice[],select:(panel:string)=>void){
+        flushSync(()=>root.render(h(SettingsNavView,{choices,select})));
+      },
+    });
+  },
+  mountArtifacts(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({
+      render(choices:ArtifactChoice[],take:(id:string,key:string)=>void){
+        flushSync(()=>root.render(h(ArtifactListView,{choices,take})));
       },
       clear(){flushSync(()=>root.render(null));},
     });

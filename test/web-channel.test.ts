@@ -15,6 +15,7 @@ import {makeApp} from '../apps/server/src/app.ts';
 import {makeWebScript} from '../apps/web/src/workspace.ts';
 import type {InboxSection} from '../apps/web/src/web-inbox-view.ts';
 import type {PlanStepView,PlanEdit} from '../apps/web/src/web-plan-view.ts';
+import type {ArtifactChoice,SettingsChoice,TaskBranch} from '../apps/web/src/web-workspace-views.ts';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 
 for(const reactInbox of [false,true])
@@ -98,7 +99,39 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountPlan(){
+  const rundoInboxView={mountArtifacts(){
+    const names=new Set<string>();
+    const clear=()=>{for(const name of names)buttons.delete(name);names.clear();};
+    return {clear,render(choices:ArtifactChoice[],take:(id:string,key:string)=>unknown){
+      clear();
+      for(const row of choices)for(const action of row.actions){
+        names.add(action.label);buttons.set(action.label,()=>take(row.id,action.key) as void);
+      }
+    }};
+  },mountTree(target:unknown){
+    assert.equal(target,topologyList);
+    return {clear(){topology.length=0;},render(branches:TaskBranch[],open:(id:string)=>unknown){
+      const draw=(rows:TaskBranch[]):DomNode[]=>rows.map(row=>{
+        const item=node('li'),button=node('button');button.textContent=row.label;
+        if(row.current)button.setAttribute('aria-current','true');
+        button.addEventListener('click',()=>open(row.id) as void);
+        item.append(button);
+        if(row.children.length){
+          const group=node('ul');for(const child of draw(row.children))group.append(child);item.append(group);
+        }
+        return item;
+      });
+      topology.splice(0,topology.length,...draw(branches));
+    }};
+  },mountSettings(){
+    return {render(choices:SettingsChoice[],select:(panel:string)=>unknown){
+      for(const choice of choices){
+        const button=element(choice.id);
+        button.setAttribute('aria-pressed',String(choice.active));
+        button.addEventListener('click',()=>select(choice.panel) as void);
+      }
+    }};
+  },mountPlan(){
     return {clear(){planViewSnapshots.length=0;},render(rows:PlanStepView[],editable:boolean,edit:PlanEdit){
       planViewSnapshots.push({rows,editable,edit});
     }};
@@ -230,6 +263,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.match(element('catalog-output').textContent,/密钥（必填声明）/);
   await fire('settings-show-orchestration');
   assert.equal(element('settings-providers').hidden,true);
+  const previousSettingsAction=element('settings-show-orchestration').actions.get('click')!;
   assert.match(element('settings-modes').textContent,/直连不会创建子任务/);
   await fire('settings-show-nodes');
   assert.equal(element('settings-nodes').hidden,false);
@@ -240,6 +274,12 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.match(element('pair-nodes-status').textContent,/暂无已配对/);
   await fire('settings-close');
   assert.equal(settingsDialog.open,false);
+  await fire('settings-open');
+  if(reactInbox){
+    await previousSettingsAction({preventDefault(){}});
+    assert.equal(element('settings-providers').hidden,false);
+  }
+  await fire('settings-close');
   assert.equal(element('settings-nodes').hidden,true);
 
   element('thread-preview-id').value='CFIXTURE:1000000000.000001';
@@ -579,6 +619,8 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.equal(topology[0],rootNode);
   corruptTree=false;
   assert.ok(leaf.handler);
+  await leaf.handler({preventDefault(){}});
+  assert.equal(details().id,grandchild.id);
   await leaf.handler({preventDefault(){}});
   assert.equal(details().id,grandchild.id);
   element('web-id').value=child.id;

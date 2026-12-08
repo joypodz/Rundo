@@ -18,6 +18,9 @@ const sandbox=vm.createContext({console,TextEncoder,TextDecoder,URL,setTimeout,c
 vm.runInContext(inboxBundle,sandbox);
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mount',sandbox),'function');
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountPlan',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountTree',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountSettings',sandbox),'function');
+assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mountArtifacts',sandbox),'function');
 assert.match(webHtml,/<header>.*id="web-pulse".*<\/header>/);
 assert.match(webHtml,/<nav class="workspace-nav"[^>]+>.*href="#canvas-heading".*<\/nav>/);
 console.log('React shell / Vite build: assets match the Mock service and both client views loaded.');
