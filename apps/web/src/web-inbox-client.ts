@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {ApprovalPreferenceView,type ApprovalPreferenceProps} from './web-approval-preference-view.ts';
 import {ComposerPreferenceView,type ComposerPreferenceProps} from './web-composer-preference-view.ts';
 import {TaskTimelineView,type TimelineChunk} from './web-task-timeline-view.ts';
 import {PlanStepsView,type PlanStepView,type PlanEdit} from './web-plan-view.ts';
@@ -20,6 +21,10 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountApprovalPreference(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:ApprovalPreferenceProps){flushSync(()=>root.render(h(ApprovalPreferenceView,view)));}});
   },
   mountComposerPreference(element:Element){
     const root=createRoot(element);

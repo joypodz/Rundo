@@ -333,6 +333,18 @@ async function proof(){
     await enabled('#plan-open-root');
     await loc('#plan-open-root').click();
     await enabled('#approve');
+    await contains('#web-output','pending');
+    step='保存审批设置，不改变原任务的待审批状态';
+    await loc('#settings-open').click();await loc('#settings-show-safety').click();
+    await loc('#settings-approval summary').click();await loc('#web-policy-read').click();
+    await contains('#web-policy-current','沿用服务器设置');
+    await loc('#web-policy-mode').press('ArrowDown');
+    await until(()=>document.querySelector<HTMLSelectElement>('#web-policy-mode')?.value==='strict',null);
+    await enabled('#web-policy-save');await loc('#web-policy-save').click();
+    await contains('#web-policy-current','每个新任务都要审批');
+    await contains('#settings-feedback','只影响以后提交');
+    await loc('#settings-close').click();
+    await contains('#web-output','pending');await enabled('#approve');
     await loc('#approve').click();
     await contains('#web-output','approved');
     step='Mock 执行记录';
@@ -407,12 +419,13 @@ async function proof(){
       document.querySelector('#child-log-records')?.textContent===''&&
       document.querySelector('#task-provenance-source')?.textContent===''&&
       document.querySelector('#composer-default-current')?.textContent===''&&
+      document.querySelector('#web-policy-current')?.textContent===''&&
       document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
     if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,composerDefaultScope:true,approvalPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

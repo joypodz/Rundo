@@ -1,3 +1,4 @@
+import type {ApprovalPreferenceProps} from '../apps/web/src/web-approval-preference-view.ts';
 import type {ComposerPreferenceProps} from '../apps/web/src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -115,7 +116,16 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const inbox={set textContent(_value:string){inboxWrites++;inboxSections.length=0;},append(entry:{textContent:string}){if(entry.textContent)inboxSections.push(entry.textContent);}};
   let reactMounted=false;
   const planViewSnapshots:{rows:PlanStepView[];editable:boolean;edit:PlanEdit}[]=[];
-  const rundoInboxView={mountComposerPreference(){
+  const rundoInboxView={mountApprovalPreference(){
+    return {render(view:ApprovalPreferenceProps){
+      const select=element('web-policy-mode'),read=element('web-policy-read'),save=element('web-policy-save');
+      select.value=view.mode;select.disabled=!view.choiceEnabled;
+      read.disabled=!view.readEnabled;save.disabled=!view.saveEnabled;
+      element('web-policy-current').textContent=view.feedback;
+      select.addEventListener('change',()=>view.change(select.value));
+      read.addEventListener('click',view.read);save.addEventListener('click',view.save);
+    }};
+  },mountComposerPreference(){
     return {render(view:ComposerPreferenceProps){
       const select=element('composer-default-mode'),read=element('composer-default-read'),save=element('composer-default-save');
       select.value=view.mode;select.disabled=!view.choiceEnabled;
@@ -1301,6 +1311,14 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('web-policy-save');
   assert.match(element('web-policy-current').textContent,/每个新任务都要审批/);
   assert.match(element('settings-feedback').textContent,/只影响以后/);
+  db.setWebApprovalSetting(who,'inherit',db.webApprovalSetting(who).revision);
+  element('web-policy-mode').value='inherit';await fire('web-policy-mode','change');await fire('web-policy-save');
+  assert.match(element('web-policy-current').textContent,/设置已变化.*重新读取/);
+  assert.equal(element('web-policy-save').disabled,true);
+  await fire('web-policy-read');
+  assert.match(element('web-policy-current').textContent,/沿用服务器设置/);
+  element('web-policy-mode').value='strict';await fire('web-policy-mode','change');await fire('web-policy-save');
+  assert.match(element('web-policy-current').textContent,/每个新任务都要审批/);
   await fire('settings-lock');
   assert.equal(settingsDialog.open,false);
   assert.equal(element('settings-feedback').textContent,'');

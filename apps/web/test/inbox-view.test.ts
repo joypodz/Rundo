@@ -1,3 +1,4 @@
+import {ApprovalPreferenceView} from '../src/web-approval-preference-view.ts';
 import {ComposerPreferenceView} from '../src/web-composer-preference-view.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -86,5 +87,17 @@ test('React composer defaults keep the native controls and inert reserved feedba
   assert.match(html,/<option value="plan" id="composer-default-plan-option" disabled="">/);
   assert.match(html,/<button id="composer-default-save" type="button" disabled="">/);
   assert.match(html,/<p id="composer-default-current" aria-live="polite">&lt;fixture&gt; 当前草稿未改动<\/p>/);
+  assert.doesNotMatch(html,/<fixture>/);
+});
+
+test('React approval preference keeps native controls and cannot save without verified controller state',()=>{
+  const untouched=()=>assert.fail('rendering must not alter approval');
+  const html=renderToStaticMarkup(createElement(ApprovalPreferenceView,{mode:'inherit',readEnabled:true,
+    choiceEnabled:false,saveEnabled:false,feedback:'<fixture> 请重新读取',read:untouched,change:untouched,save:untouched}));
+  assert.match(html,/<label for="web-policy-mode">/);
+  assert.match(html,/<select id="web-policy-mode" disabled="">/);
+  assert.match(html,/<option value="inherit" selected="">沿用服务器设置<\/option>/);
+  assert.match(html,/<button id="web-policy-save" type="button" disabled="">/);
+  assert.match(html,/<p id="web-policy-current" aria-live="polite">&lt;fixture&gt; 请重新读取<\/p>/);
   assert.doesNotMatch(html,/<fixture>/);
 });
