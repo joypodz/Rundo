@@ -34,7 +34,8 @@ async function run(path:string,hosted:boolean){
     {type:'local' as const,runtime:await enrollLocalRuntime(local),plugins:await loadRundoPlugins()};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
-  if(enrolled?.orchestration||enrolled?.deviceTunnel)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
+  if(enrolled?.orchestration||enrolled?.deviceTunnel||enrolled?.memoryWorkspace)
+    throw Error('此 PostgreSQL 入口不支持编排、设备隧道或记忆规则');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;

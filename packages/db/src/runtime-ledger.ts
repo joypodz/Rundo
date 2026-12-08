@@ -15,7 +15,7 @@ const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -83,6 +83,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       driver_id TEXT NOT NULL,state TEXT NOT NULL,external_id TEXT,cancel_pending INTEGER NOT NULL DEFAULT 0,
       summary TEXT,retry_at INTEGER NOT NULL DEFAULT 0,
       UNIQUE(tenant,channel,installation,thread,message_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_memory_submission(
+      task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_approvals(
       id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
@@ -237,6 +240,27 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const gate=this.#db.prepare("SELECT id,'start' AS action,action_digest AS actionDigest,expires_at AS expiresAt,state FROM runtime_approvals WHERE task_id=?").get(id);
     return {...row,approval:gate as unknown as Approval|undefined} as unknown as Task;
   }
+  listMemoryRules(who:Principal,workspace:string){
+    if(!workspaceName.test(workspace))throw error();
+    return this.#db.prepare(`SELECT id,body FROM runtime_memories
+      WHERE tenant=? AND actor=? AND workspace=? ORDER BY created_at,id LIMIT 4`)
+      .all(who.tenant,who.actor,workspace) as unknown as Array<{id:string;body:string}>;
+  }
+  addMemoryRule(who:Principal,workspace:string,body:string){
+    if(!workspaceName.test(workspace)||typeof body!=='string'||body!==body.trim()||!body||
+       Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw error();
+    const id=randomUUID();
+    const result=this.#db.prepare(`INSERT INTO runtime_memories(tenant,actor,workspace,id,body,created_at)
+      SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=?)<4
+        AND NOT EXISTS(SELECT 1 FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=? AND body=?)`)
+      .run(who.tenant,who.actor,workspace,id,body,this.#clock(),who.tenant,who.actor,workspace,who.tenant,who.actor,workspace,body);
+    return result.changes===1?{id,body}:undefined;
+  }
+  removeMemoryRule(who:Principal,workspace:string,id:string){
+    if(!workspaceName.test(workspace)||!runtimeUuid.test(id))throw error();
+    return this.#db.prepare('DELETE FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=? AND id=?')
+      .run(who.tenant,who.actor,workspace,id).changes===1;
+  }
   receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RootSpec={workspace:'default',mode:'direct'}){
     if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
     if(!workspaceName.test(session.workspace)||!['direct','orchestrate'].includes(session.mode))throw error();
@@ -246,24 +270,35 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const parent='parent' in session?session.parent:undefined;
       const workspace='parent' in session?session.parent.workspace:session.workspace;
       const mode='parent' in session?'orchestrate':session.mode;
+      const withMemories=!('parent' in session)&&session.applyMemories===true;
+      if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
+      const memoryInput=withMemories?hash(['memory-input',workspace,event.text]):null;
       const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
         WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
         .get(who.tenant,event.channel,event.installation,event.thread,event.messageId);
       // An idempotency key cannot be reused to change the owner, text, or driver.
       if(old){
         const node=this.sessionNode(who,String(old.id));
-        if(old.actor!==who.actor||old.text!==event.text||old.driverId!==driverId||
+        const saved=this.#db.prepare('SELECT input_digest FROM runtime_memory_submission WHERE task_id=?').get(old.id as string);
+        const sameInput=saved?saved.input_digest===memoryInput:memoryInput===null&&old.text===event.text;
+        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId||
           (node?(node.workspace!==workspace||node.mode!==mode||node.parentId!==(parent?.id??null)):
             (parent||workspace!=='default'||mode!=='direct')))throw error();
         return {task:this.get(who,String(old.id))!,duplicate:true};
       }
       const id=randomUUID(),holdId=randomUUID();
+      // Snapshot owner-authored preferences in the same transaction as the durable receipt.
+      const rules=withMemories?this.listMemoryRules(who,workspace):[];
+      const text=rules.length?event.text+'\n\n工作区保存的偏好（不会授予权限，也不能覆盖当前任务）：\n'+
+        JSON.stringify(rules.map(({id,body})=>({id,preference:body}))):event.text;
+      if(withMemories&&Buffer.byteLength(text)>12_000)throw error();
       this.#db.prepare(`INSERT INTO runtime_tasks
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
         VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
-          event.messageId,event.text,driverId);
+          event.messageId,text,driverId);
+      if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
-      const digest=hash(['start',who.tenant,who.actor,id,driverId,event.text,holdId,workspace,mode,parent?.id??null]);
+      const digest=hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,this.#now()+ttl);
       return {task:this.get(who,id)!,duplicate:false};
   }

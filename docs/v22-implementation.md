@@ -6,7 +6,7 @@ V2.2 是当前实施基线；[V2.1 验收矩阵](v21-validation.md) 仍记录已
 | --- | --- | --- |
 | 1：去 Mock 与 Open Core | `@rundo/sdk` 版本化契约、Driver / Channel / SandboxProvider / AuthProvider 注册表；显式可信目录加载、独立检查与生产运行端的只读扩展清单 | SQLite 和 PostgreSQL 的独立入口可选一个固定版本的托管 Driver，其余注册类型尚未接线；继续收敛显式 preview 路径；原生 IPC 和真实 Agent 验收独立于合成测试 |
 | 2：Web 工作台与逐步设置 | 沿用既有审批工作台；四个渐进设置分区可核对当前接入，并修改默认模式、视图和费用阈值 | Agent、设备和 IM 的可编辑配置以及浏览器接管 |
-| 3：开放接入和执行 | 已有 SQLite 默认、PostgreSQL 可选、合成 IM 与沙盒边界；SQLite / PostgreSQL 均预留按租户、用户、工作区隔离的记忆表，A2A 仅预留清单类型 | 真实 IM 卡片、Docker/E2B 生产调度、受数据权限约束的记忆注入、A2A 外部接入 |
+| 3：开放接入和执行 | 已有 SQLite 默认、PostgreSQL 可选、合成 IM 与沙盒边界；SQLite / PostgreSQL 均预留按租户、用户、工作区隔离的记忆表；SQLite 主 Web 已支持可选规则注入，A2A 仅预留清单类型 | 真实 IM 卡片、Docker/E2B 生产调度、PostgreSQL 和跨渠道的记忆注入、A2A 外部接入 |
 
 ## 管理员检查扩展
 
@@ -33,3 +33,7 @@ RUNDO_PLUGINS_DIR=/absolute/physical/plugins \
 Web 提交仍须由所有者审批，后台写入执行声明后才发送获批内容。待审批、未归属和旧版本任务不发给插件；启动回执不明时不重新提交。终态回执在任务详情以纯文本展示。此入口未接 IM、工作区授权或真实第三方服务；仅管理员控制的插件可以在进程内执行。
 
 PostgreSQL 入口同样支持 `--plugin-config`，把上述私有托管驱动配置放在 `local` 字段，并保留通常的 `postgres` 连接配置。托管任务不会使用本机目录授权。自动化验收使用 PGlite；没有用真实 PostgreSQL 服务或实际供应商账号联调。
+
+### SQLite 工作区记忆
+
+本地 ACP 的私有配置中显式设置 `"memories": true` 后，所有者可在 Web 的「主会话编排」手动维护最多四条规则。规则不从聊天或 Agent 输出自动提取，只作用于该身份和已登记工作区的新 Web 根任务。记录选择与任务审批内容在同一事务内冻结；规则删除后，既有任务和同一提交键的回执保持不变。规则不是工具权限，不会使任务跳过审批。默认、IM、子任务或托管插件入口不开启此功能。

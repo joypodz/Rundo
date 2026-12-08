@@ -23,7 +23,7 @@ import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;
-  tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
+  memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -32,8 +32,10 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
-    (options.hostedPlugin&&(options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+    (options.hostedPlugin&&(options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
       options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+  if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
+    (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
   const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
@@ -64,7 +66,8 @@ export function createRuntimeApp(options:Options){
     ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'}));
   app.route('/',intake.app);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

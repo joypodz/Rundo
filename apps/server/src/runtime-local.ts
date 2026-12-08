@@ -26,7 +26,7 @@ export async function startLocalRuntime(config:LocalRuntimeConfig,plugins?:Rundo
   const db=await openPrivateRuntimeDb(enrolled.directory);
   try{
     const runtime=createRuntimeApp({db,plugins,ownerToken:enrolled.ownerToken,owner:enrolled.owner,driverId:'local-acp',
-      enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
+      memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);
     let closing:Promise<void>|undefined;

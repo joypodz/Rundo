@@ -21,7 +21,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -42,7 +42,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -65,6 +65,22 @@ export function makeRuntimeTaskRoutes(config:Config){
   };
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
     c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
+  if(memories){
+    app.get('/v1/runtime/tasks/memories',c=>c.json({rules:memories.store.listMemoryRules(c.get('actor'),memories.workspace)}));
+    app.post('/v1/runtime/tasks/memories',async c=>{
+      const body=z.strictObject({body:z.string().trim().min(1).max(512)}).safeParse(await c.req.json().catch(()=>null));
+      if(!body.success||Buffer.byteLength(body.data.body)>512)return c.json({error:'规则格式无效'},400);
+      try{
+        const rule=memories.store.addMemoryRule(c.get('actor'),memories.workspace,body.data.body);
+        return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
+      }catch{return c.json({error:'规则格式无效'},400);}
+    });
+    app.post('/v1/runtime/tasks/memories/:id/remove',c=>{
+      const rule=id.safeParse(c.req.param('id'));
+      return rule.success&&memories.store.removeMemoryRule(c.get('actor'),memories.workspace,rule.data)?
+        c.json({removed:true}):c.json({error:'规则不存在'},404);
+    });
+  }
   app.post('/v1/runtime/tasks',async c=>{
     const parsed=create.safeParse(await c.req.json().catch(()=>null));
     if(!parsed.success||Buffer.byteLength(parsed.data.text)>12_000)return c.json({error:'任务格式无效'},400);
@@ -88,7 +104,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       // Namespace and identity come from the authenticated endpoint, never from caller fields.
       const receipt=await ledger.receive(who,{channel:'web',installation:'runtime',thread:'direct',
         messageId:parsed.data.messageId,text},driverId,900_000,
-        {workspace:orchestration?.workspace??'default',mode:parsed.data.mode??'direct'});
+        {workspace:orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories)});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
   });
@@ -117,7 +133,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     }catch{return c.json({error:'费用阈值未保存'},409);}
   });
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
-  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),
+  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
     operatorSettings:{driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));

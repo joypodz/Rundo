@@ -13,6 +13,10 @@ export const runtimeHtml=`<!doctype html>
 <details id="settings-session" open><summary>主会话编排</summary>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
 <label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
+<div id="memory-settings" hidden><h3>工作区记忆规则</h3>
+<p>手动保存的偏好会出现在新 Web 任务的审批预览里。删除不影响已提交的任务。</p>
+<ul id="memory-rules"></ul><label>新规则<textarea id="memory-text" maxlength="512" rows="2"></textarea></label>
+<button id="memory-add" type="button">添加规则</button><p id="memory-feedback" role="status"></p></div>
 </details>
 <details id="settings-connections"><summary>端云设备与 IM</summary><p id="settings-connection-status"></p></details>
 <details id="settings-safety"><summary>安全护栏</summary>
@@ -121,7 +125,7 @@ function clearNotes(){
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
 let spendConfig=null,spendBusy=false,spendEpoch=0;
-let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false;
+let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
@@ -704,12 +708,42 @@ find('preferences-spend').addEventListener('click',()=>{
   find('preferences-dialog').close();
   find('spend-settings').click();
 });
+async function loadMemoryRules(epoch){
+  const request=++memoryRead;
+  try{
+    const {rules}=await call('/v1/runtime/tasks/memories');
+    if(epoch!==preferencesEpoch||request!==memoryRead)return;
+    const list=find('memory-rules');list.replaceChildren();
+    for(const rule of rules){
+      const item=document.createElement('li');item.textContent=rule.body+' ';
+      item.append(button('删除',async()=>{
+        if(epoch!==preferencesEpoch)return;
+        try{await call('/v1/runtime/tasks/memories/'+rule.id+'/remove',{});await loadMemoryRules(epoch);}
+        catch{if(epoch===preferencesEpoch)find('memory-feedback').textContent='未能删除这条规则。';}
+      }));
+      list.append(item);
+    }
+  }catch{if(epoch===preferencesEpoch&&request===memoryRead)find('memory-feedback').textContent='暂时无法读取规则。';}
+}
+find('memory-add').addEventListener('click',async()=>{
+  const epoch=preferencesEpoch,control=find('memory-add'),input=find('memory-text'),feedback=find('memory-feedback');
+  if(control.disabled||!features.memories||!input.value.trim())return;
+  control.disabled=true;feedback.textContent='';
+  try{
+    await call('/v1/runtime/tasks/memories',{body:input.value});
+    if(epoch!==preferencesEpoch)return;
+    input.value='';await loadMemoryRules(epoch);
+  }catch{if(epoch===preferencesEpoch)feedback.textContent='未能添加：规则不能重复，最多 4 条，每条最多 512 字节。';}
+  finally{if(epoch===preferencesEpoch)control.disabled=false;}
+});
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
   find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();
+  find('memory-settings').hidden=!features.memories;
+  if(features.memories)void loadMemoryRules(preferencesEpoch);
 });
-find('preferences-dialog').addEventListener('change',async()=>{
-  if(!ownerPreferences||preferencesBusy)return;
+find('preferences-dialog').addEventListener('change',async event=>{
+  if(!ownerPreferences||preferencesBusy||!['preferences-mode','preferences-pane'].includes(event.target.id))return;
   const epoch=preferencesEpoch,field=find('preferences-status');
   const update={revision:ownerPreferences.revision,mode:find('preferences-mode').value,pane:find('preferences-pane').value};
   preferencesBusy=true;showPreferences();
@@ -735,6 +769,8 @@ find('connect').addEventListener('submit',async event=>{
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
   ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;
+  find('memory-settings').hidden=true;find('memory-text').value='';find('memory-feedback').textContent='';
+  find('memory-rules').replaceChildren();find('memory-add').disabled=false;
   const prefs=find('preferences-dialog');if(prefs.open)prefs.close();
   find('preferences-open').hidden=true;clearInbox();closeCapsules();capsuleItems=[];renderCapsules();find('capsule-controls').hidden=true;token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
   const ownCycle=cycle;
