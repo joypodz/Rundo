@@ -2,7 +2,9 @@ import {createRequire} from 'node:module';
 import type {Queryable} from '@rundo/db/postgres-outbox';
 import type {StorageConfig} from './storage.ts';
 
-export type PgConnection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void};
+export type PgConnection=Queryable&{release(destroy?:boolean):void;on(event:'error',callback:()=>void):void;
+  on(event:'notification',callback:(notice:Readonly<{channel:string;payload?:string}>)=>void):void;
+};
 type Pool=Queryable&{connect():Promise<PgConnection>;end():Promise<void>;on(event:'error',callback:()=>void):void};
 const require=createRequire(import.meta.url);
 

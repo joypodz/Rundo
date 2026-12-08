@@ -27,11 +27,17 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   assert.deepEqual(claims.sort(),[false,true]);
   assert.equal(await store.appendOutput(owner,task.id,'attached-one','m1','synthetic chunk'),true);
   assert.deepEqual(await store.readOutput(owner,task.id,0),[]);
+  assert.equal((await store.timeline(owner,task.id)).some(item=>item.kind==='output'),false);
   await store.flagCancel(owner,task.id);
   await store.attach(owner,task.id,'attached-one');
   const restarted=new PostgresRuntimeRepository(pg,()=>clock);
   assert.deepEqual(await restarted.readOutput(owner,task.id,0),[{seq:1,messageId:'m1',text:'synthetic chunk'}]);
   assert.deepEqual(await restarted.readOutput(other,task.id,0),[]);
+  assert.deepEqual(await restarted.timeline(other,task.id),[]);
+  assert.deepEqual((await restarted.timeline(owner,task.id)).map(item=>item.kind+'.'+item.state),[
+    'task.queued','approval.pending','approval.approved','task.submitting','cancel.requested',
+    'task.cancel_requested','output.attached',
+  ]);
   assert.equal((await restarted.due('local-acp')).length,1);
   assert.equal((await restarted.get(owner,task.id))?.state,'cancel_requested');
   await restarted.finish(owner,task.id,'untrusted',{state:'succeeded',summary:'incorrect'});
@@ -39,8 +45,25 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_output','rundo_runtime_tasks']);
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_output',
+      'rundo_runtime_preferences','rundo_runtime_tasks','rundo_runtime_timeline']);
 
+  const preferences={revision:0,mode:'direct',pane:'browser'} as const;
+  const competing=await Promise.all([
+    store.savePreferences(owner,preferences),
+    restarted.savePreferences(owner,{...preferences,pane:'artifacts'}),
+  ]);
+  assert.equal(competing.filter(Boolean).length,1);
+  assert.equal((await restarted.preferences(owner)).revision,1);
+  assert.deepEqual(await restarted.preferences(other),{revision:0,mode:'direct',pane:'session'});
+  const fenced=(await store.receive(owner,{...first,messageId:'fenced-output'},'local-acp')).task;
+  await store.decideApproval(owner,fenced.id,{approvalId:fenced.approval.id,actionDigest:fenced.approval.actionDigest,decision:'approve'});
+  assert.equal(await store.begin(owner,fenced.id),true);
+  assert.equal(await store.appendOutput(owner,fenced.id,'unattached','m1','never exposed'),true);
+  await store.attach(owner,fenced.id,'attached');
+  assert.equal((await store.timeline(owner,fenced.id)).some(item=>item.kind==='output'),false);
+  assert.equal(await store.appendOutput(owner,fenced.id,'attached','m2','now visible'),true);
+  assert.equal((await store.timeline(owner,fenced.id)).filter(item=>item.kind==='output').length,1);
   const next=(await store.receive(owner,{...first,messageId:'two'},'local-acp',100)).task;
   await store.decideApproval(owner,next.id,{approvalId:next.approval.id,actionDigest:next.approval.actionDigest,decision:'approve'});
   clock=1100;
@@ -93,7 +116,46 @@ test('the optional production PostgreSQL app runs the direct task API against a 
     await new Promise(resolve=>setTimeout(resolve,75));
   }
   assert.equal(final,true);
+  const settings=await fetch(server.url+base+'/preferences',{method:'PUT',
+    headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},
+    body:JSON.stringify({revision:0,mode:'direct',pane:'browser'})});
+  assert.equal(settings.status,200);
+  assert.deepEqual(await (await request(base+'/preferences')).json(),{preferences:{revision:1,mode:'direct',pane:'browser'}});
+  const timeline=await (await request(route+'/timeline')).json() as {items:{state:string}[]};
+  assert.equal(timeline.items.at(-1)?.state,'succeeded');
+  assert.ok(timeline.items.some(item=>item.state==='attached'));
+  const tree=await (await request(route+'/tree')).json() as {nodes:{id:string;elapsedMs:number|null}[]};
+  assert.equal(tree.nodes[0]?.id,task.id);
+  assert.ok(typeof tree.nodes[0]?.elapsedMs==='number'&&tree.nodes[0].elapsedMs>=0);
+
   assert.deepEqual(await (await request(route+'/output')).json(),{
     chunks:[{seq:1,messageId:'fixture-agent',text:'fixture output'}],nextAfter:1,
   });
+});
+
+test('PostgreSQL wake hints are empty and delivered only after an approval or cancellation commits',async t=>{
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const hints:string[]=[];
+  const stop=await pg.listen('rundo_runtime_public',payload=>hints.push(payload));
+  try{
+    const store=new PostgresRuntimeRepository(pg,()=>1000);
+    const {task}=await store.receive(owner,{...first,messageId:'hint'},'local-acp');
+    const after=()=>new Promise<void>(resolve=>setImmediate(resolve));
+    await after();
+    assert.deepEqual(hints,[]);
+    await assert.rejects(pg.transaction(async tx=>{
+      await tx.query("UPDATE rundo_runtime_approvals SET state='approved' WHERE task_id=$1",[task.id]);
+      throw Error('fixture rollback');
+    }),/fixture rollback/);
+    await after();
+    assert.deepEqual(hints,[]);
+    await store.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+    await after();
+    assert.deepEqual(hints,['']);
+    await store.flagCancel(owner,task.id);
+    await after();
+    assert.deepEqual(hints,['','']);
+  }finally{await stop();}
 });

@@ -28,7 +28,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   });
   app.get('/healthz',c=>c.json({ok:true}));
   mountRuntimeAssets(app);
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,async authenticate(request){
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,preferences:ledger,timeline:ledger,async authenticate(request){
     const header=request.headers.get('authorization')??'';
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;

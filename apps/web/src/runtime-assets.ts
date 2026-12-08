@@ -319,7 +319,7 @@ const timelineLabels={
   'task.cancel_requested':'等待 Agent 确认取消','task.succeeded':'任务成功','task.failed':'任务失败','task.cancelled':'任务已取消',
   'approval.pending':'等待人工审批','approval.approved':'人工审批已通过','approval.rejected':'人工审批已拒绝',
   'approval.expired':'人工审批已过期','approval.withdrawn':'审批已撤回','cancel.requested':'已记录取消请求',
-  'output.available':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤',
+  'output.attached':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤',
 };
 const canvasPanes=['session','artifacts','browser'];
 function selectCanvas(target,focus=false){
@@ -342,8 +342,9 @@ find('canvas-tabs').addEventListener('keydown',event=>{
   event.preventDefault();selectCanvas(enabled[next],true);
 });
 function renderBranch(){
-  const root=nodes.find(node=>node.id===taskId);
-  if(root?.parentId)tree.append(button('返回父任务',()=>choose(root.parentId)));
+  const current=nodes.find(node=>node.id===taskId);
+  const root=nodes.find(node=>node.parentId===null)??current;
+  if(current?.parentId)tree.append(button('返回父任务',()=>choose(current.parentId)));
   if(!root){tree.textContent='没有可显示的会话。';return;}
   const visited=new Set();
   function childrenOf(node,levels){
@@ -351,6 +352,7 @@ function renderBranch(){
     const marker=(node.depth?'子任务 '+node.depth:'主任务')+' · '+(states[node.state]??'状态未确认');
     if(node.id===taskId){row.textContent=marker+'（当前）';row.setAttribute('aria-current','true');}
     else row.append(button(marker,()=>choose(node.id)));
+    const elapsed=document.createElement('span');elapsed.dataset.elapsedFor=node.id;row.append(elapsed);
     const children=nodes.filter(child=>child.parentId===node.id&&!visited.has(child.id));
     if(children.length&&levels>0){
       const branch=document.createElement('ol');
@@ -395,10 +397,16 @@ function render(){
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
   followForm.hidden=!features.followups||task.state!=='running'||task.cancellationRequested;
-  const treeKey=JSON.stringify([taskId,nodes]);
+  const treeKey=JSON.stringify([taskId,nodes.map(({elapsedMs,...node})=>node)]);
   if(treeRevision!==treeKey){
   treeRevision=treeKey;tree.replaceChildren();
   renderBranch();
+  }
+  const elapsedById=new Map(nodes.map(node=>[node.id,node.elapsedMs]));
+  for(const label of tree.querySelectorAll('[data-elapsed-for]')){
+    const ms=elapsedById.get(label.dataset.elapsedFor);
+    const text=Number.isFinite(ms)&&ms>=0?' · 已运行 '+Math.floor(ms/1000)+' 秒':'';
+    if(label.textContent!==text)label.textContent=text;
   }
   const followKey=JSON.stringify([taskId,task.state,task.cancellationRequested,followups]);
   if(followRevision!==followKey){

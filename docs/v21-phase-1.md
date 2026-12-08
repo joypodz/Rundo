@@ -1,5 +1,7 @@
 # Rundo V2.1 阶段 1
 
+当前实现与欠缺见 [v2.1 实现与验收矩阵](v21-validation.md)。以下是按落地顺序记录的阶段日志。
+
 生产入口和测试入口将分离。云端只用合成数据、MSW 拦截和仿真 stdio，不启动真实 Agent、不登录；真实设备和渠道由仓库所有者本地验收。SQLite 保持默认，PostgreSQL 可选，Redis 不是启动依赖。
 
 - HTTP 与 Codex 测试驱动、合成账户探针及关联 SSE 解析替身迁入 `tests/helpers`，不再由生产 Agent 驱动包导出。

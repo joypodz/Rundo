@@ -22,7 +22,7 @@ it('journals observed private transitions in order without storing output or mis
     const uri=prefix+'/'+id+'/timeline';
     const current=await (await request(uri)).json() as {items:{seq:number;kind:string;state:string;at:number}[]};
     expect(current.items.map(item=>item.kind+'.'+item.state)).toEqual([
-      'task.queued','approval.pending','approval.approved','task.submitting','task.running','output.available',
+      'task.queued','approval.pending','approval.approved','task.submitting','task.running','output.attached',
       'cancel.requested','task.cancel_requested',
     ]);
     expect(current.items.map(item=>item.seq)).toEqual([1,2,3,4,5,6,7,8]);
@@ -34,5 +34,14 @@ it('journals observed private transitions in order without storing output or mis
     ledger.finish(owner,id,'fixture-run',{state:'cancelled'});
     const done=await (await request(uri)).json() as {items:unknown[]};
     expect(done.items.at(-1)).toMatchObject({kind:'task',state:'cancelled',seq:9});
+    const wrong=await request(prefix,{messageId:randomUUID(),text:'second fixture'});
+    const fenced=(await wrong.json() as {task:typeof task}).task;
+    ledger.decideApproval(owner,fenced.id,{approvalId:fenced.approval.id,actionDigest:fenced.approval.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,fenced.id)).toBe(true);
+    expect(ledger.appendOutput(owner,fenced.id,'wrong-run','first','do not project')).toBe(true);
+    ledger.attach(owner,fenced.id,'right-run');
+    expect(ledger.timeline(owner,fenced.id).some(item=>item.kind==='output')).toBe(false);
+    expect(ledger.appendOutput(owner,fenced.id,'right-run','second','scoped output')).toBe(true);
+    expect(ledger.timeline(owner,fenced.id).filter(item=>item.kind==='output')).toHaveLength(1);
   }finally{await runtime.close();db.close();}
 });

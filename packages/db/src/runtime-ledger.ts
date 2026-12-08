@@ -17,8 +17,8 @@ const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
-type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
-type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
+export type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
+export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
 type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
 function planSteps(input:readonly PlanStep[]){
@@ -90,13 +90,30 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     ) WITHOUT ROWID;`);
     // Record only durable transitions, atomically with the update that established the evidence.
     // Existing rows are not backfilled with invented timestamps.
+    db.exec(`DROP TRIGGER IF EXISTS runtime_timeline_output_first;
+      DROP TRIGGER IF EXISTS runtime_timeline_task_state;
+      DROP TRIGGER IF EXISTS runtime_timeline_task_cancel;
+      CREATE TRIGGER IF NOT EXISTS runtime_timeline_task_transition
+        AFTER UPDATE OF state,cancel_pending,external_id ON runtime_tasks
+        BEGIN
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'cancel','requested',
+            CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE OLD.cancel_pending=0 AND NEW.cancel_pending=1;
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'task',NEW.state,
+            CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE OLD.state<>NEW.state;
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'output','attached',
+            CAST(unixepoch('subsec')*1000 AS INTEGER)
+          WHERE NEW.external_id IS NOT NULL AND NEW.external_id IS NOT OLD.external_id AND
+            EXISTS(SELECT 1 FROM runtime_output WHERE task_id=NEW.id AND external_id=NEW.external_id);
+        END;`);
     for(const [name,action,table,key,kind,state,condition] of [
       ['task_begin','INSERT','runtime_tasks','NEW.id','task','NEW.state',''],
-      ['task_state','UPDATE OF state','runtime_tasks','NEW.id','task','NEW.state','WHEN OLD.state<>NEW.state'],
-      ['task_cancel','UPDATE OF cancel_pending','runtime_tasks','NEW.id','cancel',"'requested'",'WHEN OLD.cancel_pending=0 AND NEW.cancel_pending=1'],
       ['approval_open','INSERT','runtime_approvals','NEW.task_id','approval','NEW.state',''],
       ['approval_change','UPDATE OF state','runtime_approvals','NEW.task_id','approval','NEW.state','WHEN OLD.state<>NEW.state'],
-      ['output_first','INSERT','runtime_output','NEW.task_id','output',"'available'",'WHEN NEW.seq=1'],
+      ['output_matched','INSERT','runtime_output','NEW.task_id','output',"'attached'",
+        'WHEN EXISTS(SELECT 1 FROM runtime_tasks WHERE id=NEW.task_id AND external_id=NEW.external_id)'],
       ['plan_confirmed','UPDATE OF state','runtime_plan_drafts','NEW.task_id','plan','NEW.state',"WHEN OLD.state<>NEW.state AND NEW.state='confirmed'"],
     ]){
       db.exec(`CREATE TRIGGER IF NOT EXISTS runtime_timeline_${name} AFTER ${action} ON ${table} ${condition}
@@ -128,7 +145,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   timeline(who:Principal,id:string){
     return this.#db.prepare(`SELECT e.seq,e.kind,e.state,e.at FROM runtime_timeline e
       JOIN runtime_tasks t ON t.id=e.task_id
-      WHERE t.tenant=? AND t.actor=? AND t.id=? ORDER BY e.seq LIMIT 64`)
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND NOT(e.kind='output' AND e.state='available')
+      ORDER BY e.seq LIMIT 64`)
       .all(...whoKey(who,id)) as unknown as TimelineItem[];
   }
   #tx<T>(work:()=>T){
@@ -205,10 +223,20 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       SELECT ?,2
       UNION ALL
       SELECT n.task_id,b.remaining-1 FROM branch b JOIN runtime_session_nodes n ON n.parent_id=b.id
-        WHERE b.remaining>0 AND n.root_id=? AND n.workspace=?
-    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state
+        JOIN runtime_tasks child ON child.id=n.task_id
+        WHERE b.remaining>0 AND n.root_id=? AND n.workspace=? AND child.tenant=? AND child.actor=?
+    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state,
+      CASE WHEN start.at IS NULL THEN NULL
+           WHEN finish.at IS NOT NULL THEN MAX(0,finish.at-start.at)
+           WHEN t.state IN ('running','cancel_requested') THEN MAX(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-start.at)
+           ELSE NULL END AS elapsedMs
       FROM branch b JOIN runtime_session_nodes n ON b.id=n.task_id JOIN runtime_tasks t ON b.id=t.id
-      WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`).all(id,root.rootId,root.workspace,who.tenant,who.actor) as unknown as Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState}>;
+      LEFT JOIN runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
+      LEFT JOIN runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
+        AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
+      WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`)
+      .all(root.rootId,root.rootId,root.workspace,who.tenant,who.actor,who.tenant,who.actor) as unknown as
+      Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState;elapsedMs:number|null}>;
   }
   plan(who:Principal,id:string):PlanDraft|undefined{
     const task=this.get(who,id);

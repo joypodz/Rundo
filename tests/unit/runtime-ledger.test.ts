@@ -157,6 +157,9 @@ it('pins a plan revision, creates only selected children, and prevents them from
     expect(ledger.confirmPlan(who,ownerTask.id,2,revision.digest)?.state).toBe('confirmed');
     const [root,child]=ledger.sessionTree(who,ownerTask.id)!;
     expect(root.id).toBe(ownerTask.id);expect(child.depth).toBe(1);
+    expect(ledger.sessionTree(who,child.id)?.map(node=>node.id)).toEqual([root.id,child.id]);
+    expect(ledger.sessionTree({...who,actor:'other'},child.id)).toBeUndefined();
+    expect(child.elapsedMs).toBeNull();
     expect(ledger.sessionTree(who,ownerTask.id)).toHaveLength(2);
     const childApproval=ledger.get(who,child.id)!.approval!;
     expect(childApproval.state).toBe('pending');
@@ -165,6 +168,8 @@ it('pins a plan revision, creates only selected children, and prevents them from
     expect(ledger.begin(who,ownerTask.id)).toBe(true);
     ledger.attach(who,ownerTask.id,'root-proof');
     expect(ledger.begin(who,child.id)).toBe(true);
+    expect(ledger.sessionTree(who,child.id)?.[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(ledger.sessionTree(who,child.id)?.[1]?.elapsedMs).toBeNull();
   }finally{db.close();}
   function assertPlan(value:unknown,revision:number,state:string){
     expect(value).toMatchObject({revision,state,digest:expect.stringMatching(/^[0-9a-f]{64}$/)});

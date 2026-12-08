@@ -3,6 +3,7 @@ import type {Queryable} from '@rundo/db/postgres-outbox';
 import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
 import {readConfig} from './runtime-config-file.ts';
+import {startPostgresWake} from './runtime-postgres-wake.ts';
 import {openPostgresPool} from './postgres-pool.ts';
 import {createPostgresRuntimeApp} from './runtime-postgres-app.ts';
 import {listenRuntimeLoopback} from './runtime-loopback.ts';
@@ -29,6 +30,7 @@ async function run(path:string){
   if(enrolled.allowRead||enrolled.orchestration||enrolled.deviceTunnel||enrolled.readArtifact)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
+  let closeWake:(()=>Promise<void>)|undefined;
   let finish:()=>void=()=>{};
   const stopped=new Promise<void>(resolve=>{finish=resolve;});
   process.once('SIGTERM',finish);process.once('SIGINT',finish);
@@ -56,12 +58,15 @@ async function run(path:string){
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);
     closeRuntime=listener.close;
+    closeWake=startPostgresWake(pool,postgres.schema,listener.wake);
     console.log(JSON.stringify({ready:true,url:listener.url,storage:'postgres'}));
     await stopped;
   }finally{
     process.off('SIGTERM',finish);process.off('SIGINT',finish);
     enrolled.close();
-    try{await closeRuntime?.();}finally{await pool.end();}
+    try{await closeWake?.();}finally{
+      try{await closeRuntime?.();}finally{await pool.end();}
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,Task} from './index.ts';
+import type {RuntimePreferences,TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -36,6 +37,74 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
   action_digest text NOT NULL,expires_at bigint NOT NULL,
   state text NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn'))
 );
+CREATE TABLE IF NOT EXISTS rundo_runtime_preferences (
+  tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision BETWEEN 1 AND 1000000),
+  mode text NOT NULL CHECK(mode IN ('direct','orchestrate')),
+  pane text NOT NULL CHECK(pane IN ('session','artifacts','browser')),PRIMARY KEY(tenant,actor)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_timeline (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  seq integer NOT NULL,kind text NOT NULL,state text NOT NULL,at bigint NOT NULL,
+  PRIMARY KEY(task_id,seq),UNIQUE(task_id,kind,state)
+);
+CREATE OR REPLACE FUNCTION rundo_runtime_note(p_task text,p_kind text,p_state text) RETURNS void
+LANGUAGE sql AS $timeline$
+  INSERT INTO rundo_runtime_timeline(task_id,seq,kind,state,at)
+  SELECT p_task,COALESCE(MAX(seq),0)+1,p_kind,p_state,(extract(epoch FROM clock_timestamp())*1000)::bigint
+    FROM rundo_runtime_timeline WHERE task_id=p_task
+  ON CONFLICT(task_id,kind,state) DO NOTHING
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_task_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF TG_OP='INSERT' THEN
+    PERFORM rundo_runtime_note(NEW.id,'task',NEW.state);
+  ELSE
+    IF NEW.cancel_pending AND NOT OLD.cancel_pending THEN
+      PERFORM rundo_runtime_note(NEW.id,'cancel','requested');
+      PERFORM pg_notify('rundo_runtime_'||current_schema(),'');
+    END IF;
+    IF NEW.state<>OLD.state THEN
+      PERFORM rundo_runtime_note(NEW.id,'task',NEW.state);
+    END IF;
+    IF NEW.external_id IS NOT NULL AND NEW.external_id IS DISTINCT FROM OLD.external_id AND EXISTS(
+      SELECT 1 FROM rundo_runtime_output WHERE task_id=NEW.id AND external_id=NEW.external_id
+    ) THEN
+      PERFORM rundo_runtime_note(NEW.id,'output','attached');
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_approval_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF TG_OP='INSERT' OR NEW.state<>OLD.state THEN
+    PERFORM rundo_runtime_note(NEW.task_id,'approval',NEW.state);
+    IF NEW.state='approved' THEN
+      -- A wake hint is never an execution receipt or a carrier of tenant data.
+      PERFORM pg_notify('rundo_runtime_'||current_schema(),'');
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_output_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF EXISTS(SELECT 1 FROM rundo_runtime_tasks WHERE id=NEW.task_id AND external_id=NEW.external_id) THEN
+    PERFORM rundo_runtime_note(NEW.task_id,'output','attached');
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+DROP TRIGGER IF EXISTS rundo_runtime_task_timeline ON rundo_runtime_tasks;
+CREATE TRIGGER rundo_runtime_task_timeline AFTER INSERT OR UPDATE OF state,cancel_pending,external_id ON rundo_runtime_tasks
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_task_timeline();
+DROP TRIGGER IF EXISTS rundo_runtime_approval_timeline ON rundo_runtime_approvals;
+CREATE TRIGGER rundo_runtime_approval_timeline AFTER INSERT OR UPDATE OF state ON rundo_runtime_approvals
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_approval_timeline();
+DROP TRIGGER IF EXISTS rundo_runtime_output_timeline ON rundo_runtime_output;
+CREATE TRIGGER rundo_runtime_output_timeline AFTER INSERT ON rundo_runtime_output
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_output_timeline();
+
 `;
 
 /** Isolated production repository. It does not create or read any preview tables. */
@@ -43,6 +112,29 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   readonly #db:RuntimePostgres;
   readonly #clock:()=>number;
   constructor(db:RuntimePostgres,clock=Date.now){this.#db=db;this.#clock=clock;}
+  async preferences(who:Principal):Promise<RuntimePreferences>{
+    const {rows}=await this.#db.query<RuntimePreferences>(`SELECT revision,mode,pane FROM rundo_runtime_preferences
+      WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
+    return rows[0]??{revision:0,mode:'direct',pane:'session'};
+  }
+  async savePreferences(who:Principal,input:RuntimePreferences):Promise<RuntimePreferences|undefined>{
+    const current=await this.preferences(who);
+    if(input.revision!==current.revision)return undefined;
+    if(input.mode===current.mode&&input.pane===current.pane)return current;
+    if(input.revision>=1_000_000)throw invalid();
+    // Revision arbitration happens in SQL, even across independent connections.
+    const {rows}=await this.#db.query<RuntimePreferences>(`INSERT INTO rundo_runtime_preferences(tenant,actor,revision,mode,pane)
+      VALUES($1,$2,$3+1,$4,$5) ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,
+      mode=excluded.mode,pane=excluded.pane WHERE rundo_runtime_preferences.revision=$3 RETURNING revision,mode,pane`,
+      [who.tenant,who.actor,input.revision,input.mode,input.pane]);
+    return rows[0];
+  }
+  async timeline(who:Principal,id:string):Promise<TimelineItem[]>{
+    const {rows}=await this.#db.query<Omit<TimelineItem,'at'>&{at:string|number}>(`SELECT e.seq,e.kind,e.state,e.at
+      FROM rundo_runtime_timeline e JOIN rundo_runtime_tasks t ON t.id=e.task_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 ORDER BY e.seq LIMIT 64`,key(who,id));
+    return rows.map(row=>({...row,at:Number(row.at)}));
+  }
   async #now(tx:Query){
     const requested=this.#clock();
     if(!Number.isSafeInteger(requested)||requested<0||requested>Number.MAX_SAFE_INTEGER-86_400_000)throw invalid();
@@ -178,8 +270,18 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId])).rows;
   }
   async sessionTree(who:Principal,id:string){
-    const task=await this.get(who,id);
-    return task?[{id,parentId:null,depth:0,mode:'direct' as const,state:task.state}]:undefined;
+    const {rows}=await this.#db.query<{id:string;state:RunState;elapsed:string|number|null}>(`
+      SELECT t.id,t.state,CASE WHEN start.at IS NULL THEN NULL
+        WHEN finish.at IS NOT NULL THEN GREATEST(0,finish.at-start.at)
+        WHEN t.state IN ('running','cancel_requested') THEN GREATEST(0,(extract(epoch FROM clock_timestamp())*1000)::bigint-start.at)
+        ELSE NULL END AS elapsed
+      FROM rundo_runtime_tasks t
+      LEFT JOIN rundo_runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
+      LEFT JOIN rundo_runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
+        AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3`,key(who,id));
+    return rows.map(({id,state,elapsed})=>({id,state,mode:'direct' as const,depth:0,parentId:null,
+      elapsedMs:elapsed===null?null:Number(elapsed)}));
   }
   async attach(who:Principal,id:string,externalId:string){
     await this.#db.query(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,

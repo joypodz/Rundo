@@ -352,9 +352,13 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         const children=document.querySelectorAll('#tree button');
         return state.includes('已确认')&&children.length===1&&children[0]?.textContent?.includes('等待审批');
       },null,{timeout:6500});
+      step='切换子会话并保留根任务拓扑';
+      await loc('#tree button:has-text("子任务")').click();
+      await page.waitForFunction(()=>document.querySelector('#tree [aria-current=true]')?.textContent?.includes('子任务')===true&&
+        Array.from(document.querySelectorAll('#tree button')).some(node=>node.textContent?.includes('主任务')),null,{timeout:6500});
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,planCard:true,selectedChildrenOnly:true,childApprovalPending:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,planCard:true,selectedChildrenOnly:true,childApprovalPending:true,rootTopologyRetained:true,realAgent:false}));
       return;
     }
     await loc('#start').click();
@@ -374,7 +378,8 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await page.waitForFunction(()=>{
       const entries=[...document.querySelectorAll<HTMLDetailsElement>('#timeline-list details')];
       return entries.every(entry=>!entry.open)&&entries.at(-1)?.querySelector('summary')?.textContent==='任务成功'&&
-        entries.some(entry=>entry.querySelector('summary')?.textContent==='终端已开始输出');
+        entries.some(entry=>entry.querySelector('summary')?.textContent==='终端已开始输出')&&
+        document.querySelector('#tree [data-elapsed-for]')?.textContent?.includes('已运行')===true;
     },null,{timeout:6500});
     await loc('#timeline-list summary:has-text("终端已开始输出")').click();
     await page.waitForFunction(()=>document.querySelector('#timeline-list details[open] a')?.getAttribute('href')==='#output',null);

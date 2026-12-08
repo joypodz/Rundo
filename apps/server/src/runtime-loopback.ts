@@ -37,12 +37,20 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
   }
   let ending:Promise<void>|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
+  let pumping=false,requested=false;
   async function tick(){
-    if(ending)return;
+    if(ending||pumping)return;
+    pumping=true;requested=false;
     try{await runtime.pump();}catch{
       try{onFault?.('runtime-tick');}catch{/* Diagnostics cannot stop future polls. */}
     }
-    if(!ending)timer=setTimeout(tick,pollMs);
+    pumping=false;
+    if(!ending)timer=setTimeout(tick,requested?25:pollMs);
+  }
+  function wake(){
+    if(ending||requested)return;
+    requested=true;
+    if(!pumping){clearTimeout(timer);timer=setTimeout(tick,25);}
   }
   function close(){
     if(ending)return ending;
@@ -55,5 +63,5 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
     return ending;
   }
   timer=setTimeout(tick,0);
-  return Object.freeze({url:'http://'+authority,close});
+  return Object.freeze({url:'http://'+authority,close,wake});
 }
