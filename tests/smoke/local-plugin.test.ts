@@ -54,6 +54,12 @@ it.skipIf(process.platform==='win32')('requires the explicit local CLI flag and 
     await writeFile(config,JSON.stringify({root,entry,sha256:digest(source)}),{mode:0o600});
     await expect(pluginCommand(['run',config],input())).rejects.toThrow('可信插件配置');
     await expect(pluginCommand(['run',config,'--trusted-local'],input())).resolves.toEqual({text:'fixture stdin verified'});
+    const manifest={name:'fixture-plugin',displayName:'Fixture',version:'1.0.0',driver:'local-js',runtime:'local',
+      entry:'plugin.mjs',sha256:digest(source),capabilities:{tags:['test'],supportsSteer:false,costTier:'low'}};
+    await writeFile(config,JSON.stringify({root,manifest:{...manifest,entry:'../plugin.mjs'}}),{mode:0o600});
+    await expect(pluginCommand(['run',config,'--trusted-local'],input())).rejects.toThrow('可信插件配置');
+    await writeFile(config,JSON.stringify({root,manifest}),{mode:0o600});
+    await expect(pluginCommand(['run',config,'--trusted-local'],input())).resolves.toEqual({text:'fixture stdin verified'});
     const {chmod}=await import('node:fs/promises');await chmod(config,0o644);
     await expect(pluginCommand(['run',config,'--trusted-local'],input())).rejects.toThrow('可信插件配置');
   }finally{await rm(root,{recursive:true,force:true});}

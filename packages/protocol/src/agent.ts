@@ -50,6 +50,11 @@ export const AgentManifest = z.discriminatedUnion('driver', [
     installRecipes:z.array(AgentInstallRecipe).max(8).optional(),
     entry: z.string().trim().min(1).max(1024).regex(/^[^\r\n\x00]+$/),
   }),
+  z.strictObject({
+    ...Profile,driver:z.literal('local-js'),runtime:z.literal('local'),
+    entry:z.string().max(512).regex(/^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/){0,7}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\.(?:mjs|cjs)$/),
+    sha256:z.string().regex(/^[a-f0-9]{64}$/),requiredEnv:z.tuple([]).default([]),authSchema:z.never().optional(),
+  }),
   z.strictObject({ ...Profile, driver: z.literal('http-sse'), runtime: z.literal('cloud'), entry: Endpoint }),
   z.strictObject({ ...Profile, driver: z.literal('webhook'), runtime: z.literal('cloud'), entry: Endpoint }),
 ]).superRefine((manifest, ctx) => {
@@ -61,6 +66,8 @@ export const AgentManifest = z.discriminatedUnion('driver', [
     if(unique.size!==manifest.installRecipes.length)
       ctx.addIssue({code:'custom',path:['installRecipes'],message:'Duplicate installer recipe'});
   }
+  if(manifest.driver==='local-js'&&manifest.capabilities.supportsSteer)
+    ctx.addIssue({code:'custom',path:['capabilities','supportsSteer'],message:'Single-invocation plugins cannot steer'});
   const auth=manifest.authSchema;
   if(auth){
     if(auth.authType==='native-login'&&manifest.runtime!=='local')

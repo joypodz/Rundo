@@ -1,6 +1,7 @@
 import {constants,lstatSync} from 'node:fs';
 import {open,realpath} from 'node:fs/promises';
-import {isAbsolute} from 'node:path';
+import {isAbsolute,resolve} from 'node:path';
+import {AgentManifest} from '@rundo/protocol/agent';
 import {runTrustedLocalPlugin} from '@rundo/agent-drivers/node/local-plugin';
 
 const denied=()=>Error('需要本地已审核、文件摘要锁定的可信插件配置');
@@ -28,7 +29,15 @@ async function approveFromFile(path:string){
     }
     if(used!==Number(pinned.size)||!active())throw denied();
     const config:unknown=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(data.subarray(0,used)));
-    if(!config||typeof config!=='object'||Object.keys(config).sort().join(',')!=='entry,root,sha256')throw denied();
+    if(!config||typeof config!=='object')throw denied();
+    const keys=Object.keys(config).sort().join(',');
+    const fields=config as Record<string,unknown>;
+    if(keys==='manifest,root'&&typeof fields.root==='string'&&isAbsolute(fields.root)){
+      const manifest=AgentManifest.safeParse(fields.manifest);
+      if(!manifest.success||manifest.data.driver!=='local-js')throw denied();
+      return {root:fields.root,entry:resolve(fields.root,...manifest.data.entry.split('/')),sha256:manifest.data.sha256,active};
+    }
+    if(keys!=='entry,root,sha256')throw denied();
     const parsed=config as LocalConfig;
     if(typeof parsed.root!=='string'||typeof parsed.entry!=='string'||typeof parsed.sha256!=='string')throw denied();
     return {...parsed,active};

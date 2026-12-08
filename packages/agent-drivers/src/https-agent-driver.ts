@@ -1,4 +1,5 @@
-import {RemoteStatus,type Principal} from '@rundo/protocol';
+import {RemoteStatus} from '@rundo/protocol/execution';
+import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from './index.ts';
 
 type Config=Readonly<{endpoint:string;owner:Principal;credential:()=>string|Promise<string>;
