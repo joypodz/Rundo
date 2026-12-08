@@ -16,8 +16,7 @@ test('worker waits for asynchronous durable begin before calling the execution p
     begin:async(...args)=>{noticed();await gate;return db.begin(...args);},
     attach:async(...args)=>db.attach(...args),claimRecoveryProbe:async(...args)=>db.claimRecoveryProbe(...args),deferRecovery:async(...args)=>db.deferRecovery(...args),
     clearRecovery:async(...args)=>db.clearRecovery(...args),finish:async(...args)=>db.finish(...args),
-    flagCancel:async(...args)=>db.flagCancel(...args),claimMockSteer:async(...args)=>db.claimMockSteer(...args),
-    settleMockSteer:async(who,task,id,state)=>db.settleMockSteer(who,task,id,state),
+    flagCancel:async(...args)=>db.flagCancel(...args),
   };
   const driver=new MockDriver(),worker=new ExecutionWorker(port,driver,'mock');
   const work=worker.tick(who,task.id);

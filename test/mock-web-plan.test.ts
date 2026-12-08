@@ -1,3 +1,5 @@
+import type {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -7,7 +9,6 @@ import test from 'node:test';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 test('stale Web plan confirmation never dispatches, matching revision is admitted only once after restart',async t=>{
@@ -15,7 +16,7 @@ test('stale Web plan confirmation never dispatches, matching revision is admitte
   let now=Date.now(),ledger=new Ledger(dbPath,()=>now);t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver();
   let plane:ControlPlane;
-  const make=()=>makeApp(plane=new ControlPlane(ledger,driver,'preview-mock',()=>60_000,true),req=>{
+  const make=()=>makeApp(plane=previewControlPlane(ledger,driver,'preview-mock',()=>60_000,true),req=>{
     const actor=req.headers.get('authorization');
     return actor?{tenant:'fixture',actor}:undefined;
   });
@@ -93,7 +94,7 @@ test('direct Mock intake is durable, cannot be spoofed, and denies child tools',
   const owner={tenant:'fixture',actor:'owner'};
   let plane:ControlPlane;
   const make=()=>{
-    plane=new ControlPlane(ledger,driver,'preview-mock',undefined,true);
+    plane=previewControlPlane(ledger,driver,'preview-mock',undefined,true);
     return makeApp(plane,req=>req.headers.get('authorization')==='owner'?owner:undefined,devices,undefined,undefined,true);
   };
   let app=make();
@@ -132,7 +133,7 @@ test('project admission binds its scope to the request and groups private metada
   const dir=await mkdtemp(join(tmpdir(),'rundo-project-')),dbPath=join(dir,'ledger.sqlite');
   let ledger=new Ledger(dbPath);
   t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
-  const appFor=()=>makeApp(new ControlPlane(ledger,new MockDriver(),'preview-mock',()=>60_000,true),req=>{
+  const appFor=()=>makeApp(previewControlPlane(ledger,new MockDriver(),'preview-mock',()=>60_000,true),req=>{
     const actor=req.headers.get('authorization');
     return actor?{tenant:'fixture',actor}:undefined;
   });
@@ -188,7 +189,7 @@ test('Web strict settings apply only to new Mock admissions and cannot relax ser
   let ledger=new Ledger(file);
   t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver(),owner={tenant:'fixture',actor:'owner'};
-  const make=(required=false)=>makeApp(new ControlPlane(ledger,driver,'preview-mock',required?()=>60_000:undefined,true),r=>{
+  const make=(required=false)=>makeApp(previewControlPlane(ledger,driver,'preview-mock',required?()=>60_000:undefined,true),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   });
   let app=make();
@@ -222,7 +223,7 @@ test('Web composer defaults are principal-scoped, revision-fenced and never alte
   let ledger=new Ledger(file);
   t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver(),owner={tenant:'fixture',actor:'owner'};
-  const make=(allow=true)=>makeApp(new ControlPlane(ledger,driver,'preview-mock',undefined,allow),r=>{
+  const make=(allow=true)=>makeApp(previewControlPlane(ledger,driver,'preview-mock',undefined,allow),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   });
   let app=make();
@@ -260,7 +261,7 @@ test('Web Mock child depth never exceeds the snapshot bound to its root at admis
   t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
   const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'another'},driver=new MockDriver();
   let plane:ControlPlane;
-  const make=(enabled=true)=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,enabled),r=>{
+  const make=(enabled=true)=>makeApp(plane=previewControlPlane(db,driver,'preview-mock',undefined,enabled),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   });
   let app=make();
@@ -308,7 +309,7 @@ test('an owner can restrict templates for future Mock plans without rewriting dr
   t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
   const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver();
   let plane!:ControlPlane;
-  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+  const make=()=>makeApp(plane=previewControlPlane(db,driver,'preview-mock',undefined,true),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   });
   let app=make();
@@ -366,7 +367,7 @@ test('a Web Mock tree limits distinct child admissions and steering without char
   t.after(async()=>{devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'another'};
   let plane!:ControlPlane;
-  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+  const make=()=>makeApp(plane=previewControlPlane(db,driver,'preview-mock',undefined,true),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   },devices);
   let app=make();
@@ -409,7 +410,7 @@ test('a Web Mock tree limits distinct child admissions and steering without char
 
 test('a confirmed Mock plan cannot admit more workers than its new tree can create',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
-  const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',undefined,true);
+  const owner={tenant:'fixture',actor:'owner'},driver=new MockDriver(),plane=previewControlPlane(db,driver,'preview-mock',undefined,true);
   const app=makeApp(plane,r=>r.headers.has('authorization')?owner:undefined);
   const post=(path:string,body:unknown)=>app.request(path,{method:'POST',headers:{authorization:'test','content-type':'application/json'},
     body:JSON.stringify(body)});
@@ -449,7 +450,7 @@ test('opted-in Web Mock watchdog records stop intent after three consecutive fai
   }
   const driver=new FailingMockDriver();
   let plane!:ControlPlane;
-  const make=()=>makeApp(plane=new ControlPlane(db,driver,'preview-mock',undefined,true),r=>{
+  const make=()=>makeApp(plane=previewControlPlane(db,driver,'preview-mock',undefined,true),r=>{
     const actor=r.headers.get('authorization');return actor?{tenant:owner.tenant,actor}:undefined;
   });
   let app=make();

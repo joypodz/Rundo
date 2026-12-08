@@ -4,15 +4,18 @@ import type {ExecutionRepository} from '@rundo/db';
 import {decideExecutionTick} from '@rundo/core';
 import type {Driver} from '@rundo/agent-drivers';
 
+export type RunningWorkHook=(who:Principal,id:string,externalId:string)=>Promise<void>;
+
 const RemoteId=z.string().trim().min(1).max(128);
 
 export class ExecutionWorker {
   private readonly store:ExecutionRepository;
   private readonly driver:Driver;
   private readonly driverId:string;
+  private readonly onRunning?:RunningWorkHook;
   private readonly active=new Map<string,Promise<Awaited<ReturnType<ExecutionRepository['get']>>>>();
-  constructor(store:ExecutionRepository,driver:Driver,driverId:string){
-    this.store=store;this.driver=driver;this.driverId=driverId;
+  constructor(store:ExecutionRepository,driver:Driver,driverId:string,onRunning?:RunningWorkHook){
+    this.store=store;this.driver=driver;this.driverId=driverId;this.onRunning=onRunning;
   }
   tick(who:Principal,id:string){
     const key=JSON.stringify([who.tenant,who.actor,id]);
@@ -62,20 +65,7 @@ export class ExecutionWorker {
         catch{await this.store.deferRecovery(who,id);}
       }else{
         await this.store.clearRecovery(who,id);
-        if(task.state==='running'&&this.driver.capabilities.mockSteering&&this.driver.steerMock){
-          const next=await this.store.claimMockSteer(who,id);
-          if(next){
-            const execution=next.executionId??existing;
-            try{
-              if(execution!==existing)throw Error('模拟转向执行已变化');
-              await this.driver.steerMock(execution,next.id,next.instruction);
-            }catch{
-              await this.store.settleMockSteer(who,id,next.id,'review',execution);
-              return this.store.get(who,id);
-            }
-            await this.store.settleMockSteer(who,id,next.id,'acknowledged',execution);
-          }
-        }
+        if(task.state==='running')await this.onRunning?.(who,id,existing);
       }
     }
     return this.store.get(who,id);

@@ -1,3 +1,4 @@
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -7,7 +8,6 @@ import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 const owner={tenant:'test',actor:'owner'};
@@ -39,7 +39,7 @@ test('schedule intake is atomic and bound to live readonly Mock; restart never f
   db.close();db=new Ledger(file,()=>now);
   now=55_000;
   assert.equal(db.tickMockSchedules(),0); // Still awaiting the first occurrence; do not stack work.
-  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',undefined,true);
+  const driver=new MockDriver(),plane=previewControlPlane(db,driver,'preview-mock',undefined,true);
   const approval=db.get(owner,issued.lastTaskId)!.approval!;
   plane.approve(owner,issued.lastTaskId,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
   const running=await plane.tick(owner,issued.lastTaskId);
@@ -66,7 +66,7 @@ test('schedule intake is atomic and bound to live readonly Mock; restart never f
 test('schedule API requires auth, explicit enablement, and an unspoofable intake namespace',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
   const auth=(r:Request)=>r.headers.get('authorization')==='fixture'?owner:undefined;
-  const plane=new ControlPlane(db,new MockDriver(),'preview-mock',undefined,true);
+  const plane=previewControlPlane(db,new MockDriver(),'preview-mock',undefined,true);
   const enabled=makeApp(plane,auth,undefined,undefined,undefined,false,undefined,false,true);
   const disabled=makeApp(plane,auth);
   const path='/v1/mock/schedules';

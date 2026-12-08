@@ -1,3 +1,4 @@
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import type {ScheduleListProps} from '../apps/web/src/web-schedule-list-view.ts';
 import type {ObserveProposalProps} from '../apps/web/src/web-observe-proposal-view.ts';
 import type {PairInventoryProps} from '../apps/web/src/web-pair-inventory-view.ts';
@@ -21,7 +22,6 @@ import vm from 'node:vm';
 import test from 'node:test';
 import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 import {makeWebScript} from '../apps/web/src/workspace.ts';
 import type {InboxSection} from '../apps/web/src/web-inbox-view.ts';
@@ -38,7 +38,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const hosted=new MockHostedLeases(hostedDb,()=>now,true),credential=new MockCredentialRehearsal(hostedDb,Buffer.alloc(32,17),()=>now,true);
   t.after(async()=>{credential.close();hostedDb.close();pairing.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
-  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'preview-mock',()=>60_000,true);
+  const driver=new MockDriver(),plane=previewControlPlane(db,driver,'preview-mock',()=>60_000,true);
   const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer '+token?who:undefined,devices,undefined,pairing,false,undefined,false,true,undefined,hosted,undefined,false,credential,async()=>[{name:'fixture-agent',driver:'http-sse',runtime:'cloud',
     capabilities:{tags:['text'],costTier:'low',supportsSteer:false},authPresentation:{authType:'api-key',fields:[{kind:'secret',required:true}]}}]);
   const page=await app.request('/web');
@@ -1664,7 +1664,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
 test('Web feed scopes history to owner and Web source, projects metadata, and bounds pages',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
   const who={tenant:'fixture',actor:'owner'},other={...who,actor:'other'};
-  const plane=new ControlPlane(db,new MockDriver(),'mock');
+  const plane=previewControlPlane(db,new MockDriver(),'mock');
   const app=makeApp(plane,req=>req.headers.get('authorization')==='Bearer fixture'?who:undefined);
   const seed=(owner=who,channel:'web'|'cli'='web',thread='web-console')=>plane.receive(owner,{
     channel,installation:'preview',thread,messageId:randomUUID(),text:'not displayed',
@@ -1687,7 +1687,7 @@ test('Web feed scopes history to owner and Web source, projects metadata, and bo
   const active=await (await get('?filter=active')).json() as {tasks:{id:string}[];nextAfter:string|null};
   assert.deepEqual(active.tasks.map(x=>x.id),included.slice(0,30));
   assert.equal(active.nextAfter,null);
-  const pending=new ControlPlane(db,new MockDriver(),'mock',()=>60_000).receive(who,{
+  const pending=previewControlPlane(db,new MockDriver(),'mock',()=>60_000).receive(who,{
     channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'hidden pending task',
   }).task.id;
   const approval=await (await get('?filter=approval')).json();

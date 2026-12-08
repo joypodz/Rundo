@@ -1,3 +1,4 @@
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -5,7 +6,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {Conflict,Ledger} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'test',actor:'owner'};
@@ -17,7 +17,7 @@ test('steering is once-only; an unknown acknowledgement fences follow-on request
   const driver=new MockDriver();
   const issued:string[]=[];
   driver.steerMock=async(_external,id)=>{issued.push(id);throw Error('lost ack');};
-  let plane=new ControlPlane(db,driver,'mock');
+  let plane=previewControlPlane(db,driver,'mock');
   const {task}=plane.receive(who,event);
   const request=randomUUID();
   assert.throws(()=>plane.submitMockSteer(who,task.id,request,'one'),Conflict);
@@ -29,7 +29,7 @@ test('steering is once-only; an unknown acknowledgement fences follow-on request
   assert.throws(()=>plane.submitMockSteer(who,task.id,request,'changed'),Conflict);
   await plane.tick(who,task.id);
   assert.deepEqual(issued,[first.id]);
-  db.close();db=new Ledger(path);plane=new ControlPlane(db,driver,'mock');
+  db.close();db=new Ledger(path);plane=previewControlPlane(db,driver,'mock');
   await plane.tick(who,task.id);
   assert.deepEqual(issued,[first.id]);
   assert.deepEqual(db.mockSteering(who,task.id)?.map(row=>({...row})),
@@ -41,7 +41,7 @@ test('steering is once-only; an unknown acknowledgement fences follow-on request
 
 test('successful Mock acknowledgement has a durable status without exposing prompt text',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
-  const driver=new MockDriver(),plane=new ControlPlane(db,driver,'mock');
+  const driver=new MockDriver(),plane=previewControlPlane(db,driver,'mock');
   const {task}=plane.receive(who,event);
   await plane.tick(who,task.id);
   const turn=plane.submitMockSteer(who,task.id,randomUUID(),'private test instruction')!;
@@ -55,14 +55,14 @@ test('operator steering advances ahead of pending delegation without overtaking 
   let db=new Ledger(path);t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver(),issued:string[]=[];
   driver.steerMock=async(_id,turn)=>{issued.push(turn);};
-  let plane=new ControlPlane(db,driver,'preview-mock');
+  let plane=previewControlPlane(db,driver,'preview-mock');
   const {task}=plane.receive(who,event);
   await plane.tick(who,task.id);
   const delegate=Array.from({length:7},(_,i)=>plane.submitMockSteer(who,task.id,randomUUID(),'synthetic '+i,'delegated')!);
   assert.throws(()=>plane.submitMockSteer(who,task.id,randomUUID(),'no reserve use','delegated'),Conflict);
   const request=randomUUID(),operator=plane.submitMockSteer(who,task.id,request,'operator')!;
   assert.throws(()=>plane.submitMockSteer(who,task.id,request,'operator','delegated'),Conflict);
-  db.close();db=new Ledger(path);plane=new ControlPlane(db,driver,'preview-mock');
+  db.close();db=new Ledger(path);plane=previewControlPlane(db,driver,'preview-mock');
   await plane.tick(who,task.id);
   await plane.tick(who,task.id);
   assert.deepEqual(issued,[operator.id,delegate[0]!.id]);
@@ -84,7 +84,7 @@ test('an exact owner review is durable, never replays the dropped turn, and rele
   t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
   const driver=new MockDriver(),seen:string[]=[];
   driver.steerMock=async(_run,id)=>{seen.push(id);};
-  let plane=new ControlPlane(db,driver,'preview-mock');
+  let plane=previewControlPlane(db,driver,'preview-mock');
   const {task}=plane.receive(who,event);
   await plane.tick(who,task.id);
   const first=plane.submitMockSteer(who,task.id,randomUUID(),'not to be replayed')!;
@@ -105,7 +105,7 @@ test('an exact owner review is durable, never replays the dropped turn, and rele
     assert.deepEqual(db.dismissMockSteeringReview(who,task.id,input),{id:first.id,state:'dismissed',duplicate:false});
     assert.deepEqual(otherConnection.dismissMockSteeringReview(who,task.id,input),{id:first.id,state:'dismissed',duplicate:true});
   }finally{otherConnection.close();}
-  db.close();db=new Ledger(file,()=>now);plane=new ControlPlane(db,driver,'preview-mock');
+  db.close();db=new Ledger(file,()=>now);plane=previewControlPlane(db,driver,'preview-mock');
   assert.throws(()=>db.dismissMockSteeringReview(who,task.id,{...input,requestId:randomUUID()}),Conflict);
   assert.deepEqual(db.mockSteeringReviewChoices(who,task.id),[]);
   await plane.tick(who,task.id);

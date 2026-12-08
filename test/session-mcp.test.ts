@@ -1,10 +1,10 @@
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {sessionMcpRoutes} from '../apps/server/src/session-mcp.ts';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 const owner={tenant:'test',actor:'owner'};
@@ -15,7 +15,7 @@ const init={jsonrpc:'2.0',id:1,method:'initialize',params:{
 test('MCP bridge binds initialization, sessions and observed task metadata to its authorized root',async t=>{
   const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
   t.after(()=>{devices.close();db.close();});
-  const api=new ControlPlane(db,new MockDriver(),'mock',undefined,true);
+  const api=previewControlPlane(db,new MockDriver(),'mock',undefined,true);
   const root=api.receive(owner,event).task.id;
   await api.tick(owner,root);
   const granted=db.writeMockArtifact(owner,root,{requestId:randomUUID(),name:'allowed.log',text:'private artifact text'})!;
@@ -63,7 +63,7 @@ test('MCP bridge binds initialization, sessions and observed task metadata to it
 test('opt-in Mock MCP write tools remain inside the tree; each child needs its own approval',async t=>{
   const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');
   t.after(()=>{devices.close();db.close();});
-  const driver=new MockDriver(),api=new ControlPlane(db,driver,'mock',undefined,true);
+  const driver=new MockDriver(),api=previewControlPlane(db,driver,'mock',undefined,true);
   const root=api.receive(owner,event).task.id;
   const unrelated=api.receive(owner,{...event,messageId:'another'}).task.id;
   await api.tick(owner,root);await api.tick(owner,unrelated);

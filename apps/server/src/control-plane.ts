@@ -2,7 +2,7 @@ import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChild
 import { Conflict, type Ledger } from '@rundo/db';
 import type { Driver } from '@rundo/agent-drivers';
 
-import {ExecutionWorker} from './execution-worker.ts';
+import {ExecutionWorker,type RunningWorkHook} from './execution-worker.ts';
 
 export class ControlPlane {
   readonly ledger:Ledger;
@@ -11,8 +11,8 @@ export class ControlPlane {
   readonly driverId:string;
   readonly allowMockChildren:boolean;
   readonly approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined;
-  constructor(ledger:Ledger,driver:Driver,driverId:string,approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined,allowMockChildren=false){
-    this.worker=new ExecutionWorker(ledger,driver,driverId);
+  constructor(ledger:Ledger,driver:Driver,driverId:string,approvalPolicy?: (who:Principal,event:Inbound)=>number|undefined,allowMockChildren=false,onRunning?:RunningWorkHook){
+    this.worker=new ExecutionWorker(ledger,driver,driverId,onRunning);
     this.ledger=ledger;this.driver=driver;this.driverId=driverId;this.approvalPolicy=approvalPolicy;this.allowMockChildren=allowMockChildren;
   }
   receive(who:Principal,event:unknown){

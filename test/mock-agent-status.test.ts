@@ -1,3 +1,4 @@
+import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -6,7 +7,6 @@ import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
 import {makeApp} from '../apps/server/src/app.ts';
 
 const who={tenant:'test',actor:'owner'};
@@ -17,7 +17,7 @@ test('signed synthetic webhook reconciles one original execution, including lost
   const dir=await mkdtemp(join(tmpdir(),'rundo-agent-callback-')),file=join(dir,'task.sqlite');
   let db=new Ledger(file);
   t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
-  const app=()=>makeApp(new ControlPlane(db,new MockDriver(),'preview-mock'),req=>{
+  const app=()=>makeApp(previewControlPlane(db,new MockDriver(),'preview-mock'),req=>{
     const actor=req.headers.get('authorization');return actor?{...who,actor}:undefined;
   },undefined,undefined,undefined,false,undefined,false,false,undefined,undefined,key);
   const {task}=db.receive(who,incoming,'preview-mock');
@@ -53,7 +53,7 @@ test('signed synthetic webhook reconciles one original execution, including lost
 
 test('signed Mock completion intent fences unread operator turns without consuming sequence or blocking status observations',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
-  const plane=new ControlPlane(db,new MockDriver(),'preview-mock');
+  const plane=previewControlPlane(db,new MockDriver(),'preview-mock');
   const app=makeApp(plane,req=>{
     const actor=req.headers.get('authorization');return actor?{...who,actor}:undefined;
   },undefined,undefined,undefined,false,undefined,false,false,undefined,undefined,key);

@@ -1,3 +1,4 @@
+import {previewSteeringHook} from './preview-control-plane.ts';
 import {serveHttp,Hono,bodyLimit,z} from '../../../apps/server/src/listen-http.ts';
 import {openPostgresPool,type PgConnection} from '../../../apps/server/src/postgres-pool.ts';
 import {timingSafeEqual} from 'node:crypto';
@@ -78,7 +79,7 @@ export async function startPostgresPreview(config:Extract<StorageConfig,{kind:'p
     const admit=()=>inbox.receiveMockGitHub(who,event,delivery,approvalTtl??900_000,()=>pool.connect());
     return redisIngress?redisIngress.run(scope,event,admit):admit();
   },(_scope,who,event,delivery,id)=>inbox.stopMockGitHub(who,event,delivery,id,()=>pool.connect()));
-  const worker=new ExecutionWorker(db,mock,driverId);
+  const worker=new ExecutionWorker(db,mock,driverId,previewSteeringHook(db,mock));
   const app=new Hono();
   app.route('/',previewConsole());
   app.route('/',webChannel());

@@ -1,3 +1,4 @@
+import {previewControlPlane} from './preview-control-plane.ts';
 import { serveHttp } from '../../../apps/server/src/listen-http.ts';
 import { createHmac,timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
@@ -8,7 +9,6 @@ import {listLocalWorkspaceAliases} from '../../../packages/protocol/src/local-wo
 import { listRegisteredAgents,previewDataDir, previewToken } from '../../../packages/protocol/src/local-preview.ts';
 import { Ledger, MockDevices, MockPairing } from '../../../packages/db/src/index.ts';
 import { DurableMockDriver } from '../agent-drivers/durable-mock.ts';
-import { ControlPlane } from '../../../apps/server/src/control-plane.ts';
 import { makeApp } from '../../../apps/server/src/app.ts';
 import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts';
 import { makeMockIngress } from '../../../apps/server/src/mock-channel.ts';
@@ -66,7 +66,7 @@ if(storage.kind==='postgres'){
   const pairing=new MockPairing(dbPath,secret);
   const devices=new MockDevices(dbPath,Date.now,requirePairing==='1');
   const mock=new DurableMockDriver(join(path,'mock-executor.sqlite'));
-  const plane=new ControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
+  const plane=previewControlPlane(db,mock,'preview-mock',process.env.RUNDO_PREVIEW_APPROVAL==='1'?()=>900_000:undefined,true);
   const expected=Buffer.from('Bearer '+secret);
   const mockChannelSecret=process.env.RUNDO_MOCK_CHANNEL_SECRET;
   const mockAgentSecret=process.env.RUNDO_MOCK_AGENT_SECRET;
