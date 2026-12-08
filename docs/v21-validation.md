@@ -33,3 +33,9 @@
 - 供应商未上报、晚报、其他币种以及仍在运行的任务都可能不受此阈值约束。它不是预付预算、真实账单或全供应商硬限额。
 
 飞书 URL 验证仅接受小体积加密探针并校验专用令牌；它不会创建任务。普通事件仍须校验签名、时钟、应用、租户与用户绑定。依据：[飞书官方事件接收文档](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case)。
+
+### E2B 控制面
+
+- 预备的生命周期客户端以已授权的租约创建、暂停、连接、销毁，显式关闭互联网出口、公开入口与自动恢复；不会返回厂商令牌或浏览器地址。API 结构以 [E2B 官方 OpenAPI](https://github.com/e2b-dev/e2b/blob/main/spec/openapi.yml) 为依据。
+- MSW 覆盖请求、同租约校验及回执不明时拒绝重发。依赖提供方的运行超时及暂停留存策略；本地进程失联时不能承诺立即远端清理。
+- 这不是完整的 SandboxProvider：尚未注册到生产调度，未连接 Guest 文件、命令或浏览器，未验证真实服务。未发送真实 API 请求或使用真实账号。
