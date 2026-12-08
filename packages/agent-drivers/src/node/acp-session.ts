@@ -67,7 +67,7 @@ export async function runApprovedAcpTurn(
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
-      let echoed=false,running=false,streamed=0,operatorCancel=false,steerSignalled=false,turns=0;
+      let echoed=false,running=false,streamed=0,assistantTextSeen=false,operatorCancel=false,steerSignalled=false,turns=0;
       const activity=new Map<string,{kind?:AcpToolActivity['kind'];closed:boolean}>();
       let pending:ApprovedLiveFollowUp|undefined;
       let waiting:ReturnType<typeof session.nextUpdate>|undefined;
@@ -128,12 +128,19 @@ export async function runApprovedAcpTurn(
                 if(!keyPattern.test(receipt.messageId)||receipt.messageId===messageId||!active())throw stopUnsafe();
                 followups!.settle(pending.id,receipt.messageId);
                 pending=undefined;messageId=receipt.messageId;
-                echoed=false;running=false;steerSignalled=false;++turns;
+                echoed=false;running=false;assistantTextSeen=false;steerSignalled=false;++turns;
                 continue;
               }
               const consistent=typeof reason==='string'&&['end_turn','refusal','cancelled','error','max_tokens','max_turn_requests'].includes(reason);
               const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
-              return {foregroundEnded:true as const,stopReason:consistent&&scopeKnown?reason:'unknown'};
+              const stopReason=consistent&&scopeKnown?reason:'unknown';
+              // A lone idle message is not final evidence, especially while a tool can still write in the background.
+              const terminal=stopReason!=='cancelled'&&stopReason!=='unknown'&&
+                Array.isArray(update.background)&&update.background.length===0&&
+                [...activity.values()].every(item=>item.closed);
+              return {foregroundEnded:true as const,stopReason,...(terminal?{evidence:{
+                backgroundClear:true as const,assistantTextSeen,
+              }}:{})};
             }
           }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&onTool){
             const {toolCallId,kind,status}=update;
@@ -161,6 +168,7 @@ export async function runApprovedAcpTurn(
             if(typeof text!=='string'||typeof update.messageId!=='string'||!keyPattern.test(update.messageId))throw stopUnsafe();
             streamed+=Buffer.byteLength(text);
             if(streamed>streamLimit)throw Error('ACP 流超过限制');
+            if(text.trim())assistantTextSeen=true;
             onText({text,messageId:update.messageId});
           }
         }

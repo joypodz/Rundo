@@ -16,7 +16,9 @@ for await(const line of lines){
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    params.prompt?.[0]?.text==='synthetic approved text'&&['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)){
+    params.prompt?.[0]?.text==='synthetic approved text'&&
+    (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
+      (['proved-terminal','busy-terminal'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){
@@ -44,7 +46,9 @@ for await(const line of lines){
         subject:{type:'tool_call',toolCall:{toolCallId:'fixture-read',kind:'read',locations:[{path}],rawInput:{path}}},
         options:[{optionId:'once',name:'Once',kind:'allow_once'},{optionId:'always',name:'Always',kind:'allow_always'}],
       }}),25);
-    }else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+    }else if(mode==='proved-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+    else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});
+    else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&mode==='permission'&&id==='read-permission'){
     const outcome=request.result?.outcome;
     if(outcome?.outcome!=='selected'||outcome.optionId!=='once'){process.exitCode=1;break;}

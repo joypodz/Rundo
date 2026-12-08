@@ -93,3 +93,40 @@ it.skipIf(process.platform==='win32')('rejects an invalid optional PostgreSQL co
     await expect(lstat(join(root,'runtime.sqlite'))).rejects.toThrow();
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it.skipIf(process.platform==='win32')('only closes an enrolled production task after attributed output and an empty background are confirmed',async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-runtime-terminal-')));
+  const agentRoot=join(root,'fixture');
+  const {mkdir}=await import('node:fs/promises');
+  await mkdir(agentRoot);
+  try{
+    const executable=await realpath(process.execPath),peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+    for(const mode of ['proved-terminal','busy-terminal']){
+      const directory=join(root,mode);
+      await initLocalToken(directory);
+      const token=await readLocalToken(directory);
+      const handle=await startLocalRuntime({directory,owner:'owner',tenant:'fixture',port:0,
+        agent:{workspace:'fixture',root:agentRoot,executable,args:[peer,mode]}});
+      try{
+        const base='/v1/runtime/tasks';
+        const call=(path:string,body?:object)=>fetch(handle.url+path,{method:body?'POST':'GET',
+          headers:{authorization:'Bearer rundo-owner-'+token},body:body?JSON.stringify(body):undefined});
+        const response=await call(base,{messageId:crypto.randomUUID(),text:'synthetic approved text'});
+        const {task}=await response.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
+        const route=base+'/'+task.id;
+        expect((await call(route+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'})).status).toBe(200);
+        await expect.poll(async()=>((await (await call(route+'/output')).json()) as {chunks:{text:string}[]}).chunks.at(0)?.text,
+          {timeout:2500}).toBe('fixture output');
+        if(mode==='proved-terminal'){
+          await expect.poll(async()=>((await (await call(route)).json()) as {task:{state:string}}).task.state,
+            {timeout:2500}).toBe('succeeded');
+        }else{
+          await new Promise(resolve=>setTimeout(resolve,400));
+          const timeline=await (await call(route+'/timeline')).json() as {items:{state:string}[]};
+          expect(timeline.items.some(item=>item.state==='succeeded')).toBe(false);
+          expect(((await (await call(route)).json()) as {task:{state:string}}).task.state).toBe('running');
+        }
+      }finally{await handle.close();}
+    }
+  }finally{await rm(root,{recursive:true,force:true});}
+},7000);

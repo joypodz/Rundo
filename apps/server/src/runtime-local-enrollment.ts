@@ -44,9 +44,15 @@ export async function enrollLocalRuntime(config:unknown){
   async function bind(who:Principal){
     return who.tenant===tenant&&who.actor===owner&&current()?{agent,grant,current}:undefined;
   }
-  async function reconcileResult(_request:unknown,evidence:{stopReason:string}):Promise<Exclude<RemoteStatus,{state:'running'}>|undefined>{
-    // The driver also requires a delivered cancel for this exact session before accepting it.
+  async function reconcileResult(_request:unknown,evidence:{stopReason:string;evidence?:Readonly<{backgroundClear:true;assistantTextSeen:boolean}>}):Promise<Exclude<RemoteStatus,{state:'running'}>|undefined>{
+    if(!current())return undefined;
+    // Cancellation additionally requires an independently delivered cancel request for this exact session.
     if(evidence.stopReason==='cancelled')return {state:'cancelled'};
+    if(!evidence.evidence?.backgroundClear)return undefined;
+    if(evidence.stopReason==='end_turn'&&evidence.evidence.assistantTextSeen)
+      return {state:'succeeded',summary:'已收到已登记 Agent 的完整前台输出，并确认没有后台工作。'};
+    if(['error','refusal','max_tokens','max_turn_requests'].includes(evidence.stopReason))
+      return {state:'failed',summary:'已登记 Agent 确认未能完成本轮任务。'};
   }
   return Object.freeze({directory,owner:identity,port,workspace:grant.workspace,ownerToken,bind,reconcileResult,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
