@@ -16,7 +16,8 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
+  'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional(),
@@ -54,8 +55,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     const task=await ledger.get(who,parsed.data);
     return task?.driverId===driverId&&task.channel==='web'&&task.installation==='runtime'?task:undefined;
   };
-  if(artifacts)app.get('/v1/runtime/tasks/context-capsules',c=>
-    c.json({items:artifacts.store.capsules(c.get('actor'),driverId)}));
+  if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
+    c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
   app.post('/v1/runtime/tasks',async c=>{
     const parsed=create.safeParse(await c.req.json().catch(()=>null));
     if(!parsed.success||Buffer.byteLength(parsed.data.text)>12_000)return c.json({error:'任务格式无效'},400);
@@ -68,7 +69,7 @@ export function makeRuntimeTaskRoutes(config:Config){
           return c.json({error:'上下文选择无效'},409);
         const snippets=[];
         for(const ref of refs){
-          const source=await owned(who,ref.taskId),item=source&&artifacts.store.read(who,source.id,ref.artifactId);
+          const source=await owned(who,ref.taskId),item=source&&await artifacts.store.read(who,source.id,ref.artifactId);
           if(!item||item.sha256!==ref.sha256||item.bytes>4096)return c.json({error:'上下文快照不可用'},409);
           snippets.push({artifactId:item.id,sourceTaskId:ref.taskId,name:item.name,sha256:item.sha256,untrustedText:item.text});
         }
@@ -137,7 +138,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const importFile=z.strictObject({relativePath:z.string().min(1).max(512)});
     app.get('/v1/runtime/tasks/:id/artifacts',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-      return task?c.json({items:artifacts.store.list(who,task.id)}):c.json({error:'任务不存在'},404);
+      return task?c.json({items:await artifacts.store.list(who,task.id)}):c.json({error:'任务不存在'},404);
     });
     app.post('/v1/runtime/tasks/:id/artifacts',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
@@ -147,13 +148,13 @@ export function makeRuntimeTaskRoutes(config:Config){
       try{
         // Explicit owner import only: no provider output or capsule string triggers a file read.
         const registered=await artifacts.read(input.data.relativePath);
-        const item=artifacts.store.save(who,task.id,registered);
+        const item=await artifacts.store.save(who,task.id,registered);
         return item?c.json({item}):c.json({error:'任务不存在'},404);
       }catch{return c.json({error:'无法读取已登记工作区内的文本产物'},409);}
     });
     app.get('/v1/runtime/tasks/:id/artifacts/:artifactId',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
-      const item=task&&key.success?artifacts.store.read(who,task.id,key.data):undefined;
+      const item=task&&key.success?await artifacts.store.read(who,task.id,key.data):undefined;
       return item?c.json({item}):c.json({error:'产物不可读'},404);
     });
     const annotation=z.strictObject({id:z.uuid(),sha256:z.string().regex(/^[a-f0-9]{64}$/),
@@ -161,7 +162,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       comment:z.string().trim().min(1).max(2000).refine(value=>!value.includes('\u0000'))});
     app.get('/v1/runtime/tasks/:id/artifacts/:artifactId/notes',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
-      const items=task&&key.success?artifacts.store.notes(who,task.id,key.data):undefined;
+      const items=task&&key.success?await artifacts.store.notes(who,task.id,key.data):undefined;
       return items?c.json({items}):c.json({error:'产物不可读'},404);
     });
     app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/notes',async c=>{
@@ -170,15 +171,15 @@ export function makeRuntimeTaskRoutes(config:Config){
       const input=annotation.safeParse(await c.req.json().catch(()=>null));
       if(!input.success)return c.json({error:'批注格式无效'},400);
       try{
-        const result=artifacts.store.annotate(who,task.id,key.data,input.data);
+        const result=await artifacts.store.annotate(who,task.id,key.data,input.data);
         return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
       }catch{return c.json({error:'批注范围或版本已变更，或超过数量限制'},409);}
     });
     const fingerprint=z.string().regex(/^[a-f0-9]{64}$/);
     const selection=z.strictObject({baseId:id,hunks:z.array(fingerprint).min(1).max(32)});
     const acceptance=selection.extend({digest:fingerprint});
-    const candidate=(who:Principal,taskId:string,patchId:string,input:z.infer<typeof selection>)=>{
-      const patch=artifacts.store.read(who,taskId,patchId),base=artifacts.store.read(who,taskId,input.baseId);
+    const candidate=async(who:Principal,taskId:string,patchId:string,input:z.infer<typeof selection>)=>{
+      const [patch,base]=await Promise.all([artifacts.store.read(who,taskId,patchId),artifacts.store.read(who,taskId,input.baseId)]);
       if(!patch||!base||patch.id===base.id)return undefined;
       const parsed=parseArtifactDiff(patch.text);
       if(parsed.path.split('/').at(-1)!==base.name)throw Error('路径不匹配');
@@ -189,7 +190,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     };
     app.get('/v1/runtime/tasks/:id/artifacts/:artifactId/diff',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=id.safeParse(c.req.param('artifactId'));
-      const patch=task&&key.success?artifacts.store.read(who,task.id,key.data):undefined;
+      const patch=task&&key.success?await artifacts.store.read(who,task.id,key.data):undefined;
       if(!patch)return c.json({error:'产物不可读'},404);
       try{return c.json({patch:parseArtifactDiff(patch.text)});}
       catch{return c.json({error:'不支持此 Diff 格式'},409);}
@@ -200,7 +201,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       const input=selection.safeParse(await c.req.json().catch(()=>null));
       if(!input.success)return c.json({error:'变更选择格式无效'},400);
       try{
-        const item=candidate(who,task.id,key.data,input.data);
+        const item=await candidate(who,task.id,key.data,input.data);
         return item?c.json({item}):c.json({error:'产物不可读'},404);
       }catch{return c.json({error:'所选变更无法与基准快照匹配'},409);}
     });
@@ -210,20 +211,20 @@ export function makeRuntimeTaskRoutes(config:Config){
       const input=acceptance.safeParse(await c.req.json().catch(()=>null));
       if(!input.success)return c.json({error:'审批格式无效'},400);
       try{
-        const item=candidate(who,task.id,key.data,input.data);
+        const item=await candidate(who,task.id,key.data,input.data);
         if(!item)return c.json({error:'产物不可读'},404);
         if(item.digest!==input.data.digest)return c.json({error:'审批内容与预览快照不同'},409);
-        const result=artifacts.store.acceptDiff(who,task.id,item);
+        const result=await artifacts.store.acceptDiff(who,task.id,item);
         return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
       }catch{return c.json({error:'无法保存选中的变更快照'},409);}
     });
     app.get('/v1/runtime/tasks/:id/accepted-diffs',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-      return task?c.json({items:artifacts.store.acceptedDiffs(who,task.id)}):c.json({error:'任务不存在'},404);
+      return task?c.json({items:await artifacts.store.acceptedDiffs(who,task.id)}):c.json({error:'任务不存在'},404);
     });
     app.get('/v1/runtime/tasks/:id/accepted-diffs/:key',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),key=fingerprint.safeParse(c.req.param('key'));
-      const item=task&&key.success?artifacts.store.acceptedDiff(who,task.id,key.data):undefined;
+      const item=task&&key.success?await artifacts.store.acceptedDiff(who,task.id,key.data):undefined;
       return item?c.json({item}):c.json({error:'快照不可读'},404);
     });
   }

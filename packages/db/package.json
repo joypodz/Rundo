@@ -22,6 +22,7 @@
     "./tunnel-store": "./src/tunnel-store.ts",
     "./runtime-ledger": "./src/runtime-ledger.ts",
     "./postgres-runtime": "./src/postgres-runtime.ts",
+    "./postgres-runtime-artifacts": "./src/postgres-runtime-artifacts.ts",
     "./runtime-followups": "./src/runtime-followups.ts",
     "./runtime-artifacts": "./src/runtime-artifacts.ts"
   },

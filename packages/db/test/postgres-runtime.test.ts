@@ -159,3 +159,61 @@ test('PostgreSQL wake hints are empty and delivered only after an approval or ca
     assert.deepEqual(hints,['','']);
   }finally{await stop();}
 });
+
+test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules and accepted text changes',async t=>{
+  const {PostgresRuntimeArtifacts,postgresArtifactsMigration}=await import('../src/postgres-runtime-artifacts.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  await pg.exec(postgresArtifactsMigration);
+  await pg.exec(postgresArtifactsMigration);
+  const report='📎 immutable report';
+  const docs=new Map([['report.md',report],['app.ts','first\nkeep\nlast\n'],
+    ['change.diff','--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n-first\n+new\n@@ -3 +3 @@\n-last\n+changed\n']]);
+  const ledger=new PostgresRuntimeRepository(pg),storage=new PostgresRuntimeArtifacts(pg);
+  const token='f4'.repeat(32),driverId='local-acp';
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId,hooks:{async bind(){return undefined;},onText(){}},
+    async readArtifact(name){const text=docs.get(name);if(!text)throw Error('fixture not found');return {name,text};}});
+  try{
+    const mine=(await ledger.receive(owner,{...first,messageId:'artifact-own'},driverId)).task;
+    const theirs=(await ledger.receive(other,{...first,messageId:'artifact-hidden'},driverId)).task;
+    const hidden=await storage.save(other,theirs.id,{name:'other.md',text:'private fixture'});
+    assert.deepEqual(await storage.list(owner,theirs.id),[]);
+    assert.equal(await storage.read(owner,theirs.id,hidden!.id),undefined);
+    const base='/v1/runtime/tasks',url=base+'/'+mine.id+'/artifacts';
+    const request=(path:string,body?:object)=>runtime.app.request(path,{method:body?'POST':'GET',
+      headers:{authorization:'Bearer rundo-owner-'+token},body:body?JSON.stringify(body):undefined});
+    async function capture(relativePath:string){
+      const response=await request(url,{relativePath});assert.equal(response.status,200);
+      return (await response.json() as {item:{id:string;sha256:string;name:string}}).item;
+    }
+    const [item,replay]=await Promise.all([capture('report.md'),capture('report.md')]);assert.equal(item.id,replay.id);
+    docs.set('report.md','changed after import');
+    assert.equal((await (await request(url+'/'+item.id)).json() as {item:{text:string}}).item.text,report);
+    const annotation={id:randomUUID(),sha256:item.sha256,start:0,end:2,comment:'exact note'};
+    const notes=url+'/'+item.id+'/notes';
+    assert.equal((await request(notes,{...annotation,end:1})).status,409);
+    assert.equal((await request(notes,annotation)).status,201);
+    assert.equal((await request(notes,annotation)).status,200);
+    assert.equal((await request(notes,{...annotation,comment:'different'})).status,409);
+    assert.deepEqual(await (await request(notes)).json(),{items:[{...annotation,quote:'📎'}]});
+    const registered=await (await request(base+'/context-capsules')).json() as {items:{id:string}[]};
+    assert.deepEqual(registered.items.map(entry=>entry.id),[item.id]);
+    const selected={messageId:randomUUID(),text:'use selected context',capsules:[{artifactId:item.id,taskId:mine.id,sha256:item.sha256}]};
+    assert.equal((await request(base,selected)).status,201);
+    assert.equal((await request(base,selected)).status,200);
+    const basis=await capture('app.ts'),diff=await capture('change.diff');
+    const diffRoot=url+'/'+diff.id+'/diff';
+    const {patch}=await (await request(diffRoot)).json() as {patch:{hunks:{id:string}[]}};
+    const selection={baseId:basis.id,hunks:[patch.hunks[1]!.id]};
+    const {item:approved}=await (await request(diffRoot+'/review',selection)).json() as {item:{digest:string;text:string}};
+    assert.equal(approved.text,'first\nkeep\nchanged\n');
+    assert.equal((await request(diffRoot+'/accept',{...selection,digest:'0'.repeat(64)})).status,409);
+    assert.equal((await request(diffRoot+'/accept',{...selection,digest:approved.digest})).status,201);
+    assert.equal((await request(diffRoot+'/accept',{...selection,digest:approved.digest})).status,200);
+    const saved=await (await request(base+'/'+mine.id+'/accepted-diffs/'+approved.digest)).json() as {item:{text:string}};
+    assert.equal(saved.item.text,'first\nkeep\nchanged\n');
+    assert.equal((await request(base+'/'+theirs.id+'/accepted-diffs/'+approved.digest)).status,404);
+  }finally{await runtime.close();}
+});

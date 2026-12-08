@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
+import {postgresArtifactsMigration} from '@rundo/db/postgres-runtime-artifacts';
 import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
 import {readConfig} from './runtime-config-file.ts';
@@ -27,7 +28,7 @@ async function run(path:string){
     throw Error('PostgreSQL 地址必须为本机，或使用经过验证的 TLS');
   const enrolled=await enrollLocalRuntime(local);
   // Explicitly reject rather than silently downgrading features in this adapter.
-  if(enrolled.allowRead||enrolled.orchestration||enrolled.deviceTunnel||enrolled.readArtifact)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
+  if(enrolled.allowRead||enrolled.orchestration||enrolled.deviceTunnel)throw Error('此 PostgreSQL 入口暂仅支持单兵直连');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -37,6 +38,7 @@ async function run(path:string){
   try{
     await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
     await pool.query(postgresRuntimeMigration,[]);
+    if(enrolled.readArtifact)await pool.query(postgresArtifactsMigration,[]);
     const store:RuntimePostgres={
       ...port(pool),
       async transaction(body){
@@ -53,7 +55,7 @@ async function run(path:string){
         }finally{connection.release(!healthy);}
       },
     };
-    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',
+    const runtime=createPostgresRuntimeApp({store,owner:enrolled.owner,ownerToken:enrolled.ownerToken,driverId:'local-acp',readArtifact:enrolled.readArtifact,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,enrolled.port);
