@@ -13,12 +13,14 @@ import {migrate} from 'drizzle-orm/node-postgres/migrator';
 import {Conflict,Ledger} from '../src/index.ts';
 import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../src/core-mock-import.ts';
 import {approvals,sessionEvents,sessions,users} from '../src/core-schema.ts';
+import {proveNativeMockCoreSource} from './native-core-source.ts';
 
-const usage='用法：node packages/db/proof/core-postgres.ts --isolated-synthetic [--backup-restore]（固定回环测试角色）';
+const usage='用法：node packages/db/proof/core-postgres.ts --isolated-synthetic [--backup-restore] [--postgres-source]（固定回环测试角色）';
 const args=process.argv.slice(2);
 if(args.length===1&&args[0]==='--help'){console.log(usage);process.exit(0);}
-const backup=args.length===2&&args[1]==='--backup-restore';
-if(args[0]!=='--isolated-synthetic'||(args.length!==1&&!backup)){console.error(usage);process.exit(2);}
+const modes=args.slice(1),backup=modes.includes('--backup-restore'),nativeSource=modes.includes('--postgres-source');
+if(args[0]!=='--isolated-synthetic'||new Set(modes).size!==modes.length||
+  modes.some(mode=>mode!=='--backup-restore'&&mode!=='--postgres-source')){console.error(usage);process.exit(2);}
 const password=process.env.RUNDO_PG_PROOF_PASSWORD,port=Number(process.env.RUNDO_PG_PROOF_PORT);
 if(!password||!/^[A-Za-z0-9_-]{24,128}$/.test(password)||!Number.isSafeInteger(port)||port<1025||port>65535){
   console.error('请先启动独立回环 PostgreSQL 17 测试实例，并提供一次性合成密码。');process.exit(2);
@@ -36,7 +38,7 @@ const dir=await mkdtemp(join(tmpdir(),'rundo-core-synthetic-'));
 const execute=promisify(execFile);
 const migrations={migrationsFolder:fileURLToPath(new URL('../drizzle/core/',import.meta.url)),
   migrationsSchema:'rundo_core_v18_migrations'};
-let stage='确认独立 PostgreSQL',result:{sessions:number;events:number;restored:boolean}|undefined;
+let stage='确认独立 PostgreSQL',result:{sessions:number;events:number;restored:boolean;postgresSource?:{sessions:number;events:number}}|undefined;
 
 async function newDatabase(){
   const name='rundo_core_proof_'+randomBytes(12).toString('hex');
@@ -137,6 +139,18 @@ try{
       }finally{await restored.end();}
     }
     result={sessions:expected.sessions,events:expected.events,restored:backup};
+    if(nativeSource){
+      stage='PostgreSQL 源账本只读双对照';
+      const sourceName=await newDatabase(),destinationName=await newDatabase();
+      const writer=connect(sourceName),reader=connect(sourceName),destination=connect(destinationName);
+      try{
+        await writer.connect();await reader.connect();await destination.connect();
+        const core=drizzle(destination);await migrate(core,migrations);
+        result.postgresSource=await proveNativeMockCoreSource(writer,reader,core);
+      }finally{
+        await destination.end().catch(()=>{});await reader.end().catch(()=>{});await writer.end().catch(()=>{});
+      }
+    }
   }finally{
     key.fill(0);source.close();await target.end().catch(()=>{});
   }

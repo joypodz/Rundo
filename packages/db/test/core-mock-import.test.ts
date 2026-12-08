@@ -44,6 +44,15 @@ test('explicit Mock proof maps parent and child traces without moving real data 
   assert.deepEqual(await core.select().from(sessions),[]);
   assert.deepEqual(await core.select().from(sessionEvents),[]);
   await engine.exec('ALTER TABLE rundo_core_v18.sessions DROP CONSTRAINT fixture_fail_child');
+  let sourceReads=0;
+  const changedDuringImport={async mockCoreTreeSnapshot(){
+    return ++sourceReads===1?snapshot:snapshot.slice(0,1);
+  }};
+  await assert.rejects(importMockCoreTree(core,changedDuringImport,owner,root.id,options),Conflict);
+  assert.equal(sourceReads,2);
+  assert.deepEqual(await core.select().from(users),[]);
+  assert.deepEqual(await core.select().from(sessions),[]);
+  assert.deepEqual(await core.select().from(sessionEvents),[]);
   const batches=await Promise.all([0,1].map(()=>importMockCoreTree(core,source,owner,root.id,options)));
   assert.deepEqual(batches.map(value=>value?.duplicate).sort(),[false,true]);
   const imported=batches[0]!;

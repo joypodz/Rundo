@@ -38,12 +38,14 @@ function validEvent(seq:unknown,kind:unknown,state:unknown){
   return Number.isSafeInteger(seq)&&typeof kind==='string'&&['snapshot','state','approval'].includes(kind)&&
     typeof state==='string'&&(kind==='approval'?approvals:allowedStates).includes(state);
 }
-type MockSnapshotSource=Pick<Ledger,'mockCoreTreeSnapshot'>;
+export type MockSnapshotSource={
+  mockCoreTreeSnapshot(who:Principal,rootId:string):Snapshot|undefined|Promise<Snapshot|undefined>;
+};
 
-function expectedSnapshot(source:MockSnapshotSource,who:Principal,rootId:string,options:OptIn){
+async function expectedSnapshot(source:MockSnapshotSource,who:Principal,rootId:string,options:OptIn){
   const {mac,pseudonym,userId}=scope(who,options);
   if(!uuid.test(rootId))throw Error('无效的 Mock 根任务标识');
-  const snapshot=source.mockCoreTreeSnapshot(who,rootId);
+  const snapshot=await source.mockCoreTreeSnapshot(who,rootId);
   if(!snapshot)return undefined;
   const prior=new Map<string,number>();
   if(snapshot.length<1||snapshot.length>maxSessions)throw new Conflict('Mock 任务树越界');
@@ -64,10 +66,12 @@ function expectedSnapshot(source:MockSnapshotSource,who:Principal,rootId:string,
   const sessionId=(task:string)=>pseudonym('task',task),rootSessionId=sessionId(rootId);
   // A changed or shortened snapshot cannot silently replace a replay of the same source tree.
   const rootThreadId='mock-core:'+rootSessionId+':'+mac(['snapshot/v1',metadata]);
-  return {userId,metadata,sessionId,rootSessionId,rootThreadId,pseudonym};
+  // Compare raw (already bounded and validated) state/approval as well as the mapped status.
+  const sourceSignature=mac(['source-read/v1',metadata,snapshot.map(row=>[row.state,row.approval])]);
+  return {userId,metadata,sessionId,rootSessionId,rootThreadId,pseudonym,sourceSignature};
 }
 
-type ExpectedSnapshot=NonNullable<ReturnType<typeof expectedSnapshot>>;
+type ExpectedSnapshot=NonNullable<Awaited<ReturnType<typeof expectedSnapshot>>>;
 const eventType=(kind:string)=>kind==='approval'?'approval' as const:'semantic_step' as const;
 
 async function compareImportedRows<T extends PgQueryResultHKT>(database:PgDatabase<T>,expected:ExpectedSnapshot){
@@ -109,11 +113,11 @@ async function compareImportedRows<T extends PgQueryResultHKT>(database:PgDataba
 export async function verifyMockCoreTree<T extends PgQueryResultHKT>(
   destination:PgDatabase<T>,source:MockSnapshotSource,who:Principal,rootId:string,options:OptIn,
 ){
-  const expected=expectedSnapshot(source,who,rootId,options);
+  const expected=await expectedSnapshot(source,who,rootId,options);
   if(!expected)return undefined;
   const result=await compareImportedRows(destination,expected);
   // Independent ledgers cannot share a transaction: refuse a changed source during the check.
-  if(expectedSnapshot(source,who,rootId,options)?.rootThreadId!==expected.rootThreadId)
+  if((await expectedSnapshot(source,who,rootId,options))?.sourceSignature!==expected.sourceSignature)
     throw new Conflict('模拟核心账本不匹配或快照已过期');
   return result;
 }
@@ -122,9 +126,13 @@ export async function verifyMockCoreTree<T extends PgQueryResultHKT>(
 export async function importMockCoreTree<T extends PgQueryResultHKT>(
   destination:PgDatabase<T>,source:MockSnapshotSource,who:Principal,rootId:string,options:OptIn,
 ){
-  const expected=expectedSnapshot(source,who,rootId,options);
+  const expected=await expectedSnapshot(source,who,rootId,options);
   if(!expected)return undefined;
-  const {metadata,userId,sessionId,rootSessionId,rootThreadId,pseudonym}=expected;
+  const {metadata,userId,sessionId,rootSessionId,rootThreadId,pseudonym,sourceSignature}=expected;
+  const confirmSource=async()=>{
+    if((await expectedSnapshot(source,who,rootId,options))?.sourceSignature!==sourceSignature)
+      throw new Conflict('源 Mock 任务在导入期间已变化，未保存对照');
+  };
   return destination.transaction(async tx=>{
     await tx.insert(users).values({id:userId}).onConflictDoNothing();
     // Serialize imports for this owner, including concurrent duplicate requests.
@@ -136,6 +144,7 @@ export async function importMockCoreTree<T extends PgQueryResultHKT>(
       if(existing.userId!==userId||existing.rootThreadId!==rootThreadId)
         throw new Conflict('模拟核心会话已绑定其他快照');
       await compareImportedRows(tx,expected);
+      await confirmSource();
       return {rootSessionId,sessions:metadata.length,events:eventCount,duplicate:true};
     }
     for(const row of metadata){
@@ -147,6 +156,7 @@ export async function importMockCoreTree<T extends PgQueryResultHKT>(
         eventType:eventType(event.kind),payload:{seq:event.seq,kind:event.kind,state:event.state},
       })));
     }
+    await confirmSource();
     return {rootSessionId,sessions:metadata.length,events:eventCount,duplicate:false};
   });
 }

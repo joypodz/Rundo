@@ -10,8 +10,9 @@ const run=(args:string[],env:NodeJS.ProcessEnv={})=>spawnSync(process.execPath,[
 test('native Drizzle proof requires explicit fixture-only loopback opt-in and credentials',()=>{
   const help=run(['--help']);
   assert.equal(help.status,0);
-  assert.match(help.stdout,/--isolated-synthetic.*--backup-restore/);
-  for(const args of [[],['--backup-restore'],['--isolated-synthetic','postgresql://external'],['--isolated-synthetic','--backup-restore','extra']]){
+  assert.match(help.stdout,/--isolated-synthetic.*--backup-restore.*--postgres-source/);
+  for(const args of [[],['--backup-restore'],['--isolated-synthetic','postgresql://external'],['--isolated-synthetic','--backup-restore','extra'],
+    ['--isolated-synthetic','--postgres-source','--postgres-source']]){
     const result=run(args);
     assert.equal(result.status,2);
     assert.match(result.stderr,/用法/);
