@@ -342,9 +342,17 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         return prompt?.value===''&&document.querySelector('#phase')?.textContent==='等待审批'&&
           document.querySelector('#capsule-selection')?.textContent==='';
       },null,{timeout:6500});
+      step='审批前核对原始任务与两个固定快照';
+      await page.waitForFunction(()=>{
+        const review=document.querySelector('#prompt-review-text'),area=document.querySelector<HTMLElement>('#prompt-review');
+        const text=review?.textContent??'';
+        return area?.hidden===false&&text.startsWith('Fixture context')&&text.includes('report.md')&&
+          text.includes('workspace-reference.md')&&text.includes('<script>')&&!review?.querySelector('script')&&
+          document.querySelector<HTMLButtonElement>('#start')?.disabled===false;
+      },null,{timeout:6500});
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,explicitFileCapsule:true,canvasTabs:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,approvalPromptPreview:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,explicitFileCapsule:true,canvasTabs:true,realAgent:false}));
       return;
     }
     if(planMode){

@@ -30,6 +30,10 @@ export const runtimeHtml=`<!doctype html>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
 <section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="external-request" hidden></pre>
+<section id="prompt-review" hidden aria-labelledby="prompt-review-title">
+<h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
+<p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
+<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre></section>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
 <p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
@@ -90,7 +94,7 @@ section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3e
 input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;margin-bottom:14px}.actions[hidden]{display:none}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
+#prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
 export const runtimeJs=String.raw`
@@ -442,6 +446,12 @@ function renderTimeline(){
 }
 function render(){
   taskSection.hidden=!task;
+  // A receipt alone is not a preview. Wait for the owned detail with the same digest.
+  const review=task?.approval?.state==='pending'&&task.promptReview?.actionDigest===task.approval.actionDigest?
+    task.promptReview.text:'';
+  const reviewText=find('prompt-review-text');
+  if(reviewText.textContent!==review)reviewText.textContent=review;
+  find('prompt-review').hidden=!review;
   if(!task)return;
   phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':'已审批，等待启动'):(states[task.state]??'状态未确认');
@@ -455,7 +465,7 @@ function render(){
   receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
   receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
     remoteReceipt?'发送结果待核对，不会重复发送。':'';
-  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending';
+  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source);
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;

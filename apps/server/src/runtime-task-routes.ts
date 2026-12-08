@@ -32,7 +32,7 @@ const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex
 const principal=z.strictObject({tenant:z.string().min(1).max(128),actor:z.string().min(1).max(128)});
 const id=z.uuid();
 function detail(t:Task){
-  // Provider handles, paths, full prompt and environment never appear here.
+  // Keep the shared receipt minimal; the owner-only detail route handles prompt review.
   return {id:t.id,driverId:t.driverId,state:t.state,cancellationRequested:Boolean(t.cancelPending),
     ...(t.channel!=='web'?{externalRequest:{source:t.channel,text:t.text}}:{}),
     ...(t.approval?{approval:{id:t.approval.id,state:t.approval.state,actionDigest:t.approval.actionDigest,
@@ -142,7 +142,11 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!task)return c.json({error:'任务不存在'},404);
     const eligible=statusDelivery?.sender.available(task.channel)&&['succeeded','failed','cancelled'].includes(task.state);
     const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;
-    return c.json({task:detail(task),...(eligible?{statusDelivery:receipt}:{})});
+    // Only this authenticated, no-store detail response exposes the immutable Web prompt.
+    // It includes the exact snapshot bytes incorporated into the existing action digest.
+    const review=task.channel==='web'&&task.state==='queued'&&task.approval?.state==='pending'?
+      {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
+    return c.json({task:{...detail(task),...review},...(eligible?{statusDelivery:receipt}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
