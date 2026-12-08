@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Conflict, MockDeviceError, type MockDevices, type MockPairing } from '@rundo/db';
-import { MockDeviceOfferRequest, MockDeviceRequest, MockPairRequest, type Principal } from '@rundo/protocol';
+import { MockDeviceOfferRequest, MockDeviceRequest, MockPairRequest, WebChannelSource, type Principal } from '@rundo/protocol';
+import {AcpMockDriver} from '@rundo/agent-drivers/acp-mock-driver';
 import type { ControlPlane } from './control-plane.ts';
 import { MockIngressError, type makeMockIngress } from './mock-channel.ts';
 import {makeSessionWait,WaitLimit,WaitRequest} from './session-wait.ts';
@@ -32,6 +33,7 @@ import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   const app=new Hono<{Variables:{principal:Principal}}>();
+  const acpFixture=api.driver instanceof AcpMockDriver?api.driver:undefined;
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
@@ -358,9 +360,23 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
     const events=rows.slice(0,50);
     return c.json({events,nextAfter:events.at(-1)?.seq??after,hasMore:rows.length>50});
   });
+  const inAcpFixture=(task:ReturnType<ControlPlane['get']>)=>Boolean(task&&acpFixture&&
+    task.driverId===api.driverId&&task.channel===WebChannelSource.channel&&
+    task.installation===WebChannelSource.installation&&task.thread===WebChannelSource.thread);
+  if(acpFixture)app.get('/v1/tasks/:id/mock-session-models',c=>{
+    const id=z.uuid().safeParse(c.req.param('id')),task=id.success?api.get(c.get('principal'),id.data):undefined;
+    if(!task||!inAcpFixture(task))return c.json({error:'任务或模型选项不存在'},404);
+    const catalog=task.state==='running'&&task.externalId?acpFixture.getSessionModelOptions(task.externalId):undefined;
+    const groups=catalog?.status==='available'?catalog.options.map(option=>{
+      const choices=option.options.flatMap(row=>'choices' in row?row.choices:[row]);
+      return {category:option.category,name:option.name,
+        choices:choices.map(choice=>({name:choice.name,current:choice.value===option.currentValue}))};
+    }):[];
+    return c.json({mockOnly:true,source:'synthetic-acp-v2',readOnly:true,taskId:task.id,groups});
+  });
   app.get('/v1/tasks/:id',c=>{
     const task=api.get(c.get('principal'),c.req.param('id'));
-    return task?c.json({task}):c.json({error:'任务不存在'},404);
+    return task?c.json({task,...(inAcpFixture(task)?{mockSessionModels:true}:{})}):c.json({error:'任务不存在'},404);
   });
   app.post('/v1/tasks/:id/approval',async c=>{
     try{

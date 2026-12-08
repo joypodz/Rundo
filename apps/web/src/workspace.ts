@@ -1,3 +1,4 @@
+import {webSessionModelsHtml,webSessionModelsScript} from './web-session-models.ts';
 import {webWatchdogSettingsScript} from './web-watchdog-settings.ts';
 import {webActionSettingsScript} from './web-action-settings.ts';
 import {webComposerFastTextHtml,webComposerFastTextScript} from './web-composer-fast-text.ts';
@@ -107,6 +108,7 @@ ${webTaskDetailHtml}
 <div id="canvas-execution" role="tabpanel" aria-labelledby="canvas-tab-execution" tabindex="0" hidden>
 ${webTaskTreeHtml}
 ${webMockExecutionHtml}
+${webSessionModelsHtml}
 ${webTaskSteerHtml}
 ${webTaskRoutingHtml}
 ${webWorkspaceRiskHtml}
@@ -246,7 +248,7 @@ function controls(){
   showTaskApproval(current);
   by('cancel').disabled=!(current&&!terminal.has(selected.state)&&selected.state!=='cancel_requested');
   by('refresh').disabled=by('wait').disabled=!current;
-  detailControls(current,selected);followControls();renderMockExecution();scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
+  detailControls(current,selected);followControls();renderMockExecution();mockModelControls(ready);scheduleControls(ready);routingControls(ready);hostedControls(current);riskControls(ready);steerControls(current);pairingControls(ready);catalogControls(ready);threadPreviewControls(ready);planControls(ready);
 }
 function clearHistory(){historyCursor=undefined;by('task-list').textContent='';}
 function clearProjectHistory(){projectCursor=undefined;by('project-history-items').textContent='';}
@@ -332,7 +334,7 @@ function validatedTopology(root,rows){
   return [...known.values()];
 }
 async function inspect(run,id){
-  if(selected?.id!==id){clearRecoveredOffer();clearTimeline();by('web-recovery').textContent='';by('web-task-context').textContent='';}
+  if(selected?.id!==id){clearMockModelView();clearRecoveredOffer();clearTimeline();by('web-recovery').textContent='';by('web-task-context').textContent='';}
   const [a,b,c]=await Promise.all([request(run,path(id)),request(run,path(id)+'/tree?mockTiming=1'),request(run,path(id)+'/trace')]);
   const task=record(a,id);
   if(operation!==run||run.signal.aborted||target.value.trim()!==id)throw Error('stale task');
@@ -365,7 +367,8 @@ async function inspect(run,id){
   }
   by('web-task-context').textContent=context.join('\n');
   const previous=selected?.id===id?selected:undefined;
-  selected={id,state:task.state,...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
+  if(a.mockSessionModels!==true)clearMockModelView();
+  selected={id,state:task.state,...(a.mockSessionModels===true?{mockSessionModels:true}:{}),...(task.mode==='direct'?{mode:'direct'}:{}),...(task.childDepthBlocked===true?{childDepthBlocked:true}:{}),
     ...(typeof task.projectId==='string'&&projectPattern.test(task.projectId)?{projectId:task.projectId}:{}),approval:decisions.has(task.approval?.state)?task.approval.state:null};
   const binding=pendingApproval(task);
   if(binding)approvalBindings.set(selected,binding);
@@ -395,7 +398,7 @@ async function act(work,ms=5000){
     const message=await work(run);
     if(operation===run){status.textContent=message;settingsFeedback(message);}
   }catch(error){
-    if(operation===run&&[401,404].includes(error.status))clearTimeline();
+    if(operation===run&&[401,404].includes(error.status)){clearMockModelView();clearTimeline();}
     if(operation===run)status.textContent=error.status===401?'令牌未通过验证。':
       error.status===409?'状态已变化，请刷新后再操作。':
       '没有取得确认。可刷新任务；若提交未确认，保持原内容再次提交会使用同一个请求 ID。';
@@ -790,5 +793,5 @@ function startFollowing(mockOnly=false){
 }
 by('wait').addEventListener('click',()=>startFollowing());
 by('execution-follow').addEventListener('click',()=>startFollowing(true));
-`+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webActionSettingsScript+webWatchdogSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
+`+webSettingsScript+webComposerFastTextScript+webComposerPreferenceScript+webDepthSettingsScript+webStepSettingsScript+webActionSettingsScript+webWatchdogSettingsScript+webApprovalSettingsScript+webPulseScript+webTaskTimelineScript+webSessionModelsScript+webTaskFollowScript+webTaskScheduleScript+webTaskRoutingScript+webTaskHostedScript+webWorkspaceRiskScript+webTaskSteerScript+webTaskPairingScript+webAgentCatalogScript+webThreadPreviewScript+webPlanCardScript+webTaskDetailScript;
 }

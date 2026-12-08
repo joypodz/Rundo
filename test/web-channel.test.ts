@@ -37,6 +37,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   assert.match(page.headers.get('content-security-policy')!,/connect-src 'self'/);
   assert.equal(page.headers.get('cache-control'),'no-store');
   assert.equal((await app.request('/v1/tasks',{method:'POST'})).status,401);
+  assert.equal((await app.request('/v1/tasks/'+randomUUID()+'/mock-session-models',{headers:{authorization:'Bearer '+token}})).status,404);
   const layout=await (await app.request('/web')).text();
   assert.match(layout,/<aside class="workspace-pane" aria-label="注意力与记录">/);
   assert.match(layout,/role="region" aria-labelledby="canvas-heading"/);
@@ -282,6 +283,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   }
   const details=()=>JSON.parse(element('web-output').textContent);
   assert.equal(reactMounted,reactInbox);
+  assert.equal(element('session-model-panel').hidden,true);
   assert.equal(element('canvas-execution').hidden,true);
   assert.equal(attributes.get('canvas-tab-artifacts:aria-selected'),'true');
   await fire('canvas-tab-execution');

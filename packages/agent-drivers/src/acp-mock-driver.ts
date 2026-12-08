@@ -82,7 +82,7 @@ export class AcpMockDriver implements Driver{
   /** The synthetic transport's current options only; never starts or resumes a session to preview them. */
   getSessionModelOptions(handle:string){
     const entry=this.handles.get(handle);
-    return !this.closed&&entry?.accepted&&entry.wire?.connected()?entry.session?.modelCatalog():undefined;
+    return !this.closed&&entry?.accepted&&!entry.busy&&entry.wire?.connected()&&entry.wire.rpc.isOpen()?entry.session?.modelCatalog():undefined;
   }
   async getStatus(handle:string):Promise<RemoteStatus>{
     const entry=this.handles.get(handle);

@@ -154,3 +154,46 @@ test('ACP connection fences model metadata by wire epoch and commits setup befor
   assert.deepEqual(catalog(),{source:'acp-v2-session',status:'empty',options:[]});
   assert.deepEqual(probe.calls,['initialize','session/new','session/prompt','initialize','session/resume']);
 });
+
+test('Web reads only an owned active synthetic ACP task catalog without contacting the Agent',async t=>{
+  const probe=fixture({modelSetup:true}),ledger=new Ledger(':memory:');
+  t.after(()=>{probe.driver.close();ledger.close();});
+  const plane=new ControlPlane(ledger,probe.driver,driverId);
+  const other={...owner,actor:'other'};
+  const {request,close}=await listenFixtureWeb(makeApp(plane,r=>{
+    const auth=r.headers.get('authorization');
+    return auth==='Fixture'?owner:auth==='Other'?other:undefined;
+  }));
+  t.after(close);
+  const input={...WebChannelSource,messageId:randomUUID(),text:'private fixture prompt'};
+  const {task}=await (await request('/v1/tasks',input)).json() as {task:Task};
+  const taskPath='/v1/tasks/'+task.id,models=taskPath+'/mock-session-models';
+  const get=async()=>await (await request(models)).json() as {groups:Array<{choices:unknown[]}>};
+  assert.equal((await (await request(taskPath)).json() as {mockSessionModels:boolean}).mockSessionModels,true);
+  assert.deepEqual((await get()).groups,[]);
+  assert.deepEqual(probe.calls,[]);
+  assert.equal((await request(models,undefined,'Other')).status,404);
+  assert.equal((await request(models,undefined,'Invalid')).status,401);
+  assert.equal((await request('/v1/tasks/'+randomUUID()+'/mock-session-models')).status,404);
+  const cliTask=(await (await request('/v1/tasks',{...input,channel:'cli',messageId:randomUUID()})).json() as {task:Task}).task;
+  assert.equal((await request('/v1/tasks/'+cliTask.id+'/mock-session-models')).status,404);
+  assert.equal((await plane.tick(owner,task.id))?.state,'running');
+  const calls=[...probe.calls];
+  const response=await request(models);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const text=await response.text();
+  assert.doesNotMatch(text, new RegExp([probe.sessionId,probe.messageId,providerPrivate,input.text,'fixture_model'].join('|')));
+  assert.deepEqual(JSON.parse(text),{mockOnly:true,source:'synthetic-acp-v2',readOnly:true,taskId:task.id,groups:[
+    {category:'model',name:'模型',choices:[{name:'Initial',current:false},{name:'Changed',current:true}]},
+  ]});
+  const effort={configId:'depth',name:'深度',category:'thought_level',type:'select',currentValue:'extended',
+    options:[{value:'extended',name:'深入'}]};
+  probe.optionChange(0,[modelOption('initial'),effort]);
+  assert.deepEqual((await get()).groups.map(group=>group.choices),[
+    [{name:'Initial',current:true},{name:'Changed',current:false}],[{name:'深入',current:true}],
+  ]);
+  assert.equal((await request(models,{set:'anything'})).status,404);
+  probe.disconnect();
+  assert.deepEqual((await get()).groups,[]);
+  assert.deepEqual(probe.calls,calls);
+});

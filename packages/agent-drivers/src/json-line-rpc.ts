@@ -110,6 +110,7 @@ export class JsonLineRpc {
       try{this.output.write(bytes,sent);}catch{sent(Error());}
     });
   }
+  isOpen(){return !this.closed&&!this.input.destroyed&&!this.output.destroyed;}
   close(){
     if(this.closed)return;
     this.closed=true;

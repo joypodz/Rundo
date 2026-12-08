@@ -67,6 +67,7 @@ const artifactRoot=by('web-artifacts');
 const artifactView=inboxView?globalThis.rundoInboxView.mountArtifacts(artifactRoot):null;
 let treeEpoch=0,artifactEpoch=0;
 function clearTaskExtras(){
+  clearMockModelView();
   treeEpoch++;artifactEpoch++;
   detailId=undefined;childrenInTree=[];childDraft=artifactDraft=fileDraft=diffDraft=diffReview=undefined;diffSelectionStale=false;clearDiffBlocks();clearReportNotes();clearMarkdownPreview();clearCsvPreview();clearWorkbook();artifactRefs=new Set();selectedRefs=new Set();
   by('detail-task').textContent='先打开一个任务。';
