@@ -170,6 +170,7 @@ test('Web reads only an owned active synthetic ACP task catalog without contacti
   const taskPath='/v1/tasks/'+task.id,models=taskPath+'/mock-session-models';
   const get=async()=>await (await request(models)).json() as {groups:Array<{choices:unknown[]}>};
   assert.equal((await (await request(taskPath)).json() as {mockSessionModels:boolean}).mockSessionModels,true);
+  assert.equal((await request(models+'/choice',{choiceKey:'a'.repeat(64)})).status,404);
   assert.deepEqual((await get()).groups,[]);
   assert.deepEqual(probe.calls,[]);
   assert.equal((await request(models,undefined,'Other')).status,404);

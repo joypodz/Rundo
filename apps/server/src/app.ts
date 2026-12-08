@@ -1,3 +1,4 @@
+import {createHmac,randomBytes} from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -36,6 +37,7 @@ import {mockRiskReviewRoutes} from './mock-risk-review-routes.ts';
 export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Principal|undefined,mockDevices?:MockDevices,mockIngress?:ReturnType<typeof makeMockIngress>,mockPairing?:MockPairing,mockMcpWrites=false,protocolFixture?:ReturnType<typeof makeProtocolFixture>,mockDeviceSocket=false,mockSchedules=false,fragmentFixture?:ReturnType<typeof makeProtocolFixture>,hosted?:MockHostedLeases,mockAgentSecret?:string,mockDeviceGrants=false,hostedProof?:MockCredentialRehearsal,readAgents?:()=>Promise<unknown[]>,wake?:TaskWake,readWorkspaceAliases?:ReadWorkspaceAliases){
   const app=new Hono<{Variables:{principal:Principal}}>();
   const acpFixture=api.driver instanceof AcpMockDriver?api.driver:undefined;
+  const modelChoiceKey=acpFixture?.allowsSyntheticModelChoice()?randomBytes(32):undefined;
   const schedulePreview=mockSchedules&&api.driverId==='preview-mock';
   const mockAgentCallbacks=mockAgentSecret!==undefined&&api.driverId==='preview-mock';
   app.get('/health',c=>c.json({ok:true,mode:'mock'}));
@@ -365,16 +367,45 @@ export function makeApp(api:ControlPlane,authenticate:(request:Request)=>Princip
   const inAcpFixture=(task:ReturnType<ControlPlane['get']>)=>Boolean(task&&acpFixture&&
     task.driverId===api.driverId&&task.channel===WebChannelSource.channel&&
     task.installation===WebChannelSource.installation&&task.thread===WebChannelSource.thread);
+  const issueModelChoice=(who:Principal,taskId:string,fence:string,category:string,configId:string,value:string)=>
+    createHmac('sha256',modelChoiceKey!).update(JSON.stringify(['fixture-model-choice-v1',who.tenant,who.actor,taskId,
+      fence,category,configId,value])).digest('hex');
   if(acpFixture)app.get('/v1/tasks/:id/mock-session-models',c=>{
-    const id=z.uuid().safeParse(c.req.param('id')),task=id.success?api.get(c.get('principal'),id.data):undefined;
+    const who=c.get('principal'),id=z.uuid().safeParse(c.req.param('id')),task=id.success?api.get(who,id.data):undefined;
     if(!task||!inAcpFixture(task))return c.json({error:'任务或模型选项不存在'},404);
-    const catalog=task.state==='running'&&task.externalId?acpFixture.getSessionModelOptions(task.externalId):undefined;
+    const available=task.state==='running'&&task.externalId?task.externalId:undefined;
+    const editable=modelChoiceKey&&available?acpFixture.getSyntheticModelChoiceCatalog(available):undefined;
+    const catalog=editable?.catalog??(available?acpFixture.getSessionModelOptions(available):undefined);
     const groups=catalog?.status==='available'?catalog.options.map(option=>{
       const choices=option.options.flatMap(row=>'choices' in row?row.choices:[row]);
-      return {category:option.category,name:option.name,
-        choices:choices.map(choice=>({name:choice.name,current:choice.value===option.currentValue}))};
+      return {category:option.category,name:option.name,choices:choices.map(choice=>{
+        const current=choice.value===option.currentValue;
+        return {name:choice.name,current,...(editable&&!current?
+          {choiceKey:issueModelChoice(who,task.id,editable.fence,option.category,option.configId,choice.value)}:{})};
+      })};
     }):[];
-    return c.json({mockOnly:true,source:'synthetic-acp-v2',readOnly:true,taskId:task.id,groups});
+    return c.json({mockOnly:true,source:'synthetic-acp-v2',readOnly:!editable,taskId:task.id,groups});
+  });
+  if(acpFixture&&modelChoiceKey)app.post('/v1/tasks/:id/mock-session-models/choice',async c=>{
+    const who=c.get('principal'),id=z.uuid().safeParse(c.req.param('id')),task=id.success?api.get(who,id.data):undefined;
+    if(!task||!inAcpFixture(task))return c.json({error:'任务或模型选项不存在'},404);
+    const input=z.strictObject({choiceKey:z.string().regex(/^[a-f0-9]{64}$/)}).safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'模拟选择格式无效'},400);
+    const editable=task.state==='running'&&!task.cancelPending&&task.externalId?
+      acpFixture.getSyntheticModelChoiceCatalog(task.externalId):undefined;
+    if(!editable||!task.externalId)return c.json({error:'没有可写的原模拟会话'},409);
+    for(const option of editable.catalog.options){
+      const choices=option.options.flatMap(row=>'choices' in row?row.choices:[row]);
+      const choice=choices.find(({value})=>value!==option.currentValue&&input.data.choiceKey===
+        issueModelChoice(who,task.id,editable.fence,option.category,option.configId,value));
+      if(!choice)continue;
+      try{
+        const outcome=await acpFixture.chooseSyntheticSessionModel(task.externalId,editable.fence,
+          {category:option.category,configId:option.configId,value:choice.value});
+        return c.json({mockOnly:true,status:outcome.status},outcome.status==='confirmed'?200:409);
+      }catch{return c.json({error:'模拟选项已变化，请重新读取'},409);}
+    }
+    return c.json({error:'模拟选项已变化，请重新读取'},409);
   });
   if(api.driverId==='preview-mock')app.route('/',mockTaskProvenanceRoutes<{Variables:{principal:Principal}}>(c=>c.get('principal'),
     (who,id)=>api.ledger.mockTaskProvenance(who,id)));

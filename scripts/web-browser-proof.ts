@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-overlap]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -37,14 +37,14 @@ type Browser={
 };
 type Playwright={chromium:{launch(options:Record<string,unknown>):Promise<Browser>}};
 
-async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<string,string>){
+async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<string,string>,allowChoice=false){
   let fixture:Awaited<ReturnType<typeof import('./fixtures/browser-acp.ts')['startSyntheticAcpBrowserFixture']>>|undefined;
   let browser:Browser|undefined,step='合成 ACP 回环服务';
   const assets=process.env.RUNDO_WEB_ASSETS;
   process.env.RUNDO_WEB_ASSETS='built';
   try{
     const {startSyntheticAcpBrowserFixture}=await import('./fixtures/browser-acp.ts');
-    fixture=await startSyntheticAcpBrowserFixture();
+    fixture=await startSyntheticAcpBrowserFixture(allowChoice);
     const {origin,token,ids}=fixture;
     step='Chromium 沙箱';
     browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
@@ -68,11 +68,12 @@ async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<
       },id);
       await loc('#canvas-tab-execution').click();await loc('#session-model-read').click();
     }
-    const contains=(expected:[string,string])=>until(([model,effort])=>{
+    const contains=(expected:[string,string])=>until(([model,effort,writable])=>{
       const box=document.querySelector<HTMLElement>('#session-model-result');
       return !!box&&!box.hidden&&!!box.textContent?.includes('当前：'+model)&&
-        box.textContent.includes('当前：'+effort)&&!box.querySelector('select,input,button,textarea');
-    },expected);
+        box.textContent.includes('当前：'+effort)&&!box.querySelector('select,input,textarea')&&
+        (writable?Boolean(box.querySelector('button')):!box.querySelector('button'));
+    },[...expected,allowChoice] as const);
     step='构建版 Web 授权';
     const web=origin+'/web';
     if(!(await page.goto(web))?.ok()||page.url()!==web)throw Error('回环页面不可用');
@@ -82,7 +83,12 @@ async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<
     step='当前合成模型和推理档位';
     await showTask(ids[0]!);
     await contains(['示例模型甲','示例快速']);
-    fixture.change();
+    if(allowChoice){
+      step='分别选择同一合成会话的模型和推理';
+      await loc('#session-model-result button:has-text("选择：示例模型乙")').click();
+      await contains(['示例模型乙','示例快速']);
+      await loc('#session-model-result button:has-text("选择：示例深入")').click();
+    }else fixture.change();
     await contains(['示例模型乙','示例深入']);
     step='断开合成连接后清除';
     fixture.disconnect();
@@ -95,10 +101,10 @@ async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<
     await until(()=>document.querySelector<HTMLElement>('#session-model-panel')?.hidden===true&&
       document.querySelector('#session-model-result')?.textContent==='',null);
     const chromium=browser.version();
-    if(denied||unexpectedDialog||!fixture.onlyRead()||!/^\d+(?:\.\d+){1,4}$/.test(chromium))throw Error('运行不满足隔离要求');
+    if(denied||unexpectedDialog||!fixture.onlyExpected()||!/^\d+(?:\.\d+){1,4}$/.test(chromium))throw Error('运行不满足隔离要求');
     console.log(JSON.stringify({v:1,chromium,backend:'sqlite-synthetic-acp-loopback',builtAssets:true,
       advertisedModelsAndEffort:true,liveOptionReplacement:true,disconnectedCleanup:true,lockCleanup:true,
-      readOnly:true,realAgent:false,manualVisualReview:false}));
+      readOnly:!allowChoice,explicitSyntheticModelChoice:allowChoice,realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     if(assets===undefined)delete process.env.RUNDO_WEB_ASSETS;else process.env.RUNDO_WEB_ASSETS=assets;
@@ -202,7 +208,8 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
 async function proof(){
   const argv=process.argv.slice(2);
   if(argv.length===1&&argv[0]==='--help'){console.log(usage);return;}
-  const synthetic=argv.length===6&&argv[5]==='--synthetic-acp';
+  const acpChoice=argv.length===6&&argv[5]==='--synthetic-acp-choice';
+  const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
   if((argv.length!==5&&!synthetic&&!overlap)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
@@ -232,7 +239,7 @@ async function proof(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
   if(synthetic||overlap){
-    try{await (overlap?proveSyntheticOverlap:proveSyntheticAcp)(playwright,binary,env);}
+    try{if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }
