@@ -14,7 +14,7 @@ import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts'
 import { makeMockIngress } from '../../../apps/server/src/mock-channel.ts';
 import { readStorageConfig,readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag } from '../../../apps/server/src/storage.ts';
 import { isLocalPreviewRequest } from '../../../apps/server/src/loopback.ts';
-import {MockHostedLeases} from '../../../apps/server/src/cloud-runner/mock-leases.ts';
+import {createMockHostedLeases} from './mock-hosted-leases.ts';
 import {MockCredentialRehearsal} from '../../../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
 import { attachMockDeviceSocket } from '../../../apps/server/src/mock-device-socket.ts';
 import {listenMockDeviceTls,mockDeviceTlsServer} from '../../../apps/server/src/mock-device-tls.ts';
@@ -54,7 +54,7 @@ if(storage.kind==='postgres'){
   const db=new Ledger(dbPath);
   const hostedDatabase=process.env.RUNDO_MOCK_HOSTED==='1'?new DatabaseSync(dbPath):undefined;
   hostedDatabase?.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
-  const hosted=hostedDatabase?new MockHostedLeases(hostedDatabase,Date.now,true):undefined;
+  const hosted=hostedDatabase?createMockHostedLeases(hostedDatabase,Date.now,true):undefined;
   const hostedProof=hostedDatabase&&credentialOptIn==='1'?(()=>{
     const key=createHmac('sha256',secret).update('rundo/mock-hosted-rehearsal-root/v1').digest();
     try{return new MockCredentialRehearsal(hostedDatabase,key,Date.now,true);}

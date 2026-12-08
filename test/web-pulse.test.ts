@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -85,7 +85,7 @@ test('Web pulse discards stale replies on token change and pauses when hidden',a
 test('only the opted-in owner budget is projected and clearing the limit hides it',async t=>{
   const db=new Ledger(':memory:'),budgetDb=new DatabaseSync(':memory:');
   t.after(()=>{budgetDb.close();db.close();});
-  const hosted=new MockHostedLeases(budgetDb,()=>86_401_000,true);
+  const hosted=createMockHostedLeases(budgetDb,()=>86_401_000,true);
   const who={tenant:'fixture',actor:'private-owner'},other={...who,actor:'other'};
   hosted.setBudget(who,null,0);
   const api=new ControlPlane(db,new MockDriver(),'preview-mock');

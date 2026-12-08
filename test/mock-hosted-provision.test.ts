@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {Ledger} from '../packages/db/src/index.ts';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
 import {MockHostedProvision} from '../apps/server/src/cloud-runner/mock-provision.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
@@ -24,7 +24,7 @@ test('approved fixture starts once with no network or secrets, and expires at ob
   const first=new DatabaseSync(path),second=new DatabaseSync(path);
   t.after(async()=>{first.close();second.close();await rm(join(path,'..'),{recursive:true,force:true});});
   let now=1000,calls=0;
-  const leases=new MockHostedLeases(first,()=>now);
+  const leases=createMockHostedLeases(first,()=>now);
   const lease=leases.acquire(who,intent,policy,approval);
   const pending=Promise.withResolvers<object>();
   const provider=new MockHostedProvision(first,async(request,signal)=>{
@@ -49,7 +49,7 @@ test('approved fixture starts once with no network or secrets, and expires at ob
 
 test('lost fixture acknowledgement and lease release cannot restore or retry a launch',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
-  const leases=new MockHostedLeases(db,()=>1000);
+  const leases=createMockHostedLeases(db,()=>1000);
   const lease=leases.acquire(who,intent,policy,approval);
   let calls=0;
   const provision=new MockHostedProvision(db,async()=>{
@@ -67,7 +67,7 @@ test('task-bound resources require task approval and disappear at cancellation e
   const ledger=new Ledger(path),connection=new DatabaseSync(path);
   t.after(async()=>{connection.close();ledger.close();await rm(root,{recursive:true,force:true});});
   const now=Date.now();
-  const leases=new MockHostedLeases(connection,()=>now,true);
+  const leases=createMockHostedLeases(connection,()=>now,true);
   const {task}=ledger.receive(who,{channel:'cli',installation:'fixture',thread:'hosted',messageId:randomUUID(),text:'fixed'},'preview-mock',60_000);
   const requested={...intent,taskId:task.id},approvedPlan=proposeHostedPlan(requested,policy);
   const decision={actionDigest:approvedPlan.actionDigest,decision:'approve',validUntil:now+30_000};
@@ -95,7 +95,7 @@ test('Mock browser handoff is scoped, revision-fenced, durable and never opens a
   let connection=new DatabaseSync(path);
   t.after(async()=>{connection.close();ledger.close();await rm(root,{recursive:true,force:true});});
   let now=Date.now();
-  let leases=new MockHostedLeases(connection,()=>now,true);
+  let leases=createMockHostedLeases(connection,()=>now,true);
   const app=()=>makeApp(new ControlPlane(ledger,new MockDriver(),'preview-mock'),r=>({...who,actor:r.headers.get('x-fixture-actor')??who.actor}),
     undefined,undefined,undefined,false,undefined,false,false,undefined,leases);
   const {task}=ledger.receive(who,{channel:'web',installation:'preview',thread:'web-console',messageId:randomUUID(),text:'fixture'},'preview-mock',60_000);
@@ -128,7 +128,7 @@ test('Mock browser handoff is scoped, revision-fenced, durable and never opens a
   const claimed=await (await request(route+'/decision',claim)).json();
   assert.deepEqual(await (await request(route+'/decision',claim)).json(),claimed);
   assert.equal((claimed as {revision:number}).revision,2);
-  connection.close();connection=new DatabaseSync(path);leases=new MockHostedLeases(connection,()=>now,true);
+  connection.close();connection=new DatabaseSync(path);leases=createMockHostedLeases(connection,()=>now,true);
   assert.deepEqual(await (await request(route)).json(),claimed);
   assert.deepEqual(await inbox(),[{...item,state:'held',revision:2}]);
   const resume={handoffId:issued.id,revision:2,action:'resume'};
@@ -161,7 +161,7 @@ test('HTTP hosted preflight preserves private, once-only rehearsal receipts, rel
   const ledger=new Ledger(path),connection=new DatabaseSync(path);
   t.after(async()=>{connection.close();ledger.close();await rm(root,{recursive:true,force:true});});
   let now=Date.now();
-  const leases=new MockHostedLeases(connection,()=>now,true);
+  const leases=createMockHostedLeases(connection,()=>now,true);
   const app=mockHostedRoutes(c=>c.req.header('Authorization')==='Fixture'?who:{...who,actor:'other'},ledger,leases);
   const http=await listenFixtureWeb(app);
   t.after(()=>http.close());

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {MockSandboxProvider} from '../packages/agent-drivers/src/mock-sandbox.ts';
+import {MockSandboxProvider} from '../tests/helpers/mock-sandbox.ts';
 import type {SandboxExecRequest, SandboxProvider} from '../packages/protocol/src/sandbox.ts';
 
 const owner={tenant:'fixture',actor:'owner',leaseId:'lease-1'};

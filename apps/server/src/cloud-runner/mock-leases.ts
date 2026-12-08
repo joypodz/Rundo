@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Principal} from '@rundo/protocol';
-import {MockSandboxProvider} from '@rundo/agent-drivers/mock-sandbox';
+import type {SandboxProvider} from '@rundo/protocol/sandbox';
 import {checkMockSandbox} from './mock-sandbox-preflight.ts';
 import {approveHostedPlan} from './policy.ts';
 import {ensureMockHostedProvisionSchema,MockHostedProvision} from './mock-provision.ts';
@@ -29,10 +29,12 @@ export class MockHostedLeases {
   private readonly db:DatabaseSync;
   private readonly now:()=>number;
   private readonly taskBound:boolean;
-  private readonly sandbox:MockSandboxProvider;
-  constructor(db:DatabaseSync,now=Date.now,taskBound=false){
+  private readonly sandbox:SandboxProvider;
+  constructor(db:DatabaseSync,sandbox:SandboxProvider,now=Date.now,taskBound=false){
     this.db=db;this.now=now;this.taskBound=taskBound;
-    this.sandbox=new MockSandboxProvider(now);
+    // Only the isolated preview harness supplies the inert transport.
+    if(sandbox.providerName!=='mock')throw deny();
+    this.sandbox=sandbox;
     db.exec(`CREATE TABLE IF NOT EXISTS mock_hosted_leases (
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,task_id TEXT NOT NULL,workspace_id TEXT NOT NULL,
       digest TEXT NOT NULL,reserved_credits INTEGER NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,

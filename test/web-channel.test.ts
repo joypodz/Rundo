@@ -16,7 +16,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
 import {MockCredentialRehearsal} from '../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
 import vm from 'node:vm';
 import test from 'node:test';
@@ -35,7 +35,7 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const dir=await mkdtemp(join(tmpdir(),'rundo-web-controller-')),file=join(dir,'fixture.sqlite');
   const db=new Ledger(file,()=>now),devices=new MockDevices(file,()=>now),hostedDb=new DatabaseSync(file);
   const pairing=new MockPairing(file,'x'.repeat(64),()=>now);
-  const hosted=new MockHostedLeases(hostedDb,()=>now,true),credential=new MockCredentialRehearsal(hostedDb,Buffer.alloc(32,17),()=>now,true);
+  const hosted=createMockHostedLeases(hostedDb,()=>now,true),credential=new MockCredentialRehearsal(hostedDb,Buffer.alloc(32,17),()=>now,true);
   t.after(async()=>{credential.close();hostedDb.close();pairing.close();devices.close();db.close();await rm(dir,{recursive:true,force:true});});
   const who={tenant:'web-fixture',actor:'owner'},token='web-fixture-token';
   const driver=new MockDriver(),plane=previewControlPlane(db,driver,'preview-mock',()=>60_000,true);

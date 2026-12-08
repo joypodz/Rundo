@@ -10,7 +10,6 @@
     "./acp-v2-preview": "./src/acp-v2-preview.ts",
     "./codex-probe": "./src/codex-probe.ts",
     "./codex-readonly-contract": "./src/codex-readonly-contract.ts",
-    "./mock-sandbox": "./src/mock-sandbox.ts",
     "./node": "./src/node/index.ts"
   },
   "dependencies": {

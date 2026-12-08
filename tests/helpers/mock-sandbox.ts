@@ -1,4 +1,4 @@
-import type {SandboxProvider,SandboxScope,SandboxCreateOptions,SandboxInstance,SandboxExecRequest,SandboxExecResult,SandboxState} from '@rundo/protocol/sandbox';
+import type {SandboxProvider,SandboxScope,SandboxCreateOptions,SandboxInstance,SandboxExecRequest,SandboxExecResult,SandboxState} from '../../packages/protocol/src/sandbox.ts';
 
 const idPattern=/^[a-z0-9][a-z0-9-]{0,62}$/;
 // One canonical spelling on both case-sensitive and case-insensitive hosts.

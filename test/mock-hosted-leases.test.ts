@@ -1,10 +1,11 @@
+import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockBudgetConflict,MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {MockBudgetConflict} from '../apps/server/src/cloud-runner/mock-leases.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
 const d=(n:string)=>n.repeat(64);
@@ -16,7 +17,7 @@ const decision=(raw:ReturnType<typeof intent>)=>({actionDigest:proposeHostedPlan
 
 test('synthetic hosted leases preserve reservation identity on restart and never reopen a terminal lease',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-hosted-lease-')),path=join(dir,'test.sqlite');
-  let clock=1000,db=new DatabaseSync(path),store=new MockHostedLeases(db,()=>clock);
+  let clock=1000,db=new DatabaseSync(path),store=createMockHostedLeases(db,()=>clock);
   t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
   const first=intent('first'),second=intent('second'),third=intent('third');
   assert.throws(()=>store.acquire({...principal,actor:'other'},first,policy,decision(first)),/无法/);
@@ -27,7 +28,7 @@ test('synthetic hosted leases preserve reservation identity on restart and never
   assert.throws(()=>store.acquire(principal,third,policy,decision(third)),/无法/);
   assert.equal(store.observe({...principal,tenant:'foreign'},acquired.id),undefined);
   assert.equal(store.release({...principal,actor:'foreign'},acquired.id),undefined);
-  db.close();db=new DatabaseSync(path);store=new MockHostedLeases(db,()=>clock);
+  db.close();db=new DatabaseSync(path);store=createMockHostedLeases(db,()=>clock);
   assert.deepEqual(store.acquire(principal,first,policy,decision(first)),{...acquired,duplicate:true});
   assert.equal(store.release(principal,again.id)?.state,'released');
   assert.equal(store.release(principal,again.id)?.state,'released');
@@ -49,7 +50,7 @@ test('synthetic daily budget releases unused holds, keeps ambiguous launches and
   let clock=1_000;
   const db=new DatabaseSync(path),otherDb=new DatabaseSync(path);
   t.after(async()=>{otherDb.close();db.close();await rm(dir,{recursive:true,force:true});});
-  const store=new MockHostedLeases(db,()=>clock),peer=new MockHostedLeases(otherDb,()=>clock);
+  const store=createMockHostedLeases(db,()=>clock),peer=createMockHostedLeases(otherDb,()=>clock);
   const first=intent('hold'),second=intent('used'),third=intent('expires'),other={...principal,actor:'other'};
   assert.equal(store.budget(other).dailyLimit,null);
   assert.equal(store.setBudget(principal,null,10).remaining,10);

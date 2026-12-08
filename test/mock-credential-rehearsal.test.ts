@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockHostedLeases} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
 import {MockCredentialRehearsal} from '../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
@@ -14,7 +14,7 @@ test('generated Mock credential rehearsal is encrypted, lease scoped and consume
   const key=Buffer.alloc(32,42);
   let now=1000;
   const owner={tenant:'fixture',actor:'owner'},base={principal:owner,agentId:'mock-agent',workspaceId:'fixture',templateId:'fixed'};
-  const leases=new MockHostedLeases(db,()=>now);
+  const leases=createMockHostedLeases(db,()=>now);
   const policy={...base,revision:'a'.repeat(64),imageDigest:'b'.repeat(64),allowInteractive:false,
     limits:{seconds:90,maxCredits:90},creditsPerSecond:1};
   const setup=(taskId:string)=>{
