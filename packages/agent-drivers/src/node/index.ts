@@ -3,3 +3,4 @@ export {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
 export {workspaceSafetyFuse,type WorkspaceGrant,type GuardedRead} from './safety-fuse.ts';
 export {AcpLocalAgentDriver} from './agent-driver.ts';
 export {runApprovedAcpFollowUp} from './acp-follow-up.ts';
+export type {ReviewAcpReadPermission,PermissionReadReview} from './read-permission.ts';

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {methods} from '@agentclientprotocol/sdk/experimental/v2';
 import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
+import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
 
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
@@ -10,12 +11,13 @@ const stopUnsafe=()=>Error('ACP 任务未获得可归属的执行许可');
 const keyPattern=/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 const streamLimit=32_000;
 
-/** Runs an approved text turn in a fresh session. This does not enable any reverse tools. */
+/** Runs an approved text turn; permission review is opt-in and never installs reverse tools. */
 export async function runApprovedAcpTurn(
   agent:LocalAgent,grant:WorkspaceGrant,intent:Intent,authorize:Authorization,
   onText:(event:{text:string;messageId:string})=>void,signal?:AbortSignal,
   onInserted?:(messageId:string)=>void,
   onForeground?:(cancel:(()=>Promise<void>)|undefined)=>void,
+  reviewRead?:ReviewAcpReadPermission,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
@@ -24,13 +26,16 @@ export async function runApprovedAcpTurn(
   const active=()=>authorize(admission)===true&&!signal?.aborted;
   const guard=await workspaceSafetyFuse({owner,workspace,root},active);
   await guard.assertRoot();
+  let scope:string|undefined,foregroundLive=false;
+  const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
+    inScope:id=>active()&&foregroundLive&&id===scope});
   return withLocalAcpV2(agent,30_000,signal,async(ctx,init,stop)=>{
     // Authentication is a separate workflow; never try methods, credentials, or fallback here.
     if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
     const options={cancellationSignal:stop,stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);
-    let foregroundLive=false;
+    scope=session.sessionId;
     try{
       await guard.assertRoot();
       const {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
@@ -73,5 +78,5 @@ export async function runApprovedAcpTurn(
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
-  });
+  },gate);
 }

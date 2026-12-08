@@ -5,12 +5,14 @@ import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
 import {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
+import type {ReviewAcpReadPermission} from './read-permission.ts';
 
 type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 type Hooks=Readonly<{
   resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
+  reviewReadPermission?:ReviewAcpReadPermission;
   text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
@@ -68,7 +70,7 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
-          }, cancel=>{entry.cancelForeground=cancel;});
+          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission);
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||

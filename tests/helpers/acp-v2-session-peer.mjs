@@ -28,7 +28,18 @@ for await(const line of lines){
     update({sessionUpdate:'user_message',messageId});
     update({sessionUpdate:'state_update',state:'running'});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
-    if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+    if(mode==='permission'){
+      const path=process.cwd()+'/approval.txt';
+      setTimeout(()=>send({method:'session/request_permission',id:'read-permission',params:{
+        sessionId,title:'Read synthetic workspace file',
+        subject:{type:'tool_call',toolCall:{toolCallId:'fixture-read',kind:'read',locations:[{path}],rawInput:{path}}},
+        options:[{optionId:'once',name:'Once',kind:'allow_once'},{optionId:'always',name:'Always',kind:'allow_always'}],
+      }}),25);
+    }else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+  }else if(stage===3&&mode==='permission'&&id==='read-permission'){
+    const outcome=request.result?.outcome;
+    if(outcome?.outcome!=='selected'||outcome.optionId!=='once'){process.exitCode=1;break;}
+    update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&method==='session/cancel'&&id===undefined&&params.sessionId===sessionId&&
     ['cancel','foreign-cancel','background-cancel'].includes(mode)){
     update({sessionUpdate:'state_update',state:'idle',stopReason:'cancelled'},'other-session');

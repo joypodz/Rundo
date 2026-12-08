@@ -4,7 +4,7 @@ import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
-import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse} from '@agentclientprotocol/sdk/experimental/v2';
+import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2';
 
 export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string}>;
 const invalid=()=>Error('ACP 启动配置无效');
@@ -12,7 +12,8 @@ const control=/[\x00-\x1f\x7f]/;
 
 /** Owns the child and connection for one bounded trusted adapter operation. */
 export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,signal:AbortSignal|undefined,
-  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>){
+  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>,
+  permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
@@ -31,7 +32,7 @@ export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,sign
   stop.addEventListener('abort',terminate,{once:true});
   try{
     const protocol=client({name:'rundo'});
-    protocol.onRequest(methods.client.session.requestPermission,()=>({outcome:{outcome:'cancelled'}}));
+    protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
     const stream=ndJsonStream(Writable.toWeb(child.stdin),Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
       {maxMessageBytes:64*1024});
     return await protocol.connectWith(stream,async ctx=>{
