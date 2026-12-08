@@ -1,3 +1,4 @@
+import type {ObserveProposalProps} from '../apps/web/src/web-observe-proposal-view.ts';
 import type {PairInventoryProps} from '../apps/web/src/web-pair-inventory-view.ts';
 import type {CatalogViewProps} from '../apps/web/src/web-agent-catalog-view.ts';
 import type {WorkspaceAliasViewProps} from '../apps/web/src/web-workspace-alias-view.ts';
@@ -131,7 +132,12 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   const pairNodeDisplay:string[]=[];
   const pairNodeList={set textContent(_value:string){pairNodeDisplay.length=0;},
     append(row:{textContent:string}){pairNodeDisplay.push(row.textContent);}};
-  const rundoInboxView={mountPairInventory(){
+  const rundoInboxView={mountObserveProposals(){
+    return {render(view:ObserveProposalProps){
+      buttons.delete('忽略这条观察提议');
+      for(const row of view.rows)if(view.dismissEnabled)buttons.set('忽略这条观察提议',()=>view.dismiss(row.id));
+    }};
+  },mountPairInventory(){
     return {render(view:PairInventoryProps){
       const read=element('pair-nodes-read');read.disabled=!view.readEnabled;read.addEventListener('click',view.read);
       element('pair-nodes-status').textContent=view.status;
@@ -1172,7 +1178,11 @@ test('Web Channel controller drives Mock workflows with '+(reactInbox?'React inb
   await fire('schedule-list');
   const dismissProposal=buttons.get('忽略这条观察提议');
   assert.ok(dismissProposal);
+  await fire('schedule-list');
   await dismissProposal({preventDefault(){}});
+  assert.equal(db.mockObserveProposals(who).proposals.length,1);
+  const freshDismiss=buttons.get('忽略这条观察提议');assert.ok(freshDismiss);
+  await freshDismiss({preventDefault(){}});
   assert.match(element('web-status').textContent,/未执行任务/);
   assert.deepEqual(db.mockObserveProposals(who).proposals,[]);
   const beforeRouting=driver.starts;

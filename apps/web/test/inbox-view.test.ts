@@ -1,3 +1,4 @@
+import {ObserveProposalView} from '../src/web-observe-proposal-view.ts';
 import {ScheduleSnapshotView} from '../src/web-schedule-snapshot-view.ts';
 import {ThreadReceiptView} from '../src/web-thread-receipt-view.ts';
 import {PairInventoryView} from '../src/web-pair-inventory-view.ts';
@@ -200,4 +201,16 @@ test('React historical schedule snapshots are inert labels with no task actions'
   assert.match(view(['只读 · 当时记录为已安排 · 0/2 次','观察 · 快照已过期 <x>']),/<li>只读 · 当时记录为已安排 · 0\/2 次<\/li><li>观察 · 快照已过期 &lt;x&gt;<\/li>/);
   assert.doesNotMatch(view(['fixture']),/<button|<a |<form|<input/);
   assert.equal(view([]),'<ul id="schedule-snapshot-items" aria-label="历史巡检快照"></ul>');
+});
+
+
+test('React Observe proposals escape suggestion text and show only the explicit review dismissal',()=>{
+  const view=(rows:{id:string;suggestion:string}[],dismissEnabled=true)=>renderToStaticMarkup(createElement(ObserveProposalView,{
+    rows,dismissEnabled,loaded:true,hasMore:false,dismiss:()=>assert.fail('Rendering must not dismiss a proposal'),
+  }));
+  const markup=view([{id:'a',suggestion:'<em>not markup</em>'}],false);
+  assert.match(markup,/待人工复核：&lt;em&gt;not markup&lt;\/em&gt;/);
+  assert.match(markup,/<button type="button" disabled="">忽略这条观察提议<\/button>/);
+  assert.doesNotMatch(markup,/<form|<em>|<a /);
+  assert.match(view([]),/暂无待复核的观察提议/);
 });

@@ -4,7 +4,7 @@ export const webTaskScheduleHtml=`
 <section aria-labelledby="schedule-heading"><h2 id="schedule-heading">定时巡检</h2>
 <p>仅 Mock 预览。SQLite 巡检和 PostgreSQL 只读快照分别显式启用，不调用真实服务。</p>
 <button id="schedule-list" disabled>读取定时任务</button><ul id="schedule-items"></ul>
-<h3>观察提议（不执行）</h3><ul id="schedule-observations"></ul>
+<h3>观察提议（不执行）</h3><div id="observe-proposal-view"><ul id="schedule-observations" aria-label="待人工复核的模拟观察提议"></ul></div>
 <form id="schedule-form" autocomplete="off">
 <label for="schedule-prompt">定时任务内容</label><textarea id="schedule-prompt" maxlength="3000" rows="2" required></textarea>
 <label for="schedule-seconds">间隔秒数</label><input id="schedule-seconds" type="number" min="5" max="86400" value="60" required>
@@ -18,33 +18,69 @@ ${webScheduleSnapshotsHtml}</section>`;
 export const webTaskScheduleScript=webScheduleSnapshotsScript+String.raw`
 let scheduleDraft,scheduleEnabled=false,scheduleItems=new Set(),scheduleScope=0;
 const schedulePath='/v1/mock/schedules';
+const observePath='/v1/mock/observe-proposals';
+const observeView=inboxView?globalThis.rundoInboxView.mountObserveProposals?.(by('observe-proposal-view')):null;
+let observeEpoch=0,observeRows=[],observeLoaded=false,observeMore=false;
+function clearObservations(){
+  observeEpoch++;observeRows=[];observeLoaded=false;observeMore=false;
+  renderObservations(false);
+}
+function renderObservations(ready){
+  const epoch=observeEpoch,credential=token;
+  const dismissEnabled=Boolean(ready&&token&&scheduleEnabled&&observeLoaded);
+  const dismiss=id=>dismissObservation(id,epoch,credential);
+  if(observeView){observeView.render({rows:observeRows,hasMore:observeMore,loaded:observeLoaded,dismissEnabled,dismiss});return;}
+  const list=by('schedule-observations');list.textContent='';
+  for(const row of observeRows){
+    const item=document.createElement('li');item.textContent='待人工复核：'+row.suggestion+' ';
+    const hide=document.createElement('button');hide.type='button';hide.disabled=!dismissEnabled;hide.textContent='忽略这条观察提议';
+    hide.addEventListener('click',()=>dismiss(row.id));item.append(hide);list.append(item);
+  }
+  if(observeMore||observeLoaded&&!observeRows.length){
+    const note=document.createElement('li');
+    note.textContent=observeMore?'还有观察提议；可忽略已查阅的条目继续看。':'暂无待复核的观察提议。';
+    list.append(note);
+  }
+}
+function dismissObservation(id,epoch,credential){
+  const current=()=>epoch===observeEpoch&&token===credential&&Boolean(token&&scheduleEnabled)&&observeRows.some(row=>row.id===id);
+  if(operation||!current())return;
+  return act(async run=>{
+    const receipt=await request(run,observePath+'/'+id+'/dismiss','POST');
+    if(!current())return '原提议列表已关闭。';
+    if(receipt?.id!==id||receipt.dismissed!==true)throw Error('observe dismissal');
+    clearObservations();
+    await listObservations(run);
+    return '已忽略提议，未执行任务。';
+  });
+}
+
 function resetSchedules(){
   scheduleScope++;clearScheduleSnapshots();by('schedule-form').hidden=false;
   scheduleDraft=undefined;scheduleEnabled=false;scheduleItems=new Set();
-  by('schedule-items').textContent='';by('schedule-observations').textContent='';by('schedule-mode').value='readonly';by('schedule-prompt').value='';
+  by('schedule-items').textContent='';clearObservations();by('schedule-mode').value='readonly';by('schedule-prompt').value='';
   by('schedule-seconds').value='60';by('schedule-runs').value='1';
 }
 function scheduleControls(ready){
   by('schedule-list').disabled=!ready;by('schedule-save').disabled=by('schedule-mode').disabled=!(ready&&scheduleEnabled);
+  renderObservations(ready);
 }
 async function listObservations(run){
-  const result=await request(run,'/v1/mock/observe-proposals'),list=by('schedule-observations');
+  clearObservations();
+  const epoch=observeEpoch,scope=scheduleScope,credential=token;
+  const result=await request(run,observePath);
+  if(epoch!==observeEpoch||scope!==scheduleScope||token!==credential||run.signal.aborted||!scheduleEnabled)
+    throw Error('stale observe proposals');
+  const seen=new Set();
   if(result?.mockOnly!==true||result.executed!==false||typeof result.hasMore!=='boolean'||!Array.isArray(result.proposals)||
-    result.proposals.length>20||!result.proposals.every(x=>x&&uuid.test(x.id)&&uuid.test(x.scheduleId)&&
-      Number.isInteger(x.run)&&x.run>=1&&x.run<=8&&typeof x.suggestion==='string'&&x.suggestion.length<=3000))throw Error('proposals');
-  list.textContent='';
-  for(const proposal of result.proposals){
-    const item=document.createElement('li');
-    item.textContent='待人工复核：'+proposal.suggestion+' ';
-    const hide=document.createElement('button');hide.type='button';hide.textContent='忽略这条观察提议';
-    hide.addEventListener('click',()=>act(async active=>{
-      await request(active,'/v1/mock/observe-proposals/'+proposal.id+'/dismiss','POST');
-      await listObservations(active);
-      return '已忽略提议，未执行任务。';
-    }));
-    item.append(hide);list.append(item);
-  }
-  if(result.hasMore){const more=document.createElement('li');more.textContent='还有观察提议；可忽略已查阅的条目继续看。';list.append(more);}
+    result.proposals.length>20||!result.proposals.every(x=>{
+      if(!x||typeof x.id!=='string'||!uuid.test(x.id)||seen.has(x.id)||typeof x.scheduleId!=='string'||!uuid.test(x.scheduleId)||
+        !Number.isInteger(x.run)||x.run<1||x.run>8||typeof x.suggestion!=='string'||x.suggestion.length>3000)return false;
+      seen.add(x.id);return true;
+    }))throw Error('proposals');
+  observeRows=result.proposals.map(({id,suggestion})=>({id,suggestion}));
+  observeLoaded=true;observeMore=result.hasMore;
+  renderObservations(false);
 }
 async function listSchedules(run,check){
   const scope=scheduleScope,credential=token;
@@ -52,7 +88,7 @@ async function listSchedules(run,check){
   if(check){
     clearScheduleSnapshots();by('schedule-form').hidden=false;
     scheduleEnabled=false;scheduleItems=new Set();
-    by('schedule-items').textContent='';by('schedule-observations').textContent='';
+    by('schedule-items').textContent='';clearObservations();
     const capability=await request(run,'/v1/mock/capabilities');
     if(!current())throw Error('stale schedules');
     const mock=capability?.mode==='mock-only'&&capability.realProviders===false;
@@ -64,7 +100,7 @@ async function listSchedules(run,check){
       renderScheduleSnapshots(snapshot);
       return '已读取只读巡检快照，不启动定时任务。';
     }
-    if(!scheduleEnabled){by('schedule-items').textContent='';by('schedule-observations').textContent='';scheduleItems=new Set();return '当前预览未启用定时任务。';}
+    if(!scheduleEnabled){by('schedule-items').textContent='';clearObservations();scheduleItems=new Set();return '当前预览未启用定时任务。';}
   }
   const {schedules}=await request(run,schedulePath);
   if(!Array.isArray(schedules)||schedules.length>16)throw Error('schedules');
