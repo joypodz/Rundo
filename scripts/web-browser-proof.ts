@@ -414,15 +414,38 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         entries.some(entry=>entry.querySelector('summary')?.textContent==='终端已开始输出')&&
         document.querySelector('#tree [data-elapsed-for]')?.textContent?.includes('已运行')===true;
     },null,{timeout:6500});
+    step='会话上下文使用量';
     if(!followup)await page.waitForFunction(()=>document.querySelector('#tree [data-elapsed-for]')?.textContent?.includes('104/16384 tokens')===true,null);
-    if(!followup)await page.waitForFunction(()=>document.querySelector('#pulse')?.textContent?.includes('$0.42，非账单')===true,null);
     if(!followup){
+      step='确认 Agent 上报金额';
+      await page.waitForFunction(()=>document.querySelector('#pulse')?.textContent?.includes('$0.42，非账单')===true,null);
+      step='打开费用阈值表单';
+      await loc('#spend-settings').click();
+      await loc('#spend-value').fill('0.42');
+      step='提交费用阈值';
+      await loc('#spend-save').click();
+      await page.waitForFunction(()=>document.querySelector('#spend-feedback')?.textContent==='已保存。',null);
+      await loc('#spend-dialog form[method=dialog] button').click();
+      step='脉搏条显示暂停';
+      await page.waitForFunction(()=>document.querySelector('#pulse')?.textContent?.includes('暂停启动新任务')===true,null);
+      await loc('#spend-settings').click();
+      step='重开费用阈值表单';
+      await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('#spend-value')?.value==='0.42',null);
+      step='清空费用阈值';
+      await loc('#spend-value').fill('');
+      await loc('#spend-save').click();
+      await page.waitForFunction(()=>document.querySelector('#spend-feedback')?.textContent==='已保存。',null);
+      await loc('#spend-dialog form[method=dialog] button').click();
+    }
+    if(!followup){
+      step='展开工具操作摘要';
       await loc('#tool-summary summary').click();
       await page.waitForFunction(()=>{
         const items=[...document.querySelectorAll('#tool-summary li')].map(node=>node.textContent);
         return items.length===2&&items.includes('检索 · 完成 1 次')&&items.includes('读取 · 失败 1 次');
       },null);
     }
+    step='时间线联动终端';
     await loc('#timeline-list summary:has-text("终端已开始输出")').click();
     await page.waitForFunction(()=>document.querySelector('#timeline-list details[open] a')?.getAttribute('href')==='#output',null);
     const isolated=await page.evaluate(()=>{
@@ -433,7 +456,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked||!outputStreamObserved)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,reportedSpendLimit:!followup,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

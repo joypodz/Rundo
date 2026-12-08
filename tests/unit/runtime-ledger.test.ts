@@ -216,3 +216,35 @@ it('counts a cumulative USD observation only once per attached run and only on t
     expect(ledger.reportedSpend(who)).toEqual({dayUtc:'2026-01-03',usdMicros:15_000});
   }finally{db.close();}
 });
+
+it('pauses only new launches for the owner at the reported limit and resumes after the UTC rollover',()=>{
+  const db=new DatabaseSync(':memory:');
+  let now=Date.UTC(2026,0,2,23,59,50);
+  const ledger=new SqliteRuntimeLedger(db,()=>now);
+  const other={...who,actor:'another-owner'};
+  const approve=(principal:typeof who,messageId:string)=>{
+    const {task}=ledger.receive(principal,{...input,messageId},'local-acp'),approval=task.approval!;
+    ledger.decideApproval(principal,task.id,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
+    return task.id;
+  };
+  try{
+    expect(ledger.spendLimit(who)).toEqual({revision:0,limitCents:null});
+    expect(ledger.saveSpendLimit(who,{revision:0,limitCents:42})).toEqual({revision:1,limitCents:42});
+    expect(ledger.saveSpendLimit(who,{revision:0,limitCents:null})).toBeUndefined();
+    const existing=approve(who,'billing-first');
+    expect(ledger.begin(who,existing)).toBe(true);
+    ledger.attach(who,existing,'fixture-run');
+    ledger.recordUsage(who,existing,'fixture-run',{used:10,size:100,usdMicros:420_000});
+    const blocked=approve(who,'billing-second'),unrelated=approve(other,'billing-third');
+    const ready=()=>ledger.due('local-acp').map(work=>work.id);
+    expect(ready()).toContain(existing);
+    expect(ready()).not.toContain(blocked);
+    expect(ready()).toContain(unrelated);
+    expect(ledger.begin(who,blocked)).toBe(false);
+    expect(ledger.get(who,blocked)?.state).toBe('queued');
+    expect(ledger.begin(other,unrelated)).toBe(true);
+    now+=10_000;
+    expect(ready()).toContain(blocked);
+    expect(ledger.begin(who,blocked)).toBe(true);
+  }finally{db.close();}
+});

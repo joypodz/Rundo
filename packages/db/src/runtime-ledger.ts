@@ -35,6 +35,20 @@ export function validRuntimeUsage(event:RuntimeUsage){
   return Number.isSafeInteger(event.used)&&Number.isSafeInteger(event.size)&&event.used>=0&&
     event.size>=1&&event.size<=100_000_000&&event.used<=event.size;
 }
+export type RuntimeSpendLimit=Readonly<{revision:number;limitCents:number|null}>;
+export const maxRuntimeLimitCents=10_000_000;
+export function validRuntimeSpendLimit(value:RuntimeSpendLimit){
+  return Number.isSafeInteger(value.revision)&&value.revision>=0&&value.revision<=1_000_000&&
+    (value.limitCents===null||(Number.isSafeInteger(value.limitCents)&&value.limitCents>=1&&value.limitCents<=maxRuntimeLimitCents));
+}
+// Compare raw integer micros against exact cents. No rounded display amount participates in a decision.
+function spendAllowsStartSql(tenant:string,actor:string,day:string){
+  return `NOT EXISTS (SELECT 1 FROM runtime_spend_limits cap
+    WHERE cap.tenant=${tenant} AND cap.actor=${actor} AND cap.limit_cents IS NOT NULL
+    AND cap.limit_cents*10000 <= (SELECT SUM(s.usd_delta) FROM runtime_reported_spend s
+      JOIN runtime_tasks billed ON billed.id=s.task_id AND billed.external_id=s.external_id
+      WHERE billed.tenant=cap.tenant AND billed.actor=cap.actor AND s.day=${day}))`;
+}
 export type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
 export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
@@ -103,6 +117,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
       day INTEGER NOT NULL,usd_delta INTEGER NOT NULL CHECK(usd_delta>=0),PRIMARY KEY(task_id,external_id,day)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_spend_limits(
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
+      limit_cents INTEGER CHECK(limit_cents BETWEEN 1 AND 10000000),PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_context_usage(
       task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
       used INTEGER NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(task_id,external_id)
@@ -153,6 +171,25 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
             CAST(unixepoch('subsec')*1000 AS INTEGER));
         END;`);
     }
+  }
+  spendLimit(who:Principal):RuntimeSpendLimit{
+    const row=this.#db.prepare('SELECT revision,limit_cents AS limitCents FROM runtime_spend_limits WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return row?row as unknown as RuntimeSpendLimit:{revision:0,limitCents:null};
+  }
+  saveSpendLimit(who:Principal,input:RuntimeSpendLimit):RuntimeSpendLimit|undefined{
+    if(!validRuntimeSpendLimit(input))throw error();
+    return this.#tx(()=>{
+      const before=this.spendLimit(who);
+      if(before.revision!==input.revision)return;
+      if(before.limitCents===input.limitCents)return before;
+      if(input.revision>=1_000_000)throw error();
+      const revision=input.revision+1;
+      this.#db.prepare(`INSERT INTO runtime_spend_limits VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,limit_cents=excluded.limit_cents`)
+        .run(who.tenant,who.actor,revision,input.limitCents);
+      return {revision,limitCents:input.limitCents};
+    });
   }
   preferences(who:Principal):RuntimePreferences{
     const row=this.#db.prepare('SELECT revision,mode,pane FROM runtime_preferences WHERE tenant=? AND actor=?').get(who.tenant,who.actor);
@@ -367,7 +404,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#cancelDescendants(who,id);
         return false;
       }
-      return this.#db.prepare("UPDATE runtime_tasks SET state='submitting' WHERE "+ownerFilter).run(...whoKey(who,id)).changes===1;
+      return this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
+        AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}`)
+        .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
     });
   }
   attach(who:Principal,id:string,externalId:string){
@@ -487,10 +526,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
       JOIN runtime_approvals a ON a.task_id=t.id
       WHERE t.driver_id=? AND (
-        (t.state='queued' AND ((a.state='approved' AND (?=1 OR a.expires_at<=?)) OR
+        (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
         (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=?)
-      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();

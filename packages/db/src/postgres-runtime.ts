@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
-import {validReportedMicros,validSpentSum,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
+import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -9,6 +9,13 @@ export type RuntimePostgres=Query&{transaction<T>(body:(tx:Query)=>Promise<T>):P
 type Row=Omit<Task,'approval'>&{
   approvalId:string;actionDigest:string;expiresAt:string|number;approvalState:Approval['state'];
 };
+function spendAllowsStartSql(tenant:string,actor:string,day:string){
+  return `NOT EXISTS (SELECT 1 FROM rundo_runtime_spend_limits cap
+    WHERE cap.tenant=${tenant} AND cap.actor=${actor} AND cap.limit_cents IS NOT NULL
+    AND cap.limit_cents::bigint*10000 <= (SELECT SUM(s.usd_delta) FROM rundo_runtime_reported_spend s
+      JOIN rundo_runtime_tasks billed ON billed.id=s.task_id AND billed.external_id=s.external_id
+      WHERE billed.tenant=cap.tenant AND billed.actor=cap.actor AND s.day=${day}))`;
+}
 const invalid=()=>Error('PostgreSQL 任务状态未确认');
 const scope='tenant=$1 AND actor=$2 AND id=$3';
 const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
@@ -48,6 +55,10 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_reported_spend (
 CREATE TABLE IF NOT EXISTS rundo_runtime_context_usage (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
   external_id text NOT NULL,used integer NOT NULL,size integer NOT NULL,PRIMARY KEY(task_id,external_id)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_spend_limits(
+  tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision>0),
+  limit_cents integer CHECK(limit_cents BETWEEN 1 AND 10000000),PRIMARY KEY(tenant,actor)
 );
 CREATE TABLE IF NOT EXISTS rundo_runtime_preferences (
   tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision BETWEEN 1 AND 1000000),
@@ -124,6 +135,26 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   readonly #db:RuntimePostgres;
   readonly #clock:()=>number;
   constructor(db:RuntimePostgres,clock=Date.now){this.#db=db;this.#clock=clock;}
+  async spendLimit(who:Principal,db:Query=this.#db):Promise<RuntimeSpendLimit>{
+    const {rows}=await db.query<RuntimeSpendLimit>(`SELECT revision,limit_cents AS "limitCents"
+      FROM rundo_runtime_spend_limits WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
+    return rows[0]??{revision:0,limitCents:null};
+  }
+  async saveSpendLimit(who:Principal,input:RuntimeSpendLimit):Promise<RuntimeSpendLimit|undefined>{
+    if(!validRuntimeSpendLimit(input))throw invalid();
+    return this.#db.transaction(async tx=>{
+      // Serialize changes with usage observation and task admission. No read-modify-write race across workers.
+      await this.#now(tx);
+      const before=await this.spendLimit(who,tx);
+      if(before.revision!==input.revision)return;
+      if(before.limitCents===input.limitCents)return before;
+      if(input.revision>=1_000_000)throw invalid();
+      const {rows}=await tx.query<RuntimeSpendLimit>(`INSERT INTO rundo_runtime_spend_limits VALUES($1,$2,$3,$4)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,limit_cents=excluded.limit_cents
+        RETURNING revision,limit_cents AS "limitCents"`,[who.tenant,who.actor,input.revision+1,input.limitCents]);
+      return rows[0];
+    });
+  }
   async preferences(who:Principal):Promise<RuntimePreferences>{
     const {rows}=await this.#db.query<RuntimePreferences>(`SELECT revision,mode,pane FROM rundo_runtime_preferences
       WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
@@ -229,8 +260,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
       if(task?.state!=='queued'||task.cancelPending||task.approval.state!=='approved')return false;
       if(task.approval.expiresAt<=now){await this.#expire(tx,who,id);return false;}
-      await tx.query("UPDATE rundo_runtime_tasks SET state='submitting' WHERE "+scope,key(who,id));
-      return true;
+      const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
+        AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')} RETURNING id`,
+        [...key(who,id),Math.floor(now/86_400_000)]);
+      return rows.length===1;
     });
   }
   due(driverId:string,limit=16,acceptsNewRun=true){
@@ -242,10 +275,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           (t.state='queued' AND a.state='approved' AND a.expires_at>$2)::integer AS starts
         FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
         WHERE t.driver_id=$1 AND (
-          (t.state='queued' AND ((a.state='approved' AND ($3 OR a.expires_at<=$2)) OR
+          (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}) OR a.expires_at<=$2)) OR
             (a.state='pending' AND a.expires_at<=$2))) OR
           (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2)
-        ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit])).rows;
+        ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000)])).rows;
     });
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){

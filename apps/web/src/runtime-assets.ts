@@ -12,7 +12,12 @@ export const runtimeHtml=`<!doctype html>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
 <label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
 <p id="preferences-status" role="status" aria-live="polite"></p><form method="dialog"><button>关闭</button></form></dialog>
-<div id="pulse" role="status" hidden>设备尚未上报</div>
+<div id="pulse" hidden><span id="pulse-status" role="status">设备尚未上报</span> <button type="button" id="spend-settings">费用阈值</button></div>
+<dialog id="spend-dialog" aria-labelledby="spend-title"><h2 id="spend-title">Agent 上报费用阈值</h2>
+<p>按 UTC 日计算。达到阈值后暂停新的任务启动；不会停止运行中的任务，也不限制未上报或延迟上报的费用。这不是账单限额。</p>
+<form id="spend-form"><label>每日金额（美元，留空为不限制）<input id="spend-value" type="text" inputmode="decimal" maxlength="10" autocomplete="off"></label>
+<button id="spend-save" type="submit">保存阈值</button></form>
+<p role="status" id="spend-feedback"></p><form method="dialog"><button>关闭</button></form></dialog>
 <div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
 <div id="capsule-controls" hidden><button id="capsule-open" type="button">＠ 添加参考资料</button>
@@ -105,6 +110,7 @@ function clearNotes(){
   notes=[];noteSelection=noteDraft=null;
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
+let spendConfig=null,spendBusy=false,spendEpoch=0;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
@@ -134,15 +140,20 @@ function button(label,callback){
 function clearInbox(){
   ++inboxConnection;clearTimeout(inboxTimer);inboxRevision='';
   find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
+  ++spendEpoch;spendConfig=null;spendBusy=false;
+  if(find('spend-dialog').open)find('spend-dialog').close();
+  find('spend-value').value='';find('spend-feedback').textContent='';
+  find('spend-save').disabled=true;find('spend-value').disabled=true;
 }
 function startInbox(){
   const current=++inboxConnection;
   async function update(){
     if(current!==inboxConnection)return;
     try{
-      const [{items},observations,spend]=await Promise.all([call('/v1/runtime/tasks'),
+      const [{items},observations,spend,limit]=await Promise.all([call('/v1/runtime/tasks'),
         call('/v1/runtime/devices/leases').catch(error=>{if(error.message==='404')return undefined;throw error;}),
-        call('/v1/runtime/tasks/reported-spend').catch(()=>undefined)]);
+        call('/v1/runtime/tasks/reported-spend').catch(()=>undefined),
+        call('/v1/runtime/tasks/spend-limit').catch(()=>undefined)]);
       if(current!==inboxConnection)return;
       const panel=find('inbox-lanes'),revision=JSON.stringify(items);
       if(revision!==inboxRevision){
@@ -167,11 +178,14 @@ function startInbox(){
       const pulse=find('pulse');
       const hasSpend=Number.isSafeInteger(spend?.usdMicros)&&spend.usdMicros>=0;
       pulse.hidden=false;
-      const spendLabel=hasSpend?'今日（UTC）Agent 上报 $'+(spend.usdMicros/1_000_000).toFixed(2)+'，非账单':'今日暂无费用数据';
+      const configured=Number.isSafeInteger(limit?.limitCents)&&limit.limitCents>0;
+      const amountText=hasSpend?'今日（UTC）Agent 上报 $'+(spend.usdMicros/1_000_000).toFixed(2):'今日暂无费用数据';
+      const spendLabel=amountText+(configured?' / $'+(limit.limitCents/100).toFixed(2)+(hasSpend&&spend.usdMicros>=limit.limitCents*10_000?'（暂停启动新任务）':''):'')+(hasSpend?'，非账单':'');
+      const pulseStatus=find('pulse-status');
       if(observations){
         const ages=observations.devices.map(device=>device.observedAgeMs).filter(age=>age!==null);
-        pulse.textContent=(ages.length?'最近设备上报：'+Math.floor(Math.min(...ages)/1000)+' 秒前':'设备尚未上报')+' · '+spendLabel;
-      }else pulse.textContent=spendLabel;
+        pulseStatus.textContent=(ages.length?'最近设备上报：'+Math.floor(Math.min(...ages)/1000)+' 秒前':'设备尚未上报')+' · '+spendLabel;
+      }else pulseStatus.textContent=spendLabel;
     }catch{/* Retain the last acknowledged view; a missed refresh is not an empty inbox. */}
     if(current===inboxConnection)inboxTimer=setTimeout(update,1200);
   }
@@ -526,6 +540,7 @@ function watch(){
     })();
   }
 
+  let terminalObserved=null;
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
@@ -544,8 +559,11 @@ function watch(){
       render();
       if(['succeeded','failed','cancelled'].includes(task.state)&&chunks.chunks.length<32&&
         nodes.every(node=>['succeeded','failed','cancelled'].includes(node.state))){
-        liveOutputController?.abort();return;
-      }
+        // A sibling request in Promise.all may have read before completion. Make one final
+        // read after this terminal observation so the timeline and output cannot freeze stale.
+        if(terminalObserved===task.state){liveOutputController?.abort();return;}
+        terminalObserved=task.state;
+      }else terminalObserved=null;
     }catch{if(cycle===ownCycle)status.textContent='暂时读不到任务，正在重试。';}
     if(cycle===ownCycle)timer=setTimeout(tick,600);
   }
@@ -613,6 +631,39 @@ function showPreferences(){
   mode.disabled=pane.disabled=preferencesBusy;
   return dialog;
 }
+async function loadSpendSettings(epoch){
+  const result=await call('/v1/runtime/tasks/spend-limit').catch(()=>null);
+  if(epoch!==spendEpoch)return;
+  spendConfig=result;
+  find('spend-value').value=result?.limitCents==null?'':(result.limitCents/100).toFixed(2);
+  find('spend-save').disabled=find('spend-value').disabled=!result;
+  if(!result)find('spend-feedback').textContent='无法加载当前阈值，请关闭后重试。';
+}
+find('spend-settings').addEventListener('click',()=>{
+  const dialog=find('spend-dialog');if(dialog.open)return;
+  find('spend-save').disabled=find('spend-value').disabled=true;
+  find('spend-feedback').textContent='';dialog.showModal();
+  void loadSpendSettings(++spendEpoch);
+});
+find('spend-dialog').addEventListener('close',()=>{++spendEpoch;spendConfig=null;spendBusy=false;});
+find('spend-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(!spendConfig||spendBusy)return;
+  const epoch=spendEpoch,field=find('spend-feedback'),input=find('spend-value');
+  const raw=input.value.trim(),parts=raw.match(/^([0-9]{1,6})(?:[.]([0-9]{1,2}))?$/);
+  const limitCents=raw===''?null:parts?Number(parts[1])*100+Number((parts[2]??'').padEnd(2,'0')):0;
+  if(limitCents!==null&&(limitCents<1||limitCents>10_000_000)){field.textContent='请输入 0.01 至 100000.00 美元，或留空。';return;}
+  spendBusy=true;find('spend-save').disabled=input.disabled=true;
+  try{
+    const saved=await call('/v1/runtime/tasks/spend-limit',{revision:spendConfig.revision,limitCents},'PUT');
+    if(epoch!==spendEpoch)return;
+    spendConfig=saved; input.value=saved.limitCents==null?'':(saved.limitCents/100).toFixed(2);
+    find('spend-save').disabled=input.disabled=false;field.textContent='已保存。';
+  }catch{
+    if(epoch!==spendEpoch)return;
+    field.textContent='这次更新未确认，已重新读取设置。';
+    await loadSpendSettings(epoch);
+  }finally{if(epoch===spendEpoch)spendBusy=false;}
+});
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
   find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();
