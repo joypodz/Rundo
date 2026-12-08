@@ -1,0 +1,58 @@
+import {getRequestListener} from '@hono/node-server';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import type {createRuntimeApp} from './runtime-app.ts';
+
+type Runtime=ReturnType<typeof createRuntimeApp>;
+const loopback='127.0.0.1';
+const pollMs=250;
+
+/** The local listener is explicit and never binds wildcard or non-loopback addresses. */
+export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(code:'runtime-tick')=>void){
+  if(!Number.isSafeInteger(port)||port<0||port>65535)throw Error('无效的本地端口');
+  const listener=getRequestListener(runtime.app.fetch);
+  let authority='';
+  const server=createServer({requestTimeout:15_000,headersTimeout:5_000,maxHeaderSize:8_192},(req,res)=>{
+    // Use the bound address, not forwarded metadata or arbitrary Host from a local web origin.
+    if(req.headers.host!==authority||!req.url?.startsWith('/')||req.url.startsWith('//')){
+      res.writeHead(421,{'content-type':'application/json','cache-control':'no-store'});
+      res.end('{"error":"本地运行端地址不匹配"}');
+      return;
+    }
+    listener(req,res);
+  });
+  server.maxConnections=32;
+  try{
+    const ready=once(server,'listening');
+    server.listen({host:loopback,port,exclusive:true});
+    await ready;
+    const address=server.address();
+    if(typeof address!=='object'||!address||address.address!==loopback)throw Error('本地运行端地址未确认');
+    authority=loopback+':'+address.port;
+  }catch(error){
+    if(server.listening)await new Promise<void>((resolve)=>server.close(()=>resolve()));
+    await runtime.close();
+    throw error;
+  }
+  let ending:Promise<void>|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  async function tick(){
+    if(ending)return;
+    try{await runtime.pump();}catch{
+      try{onFault?.('runtime-tick');}catch{/* Diagnostics cannot stop future polls. */}
+    }
+    if(!ending)timer=setTimeout(tick,pollMs);
+  }
+  function close(){
+    if(ending)return ending;
+    clearTimeout(timer);
+    // Stop accepting requests before closing every open stream; clients must explicitly reconnect.
+    ending=new Promise<void>((resolve,reject)=>{
+      server.close(error=>error?reject(error):resolve());
+      server.closeAllConnections();
+    }).finally(()=>runtime.close());
+    return ending;
+  }
+  timer=setTimeout(tick,0);
+  return Object.freeze({url:'http://'+authority,close});
+}
