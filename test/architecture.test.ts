@@ -205,3 +205,20 @@ test('opt-in production HTTP listener imports no preview fixtures or mandatory R
   assert.ok(visited.has(resolve(root,'packages/protocol/src/execution.ts')));
   await walk(resolve(server.dir,'src/production-local-cli.ts'));
 });
+
+
+test('Legacy server rehearsals live outside production workspaces',async()=>{
+  const production=resolve(root,'apps/server/src');
+  const helper=resolve(root,'tests/helpers/server/legacy-preview');
+  const entries=await readdir(production,{recursive:true,withFileTypes:true});
+  assert.deepEqual(entries.filter(item=>item.isFile()&&/^mock-.*[.]ts$/.test(item.name)).map(item=>item.name),[]);
+  for(const item of entries){
+    if(!item.isFile()||!/[.]ts$/.test(item.name))continue;
+    const path=resolve(item.parentPath,item.name);
+    assert.ok(!imports(path,await readFile(path,'utf8')).some(module=>/test-(?:dependencies|web-assets)[.]ts$/.test(module)),
+      relative(production,path)+' imports a fixture resolver');
+  }
+  for(const path of ['app.ts','web-channel.ts','cloud-runner/mock-routes.ts']){
+    await readFile(resolve(helper,path),'utf8');
+  }
+});

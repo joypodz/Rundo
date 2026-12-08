@@ -4,9 +4,9 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {makeApp} from '../apps/server/src/app.ts';
-import {makeMockIngress} from '../apps/server/src/mock-channel.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {makeMockIngress} from '../tests/helpers/server/legacy-preview/mock-channel.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 

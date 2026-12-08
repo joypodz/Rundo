@@ -428,14 +428,6 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#spend-dialog form[method=dialog] button').click();
       step='脉搏条显示暂停';
       await page.waitForFunction(()=>document.querySelector('#pulse')?.textContent?.includes('暂停启动新任务')===true,null);
-      await loc('#spend-settings').click();
-      step='重开费用阈值表单';
-      await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('#spend-value')?.value==='0.42',null);
-      step='清空费用阈值';
-      await loc('#spend-value').fill('');
-      await loc('#spend-save').click();
-      await page.waitForFunction(()=>document.querySelector('#spend-feedback')?.textContent==='已保存。',null);
-      await loc('#spend-dialog form[method=dialog] button').click();
     }
     if(!followup){
       step='展开工具操作摘要';
@@ -455,8 +447,28 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         localStorage.length===0&&sessionStorage.length===0;
     });
     if(!isolated||blocked||!outputStreamObserved)throw Error();
+    if(!followup){
+      step='达到阈值时保留审批但不启动新任务';
+      await loc('#task-mode').press('Home');
+      await loc('#prompt').fill('synthetic spend threshold task');
+      await loc('#submit-button').click();
+      await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='等待审批',null);
+      await loc('#start').click();
+      await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='已审批，因达到上报费用阈值暂停启动',null);
+      await page.waitForFunction(()=>document.querySelector('[data-lane="running"] button')?.textContent?.includes('已审批，暂停启动')===true,null);
+      await loc('#cancel').click();
+      await page.waitForFunction(()=>document.querySelector('#phase')?.textContent==='已取消',null);
+      await loc('#spend-settings').click();
+      step='重开费用阈值表单';
+      await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('#spend-value')?.value==='0.42',null);
+      step='清空费用阈值';
+      await loc('#spend-value').fill('');
+      await loc('#spend-save').click();
+      await page.waitForFunction(()=>document.querySelector('#spend-feedback')?.textContent==='已保存。',null);
+      await loc('#spend-dialog form[method=dialog] button').click();
+    }
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,reportedSpendLimit:!followup,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,reportedSpendLimit:!followup,queuedUnderSpendLimit:!followup,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

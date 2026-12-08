@@ -9,15 +9,15 @@ import {listLocalWorkspaceAliases} from '../../../packages/protocol/src/local-wo
 import { listRegisteredAgents,previewDataDir, previewToken } from '../../../packages/protocol/src/local-preview.ts';
 import { Ledger, MockDevices, MockPairing } from '../../../packages/db/src/index.ts';
 import { DurableMockDriver } from '../agent-drivers/durable-mock.ts';
-import { makeApp } from '../../../apps/server/src/app.ts';
-import {makeProtocolFixture} from '../../../apps/server/src/protocol-fixture.ts';
-import { makeMockIngress } from '../../../apps/server/src/mock-channel.ts';
+import { makeApp } from './legacy-preview/app.ts';
+import {makeProtocolFixture} from './legacy-preview/protocol-fixture.ts';
+import { makeMockIngress } from './legacy-preview/mock-channel.ts';
 import { readStorageConfig,readPostgresSteeringFlag,readPostgresScheduleSnapshotFlag } from '../../../apps/server/src/storage.ts';
 import { isLocalPreviewRequest } from '../../../apps/server/src/loopback.ts';
 import {createMockHostedLeases} from './mock-hosted-leases.ts';
-import {MockCredentialRehearsal} from '../../../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
-import { attachMockDeviceSocket } from '../../../apps/server/src/mock-device-socket.ts';
-import {listenMockDeviceTls,mockDeviceTlsServer} from '../../../apps/server/src/mock-device-tls.ts';
+import {MockCredentialRehearsal} from './legacy-preview/cloud-runner/mock-credential-rehearsal.ts';
+import { attachMockDeviceSocket } from './legacy-preview/mock-device-socket.ts';
+import {listenMockDeviceTls,mockDeviceTlsServer} from './legacy-preview/mock-device-tls.ts';
 import {createRedisTaskWake} from '../../../apps/server/src/redis-task-wake.ts';
 import {createRedisIngress} from '../../../apps/server/src/redis-ingress.ts';
 

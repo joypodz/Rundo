@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {MockDriver} from '../../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../../packages/db/src/index.ts';
 import {WebChannelSource} from '../../packages/protocol/src/index.ts';
-import {ControlPlane} from '../../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../../tests/helpers/server/legacy-preview/control-plane.ts';
 import {isLocalPreviewRequest} from '../../apps/server/src/loopback.ts';
 
 const owner={tenant:'browser-overlap-fixture',actor:'owner'};
@@ -16,7 +16,7 @@ const require=createRequire(new URL('../../apps/server/package.json',import.meta
 /** Test-only detector. A stays running until the verifier explicitly releases its original Mock execution. */
 export async function startSyntheticOverlap(failFirstDetail:boolean){
   if(process.env.RUNDO_WEB_ASSETS!=='built')throw Error('浏览器并行夹具要求构建版资产');
-  const {makeApp}=await import('../../apps/server/src/app.ts');
+  const {makeApp}=await import('../../tests/helpers/server/legacy-preview/app.ts');
   const {serve}=require('@hono/node-server') as {serve(input:{
     fetch(request:Request):Response|Promise<Response>;hostname:string;port:number;
   }):Server};

@@ -1,11 +1,11 @@
 import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {sessionMcpRoutes} from '../apps/server/src/session-mcp.ts';
+import {sessionMcpRoutes} from '../tests/helpers/server/legacy-preview/session-mcp.ts';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 const owner={tenant:'test',actor:'owner'};
 const event={channel:'cli',installation:'test',thread:'proof',messageId:'1',text:'a private prompt'};

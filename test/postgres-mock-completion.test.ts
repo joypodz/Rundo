@@ -3,7 +3,7 @@ import {createHmac,randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {Conflict} from '../packages/db/src/index.ts';
 import type {Queryable} from '../packages/db/src/postgres-outbox.ts';
-import {mockAgentStatusRoutes} from '../apps/server/src/mock-agent-status.ts';
+import {mockAgentStatusRoutes} from '../tests/helpers/server/legacy-preview/mock-agent-status.ts';
 import {PostgresMockCompletion,readPostgresCompletionSecret} from '../tests/helpers/server/postgres-mock-completion.ts';
 
 test('PostgreSQL Mock completion is explicitly gated with its own independent secret',()=>{

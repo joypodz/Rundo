@@ -8,7 +8,7 @@ import {ExternalDispatcher,type Reply} from '../packages/channels/src/index.ts';
 import {mockSlackReply,mockTelegramReply} from '../packages/channels/src/thread-reply.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 
 const owner={tenant:'fixture',actor:'owner'};
 const slack={tenant:owner.tenant,installation:'sandbox-slack',channel:'slack'} as const;

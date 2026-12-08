@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import type {Inbound} from '../packages/protocol/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const owner={tenant:'test',actor:'owner'};

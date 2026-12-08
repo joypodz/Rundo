@@ -3,8 +3,8 @@ import {setTimeout as wait} from 'node:timers/promises';
 import test from 'node:test';
 import {createRedisTaskWake,isTaskWakeMutation,taskWakeBus} from '../apps/server/src/redis-task-wake.ts';
 import {makeTaskEvents} from '../apps/server/src/task-events.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 

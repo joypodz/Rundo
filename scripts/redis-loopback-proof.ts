@@ -12,9 +12,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
 import {createRedisIngress} from '../apps/server/src/redis-ingress.ts';
 import {createRedisTaskWake} from '../apps/server/src/redis-task-wake.ts';
 

@@ -1,4 +1,4 @@
-import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
+import type {PreviewDriverCapabilities} from '../server/legacy-preview/mock-steering-capability.ts';
 import { randomUUID } from 'node:crypto';
 import type { Driver,  StartRequest } from '../../../packages/agent-drivers/src/index.ts';
 import type { RemoteStatus } from '../../../packages/protocol/src/index.ts';

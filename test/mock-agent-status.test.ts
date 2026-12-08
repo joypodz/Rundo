@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 const who={tenant:'test',actor:'owner'};
 const key=randomBytes(32).toString('hex');

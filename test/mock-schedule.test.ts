@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 const owner={tenant:'test',actor:'owner'};
 const request={requestId:randomUUID(),mode:'readonly',intervalSeconds:5,maxRuns:2,prompt:'private synthetic work'} as const;

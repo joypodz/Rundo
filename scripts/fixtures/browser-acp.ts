@@ -6,13 +6,13 @@ import {AcpMockDriver} from '../../tests/helpers/agent-drivers/acp-mock-driver.t
 import {JsonLineRpc} from '../../packages/agent-drivers/src/json-line-rpc.ts';
 import {Ledger} from '../../packages/db/src/index.ts';
 import {WebChannelSource} from '../../packages/protocol/src/index.ts';
-import {ControlPlane} from '../../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../../tests/helpers/server/legacy-preview/control-plane.ts';
 import {listenFixtureWeb} from '../../test/fixtures/loopback-web.ts';
 
 const owner={tenant:'browser-proof',actor:'owner'};
 export async function startSyntheticAcpBrowserFixture(allowChoice=false){
   if(process.env.RUNDO_WEB_ASSETS!=='built')throw Error('合成浏览器夹具需要构建版资产');
-  const {makeApp}=await import('../../apps/server/src/app.ts');
+  const {makeApp}=await import('../../tests/helpers/server/legacy-preview/app.ts');
   const ledger=new Ledger(':memory:'),token=randomBytes(32).toString('hex');
   const interactions:string[]=[];
   const options=(model='a',effort='quick')=>[

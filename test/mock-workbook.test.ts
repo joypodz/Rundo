@@ -3,9 +3,9 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {crc32,deflateRawSync} from 'node:zlib';
 import vm from 'node:vm';
-import {previewWorkbook} from '../apps/server/src/mock-workbook.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {previewWorkbook} from '../tests/helpers/server/legacy-preview/mock-workbook.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import {webWorkbookScript} from '../apps/web/src/web-workbook.ts';
@@ -120,8 +120,8 @@ test('workbook view creates only literal DOM text and refuses fabricated formula
 });
 
 test('Web workbook uses authenticated previews with optional PostgreSQL note capabilities',async()=>{
-  const {mockWorkbookRoutes}=await import('../apps/server/src/mock-workbook-routes.ts');
-  const {mockWorkbookNoteRoutes}=await import('../apps/server/src/mock-workbook-notes.ts');
+  const {mockWorkbookRoutes}=await import('../tests/helpers/server/legacy-preview/mock-workbook-routes.ts');
+  const {mockWorkbookNoteRoutes}=await import('../tests/helpers/server/legacy-preview/mock-workbook-notes.ts');
   const id=randomUUID();
   let noteCapability=false;
   const noteRoutes=mockWorkbookNoteRoutes(()=>({tenant:'test',actor:'owner'}),{

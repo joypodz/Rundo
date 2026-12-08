@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import test from 'node:test';
 import {HttpMockDriver} from '../tests/helpers/agent-drivers/http-mock.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 
 test('authenticated HTTP fixture drops the start acknowledgement without provoking a second start',async t=>{
   const token=randomBytes(32).toString('hex');

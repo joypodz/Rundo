@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {Ledger,MockDevices,MockPairing} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const who={tenant:'t',actor:'owner'},secret=randomBytes(32).toString('hex');

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockBudgetConflict} from '../apps/server/src/cloud-runner/mock-leases.ts';
+import {MockBudgetConflict} from '../tests/helpers/server/legacy-preview/cloud-runner/mock-leases.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
 const d=(n:string)=>n.repeat(64);

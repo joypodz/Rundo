@@ -7,7 +7,7 @@ import {Ledger} from '../packages/db/src/index.ts';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
-import {MockHostedProvision} from '../apps/server/src/cloud-runner/mock-provision.ts';
+import {MockHostedProvision} from '../tests/helpers/server/legacy-preview/cloud-runner/mock-provision.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
 const who={tenant:'fixture',actor:'owner'},d=(c:string)=>c.repeat(64);
@@ -87,9 +87,9 @@ test('task-bound resources require task approval and disappear at cancellation e
 });
 
 test('Mock browser handoff is scoped, revision-fenced, durable and never opens a browser',async t=>{
-  const {makeApp}=await import('../apps/server/src/app.ts');
+  const {makeApp}=await import('../tests/helpers/server/legacy-preview/app.ts');
   const {MockDriver}=await import('../tests/helpers/agent-drivers/in-memory-driver.ts');
-  const {ControlPlane}=await import('../apps/server/src/control-plane.ts');
+  const {ControlPlane}=await import('../tests/helpers/server/legacy-preview/control-plane.ts');
   const root=await mkdtemp(join(tmpdir(),'rundo-browser-rehearsal-')),path=join(root,'ledger.sqlite');
   const ledger=new Ledger(path);
   let connection=new DatabaseSync(path);
@@ -155,7 +155,7 @@ test('Mock browser handoff is scoped, revision-fenced, durable and never opens a
 });
 
 test('HTTP hosted preflight preserves private, once-only rehearsal receipts, release and expiry',async t=>{
-  const {mockHostedRoutes}=await import('../apps/server/src/cloud-runner/mock-routes.ts');
+  const {mockHostedRoutes}=await import('../tests/helpers/server/legacy-preview/cloud-runner/mock-routes.ts');
   const {listenFixtureWeb}=await import('./fixtures/loopback-web.ts');
   const root=await mkdtemp(join(tmpdir(),'rundo-hosted-http-')),path=join(root,'ledger.sqlite');
   const ledger=new Ledger(path),connection=new DatabaseSync(path);

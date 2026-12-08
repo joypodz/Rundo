@@ -6,8 +6,8 @@ import test from 'node:test';
 import {CodexMockDriver} from '../tests/helpers/agent-drivers/codex-mock-driver.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 import {inspectCodexHandshake} from '../packages/agent-drivers/src/codex-probe.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {Ledger,type Task} from '../packages/db/src/index.ts';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 

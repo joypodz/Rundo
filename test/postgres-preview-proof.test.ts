@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import test from 'node:test';
 import {sampleWorkbook} from '../scripts/sample-workbook.ts';
-import {previewWorkbook} from '../apps/server/src/mock-workbook.ts';
+import {previewWorkbook} from '../tests/helpers/server/legacy-preview/mock-workbook.ts';
 
 const entry=fileURLToPath(new URL('../scripts/postgres-preview-proof.ts',import.meta.url));
 const run=(args:string[],env:NodeJS.ProcessEnv={})=>promisify(execFile)(process.execPath,[entry,...args],{timeout:3000,env});

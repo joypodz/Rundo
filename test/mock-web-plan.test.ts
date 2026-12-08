@@ -1,4 +1,4 @@
-import type {ControlPlane} from '../apps/server/src/control-plane.ts';
+import type {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {previewControlPlane} from '../tests/helpers/server/preview-control-plane.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -9,7 +9,7 @@ import test from 'node:test';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 test('stale Web plan confirmation never dispatches, matching revision is admitted only once after restart',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-plan-')),dbPath=join(dir,'ledger.sqlite');

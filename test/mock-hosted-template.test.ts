@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MockTemplateCache} from '../apps/server/src/cloud-runner/mock-template-cache.ts';
+import {MockTemplateCache} from '../tests/helpers/server/legacy-preview/cloud-runner/mock-template-cache.ts';
 
 test('same approved Mock template is reused after restart; image and owner changes do not collide',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-template-')),file=join(dir,'ledger.sqlite');

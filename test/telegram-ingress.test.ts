@@ -4,7 +4,7 @@ import test from 'node:test';
 import {telegramIngress} from '../packages/channels/src/telegram-ingress.ts';
 import {formatStatusReply} from '../packages/channels/src/reply-format.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const owner={tenant:'fixture',actor:'owner'},secret=randomBytes(32).toString('hex');

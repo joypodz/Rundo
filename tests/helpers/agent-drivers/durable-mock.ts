@@ -1,4 +1,4 @@
-import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
+import type {PreviewDriverCapabilities} from '../server/legacy-preview/mock-steering-capability.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';

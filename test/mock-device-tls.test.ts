@@ -3,7 +3,7 @@ import {chmod,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {mockDeviceTlsServer} from '../apps/server/src/mock-device-tls.ts';
+import {mockDeviceTlsServer} from '../tests/helpers/server/legacy-preview/mock-device-tls.ts';
 import {mockDeviceTlsPort,readMockTlsPem} from '../packages/protocol/src/local-preview.ts';
 
 test('Mock TLS is explicit, SQLite only and never shares the HTTP port',async()=>{

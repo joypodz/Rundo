@@ -1,7 +1,7 @@
 import {createHmac,randomBytes} from 'node:crypto';
 import {WebChannelSource,type Principal} from '../../packages/protocol/src/index.ts';
-import {makeExtendedApp,type AppExtension,type TaskViewExtension} from '../../apps/server/src/app.ts';
-import type {ControlPlane} from '../../apps/server/src/control-plane.ts';
+import {makeExtendedApp,type AppExtension,type TaskViewExtension} from './server/legacy-preview/app.ts';
+import type {ControlPlane} from './server/legacy-preview/control-plane.ts';
 import type {AcpMockDriver} from './agent-drivers/acp-mock-driver.ts';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {test} from 'vitest';
-import {MockCredentialEnvelope} from '../../apps/server/src/cloud-runner/mock-secret.ts';
+import {MockCredentialEnvelope} from '../helpers/server/legacy-preview/cloud-runner/mock-secret.ts';
 
 const payload=()=>Buffer.from('rundo-fixture-'+randomBytes(16).toString('hex'));
 const permit={id:randomUUID(),principal:{tenant:'test',actor:'owner'},workspaceId:'work',taskId:'task',

@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 test('private Web report annotations pin the visible selection, survive restart and do not start a driver',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-annotations-')),file=join(dir,'fixture.sqlite');

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
-import {planMockDiff} from '../apps/server/src/mock-diff-plan.ts';
-import {applyMockTextDiff} from '../apps/server/src/mock-diff-apply.ts';
+import {planMockDiff} from '../tests/helpers/server/legacy-preview/mock-diff-plan.ts';
+import {applyMockTextDiff} from '../tests/helpers/server/legacy-preview/mock-diff-apply.ts';
 
 const digest=(text:string)=>createHash('sha256').update(text).digest('hex');
 test('Mock approved-format patch applies only to exact supplied text in memory, never follows filenames',()=>{

@@ -7,9 +7,9 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {mockWebAgentDeclarations} from '../apps/server/src/web-agent-catalog.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {mockWebAgentDeclarations} from '../tests/helpers/server/legacy-preview/web-agent-catalog.ts';
 
 const path='/v1/mock/web-agent-declarations';
 const manifest={name:'fixture-declaration',displayName:'Do not copy display sentinel',version:'1.0.0',

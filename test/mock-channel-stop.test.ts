@@ -7,9 +7,9 @@ import test from 'node:test';
 import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
 
 test('signed simulated stop is pinned to its original task thread, idempotent over restart, and waits for worker confirmation',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-channel-stop-')),file=join(dir,'ledger.sqlite');

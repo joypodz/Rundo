@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createMockHostedLeases} from '../tests/helpers/server/mock-hosted-leases.ts';
-import {MockCredentialRehearsal} from '../apps/server/src/cloud-runner/mock-credential-rehearsal.ts';
+import {MockCredentialRehearsal} from '../tests/helpers/server/legacy-preview/cloud-runner/mock-credential-rehearsal.ts';
 import {proposeHostedPlan} from '../apps/server/src/cloud-runner/policy.ts';
 
 test('generated Mock credential rehearsal is encrypted, lease scoped and consumed at most once across connections',async t=>{

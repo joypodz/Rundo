@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'vitest';
-import {checkMockSandbox} from '../../apps/server/src/cloud-runner/mock-sandbox-preflight.ts';
+import {checkMockSandbox} from '../helpers/server/legacy-preview/cloud-runner/mock-sandbox-preflight.ts';
 import type {SandboxInstance,SandboxProvider,SandboxScope} from '../../packages/protocol/src/sandbox.ts';
 
 const who={tenant:'Fixture / 工程',actor:'Owner'},lease='lease-1';

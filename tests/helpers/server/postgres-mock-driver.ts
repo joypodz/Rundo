@@ -1,4 +1,4 @@
-import type {PreviewDriverCapabilities} from '../../../apps/server/src/mock-steering-capability.ts';
+import type {PreviewDriverCapabilities} from './legacy-preview/mock-steering-capability.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Driver,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 import {mockExecutionFingerprint,mockExecutionTiming} from '../agent-drivers/durable-mock.ts';

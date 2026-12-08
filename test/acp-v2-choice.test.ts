@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import {setImmediate as tick} from 'node:timers/promises';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {WebChannelSource} from '../packages/protocol/src/index.ts';
 import test from 'node:test';

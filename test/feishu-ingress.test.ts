@@ -4,7 +4,7 @@ import test from 'node:test';
 import {feishuIngress} from '../packages/channels/src/feishu-ingress.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 
 const key=randomBytes(32).toString('hex'),token=randomBytes(32).toString('hex');
 const clock=Date.UTC(2026,0,1),time=String(clock/1000),nonce='sample_nonce';

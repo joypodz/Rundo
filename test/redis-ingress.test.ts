@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {createRedisIngress,ingressLeaseMs,RedisIngressUnavailable,redisIngressLease} from '../apps/server/src/redis-ingress.ts';
-import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 

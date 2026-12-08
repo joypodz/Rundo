@@ -20,6 +20,6 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 
 ## 三条常用阅读路线
 
-- **改 Web 的接单或审批：** 从 `apps/web/src/workspace.ts` 找入口，经 `apps/server/src/app.ts` 到 `control-plane.ts` 和 `packages/db/src/index.ts`；`test/web-channel.test.ts` 验证丢失回执、权限和续传。画布各标签及表格预览拆在 `apps/web/src/web-*.ts`。
+- **改 Web 的接单或审批：** 生产任务从 `apps/web/src/runtime-assets.ts` 经 `apps/server/src/runtime-task-routes.ts` 到运行账本。旧演练由 `tests/helpers/server/legacy-preview/app.ts` 装配；`test/web-channel.test.ts` 保留既有回执、权限和续传覆盖。
 - **改任务执行或选用 PostgreSQL：** `apps/server/src/execution-worker.ts` 驱动任务状态；`packages/db/src/execution-port.ts` 定义执行账本接口，SQLite 和 PostgreSQL 分别实现。PostgreSQL 需另行配置，连接失败不会回退到 SQLite。仅有状态文字时，请不要把它当成终端日志、Token 或费用。
-- **改设备、渠道或托管：** 线上的帧格式由 `packages/protocol` 校验，`apps/server/src/mock-device-socket.ts` 绑定原租约，`packages/channels` 验证合成事件，`apps/server/src/cloud-runner` 管理模拟资源。回环冒烟从 `scripts/smoke.ts` 开始；有新云端依赖时先核对[剩余事项](v18-remaining.md)。
+- **改设备、渠道或托管：** 线上的帧格式由 `packages/protocol` 校验，`tests/helpers/server/legacy-preview/mock-device-socket.ts` 绑定原租约，`packages/channels` 验证合成事件，`tests/helpers/server/legacy-preview/cloud-runner` 管理模拟资源。回环冒烟从 `scripts/smoke.ts` 开始；有新云端依赖时先核对[剩余事项](v18-remaining.md)。

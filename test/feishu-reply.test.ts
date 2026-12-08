@@ -3,7 +3,7 @@ import test from 'node:test';
 import {FeishuReplyAdapter} from '../packages/channels/src/feishu-reply.ts';
 import {ExternalDispatcher} from '../packages/channels/src/index.ts';
 import {Ledger} from '../packages/db/src/index.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 
 const scope={tenant:'tenant',channel:'feishu',installation:'fixture'} as const;

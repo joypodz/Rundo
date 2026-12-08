@@ -3,9 +3,9 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
 import {ProtocolFixtureSources} from '../packages/protocol/src/index.ts';
 
 const owner={tenant:'test',actor:'owner'},thread='CDEMO:1700000000.000001';

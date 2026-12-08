@@ -6,8 +6,8 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { makeApp } from '../apps/server/src/app.ts';
-import { ControlPlane } from '../apps/server/src/control-plane.ts';
+import { makeApp } from '../tests/helpers/server/legacy-preview/app.ts';
+import { ControlPlane } from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { Ledger } from '../packages/db/src/index.ts';
 

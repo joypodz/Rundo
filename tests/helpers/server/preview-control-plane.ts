@@ -1,9 +1,9 @@
-import {previewSteeringDriver} from '../../../apps/server/src/mock-steering-capability.ts';
+import {previewSteeringDriver} from './legacy-preview/mock-steering-capability.ts';
 import type {Driver} from '../../../packages/agent-drivers/src/index.ts';
 import type {Principal,Inbound} from '../../../packages/protocol/src/index.ts';
 import type {Ledger} from '../../../packages/db/src/index.ts';
 import type {RunningWorkHook} from '../../../apps/server/src/execution-worker.ts';
-import {ControlPlane} from '../../../apps/server/src/control-plane.ts';
+import {ControlPlane} from './legacy-preview/control-plane.ts';
 
 type Maybe<T>=T|Promise<T>;
 type FixtureRepository={

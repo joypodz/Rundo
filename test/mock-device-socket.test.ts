@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
 import {MockDevices} from '../packages/db/src/index.ts';
-import {attachMockDeviceSocket} from '../apps/server/src/mock-device-socket.ts';
+import {attachMockDeviceSocket} from '../tests/helpers/server/legacy-preview/mock-device-socket.ts';
 
 const authorization='Bearer synthetic-test-only';
 const who={tenant:'test',actor:'owner'};

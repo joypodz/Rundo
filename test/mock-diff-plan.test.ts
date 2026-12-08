@@ -3,8 +3,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 test('mock diff plans bind exact supplied base, stay private and cannot apply or launch a change',async t=>{
   const db=new Ledger(':memory:'),devices=new MockDevices(':memory:');

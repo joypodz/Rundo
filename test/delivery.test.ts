@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Ledger } from '../packages/db/src/index.ts';
 import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import { ControlPlane } from '../apps/server/src/control-plane.ts';
+import { ControlPlane } from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import { ExternalDispatcher, type Reply } from '../packages/channels/src/index.ts';
 
 const owner={tenant:'team',actor:'alice'};

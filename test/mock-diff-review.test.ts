@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {Ledger,MockDevices} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 
 test('Mock diff review approves only an immutable scoped artifact and never authorizes launch or file changes',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-diff-review-')),file=join(dir,'fixture.sqlite');

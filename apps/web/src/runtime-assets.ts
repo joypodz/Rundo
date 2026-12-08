@@ -102,7 +102,7 @@ const followForm=find('followup'),followList=find('followup-list'),tree=find('tr
 let remoteReceipt,receiptBusy=false;
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
-let inboxConnection=0,inboxTimer,inboxRevision='';
+let inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
 let notes=[],noteSelection=null,noteDraft=null,notePending=false,notesKey='';
@@ -140,7 +140,7 @@ function button(label,callback){
 function clearInbox(){
   ++inboxConnection;clearTimeout(inboxTimer);inboxRevision='';
   find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
-  ++spendEpoch;spendConfig=null;spendBusy=false;
+  ++spendEpoch;spendConfig=null;spendBusy=false;reportedLimitReached=false;
   if(find('spend-dialog').open)find('spend-dialog').close();
   find('spend-value').value='';find('spend-feedback').textContent='';
   find('spend-save').disabled=true;find('spend-value').disabled=true;
@@ -155,7 +155,12 @@ function startInbox(){
         call('/v1/runtime/tasks/reported-spend').catch(()=>undefined),
         call('/v1/runtime/tasks/spend-limit').catch(()=>undefined)]);
       if(current!==inboxConnection)return;
-      const panel=find('inbox-lanes'),revision=JSON.stringify(items);
+      const configured=Number.isSafeInteger(limit?.limitCents)&&limit.limitCents>0;
+      const hasSpend=Number.isSafeInteger(spend?.usdMicros)&&spend.usdMicros>=0;
+      const blocked=configured&&hasSpend&&spend.usdMicros>=limit.limitCents*10_000;
+      const admissionChanged=reportedLimitReached!==blocked;
+      reportedLimitReached=blocked;
+      const panel=find('inbox-lanes'),revision=JSON.stringify([items,blocked]);
       if(revision!==inboxRevision){
         inboxRevision=revision;
         panel.replaceChildren();
@@ -167,7 +172,10 @@ function startInbox(){
           const group=document.createElement('div'),headline=document.createElement('h3');
           group.dataset.lane=lane;headline.textContent=name;group.append(headline);
           for(const item of rows){
-            const text=(labels[item.attention]??states[item.state]??'状态未确认')+' · '+item.id.slice(0,8);
+            const queued=item.state==='queued'&&item.lane==='running';
+            const title=queued?(blocked?'已审批，暂停启动':'已审批，等待启动')
+              :(labels[item.attention]??states[item.state]??'状态未确认');
+            const text=title+' · '+item.id.slice(0,8);
             group.append(button(text,()=>choose(item.id)));
           }
           panel.append(group);
@@ -176,11 +184,10 @@ function startInbox(){
       }
       find('inbox').hidden=false;
       const pulse=find('pulse');
-      const hasSpend=Number.isSafeInteger(spend?.usdMicros)&&spend.usdMicros>=0;
       pulse.hidden=false;
-      const configured=Number.isSafeInteger(limit?.limitCents)&&limit.limitCents>0;
+      if(admissionChanged&&task)render();
       const amountText=hasSpend?'今日（UTC）Agent 上报 $'+(spend.usdMicros/1_000_000).toFixed(2):'今日暂无费用数据';
-      const spendLabel=amountText+(configured?' / $'+(limit.limitCents/100).toFixed(2)+(hasSpend&&spend.usdMicros>=limit.limitCents*10_000?'（暂停启动新任务）':''):'')+(hasSpend?'，非账单':'');
+      const spendLabel=amountText+(configured?' / $'+(limit.limitCents/100).toFixed(2)+(blocked?'（暂停启动新任务）':''):'')+(hasSpend?'，非账单':'');
       const pulseStatus=find('pulse-status');
       if(observations){
         const ages=observations.devices.map(device=>device.observedAgeMs).filter(age=>age!==null);
@@ -436,7 +443,8 @@ function renderTimeline(){
 function render(){
   taskSection.hidden=!task;
   if(!task)return;
-  phase.textContent=states[task.state]??'状态未确认';
+  phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
+    (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':'已审批，等待启动'):(states[task.state]??'状态未确认');
   const external=find('external-request');
   const source={slack:'Slack',feishu:'飞书',telegram:'Telegram'}[task.externalRequest?.source];
   external.hidden=!source;

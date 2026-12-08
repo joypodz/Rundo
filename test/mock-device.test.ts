@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { MockDevices, MockDeviceError, Ledger } from '../packages/db/src/index.ts';
 import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import { ControlPlane } from '../apps/server/src/control-plane.ts';
-import { makeApp } from '../apps/server/src/app.ts';
+import { ControlPlane } from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import { makeApp } from '../tests/helpers/server/legacy-preview/app.ts';
 
 const who={tenant:'one',actor:'owner'};
 const base={v:1,nodeId:'mock-node'} as const;

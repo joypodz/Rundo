@@ -3,9 +3,9 @@ import {randomBytes} from 'node:crypto';
 import test from 'node:test';
 import {Ledger} from '../packages/db/src/index.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {ControlPlane} from '../apps/server/src/control-plane.ts';
-import {makeApp} from '../apps/server/src/app.ts';
-import {makeProtocolFixture} from '../apps/server/src/protocol-fixture.ts';
+import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
+import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
+import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
 
 test('synthetic channel approval requires the original owner, thread, and exact action digest',async t=>{
   const db=new Ledger(':memory:');t.after(()=>db.close());
