@@ -252,6 +252,20 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
     await loc('#token').fill(ownerToken);
     await loc('#connect button').click();
+    if(!followup&&!planMode&&!artifactMode){
+      step='可渐进披露的工作台设置';
+      await loc('#preferences-open').click();
+      await loc('#preferences-pane').press('End');
+      await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
+      await loc('#preferences-dialog form button').click();
+      if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
+      await loc('#token').fill(ownerToken);await loc('#connect button').click();
+      await loc('#preferences-open').click();
+      await page.waitForFunction(()=>document.querySelector<HTMLSelectElement>('#preferences-pane')?.value==='browser',null);
+      await loc('#preferences-pane').press('Home');
+      await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
+      await loc('#preferences-dialog form button').click();
+    }
     await loc('#prompt').fill(followup?'first':'synthetic approved text');
     if(planMode)await loc('#task-mode').press('ArrowDown');
     await loc('#submit-button').click();
@@ -260,6 +274,12 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await page.waitForFunction(()=>document.querySelector('#inbox [data-lane="attention"] button')?.textContent?.includes('任务审批')===true,
       null,{timeout:6500});
     if(artifactMode){
+      step='切换工作台视图';
+      await loc('#canvas-tab-session').press('ArrowRight');
+      await page.waitForFunction(()=>document.querySelector('#canvas-tab-artifacts')?.getAttribute('aria-selected')==='true',null);
+      await loc('#canvas-tab-browser').click();
+      await page.waitForFunction(()=>document.querySelector('#canvas-tab-browser')?.getAttribute('aria-selected')==='true',null);
+      await loc('#canvas-tab-artifacts').click();
       step='任务产物导入与惰性预览';
       await loc('#artifact-path').fill('report.md');
       await loc('#artifact-submit').click();
@@ -315,7 +335,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       },null,{timeout:6500});
       if(blocked)throw Error();
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,realAgent:false}));
+        productionWeb:true,attentionInbox:true,explicitArtifactImport:true,inertPreview:true,privateRangeNote:true,partialDiffAcceptance:true,workspaceUnchanged:true,explicitContextCapsule:true,canvasTabs:true,realAgent:false}));
       return;
     }
     if(planMode){
@@ -366,7 +386,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     });
     if(!isolated||blocked)throw Error();
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,collapsedTimeline:true,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,output:true,terminal:true,collapsedTimeline:true,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

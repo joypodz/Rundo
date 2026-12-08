@@ -14,7 +14,7 @@ import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
-type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:Pick<SqliteRuntimeLedger,'timeline'>;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+type Config=Readonly<{driverId:string;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;timeline?:Pick<SqliteRuntimeLedger,'timeline'>;preferences?:Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>;artifacts?:Readonly<{store:SqliteRuntimeArtifacts;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional(),
@@ -32,7 +32,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline}=config;
+  const {driverId,ledger,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -93,7 +93,23 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
-  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts)}));
+  app.get('/v1/runtime/tasks/features',c=>c.json({orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences)}));
+  if(preferences){
+    const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),
+      mode:z.enum(['direct','orchestrate']),pane:z.enum(['session','artifacts','browser'])});
+    const available=(mode:string,pane:string)=>(mode!=='orchestrate'||Boolean(orchestration))&&
+      (pane!=='artifacts'||Boolean(artifacts));
+    app.get('/v1/runtime/tasks/preferences',c=>c.json({preferences:preferences.preferences(c.get('actor'))}));
+    app.put('/v1/runtime/tasks/preferences',async c=>{
+      const parsed=input.safeParse(await c.req.json().catch(()=>null));
+      if(!parsed.success)return c.json({error:'设置格式无效'},400);
+      if(!available(parsed.data.mode,parsed.data.pane))return c.json({error:'当前运行端未提供此选项'},409);
+      try{
+        const saved=preferences.savePreferences(c.get('actor'),parsed.data);
+        return saved?c.json({preferences:saved}):c.json({error:'设置已在另一页面更新'},409);
+      }catch{return c.json({error:'未能保存设置'},409);}
+    });
+  }
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);

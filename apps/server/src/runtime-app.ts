@@ -52,7 +52,7 @@ export function createRuntimeApp(options:Options){
     if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
     return owner;
   }
-  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({driverId,ledger,readApprovals,followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

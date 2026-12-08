@@ -6,6 +6,12 @@ export const runtimeHtml=`<!doctype html>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>
+<button type="button" id="preferences-open" hidden>工作台设置</button>
+<dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
+<p>这些选项只设定工作台默认值，不会授予 Agent 权限或跳过审批。</p>
+<label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
+<label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
+<p id="preferences-status" role="status" aria-live="polite"></p><form method="dialog"><button>关闭</button></form></dialog>
 <div id="pulse" role="status" hidden>设备尚未上报</div>
 <div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
@@ -15,7 +21,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><h2>当前任务</h2><p id="phase"></p>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
 <p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
@@ -26,12 +32,20 @@ export const runtimeHtml=`<!doctype html>
 <button id="plan-confirm" type="button">确认选中步骤</button>
 </div></section>
 <section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div></section>
-<h3>会话树</h3><div id="tree"></div>
+</div><section id="canvas" aria-label="工作台">
+<h3>工作台</h3><div id="canvas-tabs" role="tablist" aria-label="工作台视图">
+<button type="button" id="canvas-tab-session" role="tab" aria-controls="canvas-session">会话与终端</button>
+<button type="button" id="canvas-tab-artifacts" hidden role="tab" aria-controls="canvas-artifacts">产物与变更</button>
+<button type="button" id="canvas-tab-browser" role="tab" aria-controls="canvas-browser">云浏览器</button>
+</div><div id="canvas-session" role="tabpanel" aria-labelledby="canvas-tab-session">
+<h4>当前会话树</h4><div id="tree"></div>
 <form id="followup" hidden><label>后续消息<textarea id="followup-text" maxlength="3000" rows="3" required></textarea></label>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
 <button id="followup-submit">提交后续审批</button></form>
 <h3>后续审批</h3><div id="followup-list"></div>
-<section id="artifacts" hidden><h3>产物工作台</h3>
+<h4>当前会话输出</h4><pre id="output" aria-live="polite"></pre></div>
+<div id="canvas-artifacts" role="tabpanel" aria-labelledby="canvas-tab-artifacts" hidden>
+<section id="artifacts" hidden><h4>产物预览</h4>
 <form id="artifact-import"><label>已登记工作区内的文本文件<input id="artifact-path" maxlength="512" placeholder="reports/summary.md" required></label>
 <button id="artifact-submit" type="submit">导入只读副本</button></form>
 <div id="artifact-list"></div><h4 id="artifact-label" hidden></h4><pre id="artifact-preview" hidden></pre>
@@ -48,12 +62,18 @@ export const runtimeHtml=`<!doctype html>
 <button type="button" id="diff-preview-button">预览所选变更</button>
 <button type="button" id="diff-accept" disabled>接受所选变更并保存快照</button>
 <pre id="diff-result" hidden></pre><div id="diff-saved"></div></section>
-</section><h3>输出</h3><pre id="output" aria-live="polite"></pre>
-</section></div></div></main></body></html>`;
+</section></div>
+<div id="canvas-browser" role="tabpanel" aria-labelledby="canvas-tab-browser" hidden><p>此运行端尚未连接可接管的云浏览器。</p></div>
+</section></div></section></div></div></main></body></html>`;
 
 export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
-main{max-width:1100px;margin:auto;padding:32px 20px}#pulse{min-height:32px;padding:4px 10px;border-radius:8px;background:#edf2f6}
+main{max-width:1450px;margin:auto;padding:32px 20px}#pulse{min-height:32px;padding:4px 10px;border-radius:8px;background:#edf2f6}
 .layout{display:grid;grid-template-columns:minmax(175px,27%) minmax(0,1fr);gap:20px;align-items:start}
+.task-grid{display:grid;grid-template-columns:minmax(0,35fr) minmax(0,65fr);gap:14px;align-items:start}.task-main{min-width:0}
+#canvas{min-width:0;margin:0}#canvas-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}#canvas-tabs button[aria-selected=false]{background:#edf2f6;color:#18354f}
+#canvas [role=tabpanel]>p{overflow-wrap:anywhere}#canvas #tree ol{list-style:none;margin:8px 0;min-width:0;padding-left:12px;border-left:1px solid #abb8c7}
+#canvas #tree li{padding:5px 0;overflow-wrap:anywhere}#canvas #tree li[aria-current=true]{color:#143e62;font-weight:700}
+@media(max-width:1000px){.task-grid{grid-template-columns:1fr}}
 .layout:has(#inbox[hidden]){grid-template-columns:1fr}.workspace{min-width:0}aside{margin-top:16px;background:white;border:1px solid #dde3ea;border-radius:12px;padding:16px}
 aside h3{font-size:.95rem;margin:14px 0 6px}aside button{display:block;width:100%;text-align:left;margin:6px 0}section#plan label{overflow-wrap:anywhere}#plan-steps input{width:auto;display:inline;margin:0 8px 0 0}section#plan{background:#f7faff}aside [data-lane=attention]{border-left:3px solid #a62038;padding-left:10px}
 @media(max-width:680px){.layout{grid-template-columns:1fr}aside{margin-bottom:0}}h1,h2,h3,p{margin:0 0 12px}.brand{letter-spacing:.15em;color:#435569;font-size:.85rem;font-weight:700}
@@ -80,6 +100,7 @@ function clearNotes(){
   notes=[];noteSelection=noteDraft=null;
   find('note-form').hidden=true;find('note-comment').value='';find('note-quote').textContent='';
 }
+let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false;
 let capsuleItems=[],capsuleIntent=0;
 let timelineItems=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
@@ -99,6 +120,7 @@ const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒
 function choose(id){
   taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];
+  if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
 }
 function button(label,callback){
@@ -299,6 +321,46 @@ const timelineLabels={
   'approval.expired':'人工审批已过期','approval.withdrawn':'审批已撤回','cancel.requested':'已记录取消请求',
   'output.available':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤',
 };
+const canvasPanes=['session','artifacts','browser'];
+function selectCanvas(target,focus=false){
+  if(target==='artifacts'&&!features.artifacts)target='session';
+  canvasPane=target;
+  for(const pane of canvasPanes){
+    const tab=find('canvas-tab-'+pane),current=pane===target;
+    tab.setAttribute('aria-selected',String(current));tab.tabIndex=current?0:-1;
+    find('canvas-'+pane).hidden=!current;
+    if(current&&focus)tab.focus();
+  }
+}
+for(const pane of canvasPanes)find('canvas-tab-'+pane).addEventListener('click',()=>selectCanvas(pane));
+find('canvas-tabs').addEventListener('keydown',event=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  const enabled=canvasPanes.filter(pane=>!find('canvas-tab-'+pane).hidden);
+  const current=enabled.indexOf(canvasPane),last=enabled.length-1;
+  const next=event.key==='Home'?0:event.key==='End'?last:
+    (current+(event.key==='ArrowRight'?1:last)+enabled.length)%enabled.length;
+  event.preventDefault();selectCanvas(enabled[next],true);
+});
+function renderBranch(){
+  const root=nodes.find(node=>node.id===taskId);
+  if(root?.parentId)tree.append(button('返回父任务',()=>choose(root.parentId)));
+  if(!root){tree.textContent='没有可显示的会话。';return;}
+  const visited=new Set();
+  function childrenOf(node,levels){
+    const row=document.createElement('li');visited.add(node.id);
+    const marker=(node.depth?'子任务 '+node.depth:'主任务')+' · '+(states[node.state]??'状态未确认');
+    if(node.id===taskId){row.textContent=marker+'（当前）';row.setAttribute('aria-current','true');}
+    else row.append(button(marker,()=>choose(node.id)));
+    const children=nodes.filter(child=>child.parentId===node.id&&!visited.has(child.id));
+    if(children.length&&levels>0){
+      const branch=document.createElement('ol');
+      for(const child of children)if(!visited.has(child.id))branch.append(childrenOf(child,levels-1));
+      row.append(branch);
+    }
+    return row;
+  }
+  const branch=document.createElement('ol');branch.append(childrenOf(root,2));tree.append(branch);
+}
 function renderTimeline(){
   const panel=find('timeline-panel'),list=find('timeline-list');panel.hidden=!features.timeline;
   if(panel.hidden)return;
@@ -316,7 +378,7 @@ function renderTimeline(){
     const observed=new Date(item.at);when.dateTime=observed.toISOString();when.textContent=observed.toLocaleString();
     card.append(title,when);
     if(item.kind==='output'){
-      const link=document.createElement('a');link.href='#output';link.textContent='查看终端输出';
+      const link=document.createElement('a');link.href='#output';link.textContent='查看终端输出';link.addEventListener('click',()=>selectCanvas('session'));
       card.append(document.createTextNode(' · '),link);
     }
     list.append(card);
@@ -336,14 +398,7 @@ function render(){
   const treeKey=JSON.stringify([taskId,nodes]);
   if(treeRevision!==treeKey){
   treeRevision=treeKey;tree.replaceChildren();
-  if(nodes[0]?.parentId)tree.append(button('返回父任务',()=>choose(nodes[0].parentId)));
-  for(const node of nodes){
-    const row=document.createElement('div');
-    const marker=(node.depth?'子任务 '+node.depth:'主任务')+' · '+(states[node.state]??'状态未确认');
-    if(node.id===taskId)row.textContent=marker+'（当前）';
-    else row.append(button(marker,()=>choose(node.id)));
-    tree.append(row);
-  }
+  renderBranch();
   }
   const followKey=JSON.stringify([taskId,task.state,task.cancellationRequested,followups]);
   if(followRevision!==followKey){
@@ -422,19 +477,67 @@ find('prompt').addEventListener('input',event=>{
   const input=event.target,at=input.selectionStart;
   if(event.data==='@'&&at>0&&input.value.charAt(at-1)==='@')void openCapsules({at,value:input.value});
 });
+function showPreferences(){
+  const dialog=find('preferences-dialog'),mode=find('preferences-mode'),pane=find('preferences-pane');
+  mode.options[1].disabled=!features.orchestration;pane.options[1].disabled=!features.artifacts;
+  mode.value=ownerPreferences?.mode==='orchestrate'&&features.orchestration?'orchestrate':'direct';
+  pane.value=ownerPreferences?.pane==='browser'||ownerPreferences?.pane==='artifacts'&&features.artifacts?
+    ownerPreferences.pane:'session';
+  mode.disabled=pane.disabled=preferencesBusy;
+  return dialog;
+}
+find('preferences-open').addEventListener('click',()=>{
+  if(!ownerPreferences)return;
+  find('preferences-status').textContent='更改后自动保存。';showPreferences().showModal();
+});
+find('preferences-dialog').addEventListener('change',async()=>{
+  if(!ownerPreferences||preferencesBusy)return;
+  const epoch=preferencesEpoch,field=find('preferences-status');
+  const update={revision:ownerPreferences.revision,mode:find('preferences-mode').value,pane:find('preferences-pane').value};
+  preferencesBusy=true;showPreferences();
+  find('preferences-mode').value=update.mode;find('preferences-pane').value=update.pane;
+  field.textContent='正在保存…';
+  try{
+    const result=await call('/v1/runtime/tasks/preferences',update,'PUT');
+    if(epoch!==preferencesEpoch)return;
+    ownerPreferences=result.preferences;field.textContent='已保存。';
+    find('task-mode').value=ownerPreferences.mode;
+    selectCanvas(ownerPreferences.pane);
+  }catch{
+    // On ambiguity reload authoritative settings without silently overwriting a newer browser session.
+    if(epoch!==preferencesEpoch)return;
+    const current=await call('/v1/runtime/tasks/preferences').catch(()=>null);
+    if(epoch!==preferencesEpoch)return;
+    if(current)ownerPreferences=current.preferences;
+    field.textContent='未确认保存，已显示当前设置。';
+  }finally{if(epoch===preferencesEpoch){preferencesBusy=false;showPreferences();}}
+});
 find('connect').addEventListener('submit',async event=>{
   event.preventDefault();
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
-  clearInbox();closeCapsules();capsuleItems=[];renderCapsules();find('capsule-controls').hidden=true;token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
+  ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;
+  const prefs=find('preferences-dialog');if(prefs.open)prefs.close();
+  find('preferences-open').hidden=true;clearInbox();closeCapsules();capsuleItems=[];renderCapsules();find('capsule-controls').hidden=true;token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
   const ownCycle=cycle;
   status.textContent='正在验证本机令牌。';
   try{
     const config=await call('/v1/runtime/tasks/features');
     if(cycle!==ownCycle)return;
     features=config;find('capsule-controls').hidden=!features.contextCapsules;
-    find('orchestrate-option').disabled=!features.orchestration;
+    find('orchestrate-option').disabled=!features.orchestration;find('canvas-tab-artifacts').hidden=!features.artifacts;selectCanvas('session');
     find('task-mode').value='direct';
+    if(features.preferences){
+      const stored=await call('/v1/runtime/tasks/preferences').catch(()=>null);
+      if(cycle!==ownCycle)return;
+      ownerPreferences=stored?.preferences??null;
+      if(ownerPreferences){
+        const fields=showPreferences();
+        find('task-mode').value=fields.querySelector('#preferences-mode').value;
+        selectCanvas(fields.querySelector('#preferences-pane').value);
+        find('preferences-open').hidden=false;
+      }
+    }
     submit.hidden=false;status.textContent='已连接';startInbox();
   }catch{if(cycle===ownCycle){token='';status.textContent='未能连接，请核对令牌。';}}
 });
@@ -451,7 +554,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();output.textContent='';
+    task=added.task;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}

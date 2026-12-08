@@ -17,6 +17,7 @@ const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate'}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
+type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
 type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
 type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
@@ -76,6 +77,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_preferences(
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
+      mode TEXT NOT NULL CHECK(mode IN ('direct','orchestrate')),
+      pane TEXT NOT NULL CHECK(pane IN ('session','artifacts','browser')),
+      PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_timeline(
       task_id TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,
       at INTEGER NOT NULL,PRIMARY KEY(task_id,seq),
@@ -99,6 +106,24 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
             CAST(unixepoch('subsec')*1000 AS INTEGER));
         END;`);
     }
+  }
+  preferences(who:Principal):RuntimePreferences{
+    const row=this.#db.prepare('SELECT revision,mode,pane FROM runtime_preferences WHERE tenant=? AND actor=?').get(who.tenant,who.actor);
+    return row?row as unknown as RuntimePreferences:{revision:0,mode:'direct',pane:'session'};
+  }
+  savePreferences(who:Principal,input:RuntimePreferences):RuntimePreferences|undefined{
+    return this.#tx(()=>{
+      const current=this.preferences(who);
+      if(input.revision!==current.revision)return undefined;
+      if(input.mode===current.mode&&input.pane===current.pane)return current;
+      if(input.revision>=1_000_000)throw error();
+      const revision=current.revision+1;
+      // Preferences are UI defaults only: no settings change grants runtime permissions.
+      this.#db.prepare(`INSERT INTO runtime_preferences(tenant,actor,revision,mode,pane) VALUES(?,?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,mode=excluded.mode,pane=excluded.pane`)
+        .run(who.tenant,who.actor,revision,input.mode,input.pane);
+      return {...input,revision};
+    });
   }
   timeline(who:Principal,id:string){
     return this.#db.prepare(`SELECT e.seq,e.kind,e.state,e.at FROM runtime_timeline e
