@@ -12,7 +12,7 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 | `packages/channels` | 持久外发接口、权限复核与原线程回执分发 |
 | `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
 
-[查看各目录的职责和入口](docs/project-layout.md) · [查看 V1.8 完成度与 Web 验收清单](docs/v18-readiness.md)
+[查看各目录的职责和入口](docs/project-layout.md) · [V1.9 接入顺序与验收门槛](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
 
 ## 快速体验 Web Channel
 

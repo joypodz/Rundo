@@ -1,5 +1,6 @@
 import {isAbsolute,normalize,parse} from 'node:path';
 import type {JsonLineRpc} from './json-line-rpc.ts';
+import {probeAcpNegotiation} from './acp-negotiation.ts';
 import {permittedAcpModelChoice,type AcpModelChoice} from './acp-v2-choice.ts';
 import {projectAcpV2ModelOptions,unavailableAcpModelOptions,type AcpModelOptions} from './acp-v2-options.ts';
 
@@ -15,15 +16,10 @@ type FeatureFlags=Readonly<{version:2;sessions:boolean;authenticationAdvertised:
 
 export async function inspectAcpV2Preview(rpc:JsonLineRpc):Promise<FeatureFlags>{
   try{
-    const value=await rpc.invoke('initialize',{
-      protocolVersion:2,capabilities:{},info:{name:'rundo',title:'Rundo',version:'0.1.0'},
-    });
-    if(!record(value)||value.protocolVersion!==2||!record(value.capabilities)||!record(value.info)||
-      typeof value.info.name!=='string'||!value.info.name||typeof value.info.version!=='string'||!value.info.version||
-      (value.authMethods!==undefined&&(!Array.isArray(value.authMethods)||value.authMethods.length>16)))throw failure();
-    return {version:2,sessions:record(value.capabilities.session),authenticationAdvertised:
-      Array.isArray(value.authMethods)&&value.authMethods.length>0};
-  }catch(error){rpc.close();throw error;}
+    const reply=await probeAcpNegotiation(rpc);
+    if(reply.wireVersion!==2)throw failure();
+    return {version:2,sessions:reply.sessionDeclaration==='declared',authenticationAdvertised:reply.authenticationAdvertised};
+  }catch{rpc.close();throw failure();}
 }
 
 /** Inert wire contract for one isolated fixture session. An ACP configuration or
