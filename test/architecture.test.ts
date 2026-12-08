@@ -7,7 +7,7 @@ import ts from 'typescript';
 
 type Workspace={
   name:string; group:'apps'|'packages'; dir:string;
-  exports?:Record<string,string>; dependencies?:Record<string,string>; devDependencies?:Record<string,string>;
+  private?:boolean; exports?:Record<string,string>; dependencies?:Record<string,string>; devDependencies?:Record<string,string>;
 };
 const root=fileURLToPath(new URL('../',import.meta.url));
 const within=(base:string,target:string)=>{
@@ -37,6 +37,7 @@ function violation(workspace:Workspace,file:string,name:string,all:Map<string,Wo
   if(name.startsWith('.')||isAbsolute(name)){
     return within(workspace.dir,resolve(dirname(file),name))?undefined:'use another workspace’s named public API, not a relative path';
   }
+  if(workspace.name==='@rundo/core')return 'pure scheduling core must not import platform or adapter modules';
   if(name.startsWith('node:'))return undefined;
   const segments=name.split('/');
   const packageName=segments.splice(0,name.startsWith('@')?2:1).join('/');
@@ -56,6 +57,7 @@ async function workspaces(){
       const dir=resolve(root,group,entry.name);
       const config=JSON.parse(await readFile(resolve(dir,'package.json'),'utf8')) as Omit<Workspace,'group'|'dir'>;
       assert.match(config.name,/^@rundo\/[a-z][a-z0-9-]*$/);
+      if(group==='packages')assert.equal(config.private,true,`Internal workspace ${config.name} must remain private`);
       assert.ok(!all.has(config.name),`Duplicate workspace: ${config.name}`);
       all.set(config.name,{...config,group,dir});
     }
@@ -91,4 +93,13 @@ test('边界检查覆盖动态字面量导入、未导出的子路径和不该�
   const web=all.get('@rundo/web')!;
   assert.match(violation(web,resolve(web.dir,'src/fake.ts'),'@rundo/server',all)!,/entry point/);
   assert.match(violation(web,resolve(web.dir,'src/fake.ts'),'@rundo/db',all)!,/declare/);
+});
+
+
+test('V2.0 scheduling core has no platform or adapter dependency',async()=>{
+  const all=await workspaces(),core=all.get('@rundo/core')!,server=all.get('@rundo/server')!;
+  assert.deepEqual(core.dependencies??{},{});
+  for(const specifier of ['node:fs','node:child_process','@rundo/db','@rundo/agent-drivers','@rundo/server'])
+    assert.match(violation(core,resolve(core.dir,'src/fake.ts'),specifier,all)!,/pure scheduling core/);
+  assert.equal(violation(server,resolve(server.dir,'src/fake.ts'),'@rundo/core',all),undefined);
 });

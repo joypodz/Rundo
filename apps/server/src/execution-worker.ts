@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {RemoteStatus,type Principal} from '@rundo/protocol';
 import type {ExecutionRepository} from '@rundo/db';
+import {decideExecutionTick} from '@rundo/core';
 import type {Driver} from '@rundo/agent-drivers';
 
 const RemoteId=z.string().trim().min(1).max(128);
@@ -25,14 +26,15 @@ export class ExecutionWorker {
     const task=await this.store.get(who,id);
     if(!task||task.driverId!==this.driverId)return task;
     const key=id+':start';
-    if((task.state==='submitting'||task.state==='running'||task.state==='cancel_requested')&&
-      !await this.store.claimRecoveryProbe(who,id))return this.store.get(who,id);
-    if(task.state==='queued' && task.approval?.state==='pending'){
+    const decision=decideExecutionTick({state:task.state,pendingApproval:task.approval?.state==='pending',
+      externalId:task.externalId,recoveryLookup:Boolean(this.driver.capabilities.recoveryLookup&&this.driver.lookup)});
+    if(decision.claimRecovery&&!await this.store.claimRecoveryProbe(who,id))return this.store.get(who,id);
+    if(decision.kind==='expire-approval'){
       await this.store.expireApproval(who,id);
       return this.store.get(who,id);
     }
     // Record the attempt before calling the provider. A lost response is ambiguous, not permission to retry.
-    if(task.state==='queued' && await this.store.begin(who,id)){
+    if(decision.kind==='try-start' && await this.store.begin(who,id)){
       try{
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text});
         await this.store.attach(who,id,RemoteId.parse(run.externalId));
@@ -40,31 +42,32 @@ export class ExecutionWorker {
         // A lost acknowledgement backs off reconciliation, never schedules another start.
         await this.store.deferRecovery(who,id);
       }
-    }else if(task.state==='submitting' && this.driver.capabilities.recoveryLookup && this.driver.lookup){
+    }else if(decision.kind==='lookup-start'&&this.driver.lookup){
       try{
         const run=await this.driver.lookup(key);
         if(run){await this.store.attach(who,id,RemoteId.parse(run.externalId));await this.store.clearRecovery(who,id);}
         else await this.store.deferRecovery(who,id);
       }catch{await this.store.deferRecovery(who,id);}
-    }else if(task.state==='submitting'){
+    }else if(decision.kind==='defer-recovery'){
       await this.store.deferRecovery(who,id);
-    }else if(task.externalId && (task.state==='running'||task.state==='cancel_requested')){
+    }else if(decision.kind==='poll-existing'){
+      const existing=decision.externalId;
       let remote;
-      try{remote=RemoteStatus.parse(await this.driver.getStatus(task.externalId));}
+      try{remote=RemoteStatus.parse(await this.driver.getStatus(existing));}
       catch{await this.store.deferRecovery(who,id);return this.store.get(who,id);}
       // A cancel request only changes intent. The provider's terminal observation controls the result.
-      if(remote.state!=='running')await this.store.finish(who,id,task.externalId,remote);
+      if(remote.state!=='running')await this.store.finish(who,id,existing,remote);
       else if(task.state==='cancel_requested' && this.driver.capabilities.cancellation && this.driver.requestCancel){
-        try{await this.driver.requestCancel(task.externalId,id+':cancel');await this.store.clearRecovery(who,id);}
+        try{await this.driver.requestCancel(existing,id+':cancel');await this.store.clearRecovery(who,id);}
         catch{await this.store.deferRecovery(who,id);}
       }else{
         await this.store.clearRecovery(who,id);
         if(task.state==='running'&&this.driver.capabilities.mockSteering&&this.driver.steerMock){
           const next=await this.store.claimMockSteer(who,id);
           if(next){
-            const execution=next.executionId??task.externalId;
+            const execution=next.executionId??existing;
             try{
-              if(execution!==task.externalId)throw Error('模拟转向执行已变化');
+              if(execution!==existing)throw Error('模拟转向执行已变化');
               await this.driver.steerMock(execution,next.id,next.instruction);
             }catch{
               await this.store.settleMockSteer(who,id,next.id,'review',execution);

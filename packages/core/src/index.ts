@@ -1,0 +1,24 @@
+export type ExecutionTickFacts=Readonly<{
+  state:string;
+  pendingApproval:boolean;
+  externalId?:string|null;
+  recoveryLookup:boolean;
+}>;
+export type ExecutionTickDecision=
+  | {kind:'expire-approval'|'try-start'|'noop';claimRecovery:false}
+  | {kind:'lookup-start'|'defer-recovery';claimRecovery:true}
+  | {kind:'poll-existing';claimRecovery:true;externalId:string}
+  | {kind:'noop';claimRecovery:true};
+
+/** Pure scheduling policy. A decision is not a DB claim or authorization to launch. */
+export function decideExecutionTick(facts:ExecutionTickFacts):ExecutionTickDecision{
+  switch(facts.state){
+    case 'queued':return {kind:facts.pendingApproval?'expire-approval':'try-start',claimRecovery:false};
+    case 'submitting':return {kind:facts.recoveryLookup?'lookup-start':'defer-recovery',claimRecovery:true};
+    case 'running':
+    case 'cancel_requested':
+      return facts.externalId?{kind:'poll-existing',claimRecovery:true,externalId:facts.externalId}:
+        {kind:'noop',claimRecovery:true};
+    default:return {kind:'noop',claimRecovery:false};
+  }
+}

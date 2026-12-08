@@ -8,11 +8,12 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 | `apps/web` | Web Channel 的页面、样式与浏览器交互，由 Server 同源提供 |
 | `apps/cli` | 本地预览的诊断、接单、查询、取消 |
 | `packages/protocol` | Zod 运行时验证，渠道、Agent 连接、Runner、会话和隧道契约 |
+| `packages/core` | 无运行时依赖的调度决策；现有 Server 保留账本与 Provider 执行边界 |
 | `packages/db` | SQLite 接单、执行状态、原线程回执账本 |
 | `packages/channels` | 持久外发接口、权限复核与原线程回执分发 |
 | `packages/agent-drivers` | 版本化 Driver 接口、可注入故障的 Mock Provider |
 
-[查看各目录的职责和入口](docs/project-layout.md) · [V1.9 接入顺序与验收门槛](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
+[查看各目录的职责和入口](docs/project-layout.md) · [V2.0 迁移顺序与验收门槛](docs/v20-baseline.md) · [V1.9 ACP 协议验收记录](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
 
 ## 快速体验 Web Channel
 
