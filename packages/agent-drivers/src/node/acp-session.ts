@@ -177,5 +177,5 @@ export async function runApprovedAcpTurn(
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
-  },gate);
+  },gate,active);
 }

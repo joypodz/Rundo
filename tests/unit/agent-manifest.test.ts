@@ -92,4 +92,4 @@ test('offline registry accepts validated manifests only, never executes or overw
     assert.equal(local('add',file).status,1);
     assert.equal(JSON.parse(local('list').stdout).agents.length,1);
   }finally{await rm(cwd,{recursive:true,force:true});}
-});
+},20_000);

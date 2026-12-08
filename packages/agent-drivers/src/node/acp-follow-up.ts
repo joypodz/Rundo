@@ -99,5 +99,5 @@ export async function runApprovedAcpFollowUp(
       await run(session,{key:effect.receiptKey,text:effect.items[0].text},false,previous);
       return {foregroundEnded:true as const,followUpMode:later.mode};
     }finally{session.dispose();}
-  });
+  },undefined,verifyAll);
 }

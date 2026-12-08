@@ -13,7 +13,8 @@ const control=/[\x00-\x1f\x7f]/;
 /** Owns the child and connection for one bounded trusted adapter operation. */
 export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,signal:AbortSignal|undefined,
   op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>,
-  permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>){
+  permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
+  launchAuthorized?:()=>boolean){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
@@ -30,14 +31,21 @@ export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,sign
     if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
   }
   await access(option.executable,constants.X_OK);
-  const deadline=AbortSignal.timeout(timeoutMs);
-  const stop=signal?AbortSignal.any([signal,deadline]):deadline;
+  const deadline=AbortSignal.timeout(timeoutMs),authority=new AbortController();
+  const stop=AbortSignal.any([...(signal?[signal]:[]),deadline,authority.signal]);
   stop.throwIfAborted();
+  const allowed=()=>{
+    try{return launchAuthorized?.()===true;}catch{return false;}
+  };
+  // All asynchronous file checks above may have crossed a revocation. No await separates this check and spawn.
+  if(launchAuthorized&&!allowed())throw invalid();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,
     stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8'}});
   const closed=once(child,'close').catch(()=>[]);
   const terminate=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
   stop.addEventListener('abort',terminate,{once:true});
+  const lease=launchAuthorized?setInterval(()=>{if(!allowed())authority.abort(invalid());},100):undefined;
+  lease?.unref();
   try{
     const protocol=client({name:'rundo'});
     protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
@@ -49,10 +57,12 @@ export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,sign
       },{cancellationSignal:stop,stopWaitingOnCancel:true});
       stop.throwIfAborted();
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
-      return op(ctx,response,stop);
+      const out=await op(ctx,response,stop);
+      stop.throwIfAborted();
+      return out;
     });
   }finally{
-    stop.removeEventListener('abort',terminate);
+    clearInterval(lease);stop.removeEventListener('abort',terminate);
     terminate();
     const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},500);
     try{await closed;}finally{clearTimeout(kill);}
