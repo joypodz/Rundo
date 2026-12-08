@@ -1,3 +1,4 @@
+import {ScheduleFormView} from '../src/web-schedule-form-view.ts';
 import {ScheduleListView} from '../src/web-schedule-list-view.ts';
 import {ObserveProposalView} from '../src/web-observe-proposal-view.ts';
 import {ScheduleSnapshotView} from '../src/web-schedule-snapshot-view.ts';
@@ -228,4 +229,18 @@ test('React SQLite Mock schedule controls separate future stops from viewing exi
   assert.equal((markup.match(/查看上次任务/g)??[]).length,2);
   assert.equal((markup.match(/disabled=""/g)??[]).length,3);
   assert.doesNotMatch(render(true),/disabled|<test>/);
+});
+
+
+test('React Mock schedule form labels its input bounds and Observe review-only semantics',()=>{
+  const markup=renderToStaticMarkup(createElement(ScheduleFormView,{
+    fields:{prompt:'<markup>',seconds:'5',runs:'1',mode:'observe'},enabled:false,
+    change:()=>assert.fail('Rendering must not change the schedule draft'),
+  }));
+  assert.match(markup,/for="schedule-prompt"/);
+  assert.match(markup,/&lt;markup&gt;/);
+  assert.match(markup,/min="5" max="86400"/);
+  assert.match(markup,/min="1" max="8"/);
+  assert.match(markup,/仅生成供人工复核的 Mock 提议，不执行任务/);
+  assert.match(markup,/<button id="schedule-save" type="submit" disabled="">/);
 });

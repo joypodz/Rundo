@@ -5,20 +5,49 @@ export const webTaskScheduleHtml=`
 <p>仅 Mock 预览。SQLite 巡检和 PostgreSQL 只读快照分别显式启用，不调用真实服务。</p>
 <button id="schedule-list" disabled>读取定时任务</button><div id="schedule-list-view"><ul id="schedule-items" aria-label="SQLite 模拟巡检计划"></ul></div>
 <h3>观察提议（不执行）</h3><div id="observe-proposal-view"><ul id="schedule-observations" aria-label="待人工复核的模拟观察提议"></ul></div>
-<form id="schedule-form" autocomplete="off">
+<form id="schedule-form" autocomplete="off"><div id="schedule-form-fields">
 <label for="schedule-prompt">定时任务内容</label><textarea id="schedule-prompt" maxlength="3000" rows="2" required></textarea>
 <label for="schedule-seconds">间隔秒数</label><input id="schedule-seconds" type="number" min="5" max="86400" value="60" required>
 <label for="schedule-runs">最多运行次数</label><input id="schedule-runs" type="number" min="1" max="8" value="1" required>
 <label for="schedule-mode">巡检方式</label><select id="schedule-mode">
 <option value="readonly">只读 Mock 任务</option><option value="observe">观察：仅留下待复核提议</option></select>
+<p id="schedule-mode-explanation">仅创建本机只读 Mock 任务，不连接真实服务。</p>
 <button id="schedule-save" type="submit" disabled>添加 Mock 定时任务</button>
-</form>
+</div></form>
 ${webScheduleSnapshotsHtml}</section>`;
 
 export const webTaskScheduleScript=webScheduleSnapshotsScript+String.raw`
 let scheduleDraft,scheduleEnabled=false,scheduleRows=new Map(),scheduleScope=0,scheduleEpoch=0;
 const schedulePath='/v1/mock/schedules';
 const observePath='/v1/mock/observe-proposals';
+const scheduleFormView=inboxView?globalThis.rundoInboxView.mountScheduleForm?.(by('schedule-form-fields')):null;
+const scheduleFieldIds={prompt:'schedule-prompt',seconds:'schedule-seconds',runs:'schedule-runs',mode:'schedule-mode'};
+const newScheduleFields=()=>({prompt:'',seconds:'60',runs:'1',mode:'readonly'});
+let scheduleFields=newScheduleFields();
+function getScheduleFields(){
+  return scheduleFormView?scheduleFields:Object.fromEntries(Object.entries(scheduleFieldIds).map(([key,id])=>[key,by(id).value]));
+}
+function renderScheduleForm(ready){
+  const enabled=Boolean(ready&&scheduleEnabled);
+  if(scheduleFormView){scheduleFormView.render({fields:scheduleFields,enabled,change:editScheduleField});return;}
+  by('schedule-save').disabled=by('schedule-mode').disabled=!enabled;
+  by('schedule-mode-explanation').textContent=getScheduleFields().mode==='observe'?
+    '仅生成供人工复核的 Mock 提议，不执行任务。':'仅创建本机只读 Mock 任务，不连接真实服务。';
+}
+function setScheduleFields(fields){
+  scheduleFields=fields;
+  if(!scheduleFormView)for(const [key,id] of Object.entries(scheduleFieldIds))by(id).value=fields[key];
+  renderScheduleForm(Boolean(token&&!operation));
+}
+function editScheduleField(key,value){
+  if(!token||!Object.hasOwn(scheduleFieldIds,key)||typeof value!=='string'||scheduleFields[key]===value)return;
+  scheduleDraft=undefined;
+  scheduleFields={...scheduleFields,[key]:value};
+  renderScheduleForm(Boolean(token&&!operation));
+}
+if(!scheduleFormView)for(const [key,id] of Object.entries(scheduleFieldIds))
+  by(id).addEventListener('input',()=>editScheduleField(key,by(id).value));
+
 const scheduleListView=inboxView?globalThis.rundoInboxView.mountScheduleList?.(by('schedule-list-view')):null;
 function clearScheduleList(){
   scheduleEpoch++;scheduleRows=new Map();renderScheduleList(false);
@@ -100,11 +129,10 @@ function dismissObservation(id,epoch,credential){
 function resetSchedules(){
   scheduleScope++;clearScheduleSnapshots();by('schedule-form').hidden=false;
   scheduleDraft=undefined;scheduleEnabled=false;
-  clearScheduleList();clearObservations();by('schedule-mode').value='readonly';by('schedule-prompt').value='';
-  by('schedule-seconds').value='60';by('schedule-runs').value='1';
+  clearScheduleList();clearObservations();setScheduleFields(newScheduleFields());
 }
 function scheduleControls(ready){
-  by('schedule-list').disabled=!ready;by('schedule-save').disabled=by('schedule-mode').disabled=!(ready&&scheduleEnabled);
+  by('schedule-list').disabled=!ready;renderScheduleForm(ready);
   renderScheduleList(ready);renderObservations(ready);
 }
 async function listObservations(run){
@@ -165,15 +193,21 @@ async function listSchedules(run,check){
 by('schedule-list').addEventListener('click',()=>act(run=>listSchedules(run,true)));
 by('schedule-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const prompt=by('schedule-prompt').value.trim(),mode=by('schedule-mode').value;
-  const intervalSeconds=Number(by('schedule-seconds').value),maxRuns=Number(by('schedule-runs').value);
+  const fields=getScheduleFields(),prompt=fields.prompt.trim(),mode=fields.mode;
+  const intervalSeconds=Number(fields.seconds),maxRuns=Number(fields.runs);
   if(!scheduleEnabled||!['readonly','observe'].includes(mode)||!prompt||prompt.length>3000||!Number.isInteger(intervalSeconds)||intervalSeconds<5||intervalSeconds>86400||
     !Number.isInteger(maxRuns)||maxRuns<1||maxRuns>8)return;
   return act(async run=>{
     const fingerprint=JSON.stringify([mode,prompt,intervalSeconds,maxRuns]);
     if(scheduleDraft?.fingerprint!==fingerprint)scheduleDraft={fingerprint,requestId:crypto.randomUUID()};
-    await request(run,schedulePath,'POST',{requestId:scheduleDraft.requestId,mode,prompt,intervalSeconds,maxRuns});
-    scheduleDraft=undefined;by('schedule-prompt').value='';
+    const scope=scheduleScope,credential=token,sent=scheduleDraft;
+    await request(run,schedulePath,'POST',{requestId:sent.requestId,mode,prompt,intervalSeconds,maxRuns});
+    if(scheduleScope!==scope||token!==credential||run.signal.aborted)return '原巡检表单已关闭。';
+    if(scheduleDraft===sent){
+      scheduleDraft=undefined;
+      const latest=getScheduleFields();
+      if(Object.keys(fields).every(key=>latest[key]===fields[key]))setScheduleFields({...latest,prompt:''});
+    }
     await listSchedules(run,false);
     return mode==='observe'?'已保存观察巡检，只生成提议。':'已保存只读定时任务。';
   });

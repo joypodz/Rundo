@@ -36,7 +36,7 @@ test('Web PostgreSQL snapshots reject execution, late data and duplicates with '
   ]};
   let response:unknown=payload;
   let rendered:string[]=[];
-  const context=vm.createContext({by,inboxView:react,rundoInboxView:{mountScheduleSnapshots(){
+  const context=vm.createContext({by,operation:undefined,inboxView:react,rundoInboxView:{mountScheduleSnapshots(){
     return {render(view:ScheduleSnapshotProps){rendered=Array.from(view.rows);}};
   }},token:'fixture-token',uuid:/^[0-9a-f-]{36}$/,
     document:{createElement:(tag:string)=>new Element(tag)},

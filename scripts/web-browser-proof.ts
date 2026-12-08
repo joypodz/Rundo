@@ -584,6 +584,7 @@ async function proof(){
     await until(()=>Boolean(document.querySelector<HTMLSelectElement>('#schedule-mode')?.value==='readonly'),null);
     await loc('#schedule-mode').press('ArrowDown');
     await until(()=>document.querySelector<HTMLSelectElement>('#schedule-mode')?.value==='observe',null);
+    await contains('#schedule-mode-explanation','仅生成供人工复核的 Mock 提议，不执行任务');
     await loc('#schedule-prompt').fill('合成观察提议 <strong>仅为文本</strong>');
     await loc('#schedule-seconds').fill('5');
     await enabled('#schedule-save');await loc('#schedule-save').click();
@@ -603,7 +604,9 @@ async function proof(){
     await contains('#schedule-observations','暂无待复核');
     await contains('#web-status','已忽略提议，未执行任务');
     await loc('#lock').click();
-    await until(()=>document.querySelector('#schedule-observations')?.textContent==='',null);
+    await until(()=>document.querySelector('#schedule-observations')?.textContent===''&&
+      document.querySelector<HTMLTextAreaElement>('#schedule-prompt')?.value===''&&
+      document.querySelector<HTMLSelectElement>('#schedule-mode')?.value==='readonly',null);
     step='虚构 PostgreSQL 巡检只显示历史且不可执行';
     await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
     await contains('#web-pulse','本机 Mock 已连接');
@@ -626,7 +629,7 @@ async function proof(){
     const browserVersion=browser.version();
     if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
     console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
-      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,syntheticPgScheduleProjection:true,sqliteObserveReview:true,sqliteScheduleStopScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
+      builtAssets:true,keyboardFocus:true,catalogDeclarationScope:true,workspaceAliasScope:true,pairInventoryScope:true,threadReceiptScope:true,syntheticPgScheduleProjection:true,sqliteObserveReview:true,sqliteScheduleStopScope:true,sqliteScheduleFormScope:true,composerDefaultScope:true,approvalPreferenceScope:true,planPreferenceScope:true,runGuardPreferenceScope:true,budgetPreferenceScope:true,planAndApproval:true,mockExecutionProjection:true,timelineKeyboardScope:true,syntheticChildLog:true,taskProvenance:true,desktopAndMobile:true,lockCleanup:true,
       realAgent:false,manualVisualReview:false}));
   }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{

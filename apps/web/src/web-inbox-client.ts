@@ -3,6 +3,7 @@ import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';
+import {ScheduleFormView,type ScheduleFormProps} from './web-schedule-form-view.ts';
 import {ScheduleListView,type ScheduleListProps} from './web-schedule-list-view.ts';
 import {ObserveProposalView,type ObserveProposalProps} from './web-observe-proposal-view.ts';
 import {ScheduleSnapshotView,type ScheduleSnapshotProps} from './web-schedule-snapshot-view.ts';
@@ -31,6 +32,10 @@ const bridge=Object.freeze({
         flushSync(()=>root.render(null));
       },
     });
+  },
+  mountScheduleForm(element:Element){
+    const root=createRoot(element);
+    return Object.freeze({render(view:ScheduleFormProps){flushSync(()=>root.render(h(ScheduleFormView,view)));}});
   },
   mountScheduleList(element:Element){
     const root=createRoot(element);
