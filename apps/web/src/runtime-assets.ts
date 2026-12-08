@@ -99,7 +99,11 @@ export const runtimeHtml=`<!doctype html>
 <div id="diff-hunks"></div>
 <button type="button" id="diff-preview-button">预览所选变更</button>
 <button type="button" id="diff-accept" disabled>接受所选变更并保存快照</button>
-<pre id="diff-result" hidden></pre><div id="diff-saved"></div></section>
+<pre id="diff-result" hidden></pre><div id="diff-saved"></div>
+<details id="diff-memory" hidden><summary>不应用此 Diff，保存纠正规则</summary>
+<p>只保存你写的规则，用于此工作区未来的新 Web 任务。不会保存代码或把规则发送到当前会话。</p>
+<form id="diff-memory-form"><label>纠正规则<textarea id="diff-memory-text" maxlength="512" rows="3" required></textarea></label>
+<button id="diff-memory-save" type="submit">保存为工作区规则</button></form><p id="diff-memory-result" role="status"></p></details></section>
 </section></div>
 <div id="canvas-browser" role="tabpanel" aria-labelledby="canvas-tab-browser" hidden><p>此运行端尚未连接可接管的云浏览器。</p></div>
 </section></div></section></div></div></main></body></html>`;
@@ -148,6 +152,8 @@ let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
 let diffPatch=null,diffDraft=null,diffBusy=false,diffCycle=0;
 function clearDiff(){
   ++diffCycle;diffPatch=diffDraft=null;diffBusy=false;
+  find('diff-memory').hidden=true;find('diff-memory').open=false;find('diff-memory-text').value='';
+  find('diff-memory-result').textContent='';find('diff-memory-save').disabled=false;
   find('diff-review').hidden=true;find('diff-result').hidden=true;find('diff-result').textContent='';
   find('diff-accept').disabled=true;find('diff-preview-button').disabled=false;find('diff-saved').replaceChildren();
 }
@@ -296,7 +302,8 @@ function renderArtifacts(){
   if(preview.textContent!==text)preview.textContent=text;
   find('artifact-notes').hidden=!selectedArtifact;
   const offer=features.followups&&task.state==='running'&&!task.cancellationRequested;
-  const listKey=JSON.stringify([taskId,selectedArtifact?.id,offer,notes]);
+  const canRemember=features.memories&&!task.externalRequest;
+  const listKey=JSON.stringify([taskId,selectedArtifact?.id,offer,canRemember,notes]);
   if(notesKey!==listKey){
     notesKey=listKey;const noteList=find('note-list');noteList.replaceChildren();
     for(const entry of notes){
@@ -315,6 +322,21 @@ function renderArtifacts(){
           selectCanvas('session');watch();
         }catch{if(own===taskId&&version===artifactView)status.textContent='未能送审，或当前会话已结束。';}
       }));
+      if(canRemember&&new TextEncoder().encode(entry.comment.trim()).length<=512){
+        const save=button('将批注保存为规则',async()=>{
+          const own=taskId,version=artifactView,key=selectedArtifact?.id;
+          if(!key||save.disabled||!confirm('把这条批注的文字保存为当前工作区规则？引文不会保存，只影响未来的新 Web 任务。'))return;
+          const route='/v1/runtime/tasks/'+own+'/artifacts/'+key+'/notes/'+entry.id+'/remember';
+          save.disabled=true;
+          try{
+            await call(route,{sha256:entry.sha256});
+            if(own===taskId&&version===artifactView){save.textContent='已保存为规则';status.textContent='批注已保存为工作区规则。';}
+          }catch{
+            if(own===taskId&&version===artifactView){save.disabled=false;status.textContent='未能保存：规则可能重复、超限或批注版本已变更。';}
+          }
+        });
+        row.append(save);
+      }
       noteList.append(row);
     }
   }
@@ -323,6 +345,7 @@ const openDiff=async(own,version,route)=>{
   const [{patch},{items}]=await Promise.all([call(route+'/diff'),call('/v1/runtime/tasks/'+own+'/accepted-diffs')]);
   if(own!==taskId||version!==artifactView)return;
   diffPatch=patch;
+  find('diff-memory').hidden=!features.memories||Boolean(task?.externalRequest);
   find('diff-review').hidden=false;find('diff-path').textContent=patch.path;
   const base=find('diff-base'),choices=find('diff-hunks');base.replaceChildren();choices.replaceChildren();
   base.add(new Option('选择基准快照',''));
@@ -339,6 +362,20 @@ const openDiff=async(own,version,route)=>{
   }
   showSavedDiffs(own,version,items);
 };
+find('diff-memory-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const result=find('diff-memory-result'),save=find('diff-memory-save'),field=find('diff-memory-text');
+  const own=taskId,version=artifactView,artifact=selectedArtifact,body=field.value.trim();
+  if(!artifact||!diffPatch||save.disabled||!body||find('diff-memory').hidden)return;
+  if(new TextEncoder().encode(body).length>512){result.textContent='规则不能超过 512 字节。';return;}
+  save.disabled=true;result.textContent='';
+  try{
+    await call('/v1/runtime/tasks/'+own+'/artifacts/'+artifact.id+'/diff/remember',{sha256:artifact.sha256,body});
+    if(own===taskId&&version===artifactView){field.value='';result.textContent='已保存规则，未应用此 Diff。';}
+  }catch{
+    if(own===taskId&&version===artifactView)result.textContent='未能保存：规则可能重复、超限或 Diff 版本已变更。';
+  }finally{if(own===taskId&&version===artifactView)save.disabled=false;}
+});
 function showSavedDiffs(own,version,items){
   const saved=find('diff-saved');saved.replaceChildren();
   for(const item of items.filter(item=>item.patchId===selectedArtifact.id)){

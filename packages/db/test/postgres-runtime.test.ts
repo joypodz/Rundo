@@ -205,7 +205,7 @@ test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules an
     ['change.diff','--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n-first\n+new\n@@ -3 +3 @@\n-last\n+changed\n']]);
   const ledger=new PostgresRuntimeRepository(pg),storage=new PostgresRuntimeArtifacts(pg);
   const token='f4'.repeat(32),driverId='local-acp';
-  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId,hooks:{async bind(){return undefined;},onText(){}},
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken:token,driverId,memoryWorkspace:'artifact-workspace',hooks:{async bind(){return undefined;},onText(){}},
     async readArtifact(name){const text=docs.get(name);if(!text)throw Error('fixture not found');return {name,text};}});
   try{
     const mine=(await ledger.receive(owner,{...first,messageId:'artifact-own'},driverId)).task;
@@ -230,6 +230,10 @@ test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules an
     assert.equal((await request(notes,annotation)).status,200);
     assert.equal((await request(notes,{...annotation,comment:'different'})).status,409);
     assert.deepEqual(await (await request(notes)).json(),{items:[{...annotation,quote:'📎'}]});
+    assert.deepEqual(await ledger.listMemoryRules(owner,'artifact-workspace'),[]);
+    assert.equal((await request(notes+'/'+annotation.id+'/remember',{sha256:'0'.repeat(64)})).status,409);
+    assert.equal((await request(notes+'/'+annotation.id+'/remember',{sha256:item.sha256})).status,201);
+    assert.equal((await request(notes+'/'+annotation.id+'/remember',{sha256:item.sha256})).status,409);
     const registered=await (await request(base+'/context-capsules')).json() as {items:{id:string}[]};
     assert.deepEqual(registered.items.map(entry=>entry.id),[item.id]);
     const selected={messageId:randomUUID(),text:'use selected context',capsules:[{artifactId:item.id,taskId:mine.id,sha256:item.sha256}]};
@@ -237,6 +241,15 @@ test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules an
     assert.equal((await request(base,selected)).status,200);
     const basis=await capture('app.ts'),diff=await capture('change.diff');
     const diffRoot=url+'/'+diff.id+'/diff';
+    const correction='Review configuration defaults before rewriting.';
+    assert.equal((await request(diffRoot+'/remember',{sha256:diff.sha256,body:correction})).status,201);
+    assert.deepEqual(await (await request(base+'/'+mine.id+'/accepted-diffs')).json(),{items:[]});
+    const next=await (await request(base,{messageId:randomUUID(),text:'Use author preferences'})).json() as {task:{id:string}};
+    const preview=await (await request(base+'/'+next.task.id)).json() as {task:{promptReview:{text:string}}};
+    assert.match(preview.task.promptReview.text,/exact note/);
+    assert(preview.task.promptReview.text.includes(correction));
+    assert(!preview.task.promptReview.text.includes('📎'));
+    assert.equal((await request(base+'/'+theirs.id+'/artifacts/'+hidden!.id+'/diff/remember',{sha256:hidden!.sha256,body:'foreign'})).status,404);
     const {patch}=await (await request(diffRoot)).json() as {patch:{hunks:{id:string}[]}};
     const selection={baseId:basis.id,hunks:[patch.hunks[1]!.id]};
     const {item:approved}=await (await request(diffRoot+'/review',selection)).json() as {item:{digest:string;text:string}};

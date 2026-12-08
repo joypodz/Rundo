@@ -25,6 +25,7 @@ type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args
 type Config=Readonly<{driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional(),
@@ -81,8 +82,8 @@ export function makeRuntimeTaskRoutes(config:Config){
   if(memories){
     app.get('/v1/runtime/tasks/memories',async c=>c.json({rules:await memories.store.listMemoryRules(c.get('actor'),memories.workspace)}));
     app.post('/v1/runtime/tasks/memories',async c=>{
-      const body=z.strictObject({body:z.string().trim().min(1).max(512)}).safeParse(await c.req.json().catch(()=>null));
-      if(!body.success||Buffer.byteLength(body.data.body)>512)return c.json({error:'规则格式无效'},400);
+      const body=z.strictObject({body:memoryText}).safeParse(await c.req.json().catch(()=>null));
+      if(!body.success)return c.json({error:'规则格式无效'},400);
       try{
         const rule=await memories.store.addMemoryRule(c.get('actor'),memories.workspace,body.data.body);
         return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
@@ -306,6 +307,46 @@ export function makeRuntimeTaskRoutes(config:Config){
         return result?c.json(result,result.duplicate?200:201):c.json({error:'产物不可读'},404);
       }catch{return c.json({error:'批注范围或版本已变更，或超过数量限制'},409);}
     });
+    if(memories){
+      const webArtifact=async(who:Principal,taskId:string,artifactId:string)=>{
+        const task=await owned(who,taskId),key=id.safeParse(artifactId);
+        // Learning is explicit for the authenticated owner; do not reuse text from any IM thread.
+        if(task?.channel!=='web'||task.installation!=='runtime'||task.thread!=='direct'||!key.success)return;
+        const artifact=await artifacts.store.read(who,task.id,key.data);
+        if(artifact)return {task,artifact};
+      };
+      app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/notes/:noteId/remember',async c=>{
+        const who=c.get('actor'),noteId=id.safeParse(c.req.param('noteId'));
+        const input=z.strictObject({sha256:hash}).safeParse(await c.req.json().catch(()=>null));
+        if(!noteId.success||!input.success)return c.json({error:'规则来源格式无效'},400);
+        const source=await webArtifact(who,c.req.param('id'),c.req.param('artifactId'));
+        if(!source)return c.json({error:'产物不可读'},404);
+        const {task,artifact}=source;
+        const note=(await artifacts.store.notes(who,task.id,artifact.id))?.find(item=>item.id===noteId.data);
+        if(!note)return c.json({error:'批注不可读'},404);
+        if(note.sha256!==input.data.sha256||artifact.sha256!==note.sha256)return c.json({error:'批注版本已变更'},409);
+        // Only the authored correction becomes a rule, never the quoted artifact text.
+        const body=memoryText.safeParse(note.comment);
+        if(!body.success)return c.json({error:'规则格式无效'},400);
+        try{
+          const rule=await memories.store.addMemoryRule(who,memories.workspace,body.data);
+          return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
+        }catch{return c.json({error:'规则格式无效'},400);}
+      });
+      app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/diff/remember',async c=>{
+        const who=c.get('actor'),input=z.strictObject({sha256:hash,body:memoryText}).safeParse(await c.req.json().catch(()=>null));
+        if(!input.success)return c.json({error:'规则格式无效'},400);
+        const source=await webArtifact(who,c.req.param('id'),c.req.param('artifactId'));
+        if(!source)return c.json({error:'产物不可读'},404);
+        if(source.artifact.sha256!==input.data.sha256)return c.json({error:'Diff 版本已变更'},409);
+        try{parseArtifactDiff(source.artifact.text);}catch{return c.json({error:'不支持此 Diff 格式'},409);}
+        // This does not accept or apply the patch, or send a message to the current Agent.
+        try{
+          const rule=await memories.store.addMemoryRule(who,memories.workspace,input.data.body);
+          return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
+        }catch{return c.json({error:'规则格式无效'},400);}
+      });
+    }
     const fingerprint=z.string().regex(/^[a-f0-9]{64}$/);
     const selection=z.strictObject({baseId:id,hunks:z.array(fingerprint).min(1).max(32)});
     const acceptance=selection.extend({digest:fingerprint});
