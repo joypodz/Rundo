@@ -111,7 +111,9 @@ ${webSettingsHtml}
 <script src="/web.js" defer></script></html>`;
 
 export function webPage(reactInbox=false){
-  return reactInbox?webHtml.replace('<script src="/web.js"','<script src="/web-inbox.js" defer></script><script src="/web.js"'):webHtml;
+  return reactInbox?webHtml
+    .replace('<main>','<link rel="stylesheet" href="/web-theme.css">\n<main class="rundo-web-built">')
+    .replace('<script src="/web.js"','<script src="/web-inbox.js" defer></script><script src="/web.js"'):webHtml;
 }
 
 export const webCss=`

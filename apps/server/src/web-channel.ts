@@ -14,6 +14,7 @@ const {makeWebScript,webPage,webCss}=builtMode
 const webScript=makeWebScript(WebChannelSource,builtMode);
 // Fixed packaged path only, never one derived from a request.
 const inboxScript=builtMode?await readFile(new URL(import.meta.resolve('@rundo/web/built-inbox')),'utf8'):undefined;
+const themeCss=builtMode?await readFile(new URL(import.meta.resolve('@rundo/web/built-theme')),'utf8'):undefined;
 const jsType='text/javascript; charset=utf-8';
 
 export function webChannel(){
@@ -24,6 +25,7 @@ export function webChannel(){
     ['/web.js',jsType,webScript],
   ];
   if(inboxScript!==undefined)files.push(['/web-inbox.js',jsType,inboxScript]);
+  if(themeCss!==undefined)files.push(['/web-theme.css','text/css; charset=utf-8',themeCss]);
   for(const [path,type,value] of files)app.get(path,c=>{
     c.header('Content-Type',type);
     c.header('Cache-Control','no-store');

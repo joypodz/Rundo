@@ -1,0 +1,54 @@
+/* Do not reset legacy/source-preview controls or unrelated console surfaces. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+.rundo-web-built {
+  --rundo-action-surface: #fff;
+  --rundo-action-ink: #17283d;
+  --rundo-action-border: #7b8795;
+  --rundo-action-active: #e8f1ff;
+  --rundo-focus: #2153b3;
+}
+
+@media (prefers-color-scheme: dark) {
+  .rundo-web-built {
+    --rundo-action-surface: #101b29;
+    --rundo-action-ink: #e7efff;
+    --rundo-action-border: #91a2b8;
+    --rundo-action-active: #233b5b;
+    --rundo-focus: #a3c9ff;
+  }
+}
+
+.rundo-web-built .rundo-action {
+  @apply inline-flex min-h-10 min-w-0 max-w-full items-center rounded-md border px-3 py-1.5 text-left;
+  background: var(--rundo-action-surface);
+  border-color: var(--rundo-action-border);
+  color: var(--rundo-action-ink);
+  overflow-wrap: anywhere;
+}
+
+.rundo-web-built .rundo-action[aria-current="true"],
+.rundo-web-built .rundo-action[aria-pressed="true"] {
+  @apply font-semibold;
+  background: var(--rundo-action-active);
+  border-color: var(--rundo-focus);
+}
+
+.rundo-web-built .rundo-action:focus-visible {
+  outline: 2px solid var(--rundo-focus);
+  outline-offset: 2px;
+}
+
+.rundo-web-built .rundo-actions {
+  @apply flex flex-wrap items-start gap-2;
+}
+
+.rundo-web-built .rundo-inbox-attention {
+  @apply border-s-4 ps-2 font-semibold;
+  border-color: var(--rundo-focus);
+}
+
+@media (forced-colors: active) {
+  .rundo-web-built .rundo-action:focus-visible { outline-color: Highlight; }
+}

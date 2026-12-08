@@ -8,7 +8,7 @@ import {ArtifactListView,SettingsNavView,TaskTreeView} from '../src/web-workspac
 
 test('React inbox renders ordered regions and actions as inert text without calling them',()=>{
   const render=renderToStaticMarkup(createElement(InboxView,{sections:[
-    {key:'attention',title:'需要核对',rows:[
+    {key:'human_required',title:'需要核对',rows:[
       {key:'plan',text:'待确认 <b>测试</b>',open:()=>assert.fail('Rendering must not open an item')},
       {key:'more',text:'还有待确认的计划。'},
     ]},
@@ -17,8 +17,8 @@ test('React inbox renders ordered regions and actions as inert text without call
       {key:'count',text:'1 项',open:()=>assert.fail('Rendering must not open schedules')},
     ]},
   ]}));
-  assert.equal(render,'<h3>需要核对</h3><ul><li><button type="button">待确认 &lt;b&gt;测试&lt;/b&gt;</button></li><li>还有待确认的计划。</li></ul>'+
-    '<h3>后台进行中</h3><ul></ul><h3>定时巡检</h3><button type="button">1 项</button>');
+  assert.equal(render,'<h3 class="rundo-inbox-attention">需要核对</h3><ul><li><button type="button" class="rundo-action">待确认 &lt;b&gt;测试&lt;/b&gt;</button></li><li>还有待确认的计划。</li></ul>'+
+    '<h3>后台进行中</h3><ul></ul><h3>定时巡检</h3><button type="button" class="rundo-action">1 项</button>');
 });
 
 test('React plan lists editable Mock steps and disables unavailable or confirmed choices',()=>{
@@ -36,7 +36,7 @@ test('React task tree preserves nesting, selection, and inert labels',()=>{
   const html=renderToStaticMarkup(createElement(TaskTreeView,{branches:[{
     id:'parent',label:'<父>',current:true,children:[{id:'child',label:'子任务 · 待审批',current:false,children:[]}],
   }],open:()=>assert.fail('Rendering must not select a task')}));
-  assert.equal(html,'<li><button type="button" aria-current="true">&lt;父&gt;</button><ul><li><button type="button">子任务 · 待审批</button></li></ul></li>');
+  assert.equal(html,'<li><button aria-current="true" type="button" class="rundo-action">&lt;父&gt;</button><ul><li><button type="button" class="rundo-action">子任务 · 待审批</button></li></ul></li>');
 });
 
 test('React settings navigation anchors selection to the existing panel',()=>{
@@ -44,13 +44,13 @@ test('React settings navigation anchors selection to the existing panel',()=>{
     {id:'settings-show-providers',panel:'providers',label:'Agent 声明',active:true},
     {id:'settings-show-safety',panel:'safety',label:'审批与安全',active:false},
   ],select:()=>assert.fail('Rendering must not change settings')}));
-  assert.match(html,/id="settings-show-providers" type="button" aria-controls="settings-providers" aria-pressed="true"/);
-  assert.match(html,/id="settings-show-safety" type="button" aria-controls="settings-safety" aria-pressed="false"/);
+  assert.match(html,/id="settings-show-providers" aria-controls="settings-providers" aria-pressed="true" type="button" class="rundo-action"/);
+  assert.match(html,/id="settings-show-safety" aria-controls="settings-safety" aria-pressed="false" type="button" class="rundo-action"/);
 });
 
 test('React artifact actions keep private preview separate from explicit child input grants',()=>{
   const html=renderToStaticMarkup(createElement(ArtifactListView,{choices:[{id:'artifact-fixture',actions:[
     {key:'preview',label:'result<.log>'},{key:'grant',label:'授权给下一个子任务',pressed:false},
   ]}],take:()=>assert.fail('Rendering must not open or grant any artifact')}));
-  assert.equal(html,'<li><button type="button">result&lt;.log&gt;</button><button type="button" aria-pressed="false">授权给下一个子任务</button></li>');
+  assert.equal(html,'<li class="rundo-actions"><button type="button" class="rundo-action">result&lt;.log&gt;</button><button aria-pressed="false" type="button" class="rundo-action">授权给下一个子任务</button></li>');
 });

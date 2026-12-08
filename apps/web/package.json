@@ -10,15 +10,18 @@
   "exports": {
     "./assets": "./src/workspace.ts",
     "./built-assets": "./dist/workspace.js",
-    "./built-inbox": "./dist/web-inbox.js"
+    "./built-inbox": "./dist/web-inbox.js",
+    "./built-theme": "./dist/web-theme.css"
   },
   "dependencies": {
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
     "vite": "^8.4.1"
   }
 }

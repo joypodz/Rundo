@@ -13,6 +13,13 @@ assert.equal(built.makeWebScript(WebChannelSource,true),makeWebScript(WebChannel
 assert.equal(built.webPage(true),webPage(true));
 assert.match(webPage(true),/<script src="\/web-inbox.js" defer><\/script><script src="\/web.js" defer>/);
 assert.doesNotMatch(webPage(),/web-inbox\.js/);
+assert.match(webPage(true),/href="\/web\.css"[^>]*>[\s\S]*href="\/web-theme\.css"[^>]*>\s*<main class="rundo-web-built">/);
+assert.doesNotMatch(webPage(),/web-theme\.css|rundo-web-built/);
+const style=await readFile(new URL('../apps/web/dist/web-theme.css',import.meta.url),'utf8');
+assert.match(style,/\.rundo-web-built\s+\.rundo-action\s*\{/);
+assert.match(style,/:focus-visible\s*\{/);
+assert.match(style,/min-height\s*:/);
+assert.doesNotMatch(style.replace(/\/\*[\s\S]*?\*\//g,''),/@(?:apply|import)|https?:\/\/[^\s*)]+/);
 const inboxBundle=await readFile(new URL('../apps/web/dist/web-inbox.js',import.meta.url),'utf8');
 const sandbox=vm.createContext({console,TextEncoder,TextDecoder,URL,setTimeout,clearTimeout,queueMicrotask});
 vm.runInContext(inboxBundle,sandbox);

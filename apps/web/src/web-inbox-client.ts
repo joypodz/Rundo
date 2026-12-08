@@ -1,4 +1,5 @@
 import {createElement as h} from 'react';
+import './workspace-theme.css';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {InboxView,type InboxSection} from './web-inbox-view.ts';

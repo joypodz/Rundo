@@ -9,7 +9,7 @@
 | 1. 基建与协议 | pnpm／Turborepo 工作区，公共 Zod 契约，SQLite 为默认；PostgreSQL 为可选。[Drizzle 核心表](core-schema.md)通过内存 PostgreSQL 测试，[Redis 接单租约](redis-ingress.md)通过 Mock 测试。 | 预览任务账本尚未切换到核心表。真实 Redis、多实例、生产数据迁移和故障切换未验收。 |
 | 2. 驱动与本机守护 | 本机启动、初始化、Agent 声明和配对；SQLite Mock WSS 续传、令牌范围及撤销；设备状态支持显式 50 毫秒有限微批，批次仅认原租约的完整回执；合成 ACP、HTTP/SSE 和 Webhook 契约；Linux 单文件只读检查。 | 已登记的 Agent 不会因此获得运行权限。真实 CLI 登录态、Agent 执行、通用插件沙盒、真实端侧性能和公网隧道未验收。 |
 | 3. 服务与渠道 | Hono 回环服务、幂等接单、任务树、Mock MCP、暂停恢复、级联取消与 Mock 操作者待发送指令优先；签名的 Mock 完成申请在操作者指令未确认时暂缓结算；合成渠道的验签、原线程回执和 SQLite 只读巡检；Mock 托管租约和合成凭据。 | 真实机器人、E2B、预算计费、正在发送的指令抢占和真实驱动结算前门禁、跨服务实例投递协调未验收。模拟租约不是实际云资源。 |
-| 4. Web 与编辑器 | Vite 构建模式用 React 显示注意力收件箱、计划步骤、画布任务树和产物列表、设置分区导航；源码演练复用校验与动作，不需构建即可运行。VS Code 扩展用 Mock 宿主和回环 API 验证。 | 设置表单、画布其余面板和审批控制器仍由原实现管理；Tailwind／shadcn 未接入。真实浏览器视觉、实际编辑器宿主、终端直播、真实成本和远程浏览器接管均未验收。 |
+| 4. Web 与编辑器 | Vite 构建模式用 React 显示注意力收件箱、计划步骤、画布任务树和产物列表、设置导航；Tailwind 编译的样式仅用于构建版工作台的选定区域。源码演练仍无需构建。VS Code 扩展用 Mock 宿主和回环 API 验证。 | 设置表单、画布其余面板和审批控制器仍由原实现管理；尚未采用完整的 shadcn 组件体系。真实浏览器视觉、实际编辑器宿主、终端直播、真实成本和远程浏览器接管均未验收。 |
 
 ## Web 验收清单
 
@@ -21,6 +21,7 @@
 | 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../test/channel-result.test.ts)、[分批状态](../test/channel-progress.test.ts)、[Web 原线程](../test/web-thread-preview.test.ts) |
 | 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
 | 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| 工作台样式 | 构建版同源加载 Tailwind 编译的局部 CSS，保留按钮语义、选中态和键盘焦点样式；源码版仍走原样式。不加载 CDN 或全局重置。 | [构建验证](../scripts/verify-web-build.ts)、[回环冒烟](../scripts/smoke.ts) |
 | Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../test/web-agent-declarations.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
 | 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
 | 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
