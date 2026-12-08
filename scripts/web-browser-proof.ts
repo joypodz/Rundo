@@ -1,0 +1,167 @@
+import {spawn} from 'node:child_process';
+import {constants} from 'node:fs';
+import {access,lstat,mkdtemp,readFile,realpath,rm} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium';
+const version='1.62.0';
+const within=(root:string,path:string)=>{
+  const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
+};
+const safePath=(path:string|undefined):path is string=>Boolean(path&&isAbsolute(path)&&!/[\x00-\x1f\x7f]/.test(path));
+
+type Locator={click():Promise<void>;fill(text:string):Promise<void>;press(key:string):Promise<void>;first():Locator};
+type Page={
+  on(event:'dialog',handler:(dialog:{type():string;message():string;accept():Promise<void>;dismiss():Promise<void>})=>void):void;
+  setDefaultTimeout(ms:number):void;
+  locator(selector:string):Locator;
+  goto(url:string):Promise<{ok():boolean}|null>;
+  url():string;
+  waitForFunction<A>(check:(arg:A)=>boolean,arg:A,options?:{timeout:number}):Promise<unknown>;
+  setViewportSize(size:{width:number;height:number}):Promise<void>;
+};
+type Browser={
+  version():string;
+  newContext(options:Record<string,unknown>):Promise<{
+    route(glob:string,callback:(route:{request():{url():string};continue():Promise<void>;abort():Promise<void>})=>Promise<void>):Promise<void>;
+    newPage():Promise<Page>;
+  }>;
+  close():Promise<void>;
+};
+type Playwright={chromium:{launch(options:Record<string,unknown>):Promise<Browser>}};
+
+async function proof(){
+  const argv=process.argv.slice(2);
+  if(argv.length===1&&argv[0]==='--help'){console.log(usage);return;}
+  if(argv.length!==5||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
+    !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
+  if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
+  if(process.getuid?.()===0)throw Error('验收需使用保留 Chromium 沙箱的非 root 运行用户。');
+  const binary=await realpath(argv[4]).catch(()=>undefined);
+  if(!binary||binary!==argv[4]||!(await lstat(binary)).isFile())throw Error('未找到已安装的 Chromium 规范绝对路径。');
+  await access(binary,constants.X_OK).catch(()=>{throw Error('指定 Chromium 不可执行。');});
+  const dependencyRoot=await realpath(argv[2]).catch(()=>undefined);
+  if(!dependencyRoot||dependencyRoot!==argv[2]||!(await lstat(dependencyRoot)).isDirectory())
+    throw Error('未找到已核对的独立 Playwright 依赖目录。');
+  const require=createRequire(join(dependencyRoot,'rundo-visual-proof.cjs'));
+  const pkg=await (async()=>{
+    try{return await realpath(require.resolve('playwright/package.json'));}
+    catch{throw Error('独立测试环境未安装 Playwright。');}
+  })();
+  if(!within(dependencyRoot,pkg)||JSON.parse(await readFile(pkg,'utf8')).version!==version)
+    throw Error('需要隔离目录中已核对的 Playwright '+version+'，不会安装或联网。');
+  const entry=await realpath(require.resolve('playwright'));
+  if(!within(dirname(pkg),entry))throw Error('Playwright 入口不在已核对的依赖目录。');
+  const playwright=require(entry) as Playwright;
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
+  const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
+  const demo=fileURLToPath(new URL('./web-demo.ts',import.meta.url));
+  let browser:Browser|undefined;
+  const service=spawn(process.execPath,[demo,'--project-sample','--built-web'],{env,cwd:root,stdio:['ignore','pipe','ignore']});
+  const finished=new Promise<void>(resolve=>{service.once('exit',()=>resolve());service.once('error',()=>resolve());});
+  const controller=new AbortController(),interrupt=()=>{controller.abort();};
+  process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);
+  const startup=setTimeout(interrupt,14_000);
+  const lines=createInterface({input:service.stdout});
+  let web='',tokenFile='',step='Mock 服务启动';
+  try{
+    const ready=Promise.withResolvers<void>();
+    const read= (line:string)=>{
+      if(line.length>4096){ready.reject(Error('无效本机演练输出'));return;}
+      if(line.startsWith('Web 演练：'))web=line.slice('Web 演练：'.length);
+      if(line.startsWith('本次预览令牌文件：'))tokenFile=line.slice('本次预览令牌文件：'.length);
+      if(web&&tokenFile)ready.resolve();
+    };
+    lines.on('line',read);
+    await Promise.race([ready.promise,finished.then(()=>{throw Error('服务退出');}),
+      new Promise<never>((_,reject)=>controller.signal.addEventListener('abort',()=>reject(Error('未启动')),{once:true}))]);
+    clearTimeout(startup);
+    if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/web$/.test(web)||!safePath(tokenFile)||
+      !within(root,await realpath(tokenFile))||(await lstat(tokenFile)).size!==65)throw Error('不是隔离回环演练');
+    const token=(await readFile(tokenFile,'utf8')).trim(),origin=new URL(web).origin;
+    if(!/^[a-f0-9]{64}$/.test(token))throw Error('无效模拟令牌');
+    step='Chromium 沙箱启动';
+    browser=await playwright.chromium.launch({
+      executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
+      args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run'],
+    });
+    const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:false});
+    let denied=false;
+    await context.route('**/*',route=>{
+      if(new URL(route.request().url()).origin===origin)return route.continue();
+      denied=true;return route.abort();
+    });
+    const page=await context.newPage(),loc=(selector:string)=>page.locator(selector);
+    page.setDefaultTimeout(5_000);
+    let expectPlanConfirmation=false,unexpectedDialog=false;
+    page.on('dialog',dialog=>{
+      if(expectPlanConfirmation&&dialog.type()==='confirm'&&dialog.message()==='确认已经查看这个版本？只提交本机 Mock 任务。'){
+        expectPlanConfirmation=false;void dialog.accept().catch(()=>{unexpectedDialog=true;});
+      }else{unexpectedDialog=true;void dialog.dismiss().catch(()=>{});}
+    });
+    const until=<A,>(check:(arg:A)=>boolean,arg:A)=>page.waitForFunction(check,arg,{timeout:5_000});
+    const enabled=(selector:string)=>until(s=>{
+      const node=document.querySelector<HTMLButtonElement>(s);
+      return Boolean(node&&!node.disabled);
+    },selector);
+    const contains=(selector:string,text:string)=>until(input=>
+      (document.querySelector(input.selector)?.textContent??'').includes(input.text),{selector,text});
+    step='构建版布局和授权';
+    if(!(await page.goto(web))?.ok()||page.url()!==web)throw Error('未连接同机预览');
+    await until(()=>Boolean(document.querySelector('main.rundo-web-built')),null);
+    await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===3,null);
+    await loc('#web-token').fill(token);
+    await loc('#unlock-form button:not(#lock)').click();
+    await contains('#web-pulse','本机 Mock 已连接');
+    step='真实键盘引用和焦点';
+    await loc('#web-project').fill('demo-project');
+    await loc('#web-prompt').press('Alt+ArrowDown');
+    await contains('#agent-picks','demo-agent');
+    await contains('#project-artifact-picks','capsule.txt');
+    await until(()=>document.activeElement?.id==='mention-close',null);
+    await loc('#mention-close').press('Escape');
+    await until(()=>document.activeElement?.id==='web-prompt'&&Boolean(document.querySelector('#mention-picker')?.hasAttribute('hidden')),null);
+    step='待确认计划及 Mock 审批';
+    await contains('#web-inbox','查看待确认计划');
+    // Target by the action label, not the first arbitrary inbox card.
+    await loc('#web-inbox button:has-text("查看待确认计划")').first().click();
+    await enabled('#plan-confirm');
+    expectPlanConfirmation=true;
+    await loc('#plan-confirm').click();
+    await enabled('#plan-open-root');
+    await loc('#plan-open-root').click();
+    await enabled('#approve');
+    await loc('#approve').click();
+    await contains('#web-output','approved');
+    step='窄屏与锁定';
+    await page.setViewportSize({width:390,height:860});
+    await until(()=>getComputedStyle(document.querySelector('.workspace-grid')!).gridTemplateColumns.split(' ').length===1&&
+      document.documentElement.scrollWidth<=innerWidth+1,null);
+    await loc('#lock').click();
+    await until(()=>document.querySelector('#web-output')?.textContent===''&&
+      document.querySelector<HTMLButtonElement>('#send')?.disabled===true,null);
+    if(denied||unexpectedDialog||expectPlanConfirmation||controller.signal.aborted)throw Error('验收期间出现非回环请求或中断');
+    const browserVersion=browser.version();
+    if(!/^\d+(?:\.\d+){1,4}$/.test(browserVersion))throw Error('不支持的浏览器版本');
+    console.log(JSON.stringify({v:1,chromium:browserVersion,backend:'sqlite-mock-loopback',
+      builtAssets:true,keyboardFocus:true,planAndApproval:true,desktopAndMobile:true,lockCleanup:true,
+      realAgent:false,manualVisualReview:false}));
+  }catch{throw Error('浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
+  finally{
+    clearTimeout(startup);lines.close();
+    process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);
+    await browser?.close().catch(()=>{});
+    if(service.exitCode===null&&service.signalCode===null){
+      service.kill('SIGTERM');
+      const force=setTimeout(()=>service.kill('SIGKILL'),3500);
+      try{await finished;}finally{clearTimeout(force);}
+    }
+    await rm(root,{recursive:true,force:true});
+  }
+}
+try{await proof();}
+catch(error){console.error(error instanceof Error?error.message:'浏览器验收失败');process.exitCode=1;}

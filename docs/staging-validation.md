@@ -58,3 +58,14 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 ## 本机授权目录的只读 Web 核对
 
 默认不读取工作区登记。若确实需要在本机设置查看，可显式以 `RUNDO_WEB_WORKSPACE_ALIASES=1 pnpm rundo up --local` 启动。仅预览所有者可以在「设备与渠道」点击核对 CLI 已登记的别名；不提供路径、授权 ID、内容、修改或执行入口。撤销条目不再显示，目录身份或权限变化会显示不可用。启用后仍只接受已认证的直连回环，不接受模拟外部渠道的身份。
+
+## 独立云端 Chromium 一键验收
+
+同机准备已获准的非 root Linux 隔离运行机、预装的 Chromium（保留沙箱）及独立目录中已核对的 Playwright 1.62.0。先构建 Web，再执行：
+
+```sh
+pnpm build:web
+node scripts/web-browser-proof.ts --isolated-runner --playwright-root /absolute/approved-tools --browser /absolute/chromium
+```
+
+命令不下载、不使用现有用户状态或仓库外工作区。它在临时目录里启动构建版 SQLite Mock 回环服务，使用合成令牌，拦截页面非回环请求，并在 Chromium 中检查桌面与窄屏网格、键盘引用及焦点、计划确认与任务审批、锁定清空。只有浏览器真的执行完成才输出通过结果；它不代表人工视觉审阅、真实 Agent 或真实服务联动通过。无 Chromium、沙箱不能启用、或浏览器不能访问同一回环时停止，不开放端口修补环境。当前云端环境未发现已安装的可运行浏览器；独立浏览器也不能访问该执行器的回环。
