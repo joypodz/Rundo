@@ -39,3 +39,20 @@ it('requires an explicit cancel grant and freezes on an unconfirmed local mutati
   expect(()=>parseRelayConfig({...config,origin:'http://control.example.test'})).toThrow();
   expect(()=>parseRelayConfig({...config,bindings:[...config.bindings,...config.bindings]})).toThrow();
 });
+
+it('dispatches only a local approval explicitly pinned in private binding configuration',async()=>{
+  const grant={approvalId:'a4155139-d8bf-4af3-b557-d3bc65de05c8',actionDigest:'c4'.repeat(32)};
+  const local=vi.fn(),launch=vi.fn().mockResolvedValueOnce('accepted').mockResolvedValueOnce('refused').mockResolvedValueOnce(undefined);
+  const bound={...config,bindings:[{...config.bindings[0],dispatch:grant}]};
+  const action=scopedDeviceAction(parseRelayConfig(bound),local,launch);
+  expect(await action({...base,taskId:otherId},stop)).toBe('refused');
+  expect(await action({...base,kind:'TASK_STEER'},stop)).toBe('refused');
+  expect(await action(base,AbortSignal.abort())).toBe('refused');
+  expect(launch).not.toHaveBeenCalled();
+  expect(await action(base,stop)).toBe('accepted');
+  expect(await action(base,stop)).toBe('refused');
+  await expect(action(base,stop)).rejects.toThrow();
+  expect(launch.mock.calls).toEqual(Array(3).fill([localId,grant]));
+  expect(local).not.toHaveBeenCalled();
+  expect(()=>parseRelayConfig({...config,bindings:[{...bound.bindings[0],dispatch:{...grant,prompt:'remote override'}}]})).toThrow();
+});

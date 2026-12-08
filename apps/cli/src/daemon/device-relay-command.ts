@@ -1,11 +1,11 @@
 import {constants} from 'node:fs';
 import {open,realpath} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
-import {daemonRuntimeStatus,localTaskId,type LocalTaskOperation,type LocalTaskStatus} from './runtime-bridge.ts';
+import {daemonRuntimeLaunch,daemonRuntimeStatus,localLaunchGrant,localTaskId,type LocalLaunchGrant,type LocalTaskOperation,type LocalTaskStatus} from './runtime-bridge.ts';
 import {tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelRelay} from './tunnel-relay.ts';
 
-type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean}>;
+type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant}>;
 type RelayConfig=Readonly<{
   origin:string;nodeId:string;leaseId:string;token:string;port:number;
   lastCommand:number;lastEvent:number;bindings:readonly Binding[];
@@ -29,21 +29,30 @@ export function parseRelayConfig(value:unknown):RelayConfig{
   if(parsed.protocol!=='https:'||parsed.origin!==origin)throw fail();
   const entries:Binding[]=[];
   for(const item of bindings){
-    if(!record(item)||Object.keys(item).length!==3||!localTaskId(item.remoteTaskId)||!localTaskId(item.localTaskId)||
+    if(!record(item)||Object.keys(item).length!==(Object.hasOwn(item,'dispatch')?4:3)||
+      (Object.hasOwn(item,'dispatch')&&!localLaunchGrant(item.dispatch))||!localTaskId(item.remoteTaskId)||!localTaskId(item.localTaskId)||
       typeof item.allowCancel!=='boolean'||entries.some(b=>b.remoteTaskId===item.remoteTaskId||b.localTaskId===item.localTaskId))throw fail();
-    entries.push(Object.freeze({remoteTaskId:item.remoteTaskId,localTaskId:item.localTaskId,allowCancel:item.allowCancel}));
+    entries.push(Object.freeze({remoteTaskId:item.remoteTaskId,localTaskId:item.localTaskId,allowCancel:item.allowCancel,
+      ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{})}));
   }
   return Object.freeze({origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings:Object.freeze(entries)});
 }
 
 type LocalRuntime=(id:string,operation?:LocalTaskOperation)=>Promise<LocalTaskStatus|undefined>;
-export function scopedDeviceAction(config:RelayConfig,local:LocalRuntime){
+type LocalLaunch=ReturnType<typeof daemonRuntimeLaunch>;
+export function scopedDeviceAction(config:RelayConfig,local:LocalRuntime,launch?:LocalLaunch){
   return async(command:Readonly<TunnelCommand>,stop:AbortSignal):Promise<'accepted'|'refused'>=>{
     if(stop.aborted||command.nodeId!==config.nodeId||command.leaseId!==config.leaseId)return 'refused';
     const binding=config.bindings.find(entry=>entry.remoteTaskId===command.taskId);
-    // Device commands never create a task, supply a prompt, or reuse the owner credential remotely.
+    // Remote commands never provide a prompt, local approval identifier, or local owner credential.
     if(!binding||command.kind==='TASK_STEER')return 'refused';
     if(command.kind==='TASK_DISPATCH'){
+      if(binding.dispatch){
+        if(!launch)throw fail();
+        const receipt=await launch(binding.localTaskId,binding.dispatch);
+        if(!receipt)throw fail(); // A local approval might already be committed. Freeze on uncertainty.
+        return receipt;
+      }
       const task=await local(binding.localTaskId);
       return task?.id===binding.localTaskId&&task.state==='running'&&!task.cancellationRequested?'accepted':'refused';
     }
@@ -81,7 +90,7 @@ export async function runDeviceRelay(path:string,localToken:string){
     const local=daemonRuntimeStatus(String(config.port),localToken);
     if(!local)throw fail();
     const transport=tunnelClient(config.origin,{nodeId:config.nodeId,leaseId:config.leaseId},config.token);
-    const relay=tunnelRelay(transport,{lastCommand:config.lastCommand,lastEvent:config.lastEvent,apply:scopedDeviceAction(config,local)});
+    const relay=tunnelRelay(transport,{lastCommand:config.lastCommand,lastEvent:config.lastEvent,apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
     stop=new AbortController();
     process.once('SIGINT',finish);process.once('SIGTERM',finish);
     await relay.run(stop.signal);

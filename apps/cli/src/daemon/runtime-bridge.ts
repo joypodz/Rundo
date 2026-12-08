@@ -17,47 +17,85 @@ export function readLocalTaskStatus(value:unknown,id?:string):LocalTaskStatus|un
   return Object.freeze({id:value.id,state:value.state as Phase,cancellationRequested:value.cancellationRequested});
 }
 
+export type LocalLaunchGrant=Readonly<{approvalId:string;actionDigest:string}>;
+export function localLaunchGrant(value:unknown):value is LocalLaunchGrant{
+  return !!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===2&&
+    'approvalId' in value&&localTaskId(value.approvalId)&&'actionDigest' in value&&
+    typeof value.actionDigest==='string'&&/^[a-f0-9]{64}$/.test(value.actionDigest);
+}
+
+function runtimeTarget(port:string,token:string){
+  if(!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535)throw Error('本机运行端端口无效');
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机运行端令牌无效');
+  return {port:Number(port),authorization:'Bearer rundo-owner-'+token};
+}
+type RuntimeTarget=ReturnType<typeof runtimeTarget>;
+type LocalReceipt={status:number;body?:Record<string,unknown>};
+function localRequest(target:RuntimeTarget,path:string,contents?:object,post=contents!==undefined):Promise<LocalReceipt|undefined>{
+  return new Promise(resolve=>{
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const done=(receipt?:LocalReceipt)=>{clearTimeout(timer);resolve(receipt);};
+    // Direct IPv4 loopback ignores HTTP proxy settings and never follows redirects.
+    const body=contents===undefined?undefined:JSON.stringify(contents);
+    const headers={authorization:target.authorization,...(body===undefined?{}:{
+      'content-type':'application/json','content-length':String(Buffer.byteLength(body)),
+    })};
+    const call=request({host:'127.0.0.1',port:target.port,agent:false,path,
+      method:post?'POST':'GET',headers},response=>{
+      const status=response.statusCode??0;
+      if(status!==200&&status!==201){response.destroy();done({status});return;}
+      let size=0;const chunks:Buffer[]=[];
+      response.on('error',()=>done());
+      response.on('data',(chunk:Buffer)=>{
+        size+=chunk.length;
+        if(size>4096){response.destroy();done();return;}
+        chunks.push(chunk);
+      });
+      response.on('end',()=>{
+        try{
+          const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+          if(!value||typeof value!=='object'||Array.isArray(value)){done();return;}
+          done({status,body:value});
+        }catch{done();}
+      });
+    });
+    timer=setTimeout(()=>{call.destroy();done();},1000);
+    call.on('error',()=>done());
+    call.end(body);
+  });
+}
+
 /** A fixed local task bridge; clients cannot supply arbitrary hosts, methods, or paths. */
 export function daemonRuntimeStatus(port:string|undefined,token:string){
   if(port===undefined)return undefined;
-  if(!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535)throw Error('本机运行端端口无效');
-  if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机运行端令牌无效');
+  const target=runtimeTarget(port,token);
   return async(id:string,operation:LocalTaskOperation='status',text?:string):Promise<LocalTaskStatus|undefined>=>{
     if(!localTaskId(id)||!(['status','cancel','submit'] as const).includes(operation)||
       (operation==='submit'?!localTaskPrompt(text):text!==undefined))return undefined;
-    return new Promise(resolve=>{
-      let timer:ReturnType<typeof setTimeout>|undefined;
-      const done=(status?:LocalTaskStatus)=>{
-        clearTimeout(timer);
-        resolve(status);
-      };
-      // Direct IPv4 loopback transport ignores HTTP proxy settings and never follows redirects.
-      const cancel=operation==='cancel',submit=operation==='submit';
-      const path=submit?'/v1/runtime/tasks':'/v1/runtime/tasks/'+id+(cancel?'/cancel':'');
-      const body=submit?JSON.stringify({messageId:id,text}):undefined;
-      const headers={authorization:'Bearer rundo-owner-'+token,...(body===undefined?{}:{
-        'content-type':'application/json','content-length':String(Buffer.byteLength(body)),
-      })};
-      const call=request({host:'127.0.0.1',port:Number(port),agent:false,path,
-        method:cancel||submit?'POST':'GET',headers},response=>{
-        if(response.statusCode!==200&&(!submit||response.statusCode!==201)){response.destroy();done();return;}
-        let size=0;const chunks:Buffer[]=[];
-        response.on('error',()=>done());
-        response.on('data',(chunk:Buffer)=>{
-          size+=chunk.length;
-          if(size>4096){response.destroy();done();return;}
-          chunks.push(chunk);
-        });
-        response.on('end',()=>{
-          try{
-            const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
-            done(readLocalTaskStatus(body?.task,submit?undefined:id));
-          }catch{done();}
-        });
-      });
-      timer=setTimeout(()=>{call.destroy();done();},1000);
-      call.on('error',()=>done());
-      call.end(body);
-    });
+    const cancel=operation==='cancel',submit=operation==='submit';
+    const path=submit?'/v1/runtime/tasks':'/v1/runtime/tasks/'+id+(cancel?'/cancel':'');
+    const result=await localRequest(target,path,submit?{messageId:id,text}:undefined,submit||cancel);
+    if(result?.status!==200&&(!submit||result?.status!==201))return undefined;
+    return readLocalTaskStatus(result.body?.task,submit?undefined:id);
+  };
+}
+
+/** Approval is available only to the configured device relay, not the generic IPC protocol. */
+export function daemonRuntimeLaunch(port:string,token:string){
+  const target=runtimeTarget(port,token);
+  return async(id:string,grant:LocalLaunchGrant):Promise<'accepted'|'refused'|undefined>=>{
+    if(!localTaskId(id)||!localLaunchGrant(grant))return 'refused';
+    const result=await localRequest(target,'/v1/runtime/tasks/'+id+'/approval',
+      {approvalId:grant.approvalId,actionDigest:grant.actionDigest,decision:'approve'});
+    if(result?.status===404||result?.status===409)return 'refused';
+    if(result?.status!==200)return undefined;
+    const task=result.body?.task;
+    const status=readLocalTaskStatus(task,id);
+    if(!status||!task||typeof task!=='object'||!('approval' in task)||!task.approval||typeof task.approval!=='object')
+      return undefined;
+    const approval=task.approval as Record<string,unknown>;
+    if(approval.id!==grant.approvalId||approval.actionDigest!==grant.actionDigest||approval.state!=='approved')
+      return undefined;
+    return status.cancellationRequested||status.state==='cancelled'?'refused':'accepted';
   };
 }

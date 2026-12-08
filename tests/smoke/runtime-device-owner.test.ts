@@ -111,3 +111,47 @@ it('carries a bound device command through production SSE and POST, reconciling 
     expect((await app.request('/api/tunnel/stream',{headers:{authorization:'Bearer '+token}})).status).toBe(401);
   }finally{stop.abort();await runtime.close();db.close();}
 },8000);
+
+it('lets a device dispatch only the exact locally pinned approval and starts it through the real ACP worker',async()=>{
+  const {daemonRuntimeLaunch,daemonRuntimeStatus}=await import('../../apps/cli/src/daemon/runtime-bridge.ts');
+  const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime-loopback.ts');
+  const {mkdtemp,realpath,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const db=new DatabaseSync(':memory:'),clock=Date.now,ownerToken='ef'.repeat(32);
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-device-approved-acp-')));
+  const peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const executable=await realpath(process.execPath);
+  const bind=vi.fn(async(_who:{tenant:string;actor:string},task:{id:string})=>({agent:{executable,cwd:root,args:[peer,'ready',task.id+':start']},
+    grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true}));
+  const runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',hooks:{bind,onText(){},
+    async reconcileResult(_task,evidence){if(evidence.stopReason==='end_turn')return {state:'succeeded',summary:'fixture verified'};}}});
+  const server=await listenRuntimeLoopback(runtime);
+  try{
+    const ledger=new SqliteRuntimeLedger(db,clock);
+    const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:randomUUID(),
+      text:'synthetic approved text'},'local-acp');
+    const {id,approval}=task,remoteId=randomUUID();
+    if(!approval)throw Error("fixture missing local approval");
+    await runtime.pump();
+    expect(bind).not.toHaveBeenCalled();
+    const port=new URL(server.url).port;
+    const local=daemonRuntimeStatus(port,ownerToken)!,launch=daemonRuntimeLaunch(port,ownerToken);
+    const binding={origin:'https://fixture.invalid',nodeId:'device',leaseId:randomUUID(),token:'de'.repeat(32),port:Number(port),
+      lastCommand:0,lastEvent:0,bindings:[{remoteTaskId:remoteId,localTaskId:id,allowCancel:false,
+        dispatch:{approvalId:approval.id,actionDigest:approval.actionDigest}}]};
+    const command={v:1 as const,nodeId:binding.nodeId,leaseId:binding.leaseId,seq:1,kind:'TASK_DISPATCH' as const,taskId:remoteId};
+    const bad=parseRelayConfig({...binding,bindings:[{...binding.bindings[0],
+      dispatch:{approvalId:approval.id,actionDigest:'00'.repeat(32)}}]});
+    expect(await scopedDeviceAction(bad,local,launch)(command,new AbortController().signal)).toBe('refused');
+    expect(ledger.get(owner,id)?.approval?.state).toBe('pending');
+    const act=scopedDeviceAction(parseRelayConfig(binding),local,launch),signal=new AbortController().signal;
+    expect(await act(command,signal)).toBe('accepted');
+    expect(await act(command,signal)).toBe('accepted'); // Same exact local decision is durable and idempotent.
+    expect(ledger.get(owner,id)?.approval?.state).toBe('approved');
+    await vi.waitFor(async()=>{await runtime.pump();expect(ledger.get(owner,id)?.state).toBe('succeeded');},{timeout:3500,interval:30});
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(ledger.get(owner,id)?.text).toBe('synthetic approved text');
+  }finally{await server.close();db.close();await rm(root,{recursive:true,force:true});}
+},8000);

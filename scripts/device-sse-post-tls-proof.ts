@@ -63,15 +63,22 @@ async function proof(){
       return (await response.json() as {task:{id:string}}).task.id;
     };
     const localTask=await newTask(local.app,localOwnerToken),remoteTask=await newTask(relay.app,relayOwnerToken);
+    const localLaunch=await newTask(local.app,localOwnerToken),remoteLaunch=await newTask(relay.app,relayOwnerToken);
+    const {task:{approval:launchGate}}=await (await ownerRequest(local.app,localOwnerToken,'/v1/runtime/tasks/'+localLaunch)).json() as
+      {task:{approval:{id:string;actionDigest:string}}};
     const lease=await ownerRequest(relay.app,relayOwnerToken,endpoint,{nodeId:'tls-fixture'});
     assert.equal(lease.status,201);
     const {nodeId,leaseId,token}=await lease.json() as {nodeId:string;leaseId:string;token:string};
     const config=join(base,'relay.json');
     await writeFile(config,JSON.stringify({origin,nodeId,leaseId,token,port:port(daemon),lastCommand:0,lastEvent:0,
-      bindings:[{remoteTaskId:remoteTask,localTaskId:localTask,allowCancel:true}]}),{mode:0o600,flag:'wx'});
+      bindings:[{remoteTaskId:remoteTask,localTaskId:localTask,allowCancel:true},
+        {remoteTaskId:remoteLaunch,localTaskId:localLaunch,allowCancel:false,
+          dispatch:{approvalId:launchGate.id,actionDigest:launchGate.actionDigest}}]}),{mode:0o600,flag:'wx'});
     const requested=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',
       {nodeId,leaseId,requestId:randomUUID(),taskId:remoteTask,kind:'TASK_CANCEL'});
     assert.deepEqual(await requested.json(),{seq:1});
+    assert.deepEqual(await (await ownerRequest(relay.app,relayOwnerToken,endpoint+'/commands',{
+      nodeId,leaseId,requestId:randomUUID(),taskId:remoteLaunch,kind:'TASK_DISPATCH'})).json(),{seq:2});
     const address=fileURLToPath(import.meta.url);
     // Only this synthetic child trusts the ephemeral CA. Never disable certificate verification.
     child=spawn(process.execPath,[address,'--fixture-relay',config],{env:{PATH:process.env.PATH,HOME:localHome,
@@ -81,8 +88,8 @@ async function proof(){
     child.stderr?.resume();
     const closed=once(child,'close');
     void closed.catch(()=>{});
-    while(!relayDb.prepare('SELECT 1 FROM tunnel_events WHERE node=? AND lease=? AND seq=1 AND kind=? AND task=?')
-      .get(nodeId,leaseId,'accepted',remoteTask)){
+    const received=relayDb.prepare('SELECT 1 FROM tunnel_events WHERE node=? AND lease=? AND seq=? AND kind=? AND task=?');
+    while(!received.get(nodeId,leaseId,1,'accepted',remoteTask)||!received.get(nodeId,leaseId,2,'accepted',remoteLaunch)){
       if(child.exitCode!==null)throw Error('Synthetic device process exited before receipt');
       await delay(40,undefined,{signal:termination});
     }
@@ -90,12 +97,16 @@ async function proof(){
       {task:{state:string}}).task.state,'cancelled');
     assert.equal((await (await ownerRequest(relay.app,relayOwnerToken,'/v1/runtime/tasks/'+remoteTask)).json() as
       {task:{state:string}}).task.state,'queued');
+    const gateState=async(app:typeof local.app,ownerToken:string,id:string)=>(await (await ownerRequest(app,ownerToken,
+      '/v1/runtime/tasks/'+id)).json() as {task:{approval:{state:string}}}).task.approval.state;
+    assert.equal(await gateState(local.app,localOwnerToken,localLaunch),'approved');
+    assert.equal(await gateState(relay.app,relayOwnerToken,remoteLaunch),'pending');
     child.kill('SIGTERM');
     assert.deepEqual(await closed,[0,null]);
-    assert.deepEqual(JSON.parse(stdout),{stopped:true,lastCommand:1});
+    assert.deepEqual(JSON.parse(stdout),{stopped:true,lastCommand:2});
     const revoked=await ownerRequest(relay.app,relayOwnerToken,endpoint+'/revoke',{nodeId,leaseId});
     assert.deepEqual(await revoked.json(),{revoked:true});
-    console.log('生产设备 SSE/POST 已通过双进程 TLS 回环验收：独立凭证、绑定取消和回执；未使用外部网络。');
+    console.log('生产设备 SSE/POST 已通过双进程 TLS 回环验收：独立凭证、绑定取消、固定本机审批和回执；未使用外部网络。');
   }finally{
     if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await Promise.allSettled(closers.map(close=>close()));
