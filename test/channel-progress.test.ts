@@ -7,7 +7,7 @@ import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
 import {ProtocolFixtureSources} from '../packages/protocol/src/preview.ts';
-import {scopedChannelProgress} from '../apps/server/src/channel-progress.ts';
+import {scopedChannelProgress} from '../tests/helpers/server/legacy-preview/channel-progress.ts';
 
 test('Mock channel progress is metadata only, resumable and pinned to the original source and actor',async t=>{
   const ledger=new Ledger(':memory:');t.after(()=>ledger.close());

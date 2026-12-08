@@ -6,7 +6,7 @@ import {parseTelegramThread} from '../../../../apps/server/test-dependencies.ts'
 import {mockResultCard} from '../../../../apps/server/test-dependencies.ts';
 import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '../../../../apps/server/test-dependencies.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
-import {scopedChannelProgress,type ChannelProgressStore} from '../../../../apps/server/src/channel-progress.ts';
+import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
 import {parseEventCursor} from '../../../../apps/server/src/task-events.ts';
 import {RedisIngressUnavailable} from '../../../../apps/server/src/redis-ingress.ts';
 

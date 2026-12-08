@@ -215,8 +215,9 @@ test('Legacy server rehearsals live outside production workspaces',async()=>{
   for(const item of entries){
     if(!item.isFile()||!/[.]ts$/.test(item.name))continue;
     const path=resolve(item.parentPath,item.name);
-    assert.ok(!imports(path,await readFile(path,'utf8')).some(module=>/test-(?:dependencies|web-assets)[.]ts$/.test(module)),
-      relative(production,path)+' imports a fixture resolver');
+    assert.ok(!imports(path,await readFile(path,'utf8')).some(module=>/test-(?:dependencies|web-assets)[.]ts$/.test(module)||
+       module==='@rundo/protocol/preview'||module==='@rundo/db/preview'),
+      relative(production,path)+' imports a rehearsal dependency');
   }
   for(const path of ['app.ts','web-channel.ts','cloud-runner/mock-routes.ts']){
     await readFile(resolve(helper,path),'utf8');
