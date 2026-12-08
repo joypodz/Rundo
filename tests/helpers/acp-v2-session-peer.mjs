@@ -32,8 +32,9 @@ for await(const line of lines){
     update({sessionUpdate:'tool_call_update',toolCallId:'pre-ack',kind:'read',status:'completed'});
     update({sessionUpdate:'user_message',messageId});
     update({sessionUpdate:'state_update',state:'running'});
-    update({sessionUpdate:'usage_update',used:104,size:16384});
-    update({sessionUpdate:'usage_update',used:257,size:10});
+    update({sessionUpdate:'usage_update',used:104,size:16384,cost:{amount:0.42,currency:'USD'}});
+    update({sessionUpdate:'usage_update',used:257,size:10,cost:{amount:42,currency:'USD'}});
+    update({sessionUpdate:'usage_update',used:104,size:16384,cost:{amount:123,currency:'credits'}});
     update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',kind:'search',status:'in_progress',title:'fixture sensitive text'});
     update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',status:'completed'});
     update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',status:'completed'});

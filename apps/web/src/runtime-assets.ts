@@ -140,8 +140,9 @@ function startInbox(){
   async function update(){
     if(current!==inboxConnection)return;
     try{
-      const [{items},observations]=await Promise.all([call('/v1/runtime/tasks'),
-        call('/v1/runtime/devices/leases').catch(error=>{if(error.message==='404')return undefined;throw error;})]);
+      const [{items},observations,spend]=await Promise.all([call('/v1/runtime/tasks'),
+        call('/v1/runtime/devices/leases').catch(error=>{if(error.message==='404')return undefined;throw error;}),
+        call('/v1/runtime/tasks/reported-spend').catch(()=>undefined)]);
       if(current!==inboxConnection)return;
       const panel=find('inbox-lanes'),revision=JSON.stringify(items);
       if(revision!==inboxRevision){
@@ -164,11 +165,13 @@ function startInbox(){
       }
       find('inbox').hidden=false;
       const pulse=find('pulse');
-      pulse.hidden=!observations;
+      const hasSpend=Number.isSafeInteger(spend?.usdMicros)&&spend.usdMicros>=0;
+      pulse.hidden=false;
+      const spendLabel=hasSpend?'今日（UTC）Agent 上报 $'+(spend.usdMicros/1_000_000).toFixed(2)+'，非账单':'今日暂无费用数据';
       if(observations){
         const ages=observations.devices.map(device=>device.observedAgeMs).filter(age=>age!==null);
-        pulse.textContent=ages.length?'最近设备上报：'+Math.floor(Math.min(...ages)/1000)+' 秒前':'设备尚未上报';
-      }
+        pulse.textContent=(ages.length?'最近设备上报：'+Math.floor(Math.min(...ages)/1000)+' 秒前':'设备尚未上报')+' · '+spendLabel;
+      }else pulse.textContent=spendLabel;
     }catch{/* Retain the last acknowledged view; a missed refresh is not an empty inbox. */}
     if(current===inboxConnection)inboxTimer=setTimeout(update,1200);
   }

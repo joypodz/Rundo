@@ -23,7 +23,14 @@ export function validRuntimeToolActivity(event:RuntimeToolActivity){
   return /^[a-f0-9]{64}$/.test(event.key)&&['read','edit','search','execute','fetch'].includes(event.kind)&&
     ['completed','failed'].includes(event.status);
 }
-export type RuntimeUsage=Readonly<{used:number;size:number}>;
+export type RuntimeUsage=Readonly<{used:number;size:number;usdMicros?:number}>;
+const utcDayMs=86_400_000;
+export function validReportedMicros(value:unknown):value is number{
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<=100_000_000_000;
+}
+export function validSpentSum(value:unknown):value is number{
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+}
 export function validRuntimeUsage(event:RuntimeUsage){
   return Number.isSafeInteger(event.used)&&Number.isSafeInteger(event.size)&&event.used>=0&&
     event.size>=1&&event.size<=100_000_000&&event.used<=event.size;
@@ -91,6 +98,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_tool_activity(
       task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,tool_key TEXT NOT NULL,
       kind TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_reported_spend(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
+      day INTEGER NOT NULL,usd_delta INTEGER NOT NULL CHECK(usd_delta>=0),PRIMARY KEY(task_id,external_id,day)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_context_usage(
       task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
@@ -394,7 +405,26 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(!existing&&n>=4)return false;
       this.#db.prepare(`INSERT INTO runtime_context_usage VALUES(?,?,?,?) ON CONFLICT(task_id,external_id)
         DO UPDATE SET used=excluded.used,size=excluded.size`).run(id,externalId,event.used,event.size);
+      if(validReportedMicros(event.usdMicros)){
+        const amount=Number(this.#db.prepare(`SELECT COALESCE(SUM(usd_delta),0) AS amount FROM runtime_reported_spend
+          WHERE task_id=? AND external_id=?`).get(id,externalId)?.amount);
+        // Repeats and lower cumulative observations never inflate totals or erase prior reports.
+        if(validSpentSum(amount)&&event.usdMicros>=amount){
+          const day=Math.floor(this.#now()/utcDayMs);
+          this.#db.prepare(`INSERT INTO runtime_reported_spend VALUES(?,?,?,?) ON CONFLICT(task_id,external_id,day)
+            DO UPDATE SET usd_delta=usd_delta+excluded.usd_delta`).run(id,externalId,day,event.usdMicros-amount);
+        }
+      }
       return true;
+    });
+  }
+  reportedSpend(who:Principal){
+    return this.#tx(()=>{
+      const day=Math.floor(this.#now()/utcDayMs);
+      const row=this.#db.prepare(`SELECT SUM(s.usd_delta) AS amount FROM runtime_reported_spend s
+        JOIN runtime_tasks t ON t.id=s.task_id AND t.external_id=s.external_id
+        WHERE t.tenant=? AND t.actor=? AND s.day=?`).get(who.tenant,who.actor,day);
+      return {dayUtc:new Date(day*utcDayMs).toISOString().slice(0,10),usdMicros:validSpentSum(row?.amount)?row.amount:null};
     });
   }
   appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){

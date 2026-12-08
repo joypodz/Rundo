@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
-import {validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
+import {validReportedMicros,validSpentSum,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
 CREATE TABLE IF NOT EXISTS rundo_runtime_tool_activity (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
   external_id text NOT NULL,tool_key text NOT NULL,kind text NOT NULL,status text NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_reported_spend (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,external_id text NOT NULL,
+  day bigint NOT NULL,usd_delta bigint NOT NULL CHECK(usd_delta>=0),PRIMARY KEY(task_id,external_id,day)
 );
 CREATE TABLE IF NOT EXISTS rundo_runtime_context_usage (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
@@ -264,6 +268,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   recordUsage(who:Principal,id:string,externalId:string,event:RuntimeUsage){
     if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(externalId)||!validRuntimeUsage(event))return Promise.resolve(false);
     return this.#db.transaction(async tx=>{
+      const now=validReportedMicros(event.usdMicros)?await this.#now(tx):0;
       const task=await this.#get(tx,who,id,true);
       if(!task||!((task.state==='submitting'&&task.externalId===null)||
         (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
@@ -272,7 +277,28 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       if(!rows[0]||(!rows[0].known&&rows[0].n>=4))return false;
       await tx.query(`INSERT INTO rundo_runtime_context_usage VALUES($1,$2,$3,$4)
         ON CONFLICT(task_id,external_id) DO UPDATE SET used=excluded.used,size=excluded.size`,[id,externalId,event.used,event.size]);
+      if(validReportedMicros(event.usdMicros)){
+        const {rows}=await tx.query<{amount:string|number}>(`SELECT COALESCE(SUM(usd_delta),0) AS amount
+          FROM rundo_runtime_reported_spend WHERE task_id=$1 AND external_id=$2`,[id,externalId]);
+        const amount=Number(rows[0]?.amount);
+        if(validSpentSum(amount)&&event.usdMicros>=amount){
+          await tx.query(`INSERT INTO rundo_runtime_reported_spend VALUES($1,$2,$3,$4)
+            ON CONFLICT(task_id,external_id,day) DO UPDATE SET usd_delta=rundo_runtime_reported_spend.usd_delta+excluded.usd_delta`,
+            [id,externalId,Math.floor(now/86_400_000),event.usdMicros-amount]);
+        }
+      }
       return true;
+    });
+  }
+  reportedSpend(who:Principal){
+    return this.#db.transaction(async tx=>{
+      const day=Math.floor(await this.#now(tx)/86_400_000);
+      const {rows}=await tx.query<{amount:string|number|null}>(`SELECT SUM(s.usd_delta) AS amount FROM rundo_runtime_reported_spend s
+        JOIN rundo_runtime_tasks t ON t.id=s.task_id AND t.external_id=s.external_id
+        WHERE t.tenant=$1 AND t.actor=$2 AND s.day=$3`,[who.tenant,who.actor,day]);
+      const amount=rows[0]?.amount;
+      const total=amount===null||amount===undefined?null:Number(amount);
+      return {dayUtc:new Date(day*86_400_000).toISOString().slice(0,10),usdMicros:validSpentSum(total)?total:null};
     });
   }
   appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){

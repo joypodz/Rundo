@@ -189,3 +189,30 @@ it('pins a plan revision, creates only selected children, and prevents them from
     expect(value).toMatchObject({revision,state,digest:expect.stringMatching(/^[0-9a-f]{64}$/)});
   }
 });
+
+
+it('counts a cumulative USD observation only once per attached run and only on the observed UTC day',()=>{
+  const db=new DatabaseSync(':memory:');
+  let now=Date.UTC(2026,0,2);
+  const ledger=new SqliteRuntimeLedger(db,()=>now);
+  try{
+    expect(ledger.reportedSpend(who)).toEqual({dayUtc:'2026-01-02',usdMicros:null});
+    const {task}=ledger.receive(who,input,'local-acp'),approval=task.approval!;
+    ledger.decideApproval(who,task.id,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
+    ledger.begin(who,task.id);
+    ledger.recordUsage(who,task.id,'unattached',{used:10,size:100,usdMicros:90_000});
+    ledger.recordUsage(who,task.id,'attached',{used:10,size:100,usdMicros:25_000});
+    expect(ledger.reportedSpend(who).usdMicros).toBeNull();
+    ledger.attach(who,task.id,'attached');
+    ledger.recordUsage(who,task.id,'attached',{used:10,size:100,usdMicros:25_000});
+    ledger.recordUsage(who,task.id,'attached',{used:10,size:100,usdMicros:20_000});
+    expect(ledger.reportedSpend(who)).toEqual({dayUtc:'2026-01-02',usdMicros:25_000});
+    expect(ledger.reportedSpend({...who,actor:'other'}).usdMicros).toBeNull();
+    now+=86_400_000;
+    ledger.recordUsage(who,task.id,'attached',{used:10,size:100,usdMicros:40_000});
+    expect(ledger.reportedSpend(who)).toEqual({dayUtc:'2026-01-03',usdMicros:15_000});
+    ledger.recordUsage(who,task.id,'attached',{used:10,size:100});
+    now-=86_400_000;
+    expect(ledger.reportedSpend(who)).toEqual({dayUtc:'2026-01-03',usdMicros:15_000});
+  }finally{db.close();}
+});

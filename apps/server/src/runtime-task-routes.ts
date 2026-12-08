@@ -15,7 +15,7 @@ import {acceptedRuntimeSource} from './runtime-channel-intake.ts';
 import {streamRuntimeOutput} from './runtime-output-stream.ts';
 import type {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 
-type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'>;
+type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'|'reportedSpend'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
@@ -103,6 +103,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const rank={attention:0,running:1,history:2};
     return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40)});
   });
+  app.get('/v1/runtime/tasks/reported-spend',async c=>c.json(await ledger.reportedSpend(c.get('actor'))));
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences)}));
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),

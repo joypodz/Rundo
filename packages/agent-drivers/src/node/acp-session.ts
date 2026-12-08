@@ -23,7 +23,7 @@ export type LiveFollowUpPort=Readonly<{
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
 export type AcpToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
 const activityKinds=['read','edit','search','execute','fetch'] as const;
-export type AcpContextUsage=Readonly<{used:number;size:number}>;
+export type AcpContextUsage=Readonly<{used:number;size:number;usdMicros?:number}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
 export type Authorization=(admission:Admission)=>boolean;
 const stopUnsafe=()=>Error('ACP 任务未获得可归属的执行许可');
@@ -157,10 +157,13 @@ export async function runApprovedAcpTurn(
               if(row.kind&&status!=='cancelled')onTool({key:createHash('sha256').update(toolCallId).digest('hex'),kind:row.kind,status});
             }
           }else if(update.sessionUpdate==='usage_update'&&echoed&&running&&foregroundLive){
-            const {used,size}=update;
-            // These numbers describe context occupancy, not billed tokens or a price estimate.
+            const {used,size,cost}=update;
+            // SDK cost is cumulative provider evidence only, not independently reconciled billing.
+            const usdMicros=cost&&typeof cost==='object'&&'currency' in cost&&cost.currency==='USD'&&
+              'amount' in cost&&typeof cost.amount==='number'&&Number.isFinite(cost.amount)&&
+              cost.amount>=0&&cost.amount<=100_000?Math.round(cost.amount*1_000_000):undefined;
             if(typeof used==='number'&&typeof size==='number'&&Number.isSafeInteger(used)&&Number.isSafeInteger(size)&&
-              used>=0&&size>=1&&size<=100_000_000&&used<=size)onUsage?.({used,size});
+              used>=0&&size>=1&&size<=100_000_000&&used<=size)onUsage?.({used,size,...(usdMicros===undefined?{}:{usdMicros})});
           }else if(update.sessionUpdate==='agent_message_chunk'&&echoed&&running){
             const block=update.content;
             if(!block||typeof block!=='object'||!('type' in block)||block.type!=='text')continue;

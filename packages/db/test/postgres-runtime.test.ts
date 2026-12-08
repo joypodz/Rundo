@@ -51,7 +51,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
     .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_output',
-      'rundo_runtime_preferences','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
+      'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
   const competing=await Promise.all([
@@ -135,6 +135,9 @@ test('the optional production PostgreSQL app runs the direct task API against a 
   assert.equal(tree.nodes[0]?.id,task.id);
   assert.equal(tree.nodes[0]?.contextUsed,104);
   assert.equal(tree.nodes[0]?.contextSize,16384);
+  const cost=await (await request(base+'/reported-spend')).json() as {dayUtc:string;usdMicros:number|null};
+  assert.equal(cost.usdMicros,420_000);
+  assert.match(cost.dayUtc,/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/);
   assert.ok(typeof tree.nodes[0]?.elapsedMs==='number'&&tree.nodes[0].elapsedMs>=0);
 
   assert.deepEqual(await (await request(route+'/output')).json(),{
