@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/verify-clean-preview.sh [--offline] [--store-dir /absolute/store] [--cache-dir /absolute/metadata] [--tree exact-tree-oid] [--mock-transports] [--isolated-plugin]' >&2
+  printf '%s\n' 'Usage: bash scripts/verify-clean-preview.sh [--offline] [--store-dir /absolute/store] [--cache-dir /absolute/metadata] [--tree exact-tree-oid] [--mock-transports] [--isolated-plugin] [--private-sdk]' >&2
   exit 2
 }
 
@@ -12,11 +12,13 @@ cache=''
 tree=''
 mock_transports=0
 isolated_plugin=0
+private_sdk=0
 while (($#)); do
   case "$1" in
     --offline) offline=1; shift ;;
     --mock-transports) mock_transports=1; shift ;;
     --isolated-plugin) isolated_plugin=1; shift ;;
+    --private-sdk) private_sdk=1; shift ;;
     --store-dir) (($# >= 2)) && [[ "$2" == /* ]] || usage; store="$2"; shift 2 ;;
     --cache-dir) (($# >= 2)) && [[ "$2" == /* ]] || usage; cache="$2"; shift 2 ;;
     --tree) (($# >= 2)) || usage; tree="$2"; shift 2 ;;
@@ -66,4 +68,7 @@ fi
 if ((isolated_plugin)); then
   # The proof fails when namespaces are unavailable instead of running without isolation.
   pinned_pnpm exec node scripts/mock-plugin-isolation-proof.ts
+fi
+if ((private_sdk)); then
+  pinned_pnpm exec node scripts/private-sdk-consumer-proof.ts
 fi
