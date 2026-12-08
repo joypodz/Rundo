@@ -125,7 +125,7 @@ test('VS Code extension keeps its host-provided API and cannot import server int
 
 test('relocated driver fixtures are not exported or transitively imported by the production workspaces',async()=>{
   const all=await workspaces(),drivers=all.get('@rundo/agent-drivers')!;
-  const names=['http-mock','mock-sse','codex-mock-driver','codex-sealed-account-probe'];
+  const names=['http-mock','mock-sse','acp-v2-preview','codex-mock-driver','codex-sealed-account-probe'];
   const declared=Object.values(drivers.exports??{});
   const sources=await readdir(resolve(drivers.dir,'src'));
   for(const name of names){
@@ -222,6 +222,18 @@ test('Legacy server rehearsals live outside production workspaces',async()=>{
   for(const path of ['app.ts','web-channel.ts','cloud-runner/mock-routes.ts']){
     await readFile(resolve(helper,path),'utf8');
   }
+});
+
+test('legacy CLI rehearsals belong to tests, not the production CLI',async()=>{
+  const cli=resolve(root,'apps/cli/src');
+  const files=await readdir(cli,{recursive:true,withFileTypes:true});
+  assert.ok(!files.some(item=>item.isFile()&&(/^(?:mock-|main[.]ts$)/.test(item.name))));
+  for(const item of files){
+    if(!item.isFile()||!item.name.endsWith('.ts'))continue;
+    const path=resolve(item.parentPath,item.name);
+    assert.ok(!imports(path,await readFile(path,'utf8')).includes('@rundo/protocol/preview'));
+  }
+  await readFile(resolve(root,'tests/helpers/cli/legacy-preview/main.ts'),'utf8');
 });
 
 test('The default protocol API does not expose rehearsal contracts',async()=>{

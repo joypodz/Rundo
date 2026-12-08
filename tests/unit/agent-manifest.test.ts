@@ -7,7 +7,7 @@ import {test} from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { AgentManifest } from '../../packages/protocol/src/index.ts';
 
-const cli = fileURLToPath(new URL('../../apps/cli/src/main.ts', import.meta.url));
+const cli = fileURLToPath(new URL('../helpers/cli/legacy-preview/main.ts', import.meta.url));
 const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [cli, 'agent', ...args], {
   cwd, encoding: 'utf8', timeout: 5000, env: { ...process.env, PORT: 'none' },
 });

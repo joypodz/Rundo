@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MockDevices} from '../packages/db/src/index.ts';
 import type {MockDeviceRequest} from '../packages/protocol/src/preview.ts';
-import {flushMockDevice} from '../apps/cli/src/commands/mock-device.ts';
+import {flushMockDevice} from '../tests/helpers/cli/legacy-preview/commands/mock-device.ts';
 
 const owner={tenant:'t',actor:'a'};
 const noWait=async()=>{};

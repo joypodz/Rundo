@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {AcpV2PreviewSession,inspectAcpV2Preview} from '../packages/agent-drivers/src/acp-v2-preview.ts';
+import {AcpV2PreviewSession,inspectAcpV2Preview} from '../tests/helpers/agent-drivers/acp-v2-preview.ts';
 import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
 
 const directory=resolve('fixture-acp');

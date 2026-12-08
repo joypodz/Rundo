@@ -5,7 +5,7 @@ import {readPostgresSteeringFlag,readStorageConfig} from '../apps/server/src/sto
 try{
   const [, ,command,scope,...extra]=process.argv;
   if(command!=='up'){
-    await import('../apps/cli/src/main.ts');
+    await import('../tests/helpers/cli/legacy-preview/main.ts');
   }else{
     if(scope!=='--local'||extra.length!==0)throw new Error('用法：pnpm rundo up --local');
     readPostgresSteeringFlag(readStorageConfig().kind);

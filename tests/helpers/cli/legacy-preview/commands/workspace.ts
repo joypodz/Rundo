@@ -2,10 +2,10 @@ import {randomUUID} from 'node:crypto';
 import {link,lstat,mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,parse,resolve,sep} from 'node:path';
-import {previewDataDir} from '@rundo/protocol/local-preview';
+import {previewDataDir} from '../../../../../packages/protocol/src/local-preview.ts';
 import {readBoundedWorkspaceText} from './linux-workspace-text.ts';
 import {aliasPattern,catalogFor,checkActive,identity,isRevoked,privateDirectory,readProfile,revokedFile,
-  sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot,type Profile} from '@rundo/protocol/local-workspaces';
+  sealedWorkspaceSegment as sealed,systemWorkspacePath,withinWorkspace as inRoot,type Profile} from '../../../../../packages/protocol/src/local-workspaces.ts';
 
 const usage='用法：workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]';
 async function writeProfile(home:string,name:string,profile:Profile){

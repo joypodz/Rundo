@@ -1,8 +1,8 @@
 import {isAbsolute,normalize,parse} from 'node:path';
-import type {JsonLineRpc} from './json-line-rpc.ts';
-import {probeAcpNegotiation} from './acp-negotiation.ts';
-import {permittedAcpModelChoice,type AcpModelChoice} from './acp-v2-choice.ts';
-import {projectAcpV2ModelOptions,unavailableAcpModelOptions,type AcpModelOptions} from './acp-v2-options.ts';
+import type {JsonLineRpc} from '../../../packages/agent-drivers/src/json-line-rpc.ts';
+import {probeAcpNegotiation} from '../../../packages/agent-drivers/src/acp-negotiation.ts';
+import {permittedAcpModelChoice,type AcpModelChoice} from '../../../packages/agent-drivers/src/acp-v2-choice.ts';
+import {projectAcpV2ModelOptions,unavailableAcpModelOptions,type AcpModelOptions} from '../../../packages/agent-drivers/src/acp-v2-options.ts';
 
 const record=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const failure=()=>new Error('ACP v2 预览拒绝当前操作');

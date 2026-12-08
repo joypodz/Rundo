@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
 import type {AcpModelChoice} from '../../../packages/agent-drivers/src/acp-v2-choice.ts';
-import {AcpV2PreviewSession,inspectAcpV2Preview} from '../../../packages/agent-drivers/src/acp-v2-preview.ts';
+import {AcpV2PreviewSession,inspectAcpV2Preview} from './acp-v2-preview.ts';
 import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 import type {JsonLineRpc} from '../../../packages/agent-drivers/src/json-line-rpc.ts';
 

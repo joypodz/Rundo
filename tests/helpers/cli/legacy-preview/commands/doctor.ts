@@ -1,9 +1,9 @@
-import {PreviewCapabilities} from '@rundo/protocol/preview';
+import {PreviewCapabilities} from '../../../../../packages/protocol/src/preview.ts';
 import {readLoopbackJson} from '../loopback-json.ts';
 import {constants} from 'node:fs';
 import {access,stat} from 'node:fs/promises';
 import {delimiter,isAbsolute,join} from 'node:path';
-import {previewToken} from '@rundo/protocol/local-preview';
+import {previewToken} from '../../../../../packages/protocol/src/local-preview.ts';
 
 const agentTools=['codex','claude','gemini','qoder'] as const;
 

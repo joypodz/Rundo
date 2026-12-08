@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {MockDeviceReply,MockDeviceRequest} from '@rundo/protocol/preview';
+import {MockDeviceReply,MockDeviceRequest} from '../../../../../packages/protocol/src/preview.ts';
 
 type Link={exchange(message:MockDeviceRequest):Promise<unknown>;close():void};
 type Control={open:()=>Promise<Link>;pause:(ms:number)=>Promise<unknown>;now:()=>number};

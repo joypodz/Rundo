@@ -3,8 +3,8 @@ import {link,mkdir,mkdtemp,realpath,rename,rm,symlink,writeFile} from 'node:fs/p
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {readBoundedWorkspaceText} from '../apps/cli/src/commands/linux-workspace-text.ts';
-import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
+import {readBoundedWorkspaceText} from '../tests/helpers/cli/legacy-preview/commands/linux-workspace-text.ts';
+import {workspaceCommand} from '../tests/helpers/cli/legacy-preview/commands/workspace.ts';
 
 test('bounded Linux read requires an active workspace grant and never follows links or reads bookkeeping data',{
   skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch),

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { initLocalPreview, previewToken } from '../packages/protocol/src/local-preview.ts';
 
-const cli=fileURLToPath(new URL('../apps/cli/src/main.ts',import.meta.url));
+const cli=fileURLToPath(new URL('../tests/helpers/cli/legacy-preview/main.ts',import.meta.url));
 const exec=promisify(execFile);
 
 test('concurrent CLI initialization never prints or replaces a local token',async t=>{
@@ -70,7 +70,7 @@ test('guided local init pins only the explicit workspace, reopens its exact gran
 });
 
 test('interactive init previews only, default-denies, and handles EOF and unsafe directories without writes',async t=>{
-  const {guidedInit}=await import('../apps/cli/src/commands/init.ts');
+  const {guidedInit}=await import('../tests/helpers/cli/legacy-preview/commands/init.ts');
   const dir=await mkdtemp(join(tmpdir(),'rundo-wizard-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const project=join(dir,'project\u202e-view'),local=join(dir,'state');
   await mkdir(project);
@@ -90,7 +90,7 @@ test('interactive init previews only, default-denies, and handles EOF and unsafe
 });
 
 test('interactive init writes private state only after yes and reports offline health',async t=>{
-  const {guidedInit}=await import('../apps/cli/src/commands/init.ts');
+  const {guidedInit}=await import('../tests/helpers/cli/legacy-preview/commands/init.ts');
   const dir=await mkdtemp(join(tmpdir(),'rundo-wizard-confirm-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const project=join(dir,'project'),local=join(dir,'state');
   await mkdir(project);

@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import test from 'node:test';
-import {mockScheduleCommand} from '../apps/cli/src/commands/mock-schedule.ts';
+import {mockScheduleCommand} from '../tests/helpers/cli/legacy-preview/commands/mock-schedule.ts';
 
 test('schedule mock CLI fixes readonly input and only returns strict scoped metadata',async t=>{
   const request=randomUUID(),secret='local-fixture-authorization';

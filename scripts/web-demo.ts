@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
+import {workspaceCommand} from '../tests/helpers/cli/legacy-preview/commands/workspace.ts';
 import {agentCommand} from '../apps/cli/src/commands/agent.ts';
 import {sampleWorkbook} from './sample-workbook.ts';
 

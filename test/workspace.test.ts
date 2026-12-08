@@ -5,8 +5,8 @@ import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
-import {systemWorkspacePath,withinWorkspace} from '../apps/cli/src/commands/workspace-path-policy.ts';
+import {workspaceCommand} from '../tests/helpers/cli/legacy-preview/commands/workspace.ts';
+import {systemWorkspacePath,withinWorkspace} from '../tests/helpers/cli/legacy-preview/commands/workspace-path-policy.ts';
 
 const cli=fileURLToPath(new URL('../scripts/rundo.ts',import.meta.url));
 test('workspace CLI records explicit directory identity without printing paths or reading content',async t=>{

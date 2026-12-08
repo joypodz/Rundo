@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {evaluateStaging,parseStagingArgs,usage,type IsolationProbe} from './staging-contract.ts';
 import {displayIpc} from './vscode-display-ipc.ts';
-import {doctorOffline} from '../apps/cli/src/commands/doctor.ts';
+import {doctorOffline} from '../tests/helpers/cli/legacy-preview/commands/doctor.ts';
 
 const run=promisify(execFile);
 async function linuxIsolation():Promise<IsolationProbe>{

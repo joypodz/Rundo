@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import {workspaceCommand} from '../apps/cli/src/commands/workspace.ts';
+import {workspaceCommand} from '../tests/helpers/cli/legacy-preview/commands/workspace.ts';
 import {listLocalWorkspaceAliases} from '../packages/protocol/src/local-workspaces.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';

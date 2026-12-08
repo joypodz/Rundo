@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import test from 'node:test';
-import {mockPairCommand} from '../apps/cli/src/commands/mock-pair.ts';
+import {mockPairCommand} from '../tests/helpers/cli/legacy-preview/commands/mock-pair.ts';
 
 test('Mock pair CLI validates inputs before reading local credentials and never follows redirects',async t=>{
   const token='synthetic-test-only';

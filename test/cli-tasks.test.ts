@@ -11,7 +11,7 @@ import { ControlPlane } from '../tests/helpers/server/legacy-preview/control-pla
 import { MockDriver } from '../tests/helpers/agent-drivers/in-memory-driver.ts';
 import { Ledger } from '../packages/db/src/index.ts';
 
-const cli=fileURLToPath(new URL('../apps/cli/src/main.ts',import.meta.url));
+const cli=fileURLToPath(new URL('../tests/helpers/cli/legacy-preview/main.ts',import.meta.url));
 const runFile=promisify(execFile);
 const owner={tenant:'test',actor:'owner'};
 
