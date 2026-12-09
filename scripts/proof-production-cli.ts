@@ -37,6 +37,20 @@ try{
     const second=JSON.parse((await cli('init')).stdout);
     assert.deepEqual(second,{ready:true,created:false});
     const physical=await realpath(root),fixture=join(physical,'fixture-plugin.mjs'),approved=join(physical,'approved-plugin.json');
+    if(process.platform==='linux'||process.platform==='darwin'){
+      const localHome=join(physical,'codex-web'),adapter=join(physical,'fixture-adapter.mjs');
+      await writeFile(adapter,"throw Error('initialization must not start the adapter');",{flag:'wx',mode:0o600});
+      const setup=()=>run(process.execPath,[entry,'init','--web-codex',physical,adapter],{
+        cwd:physical,env:{HOME:physical,PATH:'',NODE_PATH:'',RUNDO_HOME:localHome},timeout:5000,
+      });
+      assert.deepEqual(JSON.parse((await setup()).stdout),{ready:true,config:'server.json',agent:'codex',started:false});
+      const created=JSON.parse(await readFile(join(localHome,'server.json'),'utf8'));
+      assert.equal(created.directory,localHome);
+      assert.deepEqual(created.agent.args,[adapter]);
+      assert.equal((await lstat(join(localHome,'server.json'))).mode&0o777,0o600);
+      await assert.rejects(setup(),/没有覆盖/);
+    }
+
     const plugin="process.on('message',({id,prompt})=>process.send({v:1,id,text:'echo '+prompt}));";
     await writeFile(fixture,plugin,{flag:'wx',mode:0o600});
     await writeFile(approved,JSON.stringify({root:physical,entry:fixture,sha256:createHash('sha256').update(plugin).digest('hex')}),

@@ -4,7 +4,7 @@ import {daemonCommand} from './daemon/command.ts';
 import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 
 const usage=[
-  'rundo init [--interactive]',
+  'rundo init [--interactive] | --web-codex <工作区绝对路径> <Codex ACP 绝对路径>',
   'rundo config list | get <键> | set <键> <值 | --stdin> | import <路径 | --stdin> | reset',
   'rundo rollback snapshot|seal|preview <任务 ID> | apply <任务 ID> --confirm <预览校验码>',
   'rundo plugin run <私有配置绝对路径> --trusted-local （从标准输入读取，只有可信插件）',
@@ -47,6 +47,12 @@ try{
     catch{throw Error('设备配对或配置保存未确认。先在 Web 核对是否已有租约，再重新配对。');}
   }
   else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args,await daemonEnvironment())));
+  else if(command==='init'&&args.length===3&&args[0]==='--web-codex'&&args[1]&&args[2]){
+    if(!process.env.RUNDO_HOME)throw Error('请先显式设置独立的 RUNDO_HOME');
+    const current=await daemonEnvironment();
+    const {initWebCodex}=await import('./commands/web-codex-init.ts');
+    console.log(JSON.stringify(await initWebCodex(current.RUNDO_DAEMON_DIR,args[1],args[2])));
+  }
   else if(command==='init'&&(args.length===0||args.length===1&&args[0]==='--interactive')){
     if(args.length||process.stdin.isTTY&&process.stdout.isTTY){
       const {interactiveInit}=await import('./commands/guided-init.ts');

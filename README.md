@@ -30,7 +30,15 @@ export RUNDO_HOME
 node apps/cli/dist/rundo.mjs daemon init
 ```
 
-在 `$RUNDO_HOME/server.json` 中保存 [本机运行端配置示例](docs/v21-local-acceptance.md#2-受控的本机-agent)。将 `directory` 改为上面得到的绝对路径，`agent.root` 指向独立的测试工作区，`agent.executable` 和 `args` 指向你已安装、可信且支持 ACP v2 的适配器。路径须为无符号链接的物理路径；配置仅供当前用户读取。没有 Agent 账号时，可跳过真实 Agent 验收，运行下文的 Mock 演练。
+**Codex 不必手写配置。** 如果已另行安装 [Codex ACP 适配器](https://github.com/agentclientprotocol/codex-acp)，在同一终端为现有的独立测试工作区登记它（入口可传适配器 npm 安装生成的 `codex-acp` 链接）：
+
+```sh
+node apps/cli/dist/rundo.mjs init --web-codex /absolute/test-workspace "$(command -v codex-acp)"
+```
+
+这只生成私有 `server.json`，不会覆盖旧配置，也不会安装、传递密钥、登录或运行 Agent。继续使用下面的正式 Web 启动命令。在浏览器里先核对 ACP 握手与认证，再批准真实任务。
+
+**其他 Agent 或手动配置：** 在 `$RUNDO_HOME/server.json` 中保存 [本机运行端配置示例](docs/v21-local-acceptance.md#2-受控的本机-agent)。将 `directory` 改为上面得到的绝对路径，`agent.root` 指向独立的测试工作区，`agent.executable` 和 `args` 指向你已安装、可信且支持 ACP v2 的适配器。路径须为无符号链接的物理路径；配置仅供当前用户读取。没有 Agent 账号时，可跳过真实 Agent 验收，运行下文的 Mock 演练。
 
 ```sh
 node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
