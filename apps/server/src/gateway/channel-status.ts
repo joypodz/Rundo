@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard,formatRollbackReviewCard} from '@rundo/channels/reply-format';
 import type {IntakeReceipt} from '@rundo/db/runtime-intake-receipts';
+import {confirmedFeishuReply} from '@rundo/channels/feishu-reply';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './channel-intake.ts';
@@ -13,7 +14,6 @@ import {TerminalRunState} from '@rundo/protocol/execution';
 const rejected=()=>Error('渠道状态发送未确认');
 const slackTs=z.string().regex(/^[1-9][0-9]{9,12}\.[0-9]{6}$/);
 const slackConfirm=z.object({ok:z.literal(true),channel:z.string(),ts:slackTs,message:z.object({thread_ts:slackTs})});
-const feishuConfirm=z.object({code:z.literal(0),data:z.object({message_id:z.string().regex(/^om_[A-Za-z0-9_-]{2,96}$/).optional(),root_id:z.string().optional(),parent_id:z.string().optional()})});
 const telegramConfirm=z.object({ok:z.literal(true),result:z.object({message_id:z.number().int().positive(),
   message_thread_id:z.number().int().optional(),chat:z.object({id:z.number().int()}),reply_to_message:z.object({message_id:z.number().int()})})});
 
@@ -46,9 +46,10 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
   if(!Object.values(tokens).some(Boolean))return undefined;
   const reviewAvailable=(channel:string)=>available(channel)&&Boolean(cardUrls[channel as keyof typeof cardUrls]);
   const intakeAvailable=(channel:string)=>available(channel)&&config[channel as keyof RuntimeChannelRegistration]?.intakeReceipt===true;
-  function stillBound(receipt:Pick<Task,'channel'|'thread'>){
+  function stillBound(receipt:Pick<Task,'channel'|'installation'|'thread'>){
     if(receipt.channel==='slack')return receipt.thread.split(':')[0]===config.slack?.channel;
-    if(receipt.channel==='feishu')return receipt.thread.split(':')[0]===config.feishu?.chat;
+    if(receipt.channel==='feishu')return Boolean(config.feishu&&
+      receipt.installation==='feishu-live-'+config.feishu.installation&&receipt.thread.split(':')[0]===config.feishu.chat);
     const target=receipt.channel==='telegram'?parseTelegramThread(receipt.thread):undefined;
     return Boolean(target&&config.telegram&&String(target.chat)===config.telegram.chat&&String(target.topic)===config.telegram.topic);
   }
@@ -57,7 +58,7 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
   // Do not send task instructions, approval IDs, digests, or authentication material.
-  async function deliver(task:Pick<Task,'channel'|'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
+  async function deliver(task:Pick<Task,'channel'|'installation'|'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
     const token=tokens[intent.provider];
     // The persisted source may predate a local channel rebind. Check the current
     // destination before any network write, even if the installation ID stayed the same.
@@ -68,10 +69,12 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
         result.data.ts===intent.body.thread_ts)throw rejected();
       return result.data.ts;
     }else if(intent.provider==='feishu'){
-      const result=feishuConfirm.safeParse(await post('https://open.feishu.cn'+intent.path,{authorization:'Bearer '+token},intent.body));
-      const root=task.thread.split(':')[1];
-      if(!result.success||!root||(result.data.data.root_id??result.data.data.parent_id)!==root)throw rejected();
-      return result.data.data.message_id;
+      // The provider's card envelope has a byte limit, regardless of character count.
+      if(Buffer.byteLength(JSON.stringify(intent.body),'utf8')>30_000)throw rejected();
+      const result=await post('https://open.feishu.cn'+intent.path,{authorization:'Bearer '+token},intent.body);
+      const receipt=confirmedFeishuReply(task.thread,result);
+      if(!receipt)throw rejected();
+      return receipt;
     }else{
       const target=parseTelegramThread(task.thread);
       if(!target)throw rejected();

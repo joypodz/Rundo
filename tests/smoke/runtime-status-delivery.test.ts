@@ -92,18 +92,19 @@ it.each([false,true])('keeps Slack and Feishu status private and refuses a recei
   const ledger=new SqliteRuntimeLedger(db);
   try{
     function task(channel:'slack'|'feishu',thread:string){
-      const {task}=ledger.receive(identity,{channel,installation:'fixture',thread,messageId:'fixture-intake-channel',text:'never-send-prompt'},'local-acp');
+      const {task}=ledger.receive(identity,{channel,installation:channel==='feishu'?'feishu-live-fixture':'fixture',thread,messageId:'fixture-intake-channel',text:'never-send-prompt'},'local-acp');
       return {...task,state:'failed' as const,summary:'never-send-summary'};
     }
     const slack=task('slack','C123:'+slackThread),feishu=task('feishu','oc_fixture:'+messageId);
     const slackBody=vi.fn(),feishuBody=vi.fn();
     let matching=true;
+    let feishuProof:unknown;
     server.use(http.post('http://127.0.0.1:19101/api/chat.postMessage',async({request})=>{
       slackBody(request.headers.get('authorization'),await request.json());
       return HttpResponse.json({ok:true,channel:'C123',ts:'1700000000.000010',message:{thread_ts:matching?slackThread:'1700000000.000099'}});
     }),http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/'+messageId+'/reply',async({request})=>{
       feishuBody(request.headers.get('authorization'),await request.json());
-      return HttpResponse.json({code:0,data:{root_id:matching?messageId:'om_other'}});
+      return HttpResponse.json(feishuProof??{code:0,data:{root_id:matching?messageId:'om_other',message_id:'om_new_message'}});
     }));
     await chosen!.send(slack);
     await chosen!.send(feishu);
@@ -126,6 +127,22 @@ it.each([false,true])('keeps Slack and Feishu status private and refuses a recei
     matching=false;
     await expect(chosen!.send(slack)).rejects.toThrow('渠道状态发送未确认');
     await expect(chosen!.send(feishu)).rejects.toThrow('渠道状态发送未确认');
+    const before=feishuBody.mock.calls.length;
+    await expect(chosen!.send({...feishu,installation:'feishu-live-old'})).rejects.toThrow('渠道状态发送未确认');
+    expect(feishuBody.mock.calls).toHaveLength(before);
+    for(const data of [
+      {root_id:messageId}, // A cited thread alone does not identify a newly sent card.
+      {root_id:messageId,message_id:messageId},
+      {root_id:'om_other',parent_id:messageId,message_id:'om_new_message'},
+      {root_id:messageId,message_id:'om_new_message',chat_id:'oc_other'},
+    ]){
+      feishuProof={code:0,data};
+      await expect(chosen!.send(feishu)).rejects.toThrow('渠道状态发送未确认');
+    }
+    feishuProof={code:999,data:{root_id:messageId,message_id:'om_new_message'}};
+    await expect(chosen!.send(feishu)).rejects.toThrow('渠道状态发送未确认');
+    feishuProof={code:0,data:{parent_id:messageId,message_id:'om_new_message',chat_id:'oc_fixture'}};
+    await expect(chosen!.send(feishu)).resolves.toBe('om_new_message');
   }finally{db.close();}
 });
 
@@ -235,7 +252,7 @@ it('accepts Telegram native approvals only for the registered original reply, ow
 it('requires the verified Feishu card message ID and operator for native approval',async()=>{
   const owner={tenant:'fixture',actor:'owner'},token='ce'.repeat(32),db=new DatabaseSync(':memory:');
   const feishu={installation:'native-binding',app:'cli_fixture',tenant:'tenant_fixture',user:'ou_owner',bot:'ou_bot',
-    chat:'oc_fixture',encryptKey:'fixture-encryption-key',verificationToken:'fixture-verification',directApproval:true,
+    chat:'oc_fixture',encryptKey:'fixture-encryption-key',verificationToken:'fixture-verification',directApproval:true,intakeReceipt:true,
     statusToken:'fixture_feishu_status_not_a_real_token',statusCardUrl:workspaceUrl};
   const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',feishu,hooks:{async bind(){return undefined;},onText(){}}});
   const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'};
@@ -243,8 +260,15 @@ it('requires the verified Feishu card message ID and operator for native approva
   const timestamp=String(Math.floor(Date.now()/1000)),nonce='test-nonce';
   type Button={behaviors:{value:{rundo_decision:string;rundo_value:string}}[]};
   let card:{body:{elements:Button[]}}|undefined;
+  const intakeStarted=Promise.withResolvers<void>(),releaseIntake=Promise.withResolvers<void>();
   server.use(http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/'+root+'/reply',async({request})=>{
-    const body=await request.json() as {content:string};card=JSON.parse(body.content);
+    const body=await request.json() as {content:string};
+    if(body.content.includes('已接单')){
+      intakeStarted.resolve();
+      await releaseIntake.promise; // An unrelated provider write is deliberately still in flight.
+      return HttpResponse.json({code:0,data:{root_id:root,message_id:'om_intake_receipt'}});
+    }
+    card=JSON.parse(body.content);
     return HttpResponse.json({code:0,data:{root_id:root,message_id:messageId}});
   }));
   const signed=(event_type:string,event:object,mode='signed')=>{
@@ -274,12 +298,14 @@ it('requires the verified Feishu card message ID and operator for native approva
     const different=await signed('card.action.trigger',{...action,context:{...action.context,open_message_id:'om_wrong'}});
     expect(await different.json()).toMatchObject({toast:{type:'warning'}});
     expect((await detail()).approval.state).toBe('pending');
+    void runtime.pump();
+    await intakeStarted.promise;
     expect(await (await signed('card.action.trigger',action)).json()).toMatchObject({toast:{type:'success'}});
     expect(await (await signed('card.action.trigger',action)).json()).toMatchObject({toast:{type:'success'}});
     const incompatible={...action,action:{tag:'button',value:reject.behaviors[0].value}};
     expect(await (await signed('card.action.trigger',incompatible)).json()).toMatchObject({toast:{type:'warning'}});
     expect((await detail()).approval.state).toBe('approved');
-  }finally{await runtime.close();db.close();}
+  }finally{releaseIntake.resolve();await runtime.close();db.close();}
 });
 
 
@@ -426,7 +452,7 @@ it('offers Feishu rollback review once in the verified original thread and never
   const observed=vi.fn();
   server.use(http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/:root/reply',async({params,request})=>{
     observed(params.root,await request.json());
-    return HttpResponse.json({code:0,data:{root_id:params.root==='om_uncertain'?'om_wrong':params.root}});
+    return HttpResponse.json({code:0,data:{message_id:'om_rollback_receipt',root_id:params.root==='om_uncertain'?'om_wrong':params.root}});
   }));
   const send=(n:number,text:string,root:string,user=feishu.user,signed=true)=> {
     const event={schema:'2.0',header:{token:feishu.verificationToken,app_id:feishu.app,tenant_key:feishu.tenant,

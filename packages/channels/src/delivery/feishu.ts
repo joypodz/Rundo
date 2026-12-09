@@ -5,8 +5,18 @@ import {formatStatusReply} from './reply-format.ts';
 
 const MessageId=z.string().regex(/^om_[A-Za-z0-9_-]{2,96}$/);
 const Confirmation=z.object({code:z.literal(0),data:z.object({
-  message_id:MessageId,root_id:MessageId.optional(),parent_id:MessageId.optional(),
+  message_id:MessageId,root_id:MessageId.optional(),parent_id:MessageId.optional(),chat_id:z.string().optional(),
 })});
+/** Return a provider-confirmed child message, never the thread root or another chat's message. */
+export function confirmedFeishuReply(thread:string,payload:unknown){
+  const scope=/^([A-Za-z0-9_-]{2,100}):(om_[A-Za-z0-9_-]{2,96})$/.exec(thread);
+  const proof=Confirmation.safeParse(payload);
+  if(!scope||!proof.success)return undefined;
+  const {message_id,root_id,parent_id,chat_id}=proof.data.data;
+  if((root_id??parent_id)!==scope[2]||message_id===scope[2]||message_id===parent_id||
+    (chat_id!==undefined&&chat_id!==scope[1]))return undefined;
+  return message_id;
+}
 type FeishuBody={msg_type:'text';reply_in_thread:true;content:string;uuid:string};
 export type FeishuReplyTransport=(path:string,body:FeishuBody,signal:AbortSignal)=>Promise<unknown>;
 
@@ -33,11 +43,8 @@ export class FeishuReplyAdapter implements ReplyProvider {
     }
     if(!intent||intent.provider!=='feishu')throw Error('飞书回执内容未通过状态通知校验');
     signal.throwIfAborted();
-    const proof=Confirmation.safeParse(await this.transport(intent.path,intent.body,signal));
-    const root=destination.thread.split(':')[1];
-    if(!proof.success||!(proof.data.data.root_id===root||proof.data.data.parent_id===root)||
-      (proof.data.data.root_id!==undefined&&proof.data.data.root_id!==root))
-      throw Error('飞书未确认原线程回执');
-    return {outcome:'sent' as const,receipt:proof.data.data.message_id};
+    const receipt=confirmedFeishuReply(destination.thread,await this.transport(intent.path,intent.body,signal));
+    if(!receipt)throw Error('飞书未确认原线程回执');
+    return {outcome:'sent' as const,receipt};
   }
 }
