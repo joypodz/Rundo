@@ -11,6 +11,8 @@ import {expect,it} from 'vitest';
 import {initLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 const exec=promisify(execFile),entry=fileURLToPath(new URL('../../apps/cli/src/production-cli.ts',import.meta.url));
+// Multiple CLI processes run in each scenario; each individual launch still has its own 5 s limit.
+const diagnosticScenarioMs=15_000;
 const secret='details-not-for-terminal-'+randomUUID();
 type Code='CONFIG_MISSING'|'CONFIG_ACCESS'|'CONFIG_JSON'|'WORKSPACE_PATH'|'AGENT_PATH'|'AGENT_SEARCH'|
   'TOKEN_MISSING'|'TOKEN_INVALID'|'DATABASE_CONFIG'|'DATABASE_OPEN'|'REDIS_LOCAL'|'PORT_IN_USE'|'ENVIRONMENT';
@@ -51,7 +53,7 @@ it.skipIf(process.platform==='win32')('distinguishes a missing config, insecure 
   await chmod(setup.path,0o600);
   await writeFile(setup.path,'{ malformed '+secret);
   await expectFailure(run(root,setup.home,['doctor','--local']),'CONFIG_JSON');
-}));
+}),diagnosticScenarioMs);
 
 it.skipIf(process.platform==='win32')('gives specific registration or token errors through both the CLI and the shared checks',()=>inTemp(async root=>{
   const {home,workspace,executable,save,config}=await fixture(root);
@@ -64,7 +66,7 @@ it.skipIf(process.platform==='win32')('gives specific registration or token erro
   await chmod(executable,0o600);await expectFailure(doctor(),'AGENT_PATH');await chmod(executable,0o700);
   await chmod(join(home,'local.token'),0o644);await expectFailure(doctor(),'TOKEN_INVALID');
   await rm(join(home,'local.token'));await expectFailure(run(root,home,['up','--web']),'TOKEN_MISSING');
-}),15000);
+}),diagnosticScenarioMs);
 
 it.skipIf(process.platform==='win32')('the doctor does not launch, rewrite config or open a database',()=>inTemp(async root=>{
   const {home,path,marker}=await fixture(root);
@@ -78,7 +80,7 @@ it.skipIf(process.platform==='win32')('the doctor does not launch, rewrite confi
   const other=join(root,'external');await writeFile(other,'leave alone');await symlink(other,database);
   await expectFailure(run(root,home,['doctor','--local']),'DATABASE_OPEN');
   expect(await readFile(other,'utf8')).toBe('leave alone');
-}));
+}),diagnosticScenarioMs);
 
 it.skipIf(process.platform==='win32')('names a nonlocal backend or occupied port without printing credentials',()=>inTemp(async root=>{
   const {home}=await fixture(root);
@@ -91,4 +93,4 @@ it.skipIf(process.platform==='win32')('names a nonlocal backend or occupied port
     const addr=server.address();if(!addr||typeof addr==='string')throw Error('missing test address');
     await expectFailure(run(root,home,['up','--web'],{RUNDO_PORT:String(addr.port)}),'PORT_IN_USE');
   }finally{await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
-}));
+}),diagnosticScenarioMs);
