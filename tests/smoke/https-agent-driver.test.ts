@@ -57,3 +57,24 @@ it.each(['redirect','wrong-identity','oversized','unauthorized'])('fails closed 
   expect(posted).toHaveBeenCalledTimes(mode==='unauthorized'?0:1);
   expect(provided).not.toHaveBeenCalled();
 },12_000);
+
+it.each([401,402,429] as const)('blocks new runs after HTTP %s without blocking checks of an existing receipt',async(status)=>{
+  const posted=vi.fn(),approve=vi.fn(()=>true);
+  server.use(http.post(endpoint+'runs',async({request:wire})=>{
+    const {runId}=await wire.json() as {runId:string};
+    posted(runId);
+    if(runId==='fixture-run')return HttpResponse.json({runId,externalId:'existing-provider-job'});
+    return HttpResponse.json({error:'provider private detail'},{status});
+  }),http.get(endpoint+'runs/existing-provider-job',()=>
+    HttpResponse.json({runId:'fixture-run',externalId:'existing-provider-job',status:{state:'running'}})));
+  const driver=new HttpsAgentDriver({endpoint,owner,credential:()=>credential,approve});
+  await expect(driver.start(request,owner)).resolves.toEqual({externalId:'existing-provider-job'});
+  const second={...request,runId:'second',idempotencyKey:'second:start'};
+  await expect(driver.start(second,owner)).rejects.toThrow('不会自动重试');
+  expect(driver.providerAvailability).toMatchObject(status===429?{state:'cooldown'}:{state:'offline',reason:status});
+  await expect(driver.start(second,owner)).rejects.toThrow('不会自动重试');
+  await expect(driver.start({...request,runId:'third',idempotencyKey:'third:start'},owner)).rejects.toThrow('不会自动重试');
+  await expect(driver.getStatus('existing-provider-job')).resolves.toEqual({state:'running'});
+  expect(posted.mock.calls).toEqual([['fixture-run'],['second']]);
+  expect(approve).toHaveBeenCalledTimes(2);
+});

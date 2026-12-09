@@ -1,3 +1,4 @@
+import {createProviderBreaker} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
@@ -42,6 +43,7 @@ export class HttpsAgentDriver implements Driver{
   readonly capabilities:DriverCapabilities=Object.freeze({protocolVersion:1,execution:'hosted',recoveryLookup:false,cancellation:true});
   readonly #attempts=new Map<string,Attempt>();
   readonly #handles=new Map<string,Attempt>();
+  readonly #breaker=createProviderBreaker();
   readonly #config:Config;
   readonly #endpoint:string;
   constructor(config:Config){
@@ -51,18 +53,30 @@ export class HttpsAgentDriver implements Driver{
       config.endpoint!==url.href||!config.owner.tenant||!config.owner.actor)throw invalid();
     this.#endpoint=url.href;this.#config=Object.freeze({...config,owner:Object.freeze({...config.owner})});
   }
+  get providerAvailability(){return this.#breaker.availability();}
   async #fetch(path:string,method:'GET'|'POST',key?:string,payload?:object){
+    let deadline:AbortSignal|undefined;
     try{
       const credential=await bounded(()=>this.#config.credential());
-      if(!secret.test(credential))throw invalid();
+      if(!secret.test(credential)||path==='runs'&&this.providerAvailability.state!=='ready')throw invalid();
+      deadline=AbortSignal.timeout(6000);
       // A response may not forward credentials to a new origin, even on same-host redirects.
       const response=await fetch(this.#endpoint+path,{method,redirect:'error',credentials:'omit',cache:'no-store',
         headers:{authorization:'Bearer '+credential,accept:'application/json',
           ...(key&&{'idempotency-key':key}),...(payload&&{'content-type':'application/json'})},
-        ...(payload&&{body:JSON.stringify(payload)}),signal:AbortSignal.timeout(6000)});
+        ...(payload&&{body:JSON.stringify(payload)}),signal:deadline});
       if(response.redirected)throw invalid();
+      const {status}=response;
+      if(status===401||status===402||status===429){
+        this.#breaker.observeFailure(status);
+        void response.body?.cancel().catch(()=>{});
+        throw invalid();
+      }
       return await json(response);
-    }catch{throw invalid();}
+    }catch{
+      if(deadline?.aborted)this.#breaker.observeFailure('timeout');
+      throw invalid();
+    }
   }
   async start(request:StartRequest,principal?:Principal){
     if(!principal||principal.tenant!==this.#config.owner.tenant||principal.actor!==this.#config.owner.actor||
@@ -73,7 +87,7 @@ export class HttpsAgentDriver implements Driver{
       if(previous.request.prompt!==request.prompt)throw invalid();
       return previous.started;
     }
-    if(this.#attempts.size>=256)throw invalid();
+    if(this.#attempts.size>=256||this.providerAvailability.state!=='ready')throw invalid();
     const frozen=Object.freeze({...request}),owned=this.#config.owner;
     const result=Promise.withResolvers<{externalId:string}>();
     const entry:Attempt={request:frozen,started:result.promise};
