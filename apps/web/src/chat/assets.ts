@@ -164,7 +164,7 @@ function record(value,id){
   if(!task||!uuid.test(task.id)||(id&&id!==task.id)||!Object.hasOwn(labels,task.state))throw Error('task');
   return task;
 }
-function history(payload){
+function parseHistory(payload){
   const items=production?payload?.items:payload?.tasks;
   if(!Array.isArray(items)||items.length>40)throw Error('history');
   // The chat lane shows Web tasks only; original IM threads remain in the scoped workbench.
@@ -203,7 +203,7 @@ function renderHistory(items){
   }
 }
 function updateHistory(value){
-  lastItems=history(value);lastHistory=Date.now();
+  lastItems=parseHistory(value);lastHistory=Date.now();
   for(const row of lastItems){const cached=remember(row.id);if(cached.id!==selected||!cached.loaded)cached.state=row.state;}
   renderHistory(lastItems);paint();
 }
@@ -350,21 +350,42 @@ function decide(row,decision){
   return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
-$('connect').addEventListener('submit',async event=>{
-  event.preventDefault();
-  const key=$('token').value.trim();
+async function connect(key,acceptance=false){
   if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
   const session=new AbortController();session.key=key;connecting=session;
   $('connect').querySelector('button').disabled=true;showStatus('正在连接…');
   try{
-    const value=await request(session,listPath);history(value);
+    const value=await request(session,listPath);parseHistory(value);
     if(connecting!==session||session.signal.aborted)return;
     who=session;connecting=undefined;$('token').value='';
-    ui();updateHistory(value);showStatus('已连接。');$('message').focus();void schedule(session);
+    ui();updateHistory(value);
+    if(acceptance){
+      $('message').value='只回复「Rundo 本机验收通过」，不要调用工具或读写文件。';
+      showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
+    }else showStatus('已连接。');
+    $('message').focus();void schedule(session);
   }catch{
     if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus('连接未确认，请检查令牌和本机服务。');}
   }
-});
+}
+$('connect').addEventListener('submit',event=>{event.preventDefault();void connect($('token').value.trim());});
+async function openLocalAcceptance(){
+  if(!production||location.origin!==('http://127.0.0.1:'+location.port))return;
+  const grant=/^#rundo-try=([a-f0-9]{48})$/.exec(location.hash)?.[1];
+  if(!grant)return;
+  // The one-use grant must not remain in browser history, even on error.
+  window.history.replaceState(null,'',location.pathname+location.search);
+  showStatus('正在连接临时验收…');
+  try{
+    const result=await fetch('/v1/runtime/local-acceptance/connect',{method:'POST',cache:'no-store',
+      credentials:'omit',redirect:'error',headers:{'content-type':'application/json'},
+      body:JSON.stringify({code:grant}),signal:AbortSignal.timeout(4000)});
+    if(!result.ok)throw Error('acceptance');
+    const {token}=await result.json();
+    if(typeof token!=='string'||!digest.test(token))throw Error('acceptance');
+    await connect(token,true);
+  }catch{showStatus('验收链接已使用或过期。请停止并重新运行 npm run try:codex。');}
+}
 $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock();$('token').focus();});
 $('new').addEventListener('click',()=>{
   if(sending||draft||!who)return;
@@ -413,5 +434,6 @@ $('form').addEventListener('submit',async event=>{
   }catch(e){recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');}
   finally{if(same(session)){sending=false;ui();$('message').focus();}}
 });
+void openLocalAcceptance();
 `;
 }

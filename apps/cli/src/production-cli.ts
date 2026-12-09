@@ -12,6 +12,7 @@ const usage=[
   'rundo daemon tunnel <私有配置文件>',
   'rundo daemon task-submit <请求 ID> （从标准输入读取任务）',
   'rundo up --web （本机 Web）',
+  'rundo try --codex [--adapter <入口绝对路径>] （临时本机验收）',
   'rundo up --local | daemon status | daemon task-status <任务 ID> | daemon task-cancel <任务 ID>',
   'rundo agent catalog | plan <name> | auth <name> | add --builtin <name> [--install <manager>]',
   'rundo agent install <name> <manager> | list',
@@ -59,6 +60,10 @@ try{
       const {interactiveInit}=await import('./commands/guided-init.ts');
       console.log(JSON.stringify(await interactiveInit(await daemonEnvironment())));
     }else console.log(JSON.stringify(await daemonCommand(['init'],await daemonEnvironment())));
+  }
+  else if(command==='try'&&args[0]==='--codex'&&(args.length===1||args.length===3&&args[1]==='--adapter'&&args[2])){
+    const {tryLocalCodex}=await import('./commands/try-codex.ts');
+    await tryLocalCodex(import.meta.url,args[2]);
   }
   else if(command==='up'&&args.length===1&&args[0]==='--web'){
     const {upLocalWeb}=await import('./commands/web-up.ts');

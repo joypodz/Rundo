@@ -15,6 +15,20 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 
 [查看各目录的职责和入口](docs/project-layout.md) · [V2.0 迁移顺序与验收门槛](docs/v20-baseline.md) · [V1.9 ACP 协议验收记录](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
 
+## 本机快速验收 Codex
+
+在已安装仓库依赖（Node.js 24）和可信 Codex ACP npm 适配器的 Mac/Linux 上运行：
+
+```sh
+npm run try:codex
+```
+
+打开终端输出的 `chat` 链接。临时工作区、SQLite 和本机登记会自动创建；**不用准备 `server.json`，也不用手动输入令牌**。页面会填好一条测试消息，点击「交给 Agent」再单独批准。链接一次有效，5 分钟过期，仅限本机回环。退出按 Ctrl+C，临时数据随正常退出清理。该入口不触碰常用配置，不安装或登录 Agent，不自动发送任务，也不是操作系统沙盒。
+
+如果适配器装在自定义目录，使用 `npm run try:codex -- --adapter /绝对路径/node_modules/.bin/codex-acp`。如果尚未安装，按 [Codex ACP 安装指引](https://github.com/agentclientprotocol/codex-acp#installation)安装后再试；Codex ACP 账号须先在本机准备好。
+
+在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行脚本可用 npm：`npm run dev:local` 直接从源码启动已有的私有配置，不必反复构建 CLI；`npm run try:codex` 单独用于一次性验收。修改服务端代码后，按 Ctrl+C 停止再启动，避免在有任务时静默重启。
+
 ## V2.2：从源码启动本机 Web 工作台
 
 需要 Node.js 24 和项目声明的 pnpm 版本。以下是 macOS / Linux 的回环配置；不开放公网端口，不需要 Redis、PostgreSQL 或容器。
