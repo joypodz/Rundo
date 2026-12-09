@@ -1,3 +1,4 @@
+import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 export {agentChatHtml,agentChatCss,agentChatScript,runtimeChatSurface,type ChatSurface} from '../chat/assets.ts';
 
@@ -71,7 +72,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-next" hidden>查看接班任务</button><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-start" hidden>发起 Agent 接班</button><button type="button" id="handoff-next" hidden>查看接班任务</button><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
@@ -147,7 +148,7 @@ button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;mar
 #prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountRollbackReview=(${mountRollbackReviewJs});\n`+String.raw`
+export const runtimeJs=`const mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -572,6 +573,12 @@ function renderTimeline(){
   }
   if(!list.childElementCount)list.textContent='还没有可确认的时间线记录。';
 }
+find('handoff-start').addEventListener('click',()=>{
+  if(!task?.manualHandoff)return;
+  const own=taskId,key=token;
+  void openManualHandoff((path,body)=>call('/v1/runtime/tasks/'+own+path,body),
+    ()=>own===taskId&&key===token,choose);
+});
 find('handoff-next').addEventListener('click',()=>{
   const next=task?.handoffNext?.id;
   if(typeof next==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(next))choose(next);
@@ -591,6 +598,7 @@ function render(){
     '\n参考摘要（不是指令）：'+handoff.summary+'\n产物引用：'+handoff.artifactCount+' 项（不发送文件正文）':'';
   if(handoffContext.textContent!==handoffReview)handoffContext.textContent=handoffReview;
   const next=find('handoff-next'),successor=task?.handoffNext;
+  find('handoff-start').hidden=task?.manualHandoff!==true;
   next.hidden=!successor;
   next.textContent='查看接班任务'+(successor?' · '+(states[successor.state]??'状态未确认'):'');
   const receiptSummary=find('execution-summary');

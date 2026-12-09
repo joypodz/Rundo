@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -262,18 +262,25 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         const permitted=await sourceFor(tx,plan,true);
         if(!permitted)return {kind:'blocked'};
         const prior=await savedClaim(tx,plan.fromSessionId);
-        if(prior)return prior.plan_digest===plan.digest&&prior.source_attempt===plan.fromAttemptId&&
-          prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
-          {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
-          {kind:'blocked'};
-        if(['succeeded','failed','cancelled'].includes(permitted.source.state)&&
-          (await this.acpRetirement(who,plan.fromSessionId,tx))?.sourceConfigurationRevision!==plan.sourceConfigurationRevision)
+        const isTerminal=['succeeded','failed','cancelled'].includes(permitted.source.state);
+        const retired=isTerminal&&(await this.acpRetirement(who,plan.fromSessionId,tx))?.sourceConfigurationRevision===plan.sourceConfigurationRevision;
+        if(authority.retiredOnly&&!retired)return {kind:'blocked'};
+        if(prior){
+          if(prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
+            prior.target_driver!==permitted.binding.targetDriverId)return {kind:'blocked'};
+          if(typeof prior.successor_id==='string')return {kind:'replayed',
+            receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}};
+          if(authority.retiredOnly&&retired&&await this.handoffRevision(who,plan.fromSessionId,tx)===plan.sourceRevision)
+            return {kind:'acquired',fence:prior.fence};
           return {kind:'blocked'};
+        }
+        if(isTerminal&&!retired)return {kind:'blocked'};
         if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
           await this.handoffRevision(who,plan.fromSessionId,tx)!==plan.sourceRevision)return {kind:'blocked'};
         if(resolveHandoffAdmission(authority,plan,permitted.source.driverId)?.targetDriverId!==permitted.binding.targetDriverId)
           return {kind:'blocked'};
         const fence=randomUUID();
+        if(authority.retiredOnly)return {kind:'acquired',fence};
         await tx.query(`INSERT INTO rundo_runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver)
           VALUES($1,$2,$3,$4,$5)`,[plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId]);
         return {kind:'acquired',fence};
@@ -287,8 +294,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         const retirement=await this.acpRetirement(who,plan.fromSessionId,tx);
         if(retirement?.receiptId!==proof.receiptId||retirement.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return;
         const {source,binding}=permitted,prior=await savedClaim(tx,source.id);
-        if(!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||prior.fence!==fence||
-          prior.target_driver!==binding.targetDriverId||prior.successor_id!==null)return;
+        if(prior?(prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||prior.fence!==fence||
+          prior.target_driver!==binding.targetDriverId||prior.successor_id!==null):
+          (!authority.retiredOnly||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(fence)||
+            await this.handoffRevision(who,source.id,tx)!==plan.sourceRevision))return;
         const terminal=(await tx.query<{status:string}>(`SELECT status FROM rundo_runtime_final_receipts
           WHERE task_id=$1 AND external_id=$2`,[source.id,plan.fromAttemptId])).rows[0];
         if(!terminal)return;
@@ -307,6 +316,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
               [source.id,item.id,item.sha256])).rows.length)return;
           }
         }
+        if(!prior)await tx.query(`INSERT INTO rundo_runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver)
+          VALUES($1,$2,$3,$4,$5)`,[source.id,plan.fromAttemptId,plan.digest,fence,binding.targetDriverId]);
         // All rows, including the isolated context and operator-visible marker, commit together.
         const id=randomUUID(),approval=randomUUID();
         await tx.query(`INSERT INTO rundo_runtime_tasks
@@ -336,6 +347,14 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   async handoffLaunchPin(who:Principal,id:string){
     const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_'),key(who,id));
     return approvedLaunchPin(rows[0],this.#clock());
+  }
+  expireHandoffApprovals(who:Principal,driverId:string){
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      const {rows}=await tx.query<{id:string}>(expiredHandoffApprovalsSql('rundo_runtime_'),[who.tenant,who.actor,driverId,now]);
+      for(const {id} of rows)await this.#expire(tx,who,id);
+      return rows.length;
+    });
   }
   dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number){
     if(!Number.isSafeInteger(limit)||limit<1||limit>16||after.length>36)throw invalid();

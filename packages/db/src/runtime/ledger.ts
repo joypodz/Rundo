@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -285,15 +285,24 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         const permitted=sourceFor(plan);
         if(!permitted)return {kind:'blocked'};
         const prior=this.#db.prepare('SELECT * FROM runtime_handoffs WHERE source_id=?').get(plan.fromSessionId);
-        if(prior)return prior.plan_digest===plan.digest&&prior.source_attempt===plan.fromAttemptId&&
-          prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
-          {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
-          {kind:'blocked'};
-        if(['succeeded','failed','cancelled'].includes(permitted.source.state)&&
-          this.acpRetirement(who,plan.fromSessionId)?.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return {kind:'blocked'};
+        const isTerminal=['succeeded','failed','cancelled'].includes(permitted.source.state);
+        const retired=isTerminal&&this.acpRetirement(who,plan.fromSessionId)?.sourceConfigurationRevision===plan.sourceConfigurationRevision;
+        if(authority.retiredOnly&&!retired)return {kind:'blocked'};
+        if(prior){
+          if(prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
+            prior.target_driver!==permitted.binding.targetDriverId)return {kind:'blocked'};
+          if(typeof prior.successor_id==='string')return {kind:'replayed',
+            receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}};
+          // Re-enter only this same fenced plan when retirement is already a durable fact.
+          if(authority.retiredOnly&&retired&&typeof prior.fence==='string'&&this.handoffRevision(who,plan.fromSessionId)===plan.sourceRevision)
+            return {kind:'acquired',fence:prior.fence};
+          return {kind:'blocked'};
+        }
+        if(isTerminal&&!retired)return {kind:'blocked'};
         if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
           this.handoffRevision(who,plan.fromSessionId)!==plan.sourceRevision)return {kind:'blocked'};
         const fence=randomUUID();
+        if(authority.retiredOnly)return {kind:'acquired',fence};
         this.#db.prepare('INSERT INTO runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver) VALUES(?,?,?,?,?)')
           .run(plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId);
         return {kind:'acquired',fence};
@@ -303,10 +312,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         const permitted=sourceFor(plan);
         const prior=this.#db.prepare('SELECT * FROM runtime_handoffs WHERE source_id=?').get(plan.fromSessionId);
         const retirement=this.acpRetirement(who,plan.fromSessionId);
-        if(!permitted||!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
-          prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null||
-          !['succeeded','failed','cancelled'].includes(permitted.source.state)||
+        if(!permitted||!['succeeded','failed','cancelled'].includes(permitted.source.state)||
           !validHandoffRetirement(who,plan,proof)||retirement?.receiptId!==proof.receiptId||retirement.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return;
+        if(prior?(prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
+          prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null):
+          (!authority.retiredOnly||!runtimeUuid.test(fence)||this.handoffRevision(who,plan.fromSessionId)!==plan.sourceRevision))return;
         const terminal=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
           .get(plan.fromSessionId,plan.fromAttemptId);
         if(typeof terminal?.status!=='string')return;
@@ -322,6 +332,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
           const find=this.#db.prepare('SELECT 1 FROM runtime_artifacts WHERE task_id=? AND id=? AND sha256=?');
           if(plan.artifacts.some(a=>!find.get(plan.fromSessionId,a.id,a.sha256)))return;
         }
+        // Read-only retirement does not need a durable preflight lock. Publish the fence and
+        // successor in this transaction, so a transient competing writer cannot strand a draft.
+        if(!prior)this.#db.prepare('INSERT INTO runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver) VALUES(?,?,?,?,?)')
+          .run(plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId);
         // Copy the trusted origin from the source task. Separate instruction from prior context.
         const created=this.#createTask(who,{channel:permitted.source.channel,installation:permitted.source.installation,
           thread:permitted.source.thread,messageId:'handoff:'+fence,text:plan.nextInstruction},
@@ -349,6 +363,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   handoffLaunchPin(who:Principal,id:string){
     const row=this.#db.prepare(launchPinSql('runtime_')).get(...whoKey(who,id)) as LaunchRow|undefined;
     return approvedLaunchPin(row,this.#clock());
+  }
+  expireHandoffApprovals(who:Principal,driverId:string){
+    return this.#tx(()=>{
+      const rows=this.#db.prepare(expiredHandoffApprovalsSql('runtime_')).all(who.tenant,who.actor,driverId,this.#now());
+      for(const {id} of rows){
+        this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(String(id));
+        this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,String(id)));
+      }
+      return rows.length;
+    });
   }
   dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number){
     if(!Number.isSafeInteger(limit)||limit<1||limit>16||after.length>36)throw error();

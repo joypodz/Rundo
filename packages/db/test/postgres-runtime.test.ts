@@ -1039,3 +1039,47 @@ test('PostgreSQL opt-in handoff runner launches the pinned ACP target, preservin
   assert.equal(JSON.parse(calls[1].prompt[1].text.split('\n')[1]).summary,request.source.publicSummary);
   assert.equal(await app.startHandoff(id),'not-started');
 });
+
+test('PostgreSQL production workbench queues one manual preview only for the attested retired source',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const pg=new PGlite();const closes:Array<()=>Promise<void>>=[];
+  t.after(async()=>{try{await Promise.all(closes.map(close=>close()));}finally{await pg.close();}});
+  await pg.exec(postgresRuntimeMigration);
+  let now=Date.now();
+  const clock=()=>now;
+  const ledger=new PostgresRuntimeRepository(pg,clock),scope={...handoffScope,threadId:'direct'};
+  const row=(await ledger.receive(owner,first,'agent-a',900_000,{workspace:scope.workspace,mode:'direct'})).task;
+  await ledger.decideApproval(owner,row.id,{approvalId:row.approval.id,actionDigest:row.approval.actionDigest,decision:'approve'});
+  assert.equal(await ledger.begin(owner,row.id),true);
+  await ledger.attach(owner,row.id,'manual-source');
+  const target={driverId:'agent-b',agentId:'alternate',revision:'b2'.repeat(32),enforcedAccess:'read' as const,
+    agent:{executable:'/fixture/never-started',cwd:'/fixture/workspace',args:[]},current:()=>true,
+    grant:{owner:owner.actor,workspace:scope.workspace,root:'/fixture/workspace'}};
+  const app=createPostgresRuntimeApp({store:pg,owner,clock,ownerToken:'ab'.repeat(32),driverId:'agent-a',hooks:{async bind(){return undefined;},onText(){}},
+    handoffTarget:{driverId:'agent-b',lookupTarget:()=>target,manual:{targets:[{id:'alternate',label:'Alternate'}],
+      source:(_scope,revision)=>revision===handoffConfigRevision?{agentId:'agent-a',access:'read'}:undefined}}});
+  closes.push(app.close);
+  const base='/v1/runtime/tasks/'+row.id,headers={authorization:'Bearer rundo-owner-'+'ab'.repeat(32),'content-type':'application/json'};
+  const post=(suffix:string,data:object)=>app.app.request(base+'/handoff/'+suffix,{method:'POST',headers,body:JSON.stringify(data)});
+  const input={targetAgentId:'alternate',nextInstruction:'follow the original task'};
+  assert.equal((await post('preview',input)).status,409);
+  assert.equal(await ledger.recordLocalFinal(owner,row.id,'manual-source',{state:'succeeded',summary:'old result'}),true);
+  assert.equal(await ledger.recordAcpRetirement(owner,{owner:owner.actor,workspace:scope.workspace,runId:row.id,
+    externalId:'manual-source',sessionId:'old-wire-session',receiptId:randomUUID(),processGroupGone:true,backgroundClear:true,
+    sourceConfigurationRevision:handoffConfigRevision}),true);
+  assert.deepEqual(await (await app.app.request(base+'/handoff-options',{headers})).json(),
+    {targets:[{id:'alternate',label:'Alternate'}],artifacts:[]});
+  const {review}=await (await post('preview',input)).json();
+  assert.equal(review.summary,'old result');assert.equal(review.access,'read');
+  const select={id:review.id,digest:review.digest};
+  const result=await post('submit',select);assert.equal(result.status,201);
+  const {taskId}=await result.json();
+  assert.equal((await ledger.get(owner,taskId))?.approval.state,'pending');
+  assert.equal((await ledger.get(owner,taskId))?.externalId,null);
+  assert.deepEqual(await (await post('submit',select)).json(),{taskId});
+  assert.equal((await post('preview',input)).status,409);
+  now=(await ledger.get(owner,taskId))!.approval.expiresAt;
+  await app.pump();
+  assert.equal((await ledger.get(owner,taskId))?.state,'cancelled');
+  assert.equal((await ledger.get(owner,taskId))?.approval.state,'expired');
+});

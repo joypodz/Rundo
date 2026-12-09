@@ -3,11 +3,13 @@ import {matchesHandoffLaunch,type HandoffAccess,type HandoffScope} from '@rundo/
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import type {ExecutionRepository,HandoffLaunchInput,LocalAcpExitRecord,ObserveHandoffLaunch} from '@rundo/db';
 import {AcpLocalAgentDriver,type Authorization,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import type {ManualHandoffRegistration} from '../session/manual-handoff.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 
 type Result<T>=T|Promise<T>;
 type Terminal=Exclude<RemoteStatus,{state:'running'}>;
 type Store=ExecutionRepository&Readonly<{
+  expireHandoffApprovals(who:Principal,driverId:string):Result<number>;
   dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number):Result<string[]>;
   handoffLaunchInput(who:Principal,id:string):Result<HandoffLaunchInput|undefined>;
   beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch):Result<string|void>;
@@ -23,7 +25,7 @@ export type EnrolledHandoffTarget=Readonly<{
   current:Authorization;
 }>;
 export type LookupHandoffTarget=(scope:Readonly<HandoffScope>,agentId:string)=>EnrolledHandoffTarget|undefined;
-export type HandoffRuntimeRegistration=Readonly<{driverId:string;lookupTarget:LookupHandoffTarget;dispatchApproved?:boolean}>;
+export type HandoffRuntimeRegistration=Readonly<{driverId:string;lookupTarget:LookupHandoffTarget;dispatchApproved?:boolean;manual?:ManualHandoffRegistration}>;
 export function validHandoffRuntimeRegistration(registration:HandoffRuntimeRegistration|undefined,ordinaryDriverId:string){
   return !registration||registration.driverId!==ordinaryDriverId&&
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(registration.driverId)&&typeof registration.lookupTarget==='function'&&
@@ -144,7 +146,9 @@ export function createHandoffAcpWorker(store:Store,driverId:string,lookupTarget:
     }catch{return 'unconfirmed' as const;}
     finally{attachment.resolve(attempt.handle);if(!attached)attempts.delete(mapKey);}
   }
-  async function poll(){
+  async function poll(owner:Principal){
+    if(closed)return;
+    await store.expireHandoffApprovals(owner,driverId);
     for(const [key,entry] of attempts){
       if(closed)break;
       if(!entry.handle)continue;

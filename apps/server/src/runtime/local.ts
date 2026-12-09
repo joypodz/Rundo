@@ -42,7 +42,7 @@ export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegis
     .catch(error=>{enrolled.close();throw error;});
   const wake=stateBusWorkerWake(memoryStateBus());
   try{
-    const runtime=createRuntimeApp({db,acceptanceRedeem,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
+    const runtime=createRuntimeApp({db,acceptanceRedeem,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,handoffTarget:enrolled.handoffTarget,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,exclusiveWorkspaceReady:enrolled.exclusiveWorkspaceReady,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake).catch(error=>{

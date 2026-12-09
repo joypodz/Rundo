@@ -1,0 +1,154 @@
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {lstat,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {expect,it} from 'vitest';
+import {enrollLocalRuntime} from '../../apps/server/src/runtime/local-enrollment.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
+
+const cli=fileURLToPath(new URL('../../apps/cli/src/production-cli.ts',import.meta.url));
+const peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+const base='/v1/runtime/tasks';
+const instruction='synthetic approved text',artifactBytes='private body must not travel automatically';
+const skip=!['linux','darwin'].includes(process.platform);
+type Row={id:string;state:string;manualHandoff?:boolean;handoffNext?:{id:string;state:string};
+  handoffReview?:{artifactCount:number;access:string};approval:{id:string;actionDigest:string;state:string}};
+
+async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>){
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-manual-handoff-')));
+  try{await test(await setup(root));}finally{await rm(root,{recursive:true,force:true});}
+}
+async function setup(root:string){
+  const directory=join(root,'home'),project=join(root,'work'),log=join(root,'successor.log');
+  const executable=await realpath(process.execPath);
+  await mkdir(project,{mode:0o700});await initLocalToken(directory);
+  await writeFile(join(project,'evidence.txt'),artifactBytes,{mode:0o600});
+  const token=await readLocalToken(directory);
+  const config={directory,tenant:'fixture',owner:'owner',port:0,artifacts:true,
+    agent:{workspace:'project',root:project,executable,args:[peer,'proved-terminal'],searchPath:[project],handoffExitProof:true},
+    handoff:{policy:'same-host-unrestricted' as const,agentId:'alternate',label:'Alternate ACP',executable,
+      args:[peer,'handoff-proof','durable-fixture',log]},
+  };
+  await writeFile(join(directory,'server.json'),JSON.stringify(config),{mode:0o600});
+  return {root,config,log,token};
+}
+async function withServer(test:(arg:{url:string;log:string;token:string;source:Row;send(path:string,body?:object,headers?:Record<string,string>):Promise<Response>;read(id:string):Promise<Row>;approve(row:Row):Promise<Response>;signal:AbortSignal})=>Promise<void>){
+  await withConfig(async({root,config,token,log})=>{
+    const child=spawn(process.execPath,[cli,'up','--web'],{cwd:root,env:{HOME:root,RUNDO_HOME:config.directory,PATH:'',LANG:'C.UTF-8'},
+      stdio:['ignore','pipe','pipe']});
+    const closed=once(child,'close'),lines=createInterface({input:child.stdout});
+    let stderr='';
+    child.stderr.on('data',data=>{stderr+=String(data).slice(0,1000);});
+    const signal=AbortSignal.timeout(15_000);
+    try{
+      const [line]=await Promise.race([once(lines,'line',{signal}),closed.then(()=>{throw Error(stderr);})]);
+      const {url}=JSON.parse(line) as {url:string};
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const send=(path:string,body?:object,headers:Record<string,string>={})=>fetch(url+base+path,{signal,redirect:'error',
+        method:body?'POST':'GET',headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json',...headers},
+        ...(body?{body:JSON.stringify(body)}:{})});
+      const read=async(id:string)=>(await (await send('/'+id)).json() as {task:Row}).task;
+      const approve=(row:Row)=>send('/'+row.id+'/approval',{approvalId:row.approval.id,actionDigest:row.approval.actionDigest,decision:'approve'});
+      const received=await send('',{messageId:crypto.randomUUID(),text:instruction});
+      expect(received.status).toBe(201);
+      const {task:source}=await received.json() as {task:Row};
+      expect((await (await send('/'+source.id+'/handoff-options')).json()).targets).toEqual([]);
+      expect((await approve(source)).status).toBe(200);
+      for(;;){
+        const row=await read(source.id);
+        if(row?.state==='succeeded'&&row.manualHandoff)break;
+        await delay(50,undefined,{signal});
+      }
+      await test({url,source,token,log,send,read,approve,signal});
+    }finally{
+      lines.close();child.kill('SIGTERM');await closed;
+    }
+  });
+}
+
+it.skipIf(skip)('opts in one distinct native target without accepting a guessed sandbox label or absent exit proof',()=>withConfig(async({config})=>{
+  const setup=await enrollLocalRuntime(config);
+  try{
+    expect(setup.handoffTarget?.manual?.targets).toEqual([{id:'alternate',label:'Alternate ACP'}]);
+    const scope={tenant:config.tenant,owner:config.owner,workspace:config.agent.workspace,threadId:'direct'};
+    const revision=setup.handoffSource!.configurationRevision;
+    expect(setup.handoffTarget?.manual?.source(scope,revision)).toEqual({agentId:'local-acp',access:'unrestricted'});
+    expect(setup.handoffTarget?.manual?.source(scope,'0'.repeat(64))).toBeUndefined();
+    expect(setup.handoffTarget?.lookupTarget({...scope,owner:'wrong-owner'},'alternate')).toBeUndefined();
+    expect(setup.handoffTarget?.lookupTarget(scope,'alternate')?.enforcedAccess).toBe('unrestricted');
+    await expect(enrollLocalRuntime({...config,handoff:{...config.handoff,policy:'read-only'}})).rejects.toMatchObject({code:'CONFIG_FIELDS'});
+    await expect(enrollLocalRuntime({...config,agent:{...config.agent,handoffExitProof:false}})).rejects.toMatchObject({code:'CONFIG_FIELDS'});
+    await expect(enrollLocalRuntime({...config,handoff:{...config.handoff,args:config.agent.args}})).rejects.toMatchObject({code:'CONFIG_FIELDS'});
+  }finally{setup.close();}
+}));
+
+it.skipIf(skip)('from the actual up --web command previews a source and files, deduplicates submit, and starts only after separate approval',()=>withServer(async({source,log,send,read,approve,signal})=>{
+  const importFile=await send('/'+source.id+'/artifacts',{relativePath:'evidence.txt'});
+  expect(importFile.status).toBe(200);
+  const {item}=await importFile.json();
+  expect((await (await send('/'+source.id+'/handoff-options')).json())).toEqual({
+    targets:[{id:'alternate',label:'Alternate ACP'}],artifacts:[{id:item.id,name:item.name}],
+  });
+  const prepare='/'+source.id+'/handoff/preview',submit='/'+source.id+'/handoff/submit';
+  const input={targetAgentId:'alternate',nextInstruction:instruction,artifactIds:[item.id]};
+  expect((await send(prepare,{...input,artifactIds:[crypto.randomUUID()]})).status).toBe(409);
+  expect((await send(prepare,input,{origin:'https://cross.example'})).status).toBe(403);
+  expect((await send(prepare,{...input,executable:'/arbitrary/path'})).status).toBe(400);
+  const {review}=await (await send(prepare,input)).json();
+  expect(review).toMatchObject({access:'unrestricted',target:'Alternate ACP',instruction,summary:'fixture output',artifacts:[item.name]});
+  expect(JSON.stringify(review)).not.toContain(artifactBytes);
+  expect((await read(source.id)).handoffNext).toBeUndefined();
+  expect((await send(submit,{id:review.id,digest:'1'.repeat(64)})).status).toBe(409);
+  const receipts=await Promise.all([send(submit,{id:review.id,digest:review.digest}),send(submit,{id:review.id,digest:review.digest})]);
+  expect(receipts.map(r=>r.status)).toEqual([201,201]);
+  const [first,second]=await Promise.all(receipts.map(r=>r.json() as Promise<{taskId:string}>));
+  expect(first).toEqual(second);
+  const row=await read(first!.taskId);
+  expect(row).toMatchObject({state:'queued',approval:{state:'pending'},handoffReview:{artifactCount:1,access:'unrestricted'}});
+  await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+  expect((await approve(row)).status).toBe(200);
+  for(;;){
+    if((await read(row.id)).state==='succeeded')break;
+    await delay(50,undefined,{signal});
+  }
+  expect((await read(source.id)).handoffNext).toEqual({id:row.id,state:'succeeded'});
+  const body=await readFile(log,'utf8'),events=body.trim().split('\n').map(line=>JSON.parse(line));
+  expect(events.map(event=>event.event)).toEqual(['spawn','prompt']);
+  expect(JSON.parse(events[1].prompt[1].text.split('\n')[1]).artifacts).toEqual([{id:item.id,sha256:item.sha256}]);
+  expect(body).not.toContain(artifactBytes);
+}),20000);
+
+if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
+  const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
+  it.each(['/','/chat'])('Chromium previews and launches a manual handoff in %s',path=>withServer(async({url,source,token,log,read,signal})=>{
+    const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
+    const browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
+    try{
+      const context=await browser.newContext({serviceWorkers:'block'});
+      await context.route('**/*',(route:{request():{url():string};continue():Promise<void>;abort():Promise<void>})=>
+        new URL(route.request().url()).origin===url?route.continue():route.abort());
+      const page=await context.newPage();page.setDefaultTimeout(6000);
+      const prefix=path==='/chat'?'chat-':'';
+      await page.goto(url+path);await page.locator('#'+prefix+'token').fill(token);await page.locator('#'+prefix+'connect button').click();
+      await page.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
+      await page.getByRole('button',{name:'发起 Agent 接班'}).click();
+      const dialog=page.getByRole('dialog',{name:'发起 Agent 接班'});
+      await dialog.getByRole('textbox',{name:'给新 Agent 的指令'}).fill(instruction);
+      await dialog.getByRole('button',{name:'预览接班'}).click();
+      await dialog.getByText('接班 Agent：Alternate ACP · 与原 Agent 相同的主机访问，不是沙盒',{exact:true}).waitFor();
+      await dialog.getByRole('button',{name:'创建待审批接班任务'}).click();
+      await page.getByRole('button',{name:'批准执行'}).waitFor({state:'visible'});
+      await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+      await page.getByRole('button',{name:'批准执行'}).click();
+      for(;;){
+        if((await read(source.id)).handoffNext?.state==='succeeded')break;
+        await delay(50,undefined,{signal});
+      }
+    }finally{await browser.close();}
+  }),25000);
+}

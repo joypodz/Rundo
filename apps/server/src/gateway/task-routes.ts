@@ -17,6 +17,7 @@ import type {StatusDeliveryPort} from '@rundo/db/runtime-status-delivery';
 import type {channelStatusSender} from './channel-status.ts';
 import {OperatorControls,type OperatorControlStore} from '../runtime/operator-controls.ts';
 import {acceptedRuntimeSource} from './channel-intake.ts';
+import type {createManualHandoff} from '../session/manual-handoff.ts';
 import {streamRuntimeOutput} from '../session/output-stream.ts';
 import type {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 
@@ -30,7 +31,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -52,7 +53,7 @@ function detail(t:Task){
 
 /** Explicit production task entry; callers supply an authenticated ledger and select the driver. */
 export function makeRuntimeTaskRoutes(config:Config){
-  const {driverId,clock=Date.now,controls,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences}=config;
+  const {driverId,clock=Date.now,controls,ledger,memories,externalSources,statusDelivery,authenticate,readApprovals,orchestration,followups,plans,artifacts,timeline,preferences,manualHandoff}=config;
   if(!/^[a-z][a-z0-9-]{0,63}$/.test(driverId))throw Error('无效运行驱动');
   const app=new Hono<{Variables:{actor:Principal}}>();
   app.use('/v1/runtime/tasks*',async(c,next)=>{
@@ -87,6 +88,32 @@ export function makeRuntimeTaskRoutes(config:Config){
     // authenticate here and separately elect to apply the normal worktree-bound preview.
     return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&statusDelivery.sender.stillBound(task)&&
       await statusDelivery.store.view(who,task.id,'rollback')==='sent';
+  }
+  if(manualHandoff){
+    app.get('/v1/runtime/tasks/:id/handoff-options',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      return c.json(await manualHandoff.catalog(who,task.id));
+    });
+    app.post('/v1/runtime/tasks/:id/handoff/:step',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),step=c.req.param('step');
+      if(!task||step!=='preview'&&step!=='submit')return c.json({error:'没有可接班的任务'},404);
+      if(c.req.header('sec-fetch-site')==='cross-site'||c.req.header('origin')!==undefined&&
+        c.req.header('origin')!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);
+      const body=await c.req.json().catch(()=>null);
+      if(c.req.raw.signal.aborted)return c.json({error:'接班请求已经结束'},409);
+      if(step==='preview'){
+        const input=z.strictObject({targetAgentId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+          nextInstruction:z.string().trim().min(1).max(3000).refine(s=>Buffer.byteLength(s)<=3000),artifactIds:z.array(id).max(3).optional()}).safeParse(body);
+        if(!input.success)return c.json({error:'接班请求格式无效'},400);
+        const review=await manualHandoff.preview(who,task.id,input.data);
+        return review?c.json({review}):c.json({error:'原任务尚未确认退出，或目标不可用'},409);
+      }
+      const input=z.strictObject({id,digest:hash}).safeParse(body);
+      if(!input.success)return c.json({error:'接班确认格式无效'},400);
+      const successor=await manualHandoff.submit(who,task.id,input.data);
+      return successor?c.json({taskId:successor},201):c.json({error:'预览已变更、过期或接班未确认'},409);
+    });
   }
   // Rollback never accepts a filesystem path, patch text, workspace ID, or Agent instruction.
   if(config.rollback){
@@ -276,10 +303,12 @@ export function makeRuntimeTaskRoutes(config:Config){
     // It includes the exact snapshot bytes incorporated into the existing action digest.
     const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
+    const canRequestHandoff=manualHandoff&&!isHandoff&&!successor&&['succeeded','failed','cancelled'].includes(task.state)
+      &&(await manualHandoff.options(who,task.id)).length>0;
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     return c.json({task:{...detail(task),...review,...receiptSummary,
-      ...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
+      ...(canRequestHandoff?{manualHandoff:true}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

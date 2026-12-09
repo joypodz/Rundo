@@ -5,6 +5,7 @@ import {delimiter,isAbsolute,join,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {gitRollbackAvailability,reviewAutomaticGitRollback} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from '../gateway/channel-intake.ts';
@@ -16,14 +17,17 @@ const invalid=()=>Error('本机生产运行端配置无效');
 const control=/[\x00-\x1f\x7f]/;
 const localPath=z.string().max(4096).refine(x=>isAbsolute(x)&&!control.test(x)&&parse(x).root!==x);
 const identifier=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+const localLaunch=z.strictObject({
+  label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),
+  executable:localPath,args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
+  maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
+  searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional(),
+});
 const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
-  agent:z.strictObject({label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),workspace:identifier,root:localPath,executable:localPath,
-    gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),
-    args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
-    maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
-    searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
+  agent:localLaunch.extend({workspace:identifier,root:localPath,gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional()}),
+  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted')}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -45,38 +49,77 @@ export async function enrollLocalRuntime(config:unknown){
     if(!stat.isDirectory())throw invalid();
     return stat;
   });
-  const agentIdentity=await startupStep('AGENT_PATH',async()=>{
-    if(await realpath(entry.executable)!==entry.executable)throw invalid();
-    const stat=await lstat(entry.executable,{bigint:true});
-    if(!stat.isFile()||(stat.mode&0o022n)!==0n)throw invalid();
-    return stat;
-  });
-  const paths=entry.searchPath??[];
-  const approvedPaths=await startupStep('AGENT_SEARCH',async()=>{
-    if(new Set(paths).size!==paths.length)throw invalid();
-    return Promise.all(paths.map(async path=>{
-      if(await realpath(path)!==path)throw invalid();
-      const stat=await lstat(path,{bigint:true});
-      if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
-      return {path,stat};
-    }));
-  });
   const identity=Object.freeze({tenant,actor:owner});
-  const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,
-    searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes,gitRollback:entry.gitRollback});
-  const exclusiveWorkspaceReady=entry.gitRollback==='exclusive-worktree'?gitRollbackAvailability(entry.root):undefined;
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
-  // Fingerprint the actual, pinned enrollment. This is local bookkeeping, not
-  // evidence that ACP enforces a filesystem sandbox. Do not expose it in Web/IM.
-  const handoffSource=entry.handoffExitProof===true?Object.freeze({workspace:entry.workspace,
-    configurationRevision:createHash('sha256').update(JSON.stringify([
+  const targetEntry=parsed.data.handoff;
+  if(targetEntry&&(!entry.handoffExitProof||entry.gitRollback||targetEntry.agentId==='local-acp'||
+    targetEntry.executable===entry.executable&&JSON.stringify(targetEntry.args)===JSON.stringify(entry.args)))
+    throw new LocalStartupFailure('CONFIG_FIELDS');
+  let active=true;
+  async function pin(profile:z.output<typeof localLaunch>&{gitRollback?:'exclusive-worktree'}){
+    const agentIdentity=await startupStep('AGENT_PATH',async()=>{
+      if(await realpath(profile.executable)!==profile.executable)throw invalid();
+      const stat=await lstat(profile.executable,{bigint:true});
+      if(!stat.isFile()||(stat.mode&0o022n)!==0n)throw invalid();
+      accessSync(profile.executable,constants.X_OK);
+      return stat;
+    });
+    const paths=profile.searchPath??[];
+    const approvedPaths=await startupStep('AGENT_SEARCH',async()=>{
+      if(new Set(paths).size!==paths.length)throw invalid();
+      return Promise.all(paths.map(async path=>{
+        if(await realpath(path)!==path)throw invalid();
+        const stat=await lstat(path,{bigint:true});
+        if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
+        return {path,stat};
+      }));
+    });
+    const agent:LocalAgent=Object.freeze({executable:profile.executable,args:Object.freeze([...profile.args]),cwd:entry.root,
+      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,gitRollback:profile.gitRollback});
+    // Keep the original source revision format for existing exit receipts.
+    const configurationRevision=createHash('sha256').update(JSON.stringify([
       'rundo/local-acp-enrollment/v1',tenant,owner,entry.workspace,entry.root,
-      String(rootIdentity.dev),String(rootIdentity.ino),entry.executable,
+      String(rootIdentity.dev),String(rootIdentity.ino),profile.executable,
       [agentIdentity.dev,agentIdentity.ino,agentIdentity.mode,agentIdentity.mtimeNs,agentIdentity.ctimeNs,agentIdentity.size].map(String),
       agent.args,agent.maxRunMinutes??localAcpRunMinutes.default,agent.gitRollback??null,
       approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
-    ])).digest('hex'),
-  }):undefined;
+    ])).digest('hex');
+    function current(){
+      if(!active)return false;
+      try{
+        accessSync(agent.executable,constants.X_OK);
+        const workspace=lstatSync(agent.cwd,{bigint:true}),executable=lstatSync(agent.executable,{bigint:true});
+        return workspace.isDirectory()&&executable.isFile()&&workspace.dev===rootIdentity.dev&&workspace.ino===rootIdentity.ino&&
+          // In-place executable edits also revoke this enrolment, not only replacing its inode.
+          executable.dev===agentIdentity.dev&&executable.ino===agentIdentity.ino&&executable.mode===agentIdentity.mode&&
+          executable.mtimeNs===agentIdentity.mtimeNs&&executable.ctimeNs===agentIdentity.ctimeNs&&executable.size===agentIdentity.size&&
+          approvedPaths.every(({path,stat})=>{
+            const dir=lstatSync(path,{bigint:true});
+            return dir.isDirectory()&&dir.dev===stat.dev&&dir.ino===stat.ino&&dir.mode===stat.mode;
+          });
+      }catch{return false;}
+    }
+
+    return {agent,configurationRevision,current};
+  }
+  const {agent,configurationRevision,current}=await pin(entry);
+  const exclusiveWorkspaceReady=entry.gitRollback==='exclusive-worktree'?gitRollbackAvailability(entry.root):undefined;
+  const handoffSource=entry.handoffExitProof?Object.freeze({workspace:entry.workspace,configurationRevision}):undefined;
+  let handoffTarget:HandoffRuntimeRegistration|undefined;
+  if(targetEntry){
+    const pinned=await pin(targetEntry);
+    // Both native children run with the same ambient host access. Do not present this as a sandbox.
+    const target:EnrolledHandoffTarget=Object.freeze({agent:pinned.agent,grant,driverId:'local-acp-handoff',
+      agentId:targetEntry.agentId,revision:pinned.configurationRevision,enforcedAccess:'unrestricted',
+      current:pinned.current});
+    const sameScope=(scope:{tenant:string;owner:string;workspace:string})=>scope.tenant===tenant&&
+      scope.owner===owner&&scope.workspace===grant.workspace;
+    handoffTarget=Object.freeze<HandoffRuntimeRegistration>({driverId:target.driverId,dispatchApproved:true,
+      lookupTarget:(scope,id)=>sameScope(scope)&&id===target.agentId&&pinned.current()?target:undefined,
+      manual:Object.freeze({targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
+        source:(scope,version)=>sameScope(scope)&&version===configurationRevision&&current()?
+          {agentId:'local-acp',access:'unrestricted' as const}:undefined})});
+  }
   const ownerToken=await startupStep('TOKEN_INVALID',async()=>{
     try{await lstat(join(directory,'local.token'));}catch(error){
       if(errorCode(error)==='ENOENT')throw new LocalStartupFailure('TOKEN_MISSING');
@@ -84,22 +127,6 @@ export async function enrollLocalRuntime(config:unknown){
     }
     return readLocalToken(directory);
   });
-  let active=true;
-  function current(){
-    if(!active)return false;
-    try{
-      accessSync(agent.executable,constants.X_OK);
-      const workspace=lstatSync(agent.cwd,{bigint:true}),executable=lstatSync(agent.executable,{bigint:true});
-      return workspace.isDirectory()&&executable.isFile()&&workspace.dev===rootIdentity.dev&&workspace.ino===rootIdentity.ino&&
-        // In-place executable edits also revoke this enrolment, not only replacing its inode.
-        executable.dev===agentIdentity.dev&&executable.ino===agentIdentity.ino&&executable.mode===agentIdentity.mode&&
-        executable.mtimeNs===agentIdentity.mtimeNs&&executable.ctimeNs===agentIdentity.ctimeNs&&executable.size===agentIdentity.size&&
-        approvedPaths.every(({path,stat})=>{
-          const dir=lstatSync(path,{bigint:true});
-          return dir.isDirectory()&&dir.dev===stat.dev&&dir.ino===stat.ino&&dir.mode===stat.mode;
-        });
-    }catch{return false;}
-  }
   // Neither HTTP input nor tool output can change the executable, arguments or workspace.
   function localExecutionAvailable(who:Principal){
     return who.tenant===tenant&&who.actor===owner&&current();
@@ -128,7 +155,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

@@ -6,6 +6,8 @@ export type HandoffAuthority=Readonly<{
   // Read independent, current runtime facts. Never echo request fields to satisfy these checks.
   admission(plan:HandoffPlan):HandoffAdmission|undefined;
   retire: HandoffPort['retire'];
+  // This adapter may only read an already persisted exit receipt; it has no retirement side effect.
+  retiredOnly?:true;
 }>;
 
 export function resolveHandoffAdmission(authority:HandoffAuthority,plan:HandoffPlan,sourceDriverId:string){
@@ -238,4 +240,15 @@ export function handoffLinkSql(prefix:'runtime_'|'rundo_runtime_',direction:'nex
 }
 export function handoffInboxFilter(prefix:'runtime_'|'rundo_runtime_'){
   return `EXISTS(SELECT 1 ${handoffLineage(prefix)} WHERE successor.id=t.id)`;
+}
+
+
+export function expiredHandoffApprovalsSql(prefix:'runtime_'|'rundo_runtime_'){
+  const pg=prefix==='rundo_runtime_',p=pg?['$1','$2','$3','$4']:['?','?','?','?'];
+  return `SELECT t.id FROM ${prefix}tasks t
+    JOIN ${prefix}handoffs h ON h.successor_id=t.id AND h.target_driver=t.driver_id
+    JOIN ${prefix}approvals a ON a.task_id=t.id
+    WHERE t.tenant=${p[0]} AND t.actor=${p[1]} AND t.driver_id=${p[2]}
+      AND t.state='queued' AND t.external_id IS NULL AND a.state IN ('pending','approved') AND a.expires_at<=${p[3]}
+    ORDER BY a.expires_at,t.id LIMIT 16${pg?' FOR UPDATE OF t,a':''}`;
 }

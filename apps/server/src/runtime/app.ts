@@ -15,6 +15,7 @@ import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from '../gateway/device-owner.ts';
 import {devicePairingRoutes} from '../gateway/device-pairing.ts';
+import {createManualHandoff} from '../session/manual-handoff.ts';
 import {createHandoffAcpWorker,validHandoffRuntimeRegistration,type HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
@@ -39,7 +40,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 /** Production composition root; the host owns the DB, listener and wake schedule. */
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
-  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
+  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||options.acceptanceRedeem&&options.handoffTarget||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
     (options.hostedPlugin&&(options.handoffTarget||options.acceptanceRedeem||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
       options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
@@ -96,7 +97,9 @@ export function createRuntimeApp(options:Options){
   const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
+    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined):undefined;
+  app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -147,7 +150,7 @@ export function createRuntimeApp(options:Options){
     if(closed)return Promise.resolve(0);
     notices.kick();
     pumping??=(async()=>{
-      await handoff?.poll();
+      await handoff?.poll(owner);
       if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let processed=0;
       for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
@@ -167,7 +170,7 @@ export function createRuntimeApp(options:Options){
   function close(){
     if(cleanup)return cleanup;
     // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
-    closed=true;
+    closed=true;manualHandoff?.close();
     readApprovals?.close();sessions?.close();
     return cleanup=(async()=>{
       const noticeClose=notices.close();

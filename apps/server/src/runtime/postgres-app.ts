@@ -9,6 +9,7 @@ import type {Principal} from '@rundo/protocol';
 import {PostgresRuntimeArtifacts} from '@rundo/db/postgres-runtime-artifacts';
 import type {RuntimeReadArtifact} from './artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {createManualHandoff} from '../session/manual-handoff.ts';
 import {createHandoffAcpWorker,validHandoffRuntimeRegistration,type HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
@@ -84,7 +85,9 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
-  app.route('/',makeRuntimeTaskRoutes({handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
+    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined):undefined;
+  app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -145,7 +148,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     notices.kick();
     pumping??=(async()=>{
       await writes;
-      await handoff?.poll();
+      await handoff?.poll(owner);
       if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let count=0;
       const canStart=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts;
@@ -164,7 +167,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     return pumping;
   }
   function close(){
-    ending=true;readApprovals?.close();
+    ending=true;manualHandoff?.close();readApprovals?.close();
     return closing??=(async()=>{
       const noticeClose=notices.close();
       try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}

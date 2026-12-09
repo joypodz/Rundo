@@ -1,3 +1,4 @@
+import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 import {answerRundoQuestion} from './guide.ts';
 
@@ -74,7 +75,7 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 `;
 
 export function agentChatScript(config:ChatSurface){
-  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst localReply=(${answerRundoQuestion.toString()});\nconst mountRollbackReview=(${mountRollbackReviewJs});\n`+String.raw`
+  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst localReply=(${answerRundoQuestion.toString()});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const $=id=>document.getElementById('chat-'+id);
 const tasks=surface.taskPath,listPath=surface.listPath;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -249,6 +250,11 @@ function paint(){
   if(row.availability==='no_executor'||row.availability==='unknown')
     add(reply,'p','接单时尚未确认可用的本机 Agent。任务仍保留，请检查工作台中的 Agent 接入。');
   if(row.summary)add(reply,'p',row.summary);
+  if(row.manualHandoff&&who){
+    const session=who,own=row.id;
+    action(reply,'发起 Agent 接班',()=>void openManualHandoff((path,body)=>request(session,tasks+'/'+own+path,body),
+      ()=>same(session)&&selected===own,id=>void open(id,true)));
+  }
   if(row.handoffNext)action(reply,'查看接班任务',()=>void open(row.handoffNext,true));
   if(row.gate){
     if(row.review){
@@ -288,6 +294,7 @@ async function inspect(session,row,ticket=focusTicket){
   if(!same(session)||rows.get(row.id)!==row||selected!==row.id||ticket!==focusTicket)return;
   const task=record(value,row.id),a=task.approval,p=task.promptReview;
   row.state=task.state;row.loaded=true;row.rollbackReview=task.rollbackReview===true;
+  row.manualHandoff=task.manualHandoff===true;
   row.handoffReview=task.handoffReview;
   row.handoffNext=uuid.test(task.handoffNext?.id??'')?task.handoffNext.id:undefined;
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);

@@ -258,3 +258,34 @@ it('does not backfill a legacy exit receipt or trust a plan for a different enro
     expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_handoffs').get()?.total).toBe(0);
   }finally{db.close();}
 });
+
+it('commits an already retired handoff only after the competing writer drains, without stranding a reservation',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    let now=Date.now();
+    const ledger=new SqliteRuntimeLedger(db,()=>now),input=source(ledger),proof=finalize(ledger,input);
+    const request={...input,source:{...input.source,revision:ledger.handoffRevision(owner,input.source.sessionId)!}};
+    const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',
+      messageId:randomUUID(),text:'other work in the same workspace'},'agent-other',900_000,{workspace:scope.workspace,mode:'direct'});
+    ledger.decideApproval(owner,task.id,{approvalId:task.approval!.id,actionDigest:task.approval!.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,task.id)).toBe(true);
+    ledger.attach(owner,task.id,'other-attempt');
+    const port=ledger.handoffPort(owner,{retiredOnly:true,admission,retire:async()=>proof});
+    expect(await handoffSession(request,port)).toMatchObject({state:'blocked',reason:'enqueue-unconfirmed'});
+    expect(db.prepare('SELECT COUNT(*) AS count FROM runtime_handoffs').get()?.count).toBe(0);
+    expect(await handoffSession({...request,nextInstruction:'do not use old consent'},port)).toMatchObject({state:'blocked',reason:'enqueue-unconfirmed'});
+    ledger.finish(owner,task.id,'other-attempt',{state:'succeeded',summary:'done'});
+    const claimed=await handoffSession(request,port);
+    expect(claimed.state).toBe('queued');
+    if(claimed.state!=='queued')throw Error();
+    expect(await handoffSession(request,port)).toEqual({...claimed,replayed:true});
+    const gate=ledger.get(owner,claimed.receipt.successorId)!.approval!;
+    expect(gate.state).toBe('pending');
+    ledger.decideApproval(owner,claimed.receipt.successorId,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    now=gate.expiresAt;
+    expect(ledger.expireHandoffApprovals(owner,'agent-a')).toBe(0);
+    expect(ledger.expireHandoffApprovals(owner,'agent-b')).toBe(1);
+    expect(ledger.get(owner,claimed.receipt.successorId)).toMatchObject({state:'cancelled',approval:{state:'expired'},externalId:null});
+    expect(ledger.expireHandoffApprovals(owner,'agent-b')).toBe(0);
+  }finally{db.close();}
+});

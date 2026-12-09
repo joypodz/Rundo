@@ -33,8 +33,9 @@ export type HandoffResult=
 export type HandoffPort=Readonly<{
   // Recheck the caller, source revision, target enrollment, scope and reviewed digest.
   authorize(plan:HandoffPlan):Promise<boolean>;
-  // A durable, source-attempt-unique compare-and-set, not a TTL lease. On uncertain responses
-  // leave the attempt fenced; do not silently reacquire it or start a second writer.
+  // A durable, source-attempt-unique compare-and-set, not a TTL lease, before any external
+  // effect. When retirement is already recorded and read-only, the adapter may CAS atomically
+  // with enqueue instead. An uncertain receipt is never permission to start a second writer.
   reserve(plan:HandoffPlan):Promise<
     | Readonly<{kind:'acquired';fence:string}>
     | Readonly<{kind:'replayed';receipt:HandoffReceipt}>

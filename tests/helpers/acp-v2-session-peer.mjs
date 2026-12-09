@@ -24,7 +24,7 @@ for await(const line of lines){
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
     params.prompt?.[0]?.text==='synthetic approved text'&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
-      (['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
+      ((['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)||handoff&&approvedKey==='durable-fixture')&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     if(handoff){
       appendFileSync(handoffLog,JSON.stringify({event:'prompt',prompt:params.prompt})+'\n');
       if(mode==='handoff-lose-ack')process.exit(0);
