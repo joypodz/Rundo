@@ -140,7 +140,11 @@ export async function runApprovedAcpTurn(
               foregroundLive=false;
               const reason=update.stopReason;
               if(!operatorCancel&&!pending&&reason==='end_turn')claim();
-              if(!operatorCancel&&pending){
+              const confirmedRateLimit=reason==='error'&&negotiatedFailure&&isConfirmedCodexRateLimit(update._meta);
+              // A queued follow-up was never sent. Keep the original turn's fault and exit
+              // evidence independent of this item; finally settles it without an insertion ID.
+              const retireFailedQueue=pending?.mode==='queue'&&!steerSignalled&&confirmedRateLimit;
+              if(!operatorCancel&&pending&&!retireFailedQueue){
                 // Queue waits for normal completion; steer waits for an acknowledged cancel.
                 // Never reuse a foreground snapshot while background work may still be active.
                 const expected=steerSignalled?'cancelled':'end_turn';
@@ -163,8 +167,7 @@ export async function runApprovedAcpTurn(
                 [...activity.values()].every(item=>item.closed);
               // Only an attributed ordinary finish or this operator's own cancel can support handoff.
               foregroundDrained=drained&&!retirementActivityIncomplete&&(stopReason!=='cancelled'||operatorCancel);
-              rateLimited=foregroundDrained&&!operatorCancel&&stopReason==='error'&&negotiatedFailure&&
-                isConfirmedCodexRateLimit(update._meta);
+              rateLimited=foregroundDrained&&!operatorCancel&&confirmedRateLimit;
               const terminal=drained&&stopReason!=='cancelled';
               return {foregroundEnded:true as const,stopReason,...(terminal?{evidence:{
                 backgroundClear:true as const,assistantTextSeen,

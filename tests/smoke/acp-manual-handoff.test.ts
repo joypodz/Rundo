@@ -19,7 +19,7 @@ const skip=!['linux','darwin'].includes(process.platform);
 type Row={id:string;state:string;manualHandoff?:boolean;handoffPhase?:string;handoffNext?:{id:string;state:string};
   handoffReview?:{artifactCount:number;access:string;automaticProviderReview?:boolean};approval:{id:string;actionDigest:string;state:string}};
 
-type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel'|'rate-limit-confirmed'|'rate-limit-unnegotiated'|'rate-limit-warning'|'rate-limit-busy';
+type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel'|'rate-limit-confirmed'|'rate-limit-unnegotiated'|'rate-limit-warning'|'rate-limit-busy'|'rate-limit-queued'|'rate-limit-queued-busy';
 async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>,mode:SourceMode='proved-terminal'){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-manual-handoff-')));
   try{await test(await setup(root,mode));}finally{await rm(root,{recursive:true,force:true});}
@@ -66,7 +66,7 @@ async function withServer(test:(arg:{url:string;log:string;sourceLog:string;toke
       for(;;){
         const row=await read(source.id);
         if(mode==='rate-limit-confirmed'?!!row?.handoffNext:
-          mode==='rate-limit-busy'?row?.state==='running':
+          mode==='rate-limit-busy'||mode.startsWith('rate-limit-queued')?row?.state==='running':
           mode.startsWith('rate-limit-')?row?.state==='failed':
           row?.handoffPhase===(mode==='proved-terminal'?'ready':'stop-required'))break;
         await delay(50,undefined,{signal});
@@ -190,6 +190,43 @@ it.skipIf(skip)('automatically creates just one review for a negotiated rate lim
   expect(launch.match(/"event":"spawn"/g)).toHaveLength(1);
   expect(launch).not.toContain(instruction); // The source prompt is not replayed.
 },'rate-limit-confirmed'),20000);
+
+it.skipIf(skip).each(['rate-limit-queued','rate-limit-queued-busy'] as const)
+  ('retains the original fault without inserting a claimed queue item (%s)',mode=>withServer(async({source,sourceLog,log,send,read,approve,signal})=>{
+    const prefix='/'+source.id+'/followups',text='Private queued input must not be replayed';
+    const request=await send(prefix,{requestId:crypto.randomUUID(),text,mode:'queue'});
+    expect(request.status).toBe(201);
+    const {item}=await request.json();
+    expect((await send(prefix+'/'+item.id+'/approval',{digest:item.digest,decision:'approve'})).status).toBe(200);
+    const followups=async()=>(await (await send(prefix)).json()).items as {state:string}[];
+    while((await followups())[0]?.state!=='claimed')await delay(30,undefined,{signal});
+    expect((await read(source.id)).handoffNext).toBeUndefined();
+    await writeFile(sourceLog+'.release','fixture only',{flag:'wx'});
+    const busy=mode==='rate-limit-queued-busy';
+    let parent=await read(source.id);
+    while(busy?parent.state!=='running'||(await followups())[0]?.state!=='uncertain':!parent.handoffNext){
+      await delay(50,undefined,{signal});
+      parent=await read(source.id);
+    }
+    expect(await followups()).toEqual([expect.objectContaining({id:item.id,state:'uncertain',text})]);
+    await expect(lstat(sourceLog)).rejects.toMatchObject({code:'ENOENT'});
+    await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+    if(busy){
+      expect(parent.handoffNext).toBeUndefined(); // Idle/error with a live background terminal is not retirement.
+      return;
+    }
+    expect(parent.state).toBe('failed');
+    const successor=await read(parent.handoffNext!.id);
+    expect(successor).toMatchObject({state:'queued',approval:{state:'pending'},handoffReview:{automaticProviderReview:true}});
+    await delay(400,undefined,{signal});
+    expect((await read(source.id)).handoffNext?.id).toBe(successor.id);
+    await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+    expect((await approve(successor)).status).toBe(200);
+    while((await read(successor.id)).state!=='succeeded')await delay(50,undefined,{signal});
+    const launches=await readFile(log,'utf8');
+    expect(launches.match(/"event":"spawn"/g)).toHaveLength(1);
+    expect(launches).not.toContain(text);
+  },mode),20000);
 
 it.skipIf(skip).each(['rate-limit-unnegotiated','rate-limit-warning','rate-limit-busy'] as const)
   ('does not queue a successor without an attributable, retired rate-limit failure (%s)',mode=>withServer(async({source,log,read,signal})=>{

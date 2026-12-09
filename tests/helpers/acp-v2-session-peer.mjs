@@ -1,10 +1,11 @@
 import {spawn} from 'node:child_process';
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,existsSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
 const mode=process.argv[2], approvedKey=process.argv[3],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
 const rateMode=mode?.startsWith('rate-limit-');
+const waitForQueue=mode?.startsWith('rate-limit-queued');
 const handoff=['handoff-rate-target','handoff-proof','handoff-cancel','handoff-background-cancel','handoff-lose-ack'].includes(mode);
 const handoffLog=process.argv[4];
 if(handoff)appendFileSync(handoffLog,JSON.stringify({event:'spawn'})+'\n');
@@ -16,6 +17,8 @@ for await(const line of lines){
   if(line.length>16384){process.exitCode=1;break;}
   const request=JSON.parse(line),{method,params,id}=request;
   if(request.jsonrpc!=='2.0'){process.exitCode=1;break;}
+  if(waitForQueue&&stage>=3&&method==='session/prompt')
+    appendFileSync(handoffLog,JSON.stringify({event:'unexpected-followup'})+'\n');
   if(stage===0&&method==='initialize'&&params.protocolVersion===2){
     if(['proved-terminal','busy-terminal','long-terminal'].includes(mode)&&process.env.PATH!==process.cwd()){process.exitCode=1;break;}
     const negotiated=rateMode&&mode!=='rate-limit-unnegotiated'&&params.capabilities?._meta?.jetbrains?.air?.capabilities?.includes('sessionFailure');
@@ -58,10 +61,17 @@ for await(const line of lines){
     if(rateMode){
       const failure={id:'turn-1:error',revision:1,severity:mode==='rate-limit-warning'?'warning':'error',category:'limit',
         actions:['retry'],title:'Synthetic private vendor diagnostic'};
-      update({sessionUpdate:'state_update',state:'idle',stopReason:'error',
-        background:mode==='rate-limit-busy'?[{type:'terminal',terminalId:'fixture-bg'}]:[],
+      const fail=()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'error',
+        background:mode.endsWith('-busy')?[{type:'terminal',terminalId:'fixture-bg'}]:[],
         error:{code:-32603,message:'Synthetic private vendor diagnostic'},
         _meta:{jetbrains:{air:{version:1,sessionFailure:failure}}}});
+      if(waitForQueue){
+        const timer=setInterval(()=>{
+          if(!existsSync(handoffLog+'.release'))return;
+          clearInterval(timer);fail();
+        },25);
+        timer.unref();
+      }else fail();
     }else if(mode==='rollback-clear'||mode==='rollback-unknown'){
       appendFileSync('tracked.txt','worker edit\n');
       if(mode==='rollback-clear')
