@@ -172,6 +172,9 @@ $('executor-check').addEventListener('click',async()=>{
       $('executor-status').textContent='当前未确认可用的本机 Agent。';return;
     }
     $('executor-name').textContent=result.label.slice(0,48);
+    if(result.handshake==='version_mismatch'){
+      $('executor-status').textContent='Agent 返回 ACP v1；此运行端需要 ACP v2，未检查登录。请使用支持 ACP v2 的适配器。';return;
+    }
     const connection=result.handshake==='confirmed'?'握手已确认':'握手未确认';
     const auth={authenticated:'认证已确认',unauthenticated:'尚未认证',not_required:'不要求认证',unknown:'未上报认证状态'};
     $('executor-status').textContent=connection+' · '+(Object.hasOwn(auth,result.authentication)?auth[result.authentication]:auth.unknown)+'。模型和推理档位未上报。';
@@ -185,7 +188,9 @@ $('acceptance-check').addEventListener('click',async()=>{
   try{
     const state=await request(session,tasks+'/agent-readiness',{});
     if(!same(session))return;
-    if(state?.handshake!=='confirmed'){
+    if(state?.handshake==='version_mismatch'){
+      result.textContent='Codex 适配器返回 ACP v1；此运行端需要 ACP v2。请更新适配器后再检查，无需重新登录。';
+    }else if(state?.handshake!=='confirmed'){
       result.textContent='未确认 ACP 2.0 握手。请检查 Codex ACP 是否可启动、版本是否支持 ACP 2.0。';
     }else if(state.authentication==='unauthenticated'){
       result.textContent='ACP 握手正常，但 Codex 未登录。请在终端运行 pnpm dev --login，再回来重新检查。';

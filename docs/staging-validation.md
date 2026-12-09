@@ -98,9 +98,9 @@ node scripts/postgres-preview-proof.ts --isolated-synthetic
 
 ### Qoder ACP 离线握手
 
-`scripts/qoder-offline-initialize-proof.ts --isolated-runner --preflight` 先核对独立网络、进程和文件系统；未通过则不会启动 Qoder。用 `--archive /absolute/qodercli-1.1.107.tgz` 才会检查固定包的 SHA-512，并只解出已核对的两个入口文件，不安装依赖或运行安装脚本。独立的空工作目录、用户配置和临时目录不会读到项目、真实认证或宿主私有目录；根据 [Qoder 设置文档](https://docs.qoder.com/cli/installation#auto-upgrade-settings)关闭自动更新。只尝试 ACP v1 的 `initialize`，不创建会话或调用模型。
+`scripts/qoder-offline-initialize-proof.ts --isolated-runner --preflight` 先核对独立网络、进程和文件系统；未通过则不会启动 Qoder。用 `--archive /absolute/qodercli-1.1.107.tgz` 才会检查固定包的 SHA-512，并只解出已核对的两个入口文件，不安装依赖或运行安装脚本。独立的空工作目录、用户配置和临时目录不会读到项目、真实认证或宿主私有目录；根据 [Qoder 设置文档](https://docs.qoder.com/cli/installation#auto-upgrade-settings)关闭自动更新。默认只尝试 ACP v1 的 `initialize`；加 `--v2` 发送与运行端相同的 ACP v2 初始化请求。两种模式都不创建会话或调用模型。
 
-本次云端隔离预检和固定包完整性通过。分类诊断确认等待期间没有标准输出（`no-stdout-before-deadline`），因此没有收到可核对的 ACP 初始化回执；**实机 Qoder 未验收**。诊断只记录固定类别，不记录供应商输出或路径。[官方 ACP 说明](https://docs.qoder.com/cli/acp)说明客户端沿用 CLI 登录态，但未保证无凭据、离线启动可回握；不能把这次静默直接归因于登录或协议版本。现有合成测试也不能验证真实账号可用模型。
+本次云端隔离预检和固定包完整性通过。固定包的 v1、v2 两次分类诊断均确认等待期间没有标准输出（`no-stdout-before-deadline`），因此没有收到可核对的 ACP 初始化回执；**实机 Qoder 未验收**。诊断只记录固定类别，不记录供应商输出或路径。[官方 ACP 说明](https://docs.qoder.com/cli/acp)说明客户端沿用 CLI 登录态，但未保证无凭据、离线启动可回握；不能把这次静默直接归因于登录或协议版本。现有合成测试也不能验证真实账号可用模型。
 
 
 ### PostgreSQL 只读观察

@@ -13,7 +13,7 @@ const testCases=[
   ['not_required','confirmed','not_required',['initialize','auth/status']],
   ['error','confirmed','unknown',['initialize','auth/status']],
   ['unrecognized_future_state','confirmed','unknown',['initialize','auth/status']],
-  ['wrong_version','unconfirmed','unknown',['initialize']],
+  ['wrong_version','version_mismatch','unknown',['initialize']],
 ] as const;
 it.skipIf(process.getuid===undefined).each(testCases)('separates enrollment and ACP readiness: %s',async(scenario,handshake,authentication,methods)=>{
   const base=await realpath(await mkdtemp(join(tmpdir(),'rundo-agent-readiness-')));

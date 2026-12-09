@@ -12,7 +12,7 @@ import {classifyQoderInitializeFailure} from './fixtures/qoder-initialize-outcom
 
 const version='1.1.107';
 const sha512='8jbvKl7K9FdtsnuoSzEjkaMnyRHAJmZZz3bA/wr2tICnty/M1vx3XWF/CkqniZWnMOHGtSWVeZFujkUDNeCQmg==';
-const usage='用法：node scripts/qoder-offline-initialize-proof.ts --isolated-runner (--preflight | --archive /绝对/固定版本.tgz)';
+const usage='用法：node scripts/qoder-offline-initialize-proof.ts --isolated-runner (--preflight | --archive /绝对/固定版本.tgz [--v2])';
 const runner=fileURLToPath(new URL('./qoder-offline-isolation.sh',import.meta.url));
 const env={PATH:'/usr/sbin:/usr/bin:/bin',LANG:'C.UTF-8'};
 const unshare='/usr/bin/unshare';
@@ -56,7 +56,8 @@ async function main(){
   const args=process.argv.slice(2);
   if(args.length===1&&args[0]==='--help'){console.log(usage);return;}
   const only=args.length===2&&args[1]==='--preflight';
-  if(args[0]!=='--isolated-runner'||(!only&&(args.length!==3||args[1]!=='--archive'||!isAbsolute(args[2]))))
+  const v2=args.length===4&&args[3]==='--v2';
+  if(args[0]!=='--isolated-runner'||(!only&&((!v2&&args.length!==3)||args[1]!=='--archive'||!isAbsolute(args[2]!))))
     throw Error(usage);
   if(process.platform!=='linux'||process.arch!=='x64'||process.getuid?.()===0)throw Error('需要独立 Linux x64 非 root 测试机。');
   const scratch=await mkdtemp(join(tmpdir(),'rundo-qoder-init-'));
@@ -81,7 +82,7 @@ async function main(){
     catch{throw Error('文件系统或网络隔离预检未通过，未启动 Qoder。');}
     if(only){console.log(JSON.stringify({isolationVerified:true,initialized:false,sessionCreated:false}));return;}
     const archive=join(scratch,'pinned.tgz');
-    await writeFile(archive,await sealedArchive(args[2]),{mode:0o600,flag:'wx'});
+    await writeFile(archive,await sealedArchive(args[2]!),{mode:0o600,flag:'wx'});
     for(const member of ['package/bundle/qodercli.js','package/package.json']){
       const {stdout}=await exec('/usr/bin/tar',['-xOzf',archive,member],{encoding:'buffer',env,cwd:scratch,
         timeout:8000,maxBuffer:50*1024*1024});
@@ -101,13 +102,26 @@ async function main(){
     child.once('error',()=>rpc.close());
     process.once('SIGINT',stop);process.once('SIGTERM',stop);
     try{
+      if(v2){
+        // Match the runtime's v2 initialize request. Do not authenticate, open a
+        // session, or follow an agent's suggestion to downgrade the protocol.
+        const reply=await rpc.invoke('initialize',{
+          protocolVersion:2,info:{name:'rundo',version:'0.1.0'},capabilities:{},
+        });
+        if(typeof reply!=='object'||reply===null||!('protocolVersion' in reply)||
+          (reply.protocolVersion!==1&&reply.protocolVersion!==2))throw Error('无有效版本回执');
+        console.log(JSON.stringify({version,isolationVerified:true,requestedProtocolVersion:2,
+          reportedProtocolVersion:reply.protocolVersion,v2Negotiated:reply.protocolVersion===2,
+          sessionCreated:false,modelCalled:false}));
+        return;
+      }
       const result=await inspectAcpV1(rpc);
       console.log(JSON.stringify({version,isolationVerified:true,initialized:true,protocolVersion:result.protocolVersion,
         declaredCapabilities:Object.values(result.declared).filter(Boolean).length,
         authenticationOffered:result.authenticationOffered,sessionCreated:false,modelCalled:false}));
     }catch(error){
       const outcome=classifyQoderInitializeFailure(error,{exited,stdoutObserved});
-      throw Error('隔离已通过，但未收到有效的 Qoder ACP v1 初始化回执（'+outcome+'）。未创建会话或调用模型。');
+      throw Error('隔离已通过，但未收到有效的 Qoder ACP v'+(v2?'2':'1')+' 初始化回执（'+outcome+'）。未创建会话或调用模型。');
     }finally{
       process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
       stop();await ended;

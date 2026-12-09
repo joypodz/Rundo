@@ -7,13 +7,14 @@ import {createInterface} from 'node:readline/promises';
 import {fileURLToPath} from 'node:url';
 import {initWebCodex} from '../apps/cli/src/commands/web-codex-init.ts';
 import {resolveLocalCodexAdapter} from '../apps/cli/src/commands/try-codex.ts';
+import {builtinAgent} from '../packages/protocol/src/agent/catalog.ts';
 import {initLocalToken} from '../packages/protocol/src/local/token.ts';
 import {startLocalRuntime} from '../apps/server/src/runtime/local.ts';
 import {startRegisteredDev} from '../apps/server/src/runtime/local-command.ts';
 import {createDevBrowserAccess} from '../apps/server/src/security/local-acceptance.ts';
 import {reportStartup} from '../apps/server/src/runtime/startup-error.ts';
 
-type Kind='registered'|'codex'|'custom'|'fake';
+type Kind='registered'|'codex'|'custom'|'fake'|'qoder';
 type Choice={kind:Kind;entry?:string;temp?:string;scenario?:string};
 const [provided,...args]=process.argv.slice(2);
 const peer=fileURLToPath(new URL('../tests/helpers/acp-dev-peer.ts',import.meta.url));
@@ -23,8 +24,8 @@ const flags={select:false,kind:undefined as Kind|undefined,entry:undefined as st
 const scenarios=['stream','approval','artifact','failure','timeout'];
 const snapshotName='local-dev.json';
 const tempName=/^session-[A-Za-z0-9]{6}$/;
-const kinds:Kind[]=['registered','codex','custom','fake'];
-const help='pnpm dev [--select | --driver=codex|custom|fake] [--adapter <绝对路径>] [--scenario=stream|approval|artifact|failure|timeout] | --login | --login-status | --doctor';
+const kinds:Kind[]=['registered','codex','custom','fake','qoder'];
+const help='pnpm dev [--select | --driver=codex|custom|fake|qoder] [--adapter <绝对路径>] [--scenario=stream|approval|artifact|failure|timeout] | --login | --login-status | --doctor';
 
 async function noFile(path:string){
   try{await lstat(path);return false;}
@@ -34,7 +35,7 @@ function parse(){
   for(let i=0;i<args.length;i++){
     const arg=args[i];
     if(arg==='--select'&&!flags.select)flags.select=true;
-    else if(arg?.startsWith('--driver=')&&!flags.kind&&['codex','custom','fake'].includes(arg.slice(9)))flags.kind=arg.slice(9) as Kind;
+    else if(arg?.startsWith('--driver=')&&!flags.kind&&['codex','custom','fake','qoder'].includes(arg.slice(9)))flags.kind=arg.slice(9) as Kind;
     else if(arg==='--adapter'&&!flags.entry&&args[i+1])flags.entry=args[++i];
     else if(arg?.startsWith('--scenario=')&&!flags.scenario&&scenarios.includes(arg.slice(11)))flags.scenario=arg.slice(11);
     else throw Error('用法：'+help);
@@ -64,8 +65,8 @@ async function ask(prompt:string){
   finally{if(question===controller)question=undefined;input.close();}
 }
 async function choose():Promise<Kind|'reset'|undefined>{
-  const answer=await ask('\n1. Local Codex (Real ACP)\n2. Custom ACP Agent\n3. Fake / Echo (No Cost)\n4. Reset & Fresh Workspace (temporary only)\n选择 [1–4，Enter 取消]：');
-  return ({'1':'codex','2':'custom','3':'fake','4':'reset'} as const)[answer as '1'|'2'|'3'|'4'];
+  const answer=await ask('\n1. Local Codex (Real ACP)\n2. Custom ACP Agent\n3. Fake / Echo (No Cost)\n4. Reset & Fresh Workspace (temporary only)\n5. Local Qoder (ACP handshake)\n选择 [1–5，Enter 取消]：');
+  return ({'1':'codex','2':'custom','3':'fake','4':'reset','5':'qoder'} as const)[answer as '1'|'2'|'3'|'4'|'5'];
 }
 
 function devError(prefix:string,error:unknown){
@@ -95,11 +96,11 @@ async function run(){
     if(kind==='codex'){
       entry=entry??await resolveLocalCodexAdapter(flags.entry);
       if(!entry)return;
-    }else if(kind==='custom'){
-      entry=entry??flags.entry??await ask('请输入 ACP 可执行文件绝对路径：');
+    }else if(kind==='custom'||kind==='qoder'){
+      entry=entry??flags.entry??await ask(kind==='qoder'?'请输入已安装的 qoder 可执行文件绝对路径：':'请输入 ACP 可执行文件绝对路径：');
       if(!entry)return;
       if(!isAbsolute(entry))throw Error('ACP 路径必须是绝对路径。');
-      entry=await realpath(entry);
+      entry=await realpath(entry).catch(()=>{throw Error('ACP 路径必须指向已安装的可执行文件。');});
     }
     if(previous?.temp)return {kind,entry,temp:previous.temp,scenario};
     const dir=await mkdtemp(join(root,'session-'));
@@ -115,10 +116,13 @@ async function run(){
           if(scenario==='artifact')await writeFile(join(workspace,'fixture.txt'),'模拟产物\n',{mode:0o600});
         }
         const executable=kind==='fake'?await realpath(process.execPath):entry!;
+        // Only an explicit Qoder selection adds its built-in argv; generic
+        // adapters keep their current invocation and are never run through a shell.
+        const recipe=kind==='qoder'?builtinAgent('qoder'):undefined;
         const configuration={directory:state,tenant:'dev',owner:'developer',port:0,artifacts:kind==='fake',readApproval:kind==='fake',
-          agent:{label:kind==='fake'?'Fake Echo':'Custom ACP',workspace:'dev-workspace',root:workspace,executable,
-            args:kind==='fake'?[peer,scenario??'stream']:[],
-            searchPath:[...new Set([dirname(executable),await realpath('/usr/bin'),await realpath('/bin')])]}};
+          agent:{label:kind==='fake'?'Fake Echo':recipe?.manifest.displayName??'Custom ACP',workspace:'dev-workspace',root:workspace,executable,
+            args:kind==='fake'?[peer,scenario??'stream']:recipe?.argv??[],
+            searchPath:[...new Set([dirname(executable),...(recipe?[dirname(await realpath(process.execPath))]:[]),await realpath('/usr/bin'),await realpath('/bin')])]}};
         await writeFile(join(state,'server.json'),JSON.stringify(configuration),{flag:'wx',mode:0o600});
       }
       return {kind,entry,temp:basename(dir),scenario};
@@ -160,7 +164,7 @@ async function run(){
   }
   async function selectMode(kind:Kind,reset=false){
     const old=live;
-    if(old&&!reset&&old.choice.kind===kind&&kind!=='custom'){link();return;}
+    if(old&&!reset&&old.choice.kind===kind&&kind!=='custom'&&kind!=='qoder'){link();return;}
     const next=await prepare(kind);
     if(!next)return;
     if(stopping){if(next.temp)await deleteTemp(next.temp);return;}

@@ -32,6 +32,8 @@ pnpm dev
 
 ## 无账号验证
 
+用 `pnpm dev -- --driver=qoder --adapter /absolute/path/to/qoder` 检查已安装的 Qoder（或从选择菜单进入）。Rundo 自动附加 [Qoder 官方要求](https://docs.qoder.com/cli/acp)的 `--acp`，不自动安装或发起登录。在聊天页点「检查已登记 Agent」查看握手结果。当前运行端需要 ACP v2，不会自动降级；实机 Qoder 会话尚未验收。
+
 `pnpm dev -- --driver=fake` 使用同一开发入口和聊天界面，不调用外部 Agent。默认模拟流式回复；可加 `--scenario=approval` 验证审批，或选择 `stream`、`artifact`、`failure`、`timeout`。自动化测试使用隔离的测试替身和合成数据，不读取现有工作区凭据。没有单独的 Mock 演示服务入口。
 
 | 命令 | 用途 |

@@ -5,7 +5,7 @@ import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
-import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import {client,methods,ndJsonStream,PROTOCOL_VERSION,RequestError,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 
 import {codexFailureClientMeta} from './codex-failure.ts';
 
@@ -112,7 +112,7 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
 }
 
 export type AcpReadiness=Readonly<{
-  handshake:'confirmed'|'unconfirmed';
+  handshake:'confirmed'|'unconfirmed'|'version_mismatch';
   authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown';
 }>;
 
@@ -154,7 +154,14 @@ export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:Abort
       handshake='confirmed';
       if(advertisesAuthStatus(init))authentication=await readAcpAuthentication(ctx,stop);
     },undefined,launchAuthorized);
-  }catch{
+  }catch(error){
+    // The SDK rejects an incompatible initialize response before invoking the
+    // callback. Keep its structured version diagnostic, never provider text.
+    if(handshake==='unconfirmed'&&!signal.aborted&&error instanceof RequestError&&error.code===-32600){
+      const data=error.data;
+      if(data&&typeof data==='object'&&'expectedProtocolVersion' in data&&data.expectedProtocolVersion===2&&
+        'receivedProtocolVersion' in data&&data.receivedProtocolVersion===1)handshake='version_mismatch';
+    }
     // A timeout, method error or cancellation is not evidence of login.
     authentication='unknown';
   }

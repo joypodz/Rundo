@@ -857,6 +857,9 @@ find('agent-readiness-check').addEventListener('click',async()=>{
       field.textContent='本机登记已失效或不可用；未检查连接或认证。';
       return;
     }
+    if(report.handshake==='version_mismatch'){
+      field.textContent=report.label+'：返回 ACP v1，此运行端需要 ACP v2。未检查登录，也未创建会话。';return;
+    }
     const authLabels={authenticated:'Agent 报告已认证',unauthenticated:'Agent 报告需要登录',
       not_required:'Agent 报告无需认证',unknown:'认证未知，未确认登录'};
     const label=Object.hasOwn(authLabels,report.authentication)?authLabels[report.authentication]:authLabels.unknown;

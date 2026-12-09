@@ -27,7 +27,7 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
 export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Readonly<{label:string;
-  handshake:'confirmed'|'unconfirmed';authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown'}>|undefined>;
+  handshake:'confirmed'|'unconfirmed'|'version_mismatch';authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown'}>|undefined>;
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
