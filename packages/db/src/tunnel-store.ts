@@ -183,8 +183,8 @@ export class SqliteTunnelStore implements TunnelStore{
       if(first!==end+1||last>256)return undefined;
       const dispatched=this.#db.prepare('SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? LIMIT 1');
       if(!batch.every(item=>Boolean(dispatched.get(...key,item.taskId))))return undefined;
-      const launched=this.#db.prepare("SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? AND kind='TASK_DISPATCH' LIMIT 1");
-      if(batch.some(item=>!['accepted','refused','finished'].includes(item.kind)&&!launched.get(...key,item.taskId)))return undefined;
+      const canObserve=this.#db.prepare("SELECT 1 FROM tunnel_commands WHERE node=? AND lease=? AND task=? AND kind IN ('TASK_DISPATCH','TASK_OBSERVE') LIMIT 1");
+      if(batch.some(item=>!['accepted','refused','finished'].includes(item.kind)&&!canObserve.get(...key,item.taskId)))return undefined;
       const insert=this.#db.prepare('INSERT INTO tunnel_events VALUES(?,?,?,?,?)');
       for(const item of batch)insert.run(...key,item.seq,item.kind,item.taskId);
       return last;

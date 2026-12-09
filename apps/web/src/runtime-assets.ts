@@ -866,7 +866,7 @@ async function readDeviceTaskStatus(epoch,lease){
     const phase=Object.hasOwn(phaseLabels,report.lastReportedState)?phaseLabels[report.lastReportedState]:'未知';
     const lastSeen=Number.isSafeInteger(report.lastSeen)&&report.lastSeen>=0&&report.lastSeen<=8640000000000000
       ?'；设备上次联系 '+new Date(report.lastSeen).toLocaleTimeString():'';
-    field.textContent=lease.nodeId+'：命令回执 '+receipt+'；最后报告 '+phase+lastSeen+'。不代表设备仍在线。';
+    field.textContent=lease.nodeId+'：命令回执 '+receipt+'；最后报告 '+phase+lastSeen+'。回执不代表启动，也不代表设备仍在线。';
   }catch{if(same())field.textContent=lease.nodeId+'：未能读取当前任务，或该设备没有关联此任务。设备任务结果未知；请在本机工作台核对。';}
 }
 async function loadDeviceLeases(epoch){
@@ -895,7 +895,27 @@ async function loadDeviceLeases(epoch){
         confirm.focus();
       });
       const observe=button('查看 '+lease.nodeId+' 的当前任务状态',()=>void readDeviceTaskStatus(epoch,lease));
-      row.append(observe,' ',revoke);list.append(row);
+      const reconcile=button('只读补查 '+lease.nodeId,()=>{
+        if(!deviceOpen(epoch)||deviceBusy)return;
+        const id=taskId,field=find('device-task-feedback');
+        if(!id||task?.id!==id){field.textContent='请先在工作台打开要补查的任务。';return;}
+        const serial=++deviceTaskRead;
+        const current=()=>deviceOpen(epoch)&&serial===deviceTaskRead&&task?.id===id;
+        const requestId=crypto.randomUUID();
+        const confirm=button('确认只读补查',async()=>{
+          if(!current()||deviceBusy)return;
+          confirm.disabled=true;
+          try{
+            await call(deviceEndpoint+'/commands',{
+              nodeId:lease.nodeId,leaseId:lease.leaseId,taskId:id,kind:'TASK_OBSERVE',requestId});
+            if(current())field.textContent='已请求设备补查。等设备上报后，点「查看」核对；不会重派任务。';
+          }catch{if(current())field.textContent='补查请求未确认。可先点「查看」核对，也可用同一确认按钮重试。';}
+          finally{if(current())confirm.disabled=false;}
+        });
+        field.textContent='只向该设备查询当前任务的本机状态，不启动或停止任务。';
+        field.append(' ',confirm);confirm.focus();
+      });
+      row.append(observe,' ',reconcile,' ',revoke);list.append(row);
     }
     if(!list.childElementCount)list.textContent='没有有效租约。';
   }catch{if(deviceOpen(epoch)&&read===deviceRead)find('device-feedback').textContent='暂时无法读取设备租约。';}

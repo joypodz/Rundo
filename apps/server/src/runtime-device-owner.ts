@@ -2,7 +2,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
-import type {Principal} from '@rundo/protocol';
+import {deviceTunnelCommandKinds,type Principal} from '@rundo/protocol';
 import type {TunnelStore} from '@rundo/db/tunnel-store';
 
 const node=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
@@ -10,7 +10,7 @@ const lease=z.uuid();
 const endpoint='/v1/runtime/devices/leases';
 const scoped=z.strictObject({nodeId:node,leaseId:lease});
 const action=z.strictObject({nodeId:node,leaseId:lease,requestId:z.uuid(),taskId:z.uuid(),
-  kind:z.enum(['TASK_DISPATCH','TASK_STEER','TASK_CANCEL'])});
+  kind:z.enum(deviceTunnelCommandKinds)});
 
 export function deviceOwnerRoutes(store:TunnelStore,ledger:Readonly<{get(who:Principal,id:string):{id:string}|undefined|Promise<{id:string}|undefined>}>,
   authenticate:(req:Request)=>Promise<Principal|undefined>){

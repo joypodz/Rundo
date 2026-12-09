@@ -43,4 +43,5 @@ export {protectedWorkspaceSegment} from './protected-workspace.ts';
 
 /** Device reports are observations, never authoritative task transitions. */
 export const deviceTaskPhases=['running','succeeded','failed','cancelled'] as const;
+export const deviceTunnelCommandKinds=['TASK_DISPATCH','TASK_STEER','TASK_CANCEL','TASK_OBSERVE'] as const;
 export const deviceEventKinds=['accepted','refused','finished',...deviceTaskPhases] as const;

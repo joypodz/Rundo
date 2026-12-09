@@ -502,6 +502,16 @@ test('PostgreSQL device tunnel fences lease scope and survives competing retries
   assert.equal((await pg.query('SELECT token_hash FROM tunnel_leases')).rows.length,1);
   assert(!JSON.stringify((await pg.query('SELECT token_hash FROM tunnel_leases')).rows).includes(activeToken));
   await assert.rejects(replica.grant({...active,leaseId:randomUUID()},activeToken,identity));
+  const renewed={...active,leaseId:randomUUID()},renewedToken='47'.repeat(32);
+  await primary.grant(renewed,renewedToken,identity);
+  assert.equal(await primary.ownerTaskStatus(identity,renewed,taskId),undefined);
+  const terminal=[{seq:1,kind:'succeeded',taskId}] as const;
+  assert.equal(await primary.accept(renewed,terminal),undefined);
+  assert.equal(await replica.append(renewed,'TASK_OBSERVE',taskId,{owner:foreign,requestId:randomUUID()}),undefined);
+  assert.equal(await replica.append(renewed,'TASK_OBSERVE',taskId,{owner:identity,requestId:randomUUID()}),1);
+  assert.equal(await primary.accept(renewed,terminal),1);
+  assert.deepEqual(await primary.ownerTaskStatus(identity,renewed,taskId),{lastReceipt:null,lastReportedState:'succeeded',lastSeen:null});
+  assert.equal(await primary.ownerTaskStatus(identity,active,taskId),undefined);
 });
 
 test('PostgreSQL production app forwards an owner-bound SSE command and acknowledges matching POST once',async t=>{

@@ -1,9 +1,9 @@
-import {deviceEventKinds} from '@rundo/protocol';
+import {deviceEventKinds,deviceTunnelCommandKinds} from '@rundo/protocol';
 import {createHash} from 'node:crypto';
 import type {Principal} from '@rundo/protocol';
 
 export type TunnelScope=Readonly<{nodeId:string;leaseId:string}>;
-export type TunnelCommand=Readonly<{seq:number;kind:'TASK_DISPATCH'|'TASK_STEER'|'TASK_CANCEL';taskId:string}>;
+export type TunnelCommand=Readonly<{seq:number;kind:(typeof deviceTunnelCommandKinds)[number];taskId:string}>;
 export type TunnelEvent=Readonly<{seq:number;kind:(typeof deviceEventKinds)[number];taskId:string}>;
 export const tunnelSlug=(s:string)=>typeof s==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(s);
 export const tunnelSecret=(s:string)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
@@ -11,7 +11,7 @@ export const tunnelDigest=(s:string)=>createHash('sha256').update(s).digest('hex
 export const tunnelFailure=()=>Error('设备租约或批次无法核对');
 export const tunnelLeaseWindowMs=180_000;
 export const tunnelValidSequence=(v:number)=>Number.isSafeInteger(v)&&v>0;
-export const tunnelCommands=['TASK_DISPATCH','TASK_STEER','TASK_CANCEL'] as const;
+export const tunnelCommands=deviceTunnelCommandKinds;
 export const tunnelEvents=deviceEventKinds;
 
 export type TunnelLease=TunnelScope & Readonly<{valid():boolean|Promise<boolean>}>;

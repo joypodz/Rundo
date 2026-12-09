@@ -149,7 +149,7 @@ export class PostgresTunnelStore implements TunnelStore{
       }
       if(first!==end+1||last>256)return undefined;
       const tasks=(await tx.query<{task:string;kind:string}>('SELECT DISTINCT task,kind FROM tunnel_commands WHERE node=$1 AND lease=$2 AND task=ANY($3::text[])',[...key,batch.map(x=>x.taskId)])).rows;
-      if(batch.some(value=>!tasks.some(row=>row.task===value.taskId&&(['accepted','refused','finished'].includes(value.kind)||row.kind==='TASK_DISPATCH'))))return undefined;
+      if(batch.some(value=>!tasks.some(row=>row.task===value.taskId&&(['accepted','refused','finished'].includes(value.kind)||row.kind==='TASK_DISPATCH'||row.kind==='TASK_OBSERVE'))))return undefined;
       for(const value of batch)
         await tx.query('INSERT INTO tunnel_events(node,lease,seq,kind,task) VALUES($1,$2,$3,$4,$5)',[...key,value.seq,value.kind,value.taskId]);
       return last;

@@ -1,6 +1,6 @@
-import {deviceEventKinds} from '@rundo/protocol';
+import {deviceEventKinds,deviceTunnelCommandKinds} from '@rundo/protocol';
 type Scope=Readonly<{nodeId:string;leaseId:string}>;
-export type TunnelCommand=Scope&Readonly<{v:1;seq:number;kind:'TASK_DISPATCH'|'TASK_STEER'|'TASK_CANCEL';taskId:string}>;
+export type TunnelCommand=Scope&Readonly<{v:1;seq:number;kind:(typeof deviceTunnelCommandKinds)[number];taskId:string}>;
 type Progress=Readonly<{seq:number;kind:(typeof deviceEventKinds)[number];taskId:string}>;
 const key=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(value);
 const number=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
@@ -17,7 +17,7 @@ function command(value:unknown,seq:number,scope:Scope):TunnelCommand{
   if(!value||typeof value!=='object'||Array.isArray(value))throw fail();
   const x=value as Partial<TunnelCommand>;
   if(Object.keys(x).length!==6||x.v!==1||x.seq!==seq||x.nodeId!==scope.nodeId||x.leaseId!==scope.leaseId||
-     !key(x.taskId)||(x.kind!=='TASK_DISPATCH'&&x.kind!=='TASK_STEER'&&x.kind!=='TASK_CANCEL'))throw fail();
+     !key(x.taskId)||(x.kind===undefined||!deviceTunnelCommandKinds.includes(x.kind)))throw fail();
   return {v:1,seq,kind:x.kind,taskId:x.taskId,...scope};
 }
 

@@ -8,6 +8,7 @@ type Transport=ReturnType<typeof tunnelClient>;
 type Decision='refused'|'accepted';
 type Observation='running'|'succeeded'|'failed'|'cancelled';
 type ReadObservation=()=>Promise<Observation|undefined>;
+const watches=(kind:TunnelCommand['kind'])=>kind==='TASK_DISPATCH'||kind==='TASK_OBSERVE';
 const bad=()=>Error('设备命令结果尚不确定，未自动重派');
 
 export function tunnelRelay(transport:Transport,options:Readonly<{
@@ -24,7 +25,7 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
   const watchStates=new Map<string,WatchCheckpoint>();
   for(const item of saved?.watching??[]){
     if(!item||typeof item.running!=='boolean'||!Number.isSafeInteger(item.until)||item.until<0||
-      !item.command||item.command.kind!=='TASK_DISPATCH'||!Number.isSafeInteger(item.command.seq)||
+      !item.command||!watches(item.command.kind)||!Number.isSafeInteger(item.command.seq)||
       item.command.seq<1||item.command.seq>commandCursor||watchStates.has(item.command.taskId)||
       !options.observe?.(item.command))throw bad();
     if(item.until>Date.now())watchStates.set(item.command.taskId,item);
@@ -110,17 +111,25 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
               // A command is never invoked if its receipt cannot be queued.
               if(!outbox.canAccept()){operationalFailure=bad();own.abort();break;}
               try{
-                commandInFlight=true;persist();
-                const decision=await options.apply(Object.freeze({...command}),stop);
+                const scoped=Object.freeze({...command});
+                // A read-only observation never reaches the local start/cancel handler or in-flight action fence.
+                const observeOnly=command.kind==='TASK_OBSERVE';
+                let decision:Decision;
+                if(observeOnly){
+                  decision=!watchStates.has(command.taskId)&&watchStates.size<32&&options.observe?.(scoped)?'accepted':'refused';
+                }else{
+                  commandInFlight=true;persist();
+                  decision=await options.apply(scoped,stop);
+                }
                 if(!['accepted','refused'].includes(decision))throw bad();
                 outbox.put({kind:decision,taskId:command.taskId});
                 commandCursor=command.seq;commandInFlight=false;faults=0;
-                if(decision==='accepted'&&command.kind==='TASK_DISPATCH'&&!watchStates.has(command.taskId)&&
+                if(decision==='accepted'&&watches(command.kind)&&!watchStates.has(command.taskId)&&
                   watchStates.size<32&&options.observe?.(command))
                   watchStates.set(command.taskId,{command:Object.freeze({...command}),running:false,until:Date.now()+180_000});
                 // The cursor, exact receipt, and any observation registration become durable together.
                 persist();wakeSender();
-                if(decision==='accepted'&&command.kind==='TASK_DISPATCH')watch(command);
+                if(decision==='accepted'&&watches(command.kind))watch(command);
               }catch(error){
                 // A local handler may have applied the operation before failing. Never replay it blindly.
                 operationalFailure=error;own.abort();break;

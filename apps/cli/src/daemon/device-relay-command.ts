@@ -6,7 +6,7 @@ import {tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelRelay} from './tunnel-relay.ts';
 import {openRelayJournal} from './tunnel-journal.ts';
 
-type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant;observe?:true}>;
+type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant;observe?:true;readOnlyStatus?:true}>;
 type RelayConfig=Readonly<{
   origin:string;nodeId:string;leaseId:string;token:string;port:number;
   lastCommand:number;lastEvent:number;bindings:readonly Binding[];
@@ -30,12 +30,15 @@ export function parseRelayConfig(value:unknown):RelayConfig{
   if(parsed.protocol!=='https:'||parsed.origin!==origin)throw fail();
   const entries:Binding[]=[];
   for(const item of bindings){
-    if(!record(item)||Object.keys(item).length!==3+Number(Object.hasOwn(item,'dispatch'))+Number(Object.hasOwn(item,'observe'))||
+    if(!record(item)||Object.keys(item).length!==3+Number(Object.hasOwn(item,'dispatch'))+Number(Object.hasOwn(item,'observe'))+Number(Object.hasOwn(item,'readOnlyStatus'))||
+      (Object.hasOwn(item,'readOnlyStatus')&&(item.readOnlyStatus!==true||item.allowCancel!==false||
+        Object.hasOwn(item,'dispatch')||Object.hasOwn(item,'observe')))||
       (Object.hasOwn(item,'dispatch')&&!localLaunchGrant(item.dispatch))||
       (Object.hasOwn(item,'observe')&&(item.observe!==true||!localLaunchGrant(item.dispatch)))||!localTaskId(item.remoteTaskId)||!localTaskId(item.localTaskId)||
       typeof item.allowCancel!=='boolean'||entries.some(b=>b.remoteTaskId===item.remoteTaskId||b.localTaskId===item.localTaskId))throw fail();
     entries.push(Object.freeze({remoteTaskId:item.remoteTaskId,localTaskId:item.localTaskId,allowCancel:item.allowCancel,
-      ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{}),...(item.observe===true?{observe:true as const}:{})}));
+      ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{}),...(item.observe===true?{observe:true as const}:{}),
+      ...(item.readOnlyStatus===true?{readOnlyStatus:true as const}:{})}));
   }
   return Object.freeze({origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings:Object.freeze(entries)});
 }
@@ -47,7 +50,7 @@ export function scopedDeviceAction(config:RelayConfig,local:LocalRuntime,launch?
     if(stop.aborted||command.nodeId!==config.nodeId||command.leaseId!==config.leaseId)return 'refused';
     const binding=config.bindings.find(entry=>entry.remoteTaskId===command.taskId);
     // Remote commands never provide a prompt, local approval identifier, or local owner credential.
-    if(!binding||command.kind==='TASK_STEER')return 'refused';
+    if(!binding||binding.readOnlyStatus||command.kind==='TASK_STEER'||command.kind==='TASK_OBSERVE')return 'refused';
     if(command.kind==='TASK_DISPATCH'){
       if(binding.dispatch){
         if(!launch)throw fail();
@@ -68,8 +71,9 @@ export function scopedDeviceAction(config:RelayConfig,local:LocalRuntime,launch?
 
 export function scopedDeviceObservation(config:RelayConfig,local:LocalRuntime){
   return (command:Readonly<TunnelCommand>)=>{
-    if(command.kind!=='TASK_DISPATCH'||command.nodeId!==config.nodeId||command.leaseId!==config.leaseId)return undefined;
-    const binding=config.bindings.find(entry=>entry.observe===true&&entry.remoteTaskId===command.taskId);
+    if(command.nodeId!==config.nodeId||command.leaseId!==config.leaseId)return undefined;
+    const binding=config.bindings.find(entry=>entry.remoteTaskId===command.taskId&&
+      (command.kind==='TASK_OBSERVE'?entry.readOnlyStatus===true:command.kind==='TASK_DISPATCH'&&entry.observe===true));
     if(!binding)return undefined;
     return async()=>{
       const task=await local(binding.localTaskId);

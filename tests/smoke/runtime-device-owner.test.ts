@@ -200,6 +200,32 @@ it.each(['within lease','after lease expiry'])('runs only the pinned local appro
       expect((await cloud.app.request(endpoint+'/'+nodeId+'/'+replaced.leaseId+'/tasks/'+remoteId,
         {headers:{authorization:admin}})).status).toBe(404);
       expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
+      const {nodeId:freshNode,leaseId:freshLease,token:freshToken}=replaced;
+      const freshScope={nodeId:freshNode,leaseId:freshLease};
+      const freshView=()=>cloud.app.request(endpoint+'/'+freshNode+'/'+freshLease+'/tasks/'+remoteId,
+        {headers:{authorization:admin}});
+      const query={...freshScope,taskId:remoteId,kind:'TASK_OBSERVE',requestId:randomUUID()};
+      const freshTransport=tunnelClient(config.origin,freshScope,freshToken,async(input,options)=>cloud.app.fetch(new Request(input,options)));
+      await expect(freshTransport.post([{seq:1,kind:'succeeded',taskId:remoteId}])).rejects.toThrow();
+      expect(await (await post('/commands',query)).json()).toEqual({seq:1});
+      expect(await (await post('/commands',query)).json()).toEqual({seq:1});
+      expect(await (await freshView()).json()).toMatchObject({lastReceipt:null,lastReportedState:null});
+      const readOnly=parseRelayConfig({...binding,...freshScope,token:freshToken,bindings:[
+        {remoteTaskId:remoteId,localTaskId:id,allowCancel:false,readOnlyStatus:true},
+      ]});
+      const localRead=vi.fn(local),neverApply=vi.fn(async()=>{throw Error('observation must not invoke the action handler');});
+      const freshStop=new AbortController();
+      const run=tunnelRelay(freshTransport,{lastCommand:0,lastEvent:0,apply:neverApply,
+        observe:scopedDeviceObservation(readOnly,localRead)}).run(freshStop.signal);
+      void run.catch(()=>{});
+      try{
+        await vi.waitFor(async()=>expect(await (await freshView()).json()).toMatchObject({
+          lastReceipt:'accepted',lastReportedState:'succeeded',
+        }),{timeout:3500,interval:40});
+        expect(localRead).toHaveBeenCalledExactlyOnceWith(id);
+        expect(neverApply).not.toHaveBeenCalled();
+      }finally{freshStop.abort();await run;}
+      expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
       expect(bind).toHaveBeenCalledTimes(1);
       expect(remoteLedger.get(owner,remoteId)?.state).toBe('queued');
       return;

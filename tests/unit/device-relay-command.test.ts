@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {parseRelayConfig,scopedDeviceAction} from '../../apps/cli/src/daemon/device-relay-command.ts';
+import {parseRelayConfig,scopedDeviceAction,scopedDeviceObservation} from '../../apps/cli/src/daemon/device-relay-command.ts';
 import type {TunnelCommand} from '../../apps/cli/src/daemon/sse-post-client.ts';
 
 const listed='418c54d2-46ca-4c40-987f-dc723993398a';
@@ -55,4 +55,26 @@ it('dispatches only a local approval explicitly pinned in private binding config
   expect(launch.mock.calls).toEqual(Array(3).fill([localId,grant]));
   expect(local).not.toHaveBeenCalled();
   expect(()=>parseRelayConfig({...config,bindings:[{...bound.bindings[0],dispatch:{...grant,prompt:'remote override'}}]})).toThrow();
+});
+
+it('requires a separate read-only mapping and cannot use it to dispatch or cancel',async()=>{
+  const mapping={...config.bindings[0],allowCancel:false,readOnlyStatus:true};
+  const parsed=parseRelayConfig({...config,bindings:[mapping]});
+  const local=vi.fn(async()=>({id:localId,state:'succeeded' as const,cancellationRequested:false}));
+  const launch=vi.fn();
+  const read=scopedDeviceObservation(parsed,local),act=scopedDeviceAction(parsed,local,launch);
+  const command={...base,kind:'TASK_OBSERVE'} as const;
+  expect(read({...command,taskId:otherId})).toBeUndefined();
+  expect(read({...command,leaseId:'old'})).toBeUndefined();
+  expect(read(base)).toBeUndefined();
+  expect(scopedDeviceObservation(parseRelayConfig(config),local)(command)).toBeUndefined();
+  expect(await act(base,stop)).toBe('refused');
+  expect(await act({...base,kind:'TASK_CANCEL'},stop)).toBe('refused');
+  expect(await act(command,stop)).toBe('refused');
+  expect(local).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+  expect(await read(command)?.()).toBe('succeeded');
+  expect(local).toHaveBeenCalledExactlyOnceWith(localId);
+  expect(()=>parseRelayConfig({...config,bindings:[{...mapping,allowCancel:true}]})).toThrow();
+  expect(()=>parseRelayConfig({...config,bindings:[{...mapping,observe:true}]})).toThrow();
 });

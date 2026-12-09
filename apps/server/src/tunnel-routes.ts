@@ -1,4 +1,4 @@
-import {deviceEventKinds} from '@rundo/protocol';
+import {deviceEventKinds,deviceTunnelCommandKinds} from '@rundo/protocol';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
@@ -7,7 +7,7 @@ import type {TunnelLease as Lease,TunnelStore} from '@rundo/db/tunnel-store';
 
 const key=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/);
 const seq=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
-const command=z.strictObject({seq,kind:z.enum(['TASK_DISPATCH','TASK_STEER','TASK_CANCEL']),taskId:key});
+const command=z.strictObject({seq,kind:z.enum(deviceTunnelCommandKinds),taskId:key});
 const event=z.strictObject({seq,kind:z.enum(deviceEventKinds),taskId:key});
 const batch=z.strictObject({v:z.literal(1),nodeId:key,leaseId:key,events:z.array(event).min(1).max(16)});
 type Service=Readonly<{
