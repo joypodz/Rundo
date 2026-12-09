@@ -1,3 +1,4 @@
+import {canStartLocalExecution,type LocalExecutionAvailable} from './runtime-execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
 import {createHostedPluginWorker} from './runtime-hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
@@ -24,7 +25,7 @@ import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;plugins?:RundoPluginRegistry;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;localExecutionAvailable?:LocalExecutionAvailable;plugins?:RundoPluginRegistry;
   memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -34,7 +35,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
-    (options.hostedPlugin&&(options.agentReadiness||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+    (options.hostedPlugin&&(options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
       options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
     (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
@@ -75,7 +76,7 @@ export function createRuntimeApp(options:Options){
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -113,10 +114,11 @@ export function createRuntimeApp(options:Options){
     if(closed)return Promise.resolve(0);
     pumping??=(async()=>{
       let processed=0;
-      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&!(await controls?.read(owner))?.pauseStarts)){
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
         if(closed)break;
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
-        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts))continue;
+        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts||
+          !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;
         const scope={tenant,actor};
         if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
         ++processed;

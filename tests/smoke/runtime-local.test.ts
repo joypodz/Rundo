@@ -1,11 +1,13 @@
+import {DatabaseSync} from 'node:sqlite';
+import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
-import {lstat,mkdtemp,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,mkdtemp,realpath,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {startLocalRuntime} from '../../apps/server/src/runtime-local.ts';
 import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
 
@@ -156,3 +158,78 @@ it.skipIf(process.platform==='win32')('enrols explicit tool paths and revokes an
     enrolled.close();
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+
+it.skipIf(process.platform==='win32')('reports revoked local enrollment without discarding or launching an accepted Web task',async()=>{
+  const base=await realpath(await mkdtemp(join(tmpdir(),'rundo-no-local-node-')));
+  const directory=join(base,'owner'),root=join(base,'work');
+  let handle:Awaited<ReturnType<typeof startLocalRuntime>>|undefined;
+  try{
+    await mkdir(root);
+    await initLocalToken(directory);
+    const token=await readLocalToken(directory);
+    handle=await startLocalRuntime({directory,owner:'owner',tenant:'fixture',port:0,
+      agent:{workspace:'fixture',root,executable:await realpath(process.execPath),args:[]}});
+    const baseUrl=handle.url+'/v1/runtime/tasks';
+    const call=(path:string,body?:object)=>fetch(baseUrl+path,{method:body?'POST':'GET',
+      headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+    expect(await (await call('/features')).json()).toMatchObject({executionAvailability:'registered'});
+    await rename(root,join(base,'previous-work'));await mkdir(root);
+    const input={text:'synthetic parked task',messageId:crypto.randomUUID()};
+    const received=await call('',input);
+    expect(received.status).toBe(201);
+    const receipt=await received.json();
+    expect(receipt).toMatchObject({executionAvailability:'no_executor',task:{state:'queued'}});
+    expect(JSON.stringify(receipt)).not.toContain(root);
+    const {id,approval}=receipt.task;
+    const repeat=await call('',input);
+    expect(repeat.status).toBe(200);
+    expect(await repeat.json()).toMatchObject({duplicate:true,executionAvailability:'no_executor',task:{id}});
+    expect((await call('/'+id+'/approval',{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'})).status).toBe(200);
+    // Wait for the runtime's next real pump, then verify the approval hasn't been silently executed or dropped.
+    await new Promise(resolve=>setTimeout(resolve,350));
+    expect(await (await call('/'+id)).json()).toMatchObject({task:{state:'queued',approval:{id:approval.id,state:'approved'}}});
+    expect(await (await call('')).json()).toMatchObject({executionAvailability:'no_executor',items:[{id,state:'queued'}]});
+    expect(await (await call('/'+id+'/output?after=0')).json()).toEqual({chunks:[],nextAfter:0});
+  }finally{try{await handle?.close();}finally{await rm(base,{recursive:true,force:true});}}
+},8000);
+
+it('keeps the same approval and starts the same task once when the selected execution path is restored',async()=>{
+  const db=new DatabaseSync(':memory:'),identity={tenant:'fixture',actor:'owner'},ownerToken='af'.repeat(32);
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-restored-node-')));
+  const executable=await realpath(process.execPath),peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const bind=vi.fn(async(_owner:typeof identity,task:{id:string})=>({agent:{cwd:root,executable,args:[peer,'ready',task.id+':start']},
+    grant:{owner:identity.actor,workspace:'fixture',root},current:()=>true}));
+  let availability:'no'|'yes'|'unknown'='no';
+  const runtime=createRuntimeApp({db,owner:identity,ownerToken,driverId:'local-acp',localExecutionAvailable(){
+    if(availability==='unknown')throw Error('private path must not escape');
+    return availability==='yes';
+  },hooks:{bind,onText(){},async reconcileResult(_task,result){
+    if(result.stopReason==='end_turn')return {state:'succeeded',summary:'synthetic complete'};
+  }}});
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
+  const call=(path:string,body?:object)=>runtime.app.request(base+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined});
+  try{
+    const result=await call('',{messageId:crypto.randomUUID(),text:'synthetic approved text'});
+    const {task,executionAvailability}=await result.json();
+    expect(executionAvailability).toBe('no_executor');
+    const route='/'+task.id;
+    await call(route+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+    expect(await runtime.pump()).toBe(0);
+    availability='unknown';
+    expect(await runtime.pump()).toBe(0);
+    const status=await (await call('')).text();
+    expect(status).toContain('"executionAvailability":"unknown"');
+    expect(status).not.toContain('private path');
+    expect(bind).not.toHaveBeenCalled();
+    availability='yes';
+    expect(await (await call('')).json()).toMatchObject({executionAvailability:'registered'});
+    await vi.waitFor(async()=>{
+      await runtime.pump();
+      expect(await (await call(route)).json()).toMatchObject({task:{id:task.id,state:'succeeded',
+        approval:{id:task.approval.id,actionDigest:task.approval.actionDigest,state:'approved'}}});
+    },{timeout:3500,interval:30});
+    await runtime.pump();
+    expect(bind).toHaveBeenCalledTimes(1);
+  }finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
+},8000);

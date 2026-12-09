@@ -587,3 +587,34 @@ test('PostgreSQL stop intent checks authenticated Feishu scope before changing a
   await store.finish(owner,task.id,'external-fixture',{state:'cancelled'});
   assert.equal((await store.flagCancel(owner,task.id,intent))?.state,'cancelled');
 });
+
+
+test('optional PostgreSQL runtime acknowledges missing execution and parks an approved task',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const pg=new PGlite();
+  t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const ownerToken='cf'.repeat(32);
+  let attempts=0;
+  const runtime=createPostgresRuntimeApp({store:pg,owner,ownerToken,driverId:'local-acp',localExecutionAvailable:()=>false,
+    hooks:{async bind(){attempts++;return undefined;},onText(){}}});
+  t.after(()=>runtime.close());
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
+  const request=(path:string,body?:object)=>runtime.app.request(base+path,{method:body?'POST':'GET',headers,
+    body:body?JSON.stringify(body):undefined});
+  const input={messageId:randomUUID(),text:'synthetic PostgreSQL parked task'};
+  const receipt=await request('',input);
+  assert.equal(receipt.status,201);
+  const {task,executionAvailability}=await receipt.json() as {executionAvailability:string;task:{id:string;approval:{id:string;actionDigest:string}}};
+  assert.equal(executionAvailability,'no_executor');
+  const route='/'+task.id;
+  assert.equal((await request(route+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'})).status,200);
+  assert.equal(await runtime.pump(),0);
+  assert.equal(attempts,0);
+  assert.equal((await request('',input)).status,200);
+  const current=await (await request(route)).json() as {task:{id:string;state:string;approval:{id:string;state:string}}};
+  assert.equal(current.task.id,task.id);
+  assert.equal(current.task.state,'queued');
+  assert.equal(current.task.approval.state,'approved');
+  assert.equal(current.task.approval.id,task.approval.id);
+});

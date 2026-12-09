@@ -6,6 +6,7 @@ export const runtimeHtml=`<!doctype html>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>
+<p id="execution-notice" role="status" aria-live="polite" hidden></p>
 <button type="button" id="preferences-open" hidden>工作台设置</button>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
 <p>Agent 安装路径和 IM 密钥由管理员配置。这里可以暂停新任务、控制已登记渠道的接单，或管理设备租约。</p>
@@ -192,8 +193,22 @@ function choose(id){
 function button(label,callback){
   const node=document.createElement('button');node.type='button';node.textContent=label;node.addEventListener('click',callback);return node;
 }
+let executionAvailability,executionSerial=0;
+function showExecutionAvailability(next){
+  const notice=find('execution-notice');
+  const labels={
+    no_executor:'当前没有可用的本机执行节点。请在运行端主机检查 Agent 和工作区配置，再启动运行端。已接收的任务不会丢失；仍需正常审批。',
+    unknown:'暂时无法核对本机执行节点。已接收的任务会保留，不会在状态未确认时启动。',
+  };
+  const message=Object.hasOwn(labels,next)?labels[next]:'';
+  if(notice.textContent!==message)notice.textContent=message;
+  notice.hidden=!message;
+  const changed=executionAvailability!==next;
+  executionAvailability=next;
+  return changed;
+}
 function clearInbox(){
-  ++inboxConnection;clearTimeout(inboxTimer);inboxRevision='';
+  ++inboxConnection;++executionSerial;clearTimeout(inboxTimer);inboxRevision='';showExecutionAvailability(undefined);
   find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
   ++spendEpoch;spendConfig=null;spendBusy=false;reportedLimitReached=false;
   if(find('spend-dialog').open)find('spend-dialog').close();
@@ -205,7 +220,8 @@ function startInbox(){
   async function update(){
     if(current!==inboxConnection)return;
     try{
-      const [{items},observations,spend,limit]=await Promise.all([call('/v1/runtime/tasks'),
+      const request=executionSerial;
+      const [{items,executionAvailability:reportedAvailability},observations,spend,limit]=await Promise.all([call('/v1/runtime/tasks'),
         call('/v1/runtime/devices/leases').catch(error=>{if(error.message==='404')return undefined;throw error;}),
         call('/v1/runtime/tasks/reported-spend').catch(()=>undefined),
         call('/v1/runtime/tasks/spend-limit').catch(()=>undefined)]);
@@ -213,9 +229,10 @@ function startInbox(){
       const configured=Number.isSafeInteger(limit?.limitCents)&&limit.limitCents>0;
       const hasSpend=Number.isSafeInteger(spend?.usdMicros)&&spend.usdMicros>=0;
       const blocked=configured&&hasSpend&&spend.usdMicros>=limit.limitCents*10_000;
-      const admissionChanged=reportedLimitReached!==blocked;
+      const availabilityChanged=request===executionSerial&&showExecutionAvailability(reportedAvailability);
+      const admissionChanged=reportedLimitReached!==blocked||availabilityChanged;
       reportedLimitReached=blocked;
-      const panel=find('inbox-lanes'),revision=JSON.stringify([items,blocked]);
+      const panel=find('inbox-lanes'),revision=JSON.stringify([items,blocked,executionAvailability]);
       if(revision!==inboxRevision){
         inboxRevision=revision;
         panel.replaceChildren();
@@ -228,7 +245,7 @@ function startInbox(){
           group.dataset.lane=lane;headline.textContent=name;group.append(headline);
           for(const item of rows){
             const queued=item.state==='queued'&&item.lane==='running';
-            const title=queued?(blocked?'已审批，暂停启动':'已审批，等待启动')
+            const title=queued?(blocked?'已审批，暂停启动':executionAvailability==='no_executor'?'已审批，等待执行节点':'已审批，等待启动')
               :(labels[item.attention]??states[item.state]??'状态未确认');
             const text=title+' · '+item.id.slice(0,8);
             group.append(button(text,()=>choose(item.id)));
@@ -563,7 +580,8 @@ function render(){
   receiptSummary.hidden=!receiptSummary.textContent;
   if(!task)return;
   phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
-    (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':'已审批，等待启动'):(states[task.state]??'状态未确认');
+    (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':
+      executionAvailability==='no_executor'?'已审批，等待执行节点':'已审批，等待启动'):(states[task.state]??'状态未确认');
   const external=find('external-request');
   const source={slack:'Slack',feishu:'飞书',telegram:'Telegram'}[task.externalRequest?.source];
   external.hidden=!source;
@@ -1119,7 +1137,7 @@ find('connect').addEventListener('submit',async event=>{
   try{
     const config=await call('/v1/runtime/tasks/features');
     if(cycle!==ownCycle)return;
-    features=config;find('capsule-controls').hidden=!features.contextCapsules;
+    features=config;showExecutionAvailability(features.executionAvailability);find('capsule-controls').hidden=!features.contextCapsules;
     find('orchestrate-option').disabled=!features.orchestration;find('canvas-tab-artifacts').hidden=!features.artifacts;selectCanvas('session');
     find('task-mode').value='direct';
     if(features.preferences){
@@ -1150,7 +1168,10 @@ submit.addEventListener('submit',async event=>{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
     resetWorkerEvidence();task=added.task;remoteReceipt=approvalNotice=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
-    status.textContent='已连接';render();watch();
+    ++executionSerial;showExecutionAvailability(added.executionAvailability);
+    status.textContent=added.executionAvailability==='no_executor'?'已接收。提交时没有可用执行节点。':
+      added.executionAvailability==='unknown'?'已接收，执行端暂时无法确认。':'已连接';
+    render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
 });

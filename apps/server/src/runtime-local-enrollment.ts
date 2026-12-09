@@ -1,4 +1,4 @@
-import {lstatSync} from 'node:fs';
+import {accessSync,constants,lstatSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
 import {delimiter,isAbsolute,parse} from 'node:path';
 import {z} from 'zod';
@@ -47,6 +47,7 @@ export async function enrollLocalRuntime(config:unknown){
   function current(){
     if(!active)return false;
     try{
+      accessSync(agent.executable,constants.X_OK);
       const workspace=lstatSync(agent.cwd,{bigint:true}),executable=lstatSync(agent.executable,{bigint:true});
       return workspace.isDirectory()&&executable.isFile()&&workspace.dev===rootIdentity.dev&&workspace.ino===rootIdentity.ino&&
         // In-place executable edits also revoke this enrolment, not only replacing its inode.
@@ -59,8 +60,11 @@ export async function enrollLocalRuntime(config:unknown){
     }catch{return false;}
   }
   // Neither HTTP input nor tool output can change the executable, arguments or workspace.
+  function localExecutionAvailable(who:Principal){
+    return who.tenant===tenant&&who.actor===owner&&current();
+  }
   async function bind(who:Principal){
-    return who.tenant===tenant&&who.actor===owner&&current()?{agent,grant,current}:undefined;
+    return localExecutionAvailable(who)?{agent,grant,current}:undefined;
   }
   async function agentReadiness(who:Principal,signal:AbortSignal){
     const profile=await bind(who);
@@ -79,7 +83,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(['error','refusal','max_tokens','max_turn_requests'].includes(evidence.stopReason))
       return {state:'failed',summary:'已登记 Agent 确认未能完成本轮任务。'};
   }
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,reconcileResult,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});
