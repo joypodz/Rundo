@@ -1,4 +1,4 @@
-import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
+import {initialPromptWithRules,ownerGlobalRuleScope,type HandoffPlan,type HandoffPort} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
@@ -6,6 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
+import {postgresHandoffMigration,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
 );
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
 ${intakeReceiptsMigration('rundo_runtime_')}
+${postgresHandoffMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_memory_submission(
   task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,input_digest text NOT NULL
 );
@@ -195,6 +197,95 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 ORDER BY e.seq LIMIT 64`,key(who,id));
     return rows.map(row=>({...row,at:Number(row.at)}));
   }
+  async handoffRevision(who:Principal,id:string,tx:Query=this.#db){
+    const {rows}=await tx.query<{revision:number}>(`SELECT COALESCE(MAX(e.seq),0) AS revision
+      FROM rundo_runtime_tasks t LEFT JOIN rundo_runtime_timeline e ON e.task_id=t.id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 GROUP BY t.id`,key(who,id));
+    return rows[0]?.revision;
+  }
+
+  /** Parallel to SQLite: require reviewed bindings, persist one successor and do not launch it here. */
+  handoffPort(principal:Principal,authority:HandoffAuthority):HandoffPort{
+    const who=Object.freeze({...principal});
+    const sourceFor=async(tx:Query,plan:HandoffPlan,lock=false)=>{
+      if(!validHandoffPlan(who,plan))return;
+      const source=await this.#get(tx,who,plan.fromSessionId,lock);
+      if(!source||source.thread!==plan.scope.threadId||source.externalId!==plan.fromAttemptId||
+        source.approval.state!=='approved')return;
+      const workspace=(await tx.query<{workspace:string}>(
+        'SELECT workspace FROM rundo_runtime_task_workspaces WHERE task_id=$1',[source.id])).rows[0]?.workspace;
+      if(workspace!==plan.scope.workspace)return;
+      const binding=authority.authorize(plan);
+      if(!binding||binding.sourceDriverId!==source.driverId||!workspaceName.test(binding.targetDriverId))return;
+      return {source,binding};
+    };
+    const savedClaim=async(tx:Query,id:string)=>(await tx.query<{
+      source_attempt:string;plan_digest:string;fence:string;target_driver:string;successor_id:string|null;
+    }>('SELECT source_attempt,plan_digest,fence,target_driver,successor_id FROM rundo_runtime_handoffs WHERE source_id=$1',[id])).rows[0];
+
+    return Object.freeze<HandoffPort>({
+      authorize:async plan=>Boolean(await sourceFor(this.#db,plan)),
+      reserve:async plan=>this.#db.transaction(async tx=>{
+        const permitted=await sourceFor(tx,plan,true);
+        if(!permitted)return {kind:'blocked'};
+        const prior=await savedClaim(tx,plan.fromSessionId);
+        if(prior)return prior.plan_digest===plan.digest&&prior.source_attempt===plan.fromAttemptId&&
+          prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
+          {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
+          {kind:'blocked'};
+        if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
+          await this.handoffRevision(who,plan.fromSessionId,tx)!==plan.sourceRevision)return {kind:'blocked'};
+        const fence=randomUUID();
+        await tx.query(`INSERT INTO rundo_runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver)
+          VALUES($1,$2,$3,$4,$5)`,[plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId]);
+        return {kind:'acquired',fence};
+      }),
+      retire:authority.retire,
+      enqueue:async(plan,fence,proof)=>this.#db.transaction(async tx=>{
+        // Follow the normal clock-then-task lock ordering to avoid a deadlock with start or approval.
+        const now=await this.#now(tx),permitted=await sourceFor(tx,plan,true);
+        if(!permitted||!['succeeded','failed','cancelled'].includes(permitted.source.state)||
+          !validHandoffRetirement(who,plan,proof))return;
+        const {source,binding}=permitted,prior=await savedClaim(tx,source.id);
+        if(!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||prior.fence!==fence||
+          prior.target_driver!==binding.targetDriverId||prior.successor_id!==null)return;
+        const terminal=(await tx.query<{status:string}>(`SELECT status FROM rundo_runtime_final_receipts
+          WHERE task_id=$1 AND external_id=$2`,[source.id,plan.fromAttemptId])).rows[0];
+        if(!terminal)return;
+        const result=ResultSchema.safeParse(JSON.parse(terminal.status));
+        if(!result.success||result.data.state!==source.state)return;
+        // A legacy active row without a recorded workspace could be a competing writer.
+        if((await tx.query(`SELECT 1 FROM rundo_runtime_tasks t
+          LEFT JOIN rundo_runtime_task_workspaces w ON w.task_id=t.id
+          WHERE t.tenant=$1 AND t.actor=$2 AND t.id<>$3 AND t.state IN ('submitting','running','cancel_requested')
+          AND (w.workspace=$4 OR w.workspace IS NULL) LIMIT 1`,[...key(who,source.id),plan.scope.workspace])).rows.length)return;
+        if(plan.artifacts.length){
+          const table=(await tx.query<{present:boolean}>(`SELECT to_regclass('rundo_runtime_artifacts') IS NOT NULL AS present`)).rows[0];
+          if(!table?.present)return;
+          for(const item of plan.artifacts){
+            if(!(await tx.query(`SELECT 1 FROM rundo_runtime_artifacts WHERE task_id=$1 AND id=$2 AND sha256=$3`,
+              [source.id,item.id,item.sha256])).rows.length)return;
+          }
+        }
+        // All rows, including the isolated context and operator-visible marker, commit together.
+        const id=randomUUID(),approval=randomUUID();
+        await tx.query(`INSERT INTO rundo_runtime_tasks
+          (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')`,
+          [id,who.tenant,who.actor,source.channel,source.installation,source.thread,'handoff:'+fence,plan.nextInstruction,binding.targetDriverId]);
+        await tx.query('INSERT INTO rundo_runtime_task_workspaces VALUES($1,$2)',[id,plan.scope.workspace]);
+        const digest=createHash('sha256').update(JSON.stringify(['handoff-start',who.tenant,who.actor,id,approval,plan.digest])).digest('hex');
+        await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approval,id,digest,now+900_000]);
+        const updated=await tx.query(`UPDATE rundo_runtime_handoffs SET successor_id=$3,retirement_receipt=$4,context_json=$5
+          WHERE source_id=$1 AND fence=$2 AND successor_id IS NULL RETURNING source_id`,
+          [source.id,fence,id,proof.receiptId,handoffContext(plan)]);
+        if(updated.rows.length!==1)throw invalid();
+        await tx.query("SELECT rundo_runtime_note($1,'handoff','queued')",[source.id]);
+        return {digest:plan.digest,threadId:source.thread,successorId:id};
+      }),
+    });
+  }
+
   async #now(tx:Query){
     const requested=this.#clock();
     if(!Number.isSafeInteger(requested)||requested<0||requested>Number.MAX_SAFE_INTEGER-86_400_000)throw invalid();
@@ -256,14 +347,16 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       // Take time before row locks consistently across transactions.
       const now=await this.#now(tx),id=randomUUID(),hold=id+'-start';
       const findReceipt=async()=>{
-        const old=(await tx.query<{id:string;actor:string;text:string;driverId:string;memoryInput:string|null}>(`
-          SELECT t.id,t.actor,t.text,t.driver_id AS "driverId",m.input_digest AS "memoryInput"
+        const old=(await tx.query<{id:string;actor:string;text:string;driverId:string;memoryInput:string|null;workspace:string|null}>(`
+          SELECT t.id,t.actor,t.text,t.driver_id AS "driverId",m.input_digest AS "memoryInput",w.workspace
           FROM rundo_runtime_tasks t LEFT JOIN rundo_runtime_memory_submission m ON m.task_id=t.id
+          LEFT JOIN rundo_runtime_task_workspaces w ON w.task_id=t.id
           WHERE t.tenant=$1 AND t.channel=$2 AND t.installation=$3 AND t.thread=$4 AND t.message_id=$5`,
           [who.tenant,event.channel,event.installation,event.thread,event.messageId])).rows[0];
         if(!old)return undefined;
         const sameInput=old.memoryInput?old.memoryInput===memoryInput:memoryInput===null&&old.text===event.text;
-        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId)throw invalid();
+        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId||
+          old.workspace!==null&&old.workspace!==session.workspace)throw invalid();
         const task=await this.#get(tx,who,old.id);
         if(!task)throw invalid();
         return {task,duplicate:true};
@@ -285,6 +378,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         if(!duplicate)throw invalid();
         return duplicate;
       }
+      await tx.query('INSERT INTO rundo_runtime_task_workspaces VALUES($1,$2)',[id,session.workspace]);
       if(memoryInput)await tx.query('INSERT INTO rundo_runtime_memory_submission VALUES($1,$2)',[id,memoryInput]);
       const approvalId=randomUUID();
       const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
@@ -331,6 +425,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       if(task?.state!=='queued'||task.cancelPending||task.approval.state!=='approved')return false;
       if(task.approval.expiresAt<=now){await this.#expire(tx,who,id);return false;}
       const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
+        AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=rundo_runtime_tasks.id)
         AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')} RETURNING id`,
         [...key(who,id),Math.floor(now/86_400_000)]);
       return rows.length===1;
@@ -345,7 +440,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           (t.state='queued' AND a.state='approved' AND a.expires_at>$2)::integer AS starts
         FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
         WHERE t.driver_id=$1 AND ($6::text IS NULL OR (t.tenant=$6 AND t.actor=$7)) AND (
-          (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}) OR a.expires_at<=$2)) OR
+          (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}
+            AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=t.id)) OR a.expires_at<=$2)) OR
             (a.state='pending' AND a.expires_at<=$2))) OR
           (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND
             ($8::text[] IS NULL OR t.external_id=ANY($8::text[])))

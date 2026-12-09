@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
-import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
+import {handoffSession,initialPromptWithRules,ownerGlobalRuleScope,prepareSessionHandoff,type HandoffRequest} from '@rundo/core';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
@@ -64,8 +64,8 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
-      'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+      'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
   const competing=await Promise.all([
@@ -807,4 +807,88 @@ test('PostgreSQL relay readiness is one-use, scoped and expires across replicas 
     assert.equal(await a.revoke(scope,who),true);
     assert.equal(await b.issueReadiness(scope,ticket),false);
   }finally{await pg.close();}
+});
+
+const handoffScope={tenant:owner.tenant,owner:owner.actor,threadId:'oc_fixture:om_thread',workspace:'workspace-a'};
+async function pgHandoffSource(repo:PostgresRuntimeRepository):Promise<HandoffRequest>{
+  const {task}=await repo.receive(owner,{...first,channel:'feishu',installation:'feishu-live-test',
+    thread:handoffScope.threadId,messageId:randomUUID()},'agent-a',900_000,{workspace:handoffScope.workspace,mode:'direct'});
+  const gate=task.approval;
+  await repo.decideApproval(owner,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+  assert.equal(await repo.begin(owner,task.id),true);
+  await repo.attach(owner,task.id,'attempt-a');
+  return {requestId:randomUUID(),reason:'manual',source:{
+    scope:handoffScope,sessionId:task.id,agentId:'agent-a',attemptId:'attempt-a',configurationRevision:'cfg-a',
+    revision:(await repo.handoffRevision(owner,task.id))!,access:'read',publicSummary:'approved public summary',artifacts:[],
+  },target:{scope:handoffScope,agentId:'agent-b',configurationRevision:'cfg-b',access:'unrestricted'},nextInstruction:'new instruction'};
+}
+async function pgHandoffExit(repo:PostgresRuntimeRepository,input:HandoffRequest){
+  const {sessionId,attemptId}=input.source;
+  assert.equal(await repo.recordLocalFinal(owner,sessionId,attemptId,{state:'succeeded',summary:'terminal'}),true);
+  return {scope:handoffScope,sessionId,attemptId,state:'confirmed-stopped' as const,backgroundClear:true as const,receiptId:'exit-proof'};
+}
+const allowPgHandoff=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
+
+test('PostgreSQL handoff commits one pending successor and replays after the store is reopened',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'rundo-pg-handoff-'));
+  let pg=new PGlite(root);
+  try{
+    await pg.exec(postgresRuntimeMigration);await pg.exec(postgresRuntimeMigration);
+    const {PostgresRuntimeArtifacts,postgresArtifactsMigration}=await import('../src/runtime/postgres-artifacts.ts');
+    await pg.exec(postgresArtifactsMigration);
+    let repo=new PostgresRuntimeRepository(pg);
+    const input=await pgHandoffSource(repo),storage=new PostgresRuntimeArtifacts(pg);
+    const artifact=(await storage.save(owner,input.source.sessionId,{name:'review.txt',text:'artifact body'}))!;
+    const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
+    let retires=0;
+    const authority={authorize:allowPgHandoff,retire:async()=>{++retires;return pgHandoffExit(repo,request);}};
+    const result=await handoffSession(request,repo.handoffPort(owner,authority));
+    assert.equal(result.state,'queued');if(result.state!=='queued')throw Error('missing successor');
+    const id=result.receipt.successorId;
+    const next=(await repo.get(owner,id))!;
+    assert.equal(next.state,'queued');assert.equal(next.driverId,'agent-b');assert.equal(next.text,request.nextInstruction);
+    assert.equal(next.channel,'feishu');assert.equal(next.installation,'feishu-live-test');assert.equal(next.thread,handoffScope.threadId);
+    assert.deepEqual((await pg.query('SELECT workspace FROM rundo_runtime_task_workspaces WHERE task_id=$1',[id])).rows,
+      [{workspace:handoffScope.workspace}]);
+    const context=(await pg.query<{context_json:string}>('SELECT context_json FROM rundo_runtime_handoffs WHERE successor_id=$1',[id])).rows[0];
+    assert.deepEqual(JSON.parse(context!.context_json),{sourceAgentId:'agent-a',targetAgentId:'agent-b',
+      targetConfigurationRevision:'cfg-b',effectiveAccess:'read',reason:'manual',priorSummary:'approved public summary',artifacts:[{id:artifact.id,sha256:artifact.sha256}]});
+    assert.equal((await repo.timeline(owner,input.source.sessionId)).filter(item=>item.kind==='handoff').length,1);
+    const gate=next.approval;assert.equal(gate.state,'pending');
+    await repo.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    assert.equal(await repo.begin(owner,id),false);
+    assert.equal((await repo.due('agent-b')).some(task=>task.id===id),false);
+    await pg.close();pg=new PGlite(root);
+    repo=new PostgresRuntimeRepository(pg);
+    assert.deepEqual(await handoffSession(request,repo.handoffPort(owner,authority)),
+      {state:'queued',receipt:result.receipt,replayed:true});
+    assert.deepEqual(await handoffSession({...request,requestId:randomUUID()},repo.handoffPort(owner,authority)),
+      {state:'blocked',reason:'source-not-reserved'});
+    assert.equal(retires,1);assert.equal(await repo.get(other,id),undefined);
+  }finally{await pg.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('PostgreSQL handoff denies legacy and stale workspace claims and rolls back incomplete queue writes',async t=>{
+  const pg=new PGlite();t.after(()=>pg.close());await pg.exec(postgresRuntimeMigration);
+  const repo=new PostgresRuntimeRepository(pg),input=await pgHandoffSource(repo);
+  const plan=await prepareSessionHandoff(input);
+  const port=repo.handoffPort(owner,{authorize:allowPgHandoff,retire:async()=>pgHandoffExit(repo,input)});
+  assert.deepEqual(await port.reserve({...plan,targetConfigurationRevision:'tampered'}),{kind:'blocked'});
+  assert.deepEqual(await repo.handoffPort(other,{authorize:allowPgHandoff,retire:async()=>undefined}).reserve(plan),{kind:'blocked'});
+  const foreignScope={...handoffScope,workspace:'other-workspace'};
+  const foreign=await prepareSessionHandoff({...input,source:{...input.source,scope:foreignScope},
+    target:{...input.target,scope:foreignScope}});
+  assert.deepEqual(await port.reserve(foreign),{kind:'blocked'});
+  await pg.query('DELETE FROM rundo_runtime_task_workspaces WHERE task_id=$1',[input.source.sessionId]);
+  assert.deepEqual(await port.reserve(plan),{kind:'blocked'});
+  await pg.query('INSERT INTO rundo_runtime_task_workspaces VALUES($1,$2)',[input.source.sessionId,handoffScope.workspace]);
+  await pg.exec(`CREATE FUNCTION fixture_deny_handoff() RETURNS trigger LANGUAGE plpgsql AS $test$
+    BEGIN IF NEW.kind='handoff' THEN RAISE EXCEPTION 'fixture write failure'; END IF;RETURN NEW; END $test$;
+    CREATE TRIGGER fixture_handoff_marker BEFORE INSERT ON rundo_runtime_timeline
+    FOR EACH ROW EXECUTE FUNCTION fixture_deny_handoff();`);
+  assert.deepEqual(await handoffSession(input,port),{state:'blocked',reason:'enqueue-unconfirmed'});
+  assert.deepEqual((await pg.query('SELECT successor_id FROM rundo_runtime_handoffs')).rows,[{successor_id:null}]);
+  assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_tasks')).rows,[{total:1}]);
+  assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_approvals')).rows,[{total:1}]);
+  assert.deepEqual(await port.reserve(plan),{kind:'blocked'});
 });

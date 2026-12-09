@@ -6,14 +6,13 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,type SqliteHandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
 const error=()=>Error('任务状态未确认');
 const recoverMs=2000;
 const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
-const validHandoffHash=(value:string)=>/^[a-f0-9]{64}$/.test(value);
 const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -236,14 +235,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
    * Durable queue adapter only. The server must supply permission/pinned enrollment and real
    * retirement evidence. Successors are approval tasks, not a direct Worker launch.
    */
-  handoffPort(principal:Principal,authority:SqliteHandoffAuthority):HandoffPort{
+  handoffPort(principal:Principal,authority:HandoffAuthority):HandoffPort{
     const who=Object.freeze({...principal});
     const sourceFor=(plan:HandoffPlan)=>{
-      const {digest,...facts}=plan;
-      if(!validHandoffHash(digest)||hash(facts)!==digest)return;
-      if(plan.scope.tenant!==who.tenant||plan.scope.owner!==who.actor||!runtimeUuid.test(plan.fromSessionId)||
-        !runtimeUuid.test(plan.requestId)||!outputId.test(plan.fromAttemptId)||
-        !workspaceName.test(plan.scope.workspace))return;
+      if(!validHandoffPlan(who,plan))return;
       const source=this.get(who,plan.fromSessionId),node=this.sessionNode(who,plan.fromSessionId),approval=source?.approval;
       if(!source||!node||node.workspace!==plan.scope.workspace||source.thread!==plan.scope.threadId||
         source.externalId!==plan.fromAttemptId||approval?.state!=='approved')return;
@@ -275,10 +270,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(!permitted||!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
           prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null||
           !['succeeded','failed','cancelled'].includes(permitted.source.state)||
-          proof.state!=='confirmed-stopped'||proof.backgroundClear!==true||!outputId.test(proof.receiptId)||
-          proof.attemptId!==plan.fromAttemptId||proof.sessionId!==plan.fromSessionId||
-          proof.scope.tenant!==who.tenant||proof.scope.owner!==who.actor||
-          proof.scope.workspace!==plan.scope.workspace||proof.scope.threadId!==plan.scope.threadId)return;
+          !validHandoffRetirement(who,plan,proof))return;
         const terminal=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
           .get(plan.fromSessionId,plan.fromAttemptId);
         if(typeof terminal?.status!=='string')return;
@@ -302,12 +294,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(created.duplicate||!gate)throw error();
         const actionDigest=hash(['handoff-start',gate.actionDigest,plan.digest]);
         this.#db.prepare('UPDATE runtime_approvals SET action_digest=? WHERE id=?').run(actionDigest,gate.id);
-        const context=JSON.stringify({sourceAgentId:plan.fromAgentId,targetAgentId:plan.targetAgentId,
-          targetConfigurationRevision:plan.targetConfigurationRevision,effectiveAccess:plan.effectiveAccess,
-          reason:plan.reason,priorSummary:plan.previousSummary,artifacts:plan.artifacts});
         if(this.#db.prepare(`UPDATE runtime_handoffs SET successor_id=?,retirement_receipt=?,context_json=?
           WHERE source_id=? AND fence=? AND successor_id IS NULL`)
-          .run(created.task.id,proof.receiptId,context,plan.fromSessionId,fence).changes!==1)throw error();
+          .run(created.task.id,proof.receiptId,handoffContext(plan),plan.fromSessionId,fence).changes!==1)throw error();
         this.#db.prepare(`INSERT INTO runtime_timeline
           SELECT ?,1+COALESCE(MAX(seq),0),'handoff','queued',? FROM runtime_timeline WHERE task_id=?`)
           .run(plan.fromSessionId,this.#now(),plan.fromSessionId);
