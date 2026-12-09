@@ -470,7 +470,7 @@ const timelineLabels={
   'task.cancel_requested':'等待 Agent 确认取消','task.succeeded':'任务成功','task.failed':'任务失败','task.cancelled':'任务已取消',
   'approval.pending':'等待人工审批','approval.approved':'人工审批已通过','approval.rejected':'人工审批已拒绝',
   'approval.expired':'人工审批已过期','approval.withdrawn':'审批已撤回','cancel.requested':'已记录取消请求',
-  'output.attached':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤',
+  'output.attached':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤','handoff.queued':'已保存接班任务，尚未启动',
 };
 const canvasPanes=['session','artifacts','browser'];
 function selectCanvas(target,focus=false){

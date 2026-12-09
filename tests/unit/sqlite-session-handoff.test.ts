@@ -1,0 +1,128 @@
+import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {expect,it,vi} from 'vitest';
+import {handoffSession,prepareSessionHandoff,type HandoffPort,type HandoffRequest} from '../../packages/core/src/index.ts';
+import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+
+const owner={tenant:'team',actor:'owner'};
+const scope={tenant:'team',owner:'owner',threadId:'signed-origin:thread',workspace:'workspace'};
+function source(ledger:SqliteRuntimeLedger){
+  const {task}=ledger.receive(owner,{channel:'feishu',installation:'feishu-live-test',thread:scope.threadId,
+    messageId:randomUUID(),text:'original user message'},'agent-a',900_000,{workspace:scope.workspace,mode:'direct'});
+  const gate=task.approval!;
+  ledger.decideApproval(owner,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+  expect(ledger.begin(owner,task.id)).toBe(true);
+  ledger.attach(owner,task.id,'attempt-a');
+  const request:HandoffRequest={requestId:randomUUID(),reason:'manual',
+    source:{scope,sessionId:task.id,agentId:'agent-a',attemptId:'attempt-a',configurationRevision:'settings-a',
+      revision:ledger.handoffRevision(owner,task.id)!,access:'read',publicSummary:'reviewed context only',artifacts:[]},
+    target:{scope,agentId:'agent-b',configurationRevision:'settings-b',access:'unrestricted'},
+    nextInstruction:'new approved task instruction'};
+  return request;
+}
+function finalize(ledger:SqliteRuntimeLedger,request:HandoffRequest){
+  const {sessionId,attemptId}=request.source;
+  expect(ledger.recordFinal(owner,sessionId,attemptId,{state:'succeeded',summary:'finished'})).toBe(true);
+  expect(ledger.applyFinal(owner,sessionId)).toBe(true);
+  return {scope,sessionId,attemptId,state:'confirmed-stopped' as const,backgroundClear:true as const,receiptId:'worker-exit'};
+}
+const authorize=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
+const rejected=async()=>undefined;
+
+it('persists one pending successor and timeline atomically; retries across ledger restart return the same task',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'rundo-handoff-'));
+  let db=new DatabaseSync(join(root,'runtime.sqlite'));
+  try{
+    let ledger=new SqliteRuntimeLedger(db);
+    const input=source(ledger);
+    const artifact=new SqliteRuntimeArtifacts(db,ledger).save(owner,input.source.sessionId,{name:'report.txt',text:'private artifact bytes'})!;
+    const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
+    const retire=vi.fn<HandoffPort['retire']>(async()=>finalize(ledger,request));
+    const result=await handoffSession(request,ledger.handoffPort(owner,{authorize,retire}));
+    expect(result.state).toBe('queued');
+    if(result.state!=='queued')throw Error('missing queue receipt');
+    const id=result.receipt.successorId;
+    const next=ledger.get(owner,id)!;
+    expect(next).toMatchObject({state:'queued',driverId:'agent-b',channel:'feishu',installation:'feishu-live-test',
+      thread:scope.threadId,text:request.nextInstruction,approval:{state:'pending'}});
+    expect(ledger.sessionNode(owner,id)?.workspace).toBe(scope.workspace);
+    expect(ledger.timeline(owner,request.source.sessionId).filter(e=>e.kind==='handoff')).toMatchObject([{state:'queued'}]);
+    const context=db.prepare('SELECT context_json FROM runtime_handoffs WHERE successor_id=?').get(id)?.context_json;
+    expect(JSON.parse(String(context))).toMatchObject({effectiveAccess:'read',targetConfigurationRevision:'settings-b',
+      priorSummary:'reviewed context only',artifacts:[{id:artifact.id,sha256:artifact.sha256}]});
+    expect(String(context)).not.toContain('private artifact bytes');
+    const gate=next.approval!;
+    ledger.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,id)).toBe(false);
+    expect(ledger.due('agent-b').some(job=>job.id===id)).toBe(false);
+    db.close();db=new DatabaseSync(join(root,'runtime.sqlite'));ledger=new SqliteRuntimeLedger(db);
+    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire}))).toMatchObject({state:'queued',
+      replayed:true,receipt:{successorId:id,threadId:scope.threadId}});
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(await handoffSession({...request,requestId:randomUUID()},ledger.handoffPort(owner,{authorize,retire})))
+      .toEqual({state:'blocked',reason:'source-not-reserved'});
+    expect(ledger.get({tenant:owner.tenant,actor:'other'},id)).toBeUndefined();
+  }finally{db.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('keeps an unconfirmed source fenced across connections and does not create a successor from claimed exit alone',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'rundo-handoff-fence-'));
+  const file=join(root,'runtime.sqlite'),first=new DatabaseSync(file),second=new DatabaseSync(file);
+  try{
+    const a=new SqliteRuntimeLedger(first),b=new SqliteRuntimeLedger(second),request=source(a);
+    const retire=vi.fn<HandoffPort['retire']>(async()=>({scope,sessionId:request.source.sessionId,attemptId:'attempt-a',
+      state:'confirmed-stopped',backgroundClear:true,receiptId:'claimed-exit-with-no-durable-result'}));
+    const port=a.handoffPort(owner,{authorize,retire});
+    expect(await handoffSession(request,port)).toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
+    expect(await handoffSession(request,b.handoffPort(owner,{authorize,retire}))).toEqual({state:'blocked',reason:'source-not-reserved'});
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(first.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
+    expect(a.timeline(owner,request.source.sessionId).some(e=>e.kind==='handoff')).toBe(false);
+  }finally{first.close();second.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('rejects stale source revisions, foreign scope, and mutated approved handoff payloads',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),request=source(ledger);
+    const from=await prepareSessionHandoff(request);
+    const port=ledger.handoffPort(owner,{authorize,retire:rejected});
+    expect(await port.reserve({...from,targetAgentId:'different-agent'})).toEqual({kind:'blocked'});
+    expect(await ledger.handoffPort({tenant:'team',actor:'other'},{authorize,retire:rejected}).reserve(from))
+      .toEqual({kind:'blocked'});
+    expect(ledger.appendOutput(owner,request.source.sessionId,'attempt-a','new-wire-chunk','output')).toBe(true);
+    expect(await port.reserve(from)).toEqual({kind:'blocked'});
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_handoffs').get()?.total).toBe(0);
+  }finally{db.close();}
+});
+
+it('does not enqueue when a referenced artifact belongs to another task',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),input=source(ledger);
+    const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:'other',text:'other'},'agent-a');
+    const artifact=new SqliteRuntimeArtifacts(db,ledger).save(owner,task.id,{name:'report.txt',text:'other task context'})!;
+    const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
+    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire:async()=>finalize(ledger,request)})))
+      .toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
+    expect(ledger.timeline(owner,input.source.sessionId).some(e=>e.kind==='handoff')).toBe(false);
+  }finally{db.close();}
+});
+
+it('rolls back the successor and approval if writing the handoff timeline fails',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),request=source(ledger);
+    db.exec(`CREATE TRIGGER fixture_fail_handoff_timeline BEFORE INSERT ON runtime_timeline
+      WHEN NEW.kind='handoff' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;`);
+    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire:async()=>finalize(ledger,request)})))
+      .toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_approvals').get()?.total).toBe(1);
+    expect(db.prepare('SELECT successor_id FROM runtime_handoffs').get()?.successor_id).toBeNull();
+  }finally{db.close();}
+});

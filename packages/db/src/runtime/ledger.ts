@@ -1,17 +1,19 @@
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
-import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode} from '@rundo/core';
+import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
+import {sqliteHandoffMigration,type SqliteHandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
 const error=()=>Error('任务状态未确认');
 const recoverMs=2000;
 const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const validHandoffHash=(value:string)=>/^[a-f0-9]{64}$/.test(value);
 const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -52,7 +54,7 @@ function spendAllowsStartSql(tenant:string,actor:string,day:string){
       WHERE billed.tenant=cap.tenant AND billed.actor=cap.actor AND s.day=${day}))`;
 }
 export type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
-export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
+export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan'|'handoff';state:string;at:number}>;
 type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
 type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
 function planSteps(input:readonly PlanStep[]){
@@ -87,6 +89,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       UNIQUE(tenant,channel,installation,thread,message_id)
     ) WITHOUT ROWID;
     ${intakeReceiptsMigration('runtime_')}
+    ${sqliteHandoffMigration}
     CREATE TABLE IF NOT EXISTS runtime_memory_submission(
       task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
@@ -223,6 +226,94 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.tenant=? AND t.actor=? AND t.id=? AND NOT(e.kind='output' AND e.state='available')
       ORDER BY e.seq LIMIT 64`)
       .all(...whoKey(who,id)) as unknown as TimelineItem[];
+  }
+  handoffRevision(who:Principal,id:string){
+    if(!this.get(who,id))return undefined;
+    return Number(this.#db.prepare('SELECT COALESCE(MAX(seq),0) AS revision FROM runtime_timeline WHERE task_id=?')
+      .get(id)?.revision);
+  }
+  /**
+   * Durable queue adapter only. The server must supply permission/pinned enrollment and real
+   * retirement evidence. Successors are approval tasks, not a direct Worker launch.
+   */
+  handoffPort(principal:Principal,authority:SqliteHandoffAuthority):HandoffPort{
+    const who=Object.freeze({...principal});
+    const sourceFor=(plan:HandoffPlan)=>{
+      const {digest,...facts}=plan;
+      if(!validHandoffHash(digest)||hash(facts)!==digest)return;
+      if(plan.scope.tenant!==who.tenant||plan.scope.owner!==who.actor||!runtimeUuid.test(plan.fromSessionId)||
+        !runtimeUuid.test(plan.requestId)||!outputId.test(plan.fromAttemptId)||
+        !workspaceName.test(plan.scope.workspace))return;
+      const source=this.get(who,plan.fromSessionId),node=this.sessionNode(who,plan.fromSessionId),approval=source?.approval;
+      if(!source||!node||node.workspace!==plan.scope.workspace||source.thread!==plan.scope.threadId||
+        source.externalId!==plan.fromAttemptId||approval?.state!=='approved')return;
+      const binding=authority.authorize(plan);
+      if(!binding||binding.sourceDriverId!==source.driverId||!workspaceName.test(binding.targetDriverId))return;
+      return {source,binding};
+    };
+    return Object.freeze<HandoffPort>({
+      authorize:async plan=>Boolean(sourceFor(plan)),
+      reserve:async plan=>this.#tx(()=>{
+        const permitted=sourceFor(plan);
+        if(!permitted)return {kind:'blocked'};
+        const prior=this.#db.prepare('SELECT * FROM runtime_handoffs WHERE source_id=?').get(plan.fromSessionId);
+        if(prior)return prior.plan_digest===plan.digest&&prior.source_attempt===plan.fromAttemptId&&
+          prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
+          {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
+          {kind:'blocked'};
+        if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
+          this.handoffRevision(who,plan.fromSessionId)!==plan.sourceRevision)return {kind:'blocked'};
+        const fence=randomUUID();
+        this.#db.prepare('INSERT INTO runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver) VALUES(?,?,?,?,?)')
+          .run(plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId);
+        return {kind:'acquired',fence};
+      }),
+      retire:authority.retire,
+      enqueue:async (plan,fence,proof)=>this.#tx(()=>{
+        const permitted=sourceFor(plan);
+        const prior=this.#db.prepare('SELECT * FROM runtime_handoffs WHERE source_id=?').get(plan.fromSessionId);
+        if(!permitted||!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
+          prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null||
+          !['succeeded','failed','cancelled'].includes(permitted.source.state)||
+          proof.state!=='confirmed-stopped'||proof.backgroundClear!==true||!outputId.test(proof.receiptId)||
+          proof.attemptId!==plan.fromAttemptId||proof.sessionId!==plan.fromSessionId||
+          proof.scope.tenant!==who.tenant||proof.scope.owner!==who.actor||
+          proof.scope.workspace!==plan.scope.workspace||proof.scope.threadId!==plan.scope.threadId)return;
+        const terminal=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
+          .get(plan.fromSessionId,plan.fromAttemptId);
+        if(typeof terminal?.status!=='string')return;
+        const saved=RemoteStatus.safeParse(JSON.parse(terminal.status));
+        if(!saved.success||saved.data.state!==permitted.source.state)return;
+        const anotherWriter=this.#db.prepare(`SELECT 1 FROM runtime_tasks t JOIN runtime_session_nodes n ON n.task_id=t.id
+          WHERE t.tenant=? AND t.actor=? AND n.workspace=? AND t.id<>?
+            AND t.state IN ('submitting','running','cancel_requested') LIMIT 1`)
+          .get(who.tenant,who.actor,plan.scope.workspace,plan.fromSessionId);
+        if(anotherWriter)return;
+        if(plan.artifacts.length){
+          if(!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runtime_artifacts'").get())return;
+          const find=this.#db.prepare('SELECT 1 FROM runtime_artifacts WHERE task_id=? AND id=? AND sha256=?');
+          if(plan.artifacts.some(a=>!find.get(plan.fromSessionId,a.id,a.sha256)))return;
+        }
+        // Copy the trusted origin from the source task. Separate instruction from prior context.
+        const created=this.#createTask(who,{channel:permitted.source.channel,installation:permitted.source.installation,
+          thread:permitted.source.thread,messageId:'handoff:'+fence,text:plan.nextInstruction},
+          permitted.binding.targetDriverId,900_000,{mode:'direct',workspace:plan.scope.workspace});
+        const gate=created.task.approval;
+        if(created.duplicate||!gate)throw error();
+        const actionDigest=hash(['handoff-start',gate.actionDigest,plan.digest]);
+        this.#db.prepare('UPDATE runtime_approvals SET action_digest=? WHERE id=?').run(actionDigest,gate.id);
+        const context=JSON.stringify({sourceAgentId:plan.fromAgentId,targetAgentId:plan.targetAgentId,
+          targetConfigurationRevision:plan.targetConfigurationRevision,effectiveAccess:plan.effectiveAccess,
+          reason:plan.reason,priorSummary:plan.previousSummary,artifacts:plan.artifacts});
+        if(this.#db.prepare(`UPDATE runtime_handoffs SET successor_id=?,retirement_receipt=?,context_json=?
+          WHERE source_id=? AND fence=? AND successor_id IS NULL`)
+          .run(created.task.id,proof.receiptId,context,plan.fromSessionId,fence).changes!==1)throw error();
+        this.#db.prepare(`INSERT INTO runtime_timeline
+          SELECT ?,1+COALESCE(MAX(seq),0),'handoff','queued',? FROM runtime_timeline WHERE task_id=?`)
+          .run(plan.fromSessionId,this.#now(),plan.fromSessionId);
+        return {digest:plan.digest,threadId:permitted.source.thread,successorId:created.task.id};
+      }),
+    });
   }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
@@ -450,6 +541,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#cancelDescendants(who,id);
         return false;
       }
+      // This queue can store successors, but the current worker cannot enforce a pinned handoff grant.
+      if(this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(id))return false;
       return this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
         AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}`)
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
@@ -572,7 +665,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
       JOIN runtime_approvals a ON a.task_id=t.id
       WHERE t.driver_id=? AND (
-        (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}) OR a.expires_at<=?)) OR
+        (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
+          AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
         (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=?)
       ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
