@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {accessSync,constants,lstatSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
 import {delimiter,isAbsolute,parse} from 'node:path';
@@ -48,6 +49,17 @@ export async function enrollLocalRuntime(config:unknown){
     searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes,gitRollback:entry.gitRollback});
   const exclusiveWorkspaceReady=entry.gitRollback==='exclusive-worktree'?gitRollbackAvailability(entry.root):undefined;
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
+  // Fingerprint the actual, pinned enrollment. This is local bookkeeping, not
+  // evidence that ACP enforces a filesystem sandbox. Do not expose it in Web/IM.
+  const handoffSource=entry.handoffExitProof===true?Object.freeze({workspace:entry.workspace,
+    configurationRevision:createHash('sha256').update(JSON.stringify([
+      'rundo/local-acp-enrollment/v1',tenant,owner,entry.workspace,entry.root,
+      String(rootIdentity.dev),String(rootIdentity.ino),entry.executable,
+      [agentIdentity.dev,agentIdentity.ino,agentIdentity.mode,agentIdentity.mtimeNs,agentIdentity.ctimeNs,agentIdentity.size].map(String),
+      agent.args,agent.maxRunMinutes??localAcpRunMinutes.default,agent.gitRollback??null,
+      approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
+    ])).digest('hex'),
+  }):undefined;
   const ownerToken=await readLocalToken(directory);
   let active=true;
   function current(){
@@ -93,7 +105,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffExitProof:entry.handoffExitProof===true,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

@@ -234,3 +234,24 @@ it('keeps the same approval and starts the same task once when the selected exec
     expect(bind).toHaveBeenCalledTimes(1);
   }finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
 },8000);
+
+it.skipIf(process.platform==='win32')('pins a stable local handoff configuration without exposing launch arguments',async()=>{
+  const {enrollLocalRuntime}=await import('../../apps/server/src/runtime/local-enrollment.ts');
+  const base=await realpath(await mkdtemp(join(tmpdir(),'rundo-local-handoff-revision-')));
+  try{
+    const directory=join(base,'owner'),root=join(base,'workspace');
+    await mkdir(root);await initLocalToken(directory);
+    const agent={workspace:'fixture',root,executable:await realpath(process.execPath),args:['synthetic-launch-argument'],handoffExitProof:true};
+    const config={directory,owner:'owner',tenant:'fixture',port:0,agent};
+    const first=await enrollLocalRuntime(config),reopened=await enrollLocalRuntime(config);
+    const changed=await enrollLocalRuntime({...config,agent:{...agent,args:['updated-argument']}});
+    const disabled=await enrollLocalRuntime({...config,agent:{...agent,handoffExitProof:false}});
+    try{
+      expect(first.handoffSource).toEqual({workspace:'fixture',configurationRevision:expect.stringMatching(/^[a-f0-9]{64}$/)});
+      expect(reopened.handoffSource).toEqual(first.handoffSource);
+      expect(changed.handoffSource?.configurationRevision).not.toBe(first.handoffSource?.configurationRevision);
+      expect(disabled.handoffSource).toBeUndefined();
+      expect(JSON.stringify(first.handoffSource)).not.toContain('synthetic-launch-argument');
+    }finally{first.close();reopened.close();changed.close();disabled.close();}
+  }finally{await rm(base,{recursive:true,force:true});}
+});

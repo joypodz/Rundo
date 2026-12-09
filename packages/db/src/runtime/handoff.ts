@@ -66,12 +66,13 @@ export const postgresHandoffMigration=`
 
 export type LocalAcpExitRecord=Readonly<{
   receiptId:string;runId:string;externalId:string;sessionId:string;owner:string;workspace:string;
-  processGroupGone:true;backgroundClear:true;
+  processGroupGone:true;backgroundClear:true;sourceConfigurationRevision?:string;
 }>;
 export function validLocalAcpExit(who:Principal,proof:LocalAcpExitRecord){
   return proof.owner===who.actor&&uuid.test(proof.runId)&&uuid.test(proof.receiptId)&&
     objectId.test(proof.externalId)&&objectId.test(proof.sessionId)&&workspace.test(proof.workspace)&&
-    proof.processGroupGone===true&&proof.backgroundClear===true;
+    proof.processGroupGone===true&&proof.backgroundClear===true&&
+    (proof.sourceConfigurationRevision===undefined||/^[a-f0-9]{64}$/.test(proof.sourceConfigurationRevision));
 }
 export function acpRetirementMigration(prefix:'runtime_'|'rundo_runtime_'){
   return `CREATE TABLE IF NOT EXISTS ${prefix}acp_retirements (
@@ -80,5 +81,9 @@ export function acpRetirementMigration(prefix:'runtime_'|'rundo_runtime_'){
     workspace TEXT NOT NULL,
     session_id TEXT NOT NULL,
     receipt_id TEXT NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS ${prefix}acp_retirement_configs (
+    task_id TEXT PRIMARY KEY REFERENCES ${prefix}acp_retirements(task_id) ON DELETE CASCADE,
+    revision TEXT NOT NULL
   );`;
 }

@@ -9,6 +9,7 @@ import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 const owner={tenant:'team',actor:'owner'};
+const revision='a1'.repeat(32);
 const scope={tenant:'team',owner:'owner',threadId:'signed-origin:thread',workspace:'workspace'};
 function source(ledger:SqliteRuntimeLedger){
   const {task}=ledger.receive(owner,{channel:'feishu',installation:'feishu-live-test',thread:scope.threadId,
@@ -18,7 +19,7 @@ function source(ledger:SqliteRuntimeLedger){
   expect(ledger.begin(owner,task.id)).toBe(true);
   ledger.attach(owner,task.id,'attempt-a');
   const request:HandoffRequest={requestId:randomUUID(),reason:'manual',
-    source:{scope,sessionId:task.id,agentId:'agent-a',attemptId:'attempt-a',configurationRevision:'settings-a',
+    source:{scope,sessionId:task.id,agentId:'agent-a',attemptId:'attempt-a',configurationRevision:revision,
       revision:ledger.handoffRevision(owner,task.id)!,access:'read',publicSummary:'reviewed context only',artifacts:[]},
     target:{scope,agentId:'agent-b',configurationRevision:'settings-b',access:'unrestricted'},
     nextInstruction:'new approved task instruction'};
@@ -29,17 +30,18 @@ function finalize(ledger:SqliteRuntimeLedger,request:HandoffRequest){
   expect(ledger.recordFinal(owner,sessionId,attemptId,{state:'succeeded',summary:'finished'})).toBe(true);
   expect(ledger.applyFinal(owner,sessionId)).toBe(true);
   const saved={owner:owner.actor,workspace:scope.workspace,runId:sessionId,externalId:attemptId,sessionId:'acp-wire-session',
-    receiptId:randomUUID(),processGroupGone:true as const,backgroundClear:true as const};
+    receiptId:randomUUID(),processGroupGone:true as const,backgroundClear:true as const,sourceConfigurationRevision:revision};
   expect(ledger.recordAcpRetirement(owner,{...saved,workspace:'different-workspace'})).toBe(false);
   expect(ledger.recordAcpRetirement(owner,saved)).toBe(true);
   expect(ledger.recordAcpRetirement(owner,{...saved,receiptId:randomUUID()})).toBe(false);
+  expect(ledger.recordAcpRetirement(owner,{...saved,sourceConfigurationRevision:'b1'.repeat(32)})).toBe(false);
   expect(ledger.acpRetirement({tenant:owner.tenant,actor:'other'},sessionId)).toBeUndefined();
   return ledger.acpRetirement(owner,sessionId)!;
 }
 const admission=(plan:HandoffPlan):HandoffAdmission=>({
   reviewedDigest:plan.digest, // Fixture for a trusted approval lookup.
   source:{scope,sessionId:plan.fromSessionId,attemptId:'attempt-a',agentId:'agent-a',driverId:'agent-a',
-    configurationRevision:'settings-a',access:'read'},
+    configurationRevision:revision,access:'read'},
   target:{scope,agentId:'agent-b',driverId:'agent-b',configurationRevision:'settings-b',
     maximumAccess:'unrestricted',enforcedAccess:'read'},
 });
@@ -179,5 +181,23 @@ it('keeps the original fence but writes no successor if target configuration cha
     expect(await port.enqueue(plan,claim.fence,proof)).toBeUndefined();
     expect(db.prepare('SELECT successor_id FROM runtime_handoffs').get()?.successor_id).toBeNull();
     expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
+  }finally{db.close();}
+});
+
+it('does not backfill a legacy exit receipt or trust a plan for a different enrolled configuration',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),request=source(ledger),id=request.source.sessionId;
+    const plan=await prepareSessionHandoff(request);
+    const port=ledger.handoffPort(owner,{admission,retire:rejected});
+    expect(ledger.recordFinal(owner,id,'attempt-a',{state:'succeeded',summary:'finished'})).toBe(true);
+    expect(ledger.applyFinal(owner,id)).toBe(true);
+    const original={owner:owner.actor,workspace:scope.workspace,runId:id,externalId:'attempt-a',sessionId:'legacy-session',
+      receiptId:randomUUID(),processGroupGone:true as const,backgroundClear:true as const};
+    expect(ledger.recordAcpRetirement(owner,original)).toBe(true);
+    expect(ledger.recordAcpRetirement(owner,{...original,sourceConfigurationRevision:revision})).toBe(false);
+    expect(ledger.acpRetirement(owner,id)?.sourceConfigurationRevision).toBeUndefined();
+    expect(await port.reserve(plan)).toEqual({kind:'blocked'});
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_handoffs').get()?.total).toBe(0);
   }finally{db.close();}
 });

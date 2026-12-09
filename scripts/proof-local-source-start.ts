@@ -175,19 +175,21 @@ try{
       const db=new DatabaseSync(database,{readOnly:true});
       try{
         while(true){
-          const saved=db.prepare(`SELECT r.workspace,r.session_id AS sessionId,r.receipt_id AS receiptId
+          const saved=db.prepare(`SELECT r.workspace,r.session_id AS sessionId,r.receipt_id AS receiptId,c.revision
             FROM runtime_acp_retirements r JOIN runtime_tasks t ON t.id=r.task_id AND t.external_id=r.external_id
+            JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id
             WHERE t.id=? AND t.state='succeeded'`).get(task.id);
           if(saved){
             assert.equal(saved.workspace,'disposable');
             assert.equal(saved.sessionId,'fixture-session');
             assert.match(String(saved.receiptId),/^[a-f0-9-]{36}$/);
+            assert.match(String(saved.revision),/^[a-f0-9]{64}$/);
             break;
           }
           await delay(50,undefined,{signal});
         }
       }finally{db.close();}
-      console.log('生产 ACP 终态与进程退出证据已写入同一任务，并保留实际登记工作区。');
+      console.log('生产 ACP 终态与进程退出证据已写入同一任务，并锁定实际登记工作区和配置版本。');
     }
     assert.equal((await lstat(database)).mode&0o777,0o600);
     await assert.rejects(lstat(join(directory,'runtime.sqlite')),{code:'ENOENT'});

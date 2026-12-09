@@ -207,20 +207,27 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         WHERE f.task_id=$1 AND f.external_id=$2 AND w.workspace=$3`,[source.id,proof.externalId,proof.workspace]);
       if(!valid.rows.length)return false;
       const keys=[source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId];
-      await tx.query(`INSERT INTO rundo_runtime_acp_retirements VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,keys);
-      return (await tx.query(`SELECT 1 FROM rundo_runtime_acp_retirements
-        WHERE task_id=$1 AND external_id=$2 AND workspace=$3 AND session_id=$4 AND receipt_id=$5`,keys)).rows.length===1;
+      const inserted=await tx.query(`INSERT INTO rundo_runtime_acp_retirements VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT DO NOTHING RETURNING task_id`,keys);
+      if(inserted.rows.length===1&&proof.sourceConfigurationRevision)
+        await tx.query('INSERT INTO rundo_runtime_acp_retirement_configs VALUES($1,$2)',[source.id,proof.sourceConfigurationRevision]);
+      const saved=(await tx.query<{revision:string|null}>(`SELECT c.revision FROM rundo_runtime_acp_retirements r
+        LEFT JOIN rundo_runtime_acp_retirement_configs c ON c.task_id=r.task_id
+        WHERE r.task_id=$1 AND r.external_id=$2 AND r.workspace=$3 AND r.session_id=$4 AND r.receipt_id=$5`,keys)).rows[0];
+      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision;
     });
   }
-  async acpRetirement(who:Principal,id:string,tx:Query=this.#db):Promise<HandoffRetirement|undefined>{
-    const {rows}=await tx.query<{workspace:string;receiptId:string;attemptId:string;threadId:string}>(`
-      SELECT r.workspace,r.receipt_id AS "receiptId",r.external_id AS "attemptId",t.thread AS "threadId"
+  async acpRetirement(who:Principal,id:string,tx:Query=this.#db):Promise<(HandoffRetirement & {sourceConfigurationRevision?:string})|undefined>{
+    const {rows}=await tx.query<{workspace:string;receiptId:string;attemptId:string;threadId:string;revision:string|null}>(`
+      SELECT r.workspace,r.receipt_id AS "receiptId",r.external_id AS "attemptId",t.thread AS "threadId",c.revision
       FROM rundo_runtime_acp_retirements r JOIN rundo_runtime_tasks t ON t.id=r.task_id AND t.external_id=r.external_id
       JOIN rundo_runtime_task_workspaces w ON w.task_id=t.id AND w.workspace=r.workspace
+      LEFT JOIN rundo_runtime_acp_retirement_configs c ON c.task_id=r.task_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.state IN ('succeeded','failed','cancelled')`,key(who,id));
     const row=rows[0];if(!row)return;
     return {scope:{tenant:who.tenant,owner:who.actor,threadId:row.threadId,workspace:row.workspace},sessionId:id,
-      attemptId:row.attemptId,receiptId:row.receiptId,state:'confirmed-stopped',backgroundClear:true};
+      attemptId:row.attemptId,receiptId:row.receiptId,state:'confirmed-stopped',backgroundClear:true,
+      ...(row.revision?{sourceConfigurationRevision:row.revision}:{})};
   }
 
   async handoffRevision(who:Principal,id:string,tx:Query=this.#db){
@@ -259,6 +266,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
           {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
           {kind:'blocked'};
+        if(['succeeded','failed','cancelled'].includes(permitted.source.state)&&
+          (await this.acpRetirement(who,plan.fromSessionId,tx))?.sourceConfigurationRevision!==plan.sourceConfigurationRevision)
+          return {kind:'blocked'};
         if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
           await this.handoffRevision(who,plan.fromSessionId,tx)!==plan.sourceRevision)return {kind:'blocked'};
         if(resolveHandoffAdmission(authority,plan,permitted.source.driverId)?.targetDriverId!==permitted.binding.targetDriverId)
@@ -273,8 +283,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         // Follow the normal clock-then-task lock ordering to avoid a deadlock with start or approval.
         const now=await this.#now(tx),permitted=await sourceFor(tx,plan,true);
         if(!permitted||!['succeeded','failed','cancelled'].includes(permitted.source.state)||
-          !validHandoffRetirement(who,plan,proof)||
-          (await this.acpRetirement(who,plan.fromSessionId,tx))?.receiptId!==proof.receiptId)return;
+          !validHandoffRetirement(who,plan,proof))return;
+        const retirement=await this.acpRetirement(who,plan.fromSessionId,tx);
+        if(retirement?.receiptId!==proof.receiptId||retirement.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return;
         const {source,binding}=permitted,prior=await savedClaim(tx,source.id);
         if(!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||prior.fence!==fence||
           prior.target_driver!==binding.targetDriverId||prior.successor_id!==null)return;

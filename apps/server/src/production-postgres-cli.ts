@@ -75,7 +75,7 @@ async function run(path:string,hosted:boolean){
     };
     if(redis)bus=(await import('./bus/redis-worker-wake.ts')).createProductionRedisWorkerWake(redis);
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime,onCommittedWork:bus?.publish}):
-      createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,rollback:selection.runtime.rollback,handoffProofWorkspace:selection.runtime.handoffExitProof?selection.runtime.workspace:undefined,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
+      createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,rollback:selection.runtime.rollback,handoffSource:selection.runtime.handoffSource,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{bind:selection.runtime.bind,exclusiveWorkspaceReady:selection.runtime.exclusiveWorkspaceReady,onText(){},reconcileResult:selection.runtime.reconcileResult}});

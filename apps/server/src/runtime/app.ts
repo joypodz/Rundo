@@ -28,7 +28,7 @@ import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {createRuntimeSessionMcp} from '../session/mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffProofWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -38,13 +38,15 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
-    (options.hostedPlugin&&(options.handoffProofWorkspace||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+    (options.hostedPlugin&&(options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
       options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
     (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
   const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
-  if(options.handoffProofWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.handoffProofWorkspace)||
-    options.memoryWorkspace&&options.memoryWorkspace!==options.handoffProofWorkspace))
+  const handoffSource=options.handoffSource?Object.freeze({...options.handoffSource}):undefined;
+  if(handoffSource&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(handoffSource.workspace)||
+    !/^[a-f0-9]{64}$/.test(handoffSource.configurationRevision)||
+    options.memoryWorkspace&&options.memoryWorkspace!==handoffSource.workspace))
     throw Error('ACP 退出证据工作区无效');
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
@@ -82,7 +84,7 @@ export function createRuntimeApp(options:Options){
         task:await ledger.get(who,command.id),...statusDelivery});
       return;
     }
-    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.handoffProofWorkspace??options.orchestration?.workspace??'default',
+    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:handoffSource?.workspace??options.orchestration?.workspace??'default',
       intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
@@ -90,7 +92,7 @@ export function createRuntimeApp(options:Options){
   const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:options.handoffProofWorkspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -113,8 +115,8 @@ export function createRuntimeApp(options:Options){
     }:undefined,
     bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
     reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
-    retirementReceipt:options.handoffProofWorkspace?async(receipt,actor)=>{
-      if(!actor||receipt.workspace!==options.handoffProofWorkspace||!ledger.recordAcpRetirement(actor,receipt))
+    retirementReceipt:handoffSource?async(receipt,actor)=>{
+      if(!actor||receipt.workspace!==handoffSource.workspace||!ledger.recordAcpRetirement(actor,{...receipt,sourceConfigurationRevision:handoffSource.configurationRevision}))
         throw Error('退出回执未确认');
     }:undefined,
     onText(event){

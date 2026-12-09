@@ -31,15 +31,17 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffProofWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
-    (options.hostedPlugin&&(options.handoffProofWorkspace||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+    (options.hostedPlugin&&(options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');
-  if(options.handoffProofWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.handoffProofWorkspace)||
-    options.memoryWorkspace&&options.memoryWorkspace!==options.handoffProofWorkspace))
+  const handoffSource=options.handoffSource?Object.freeze({...options.handoffSource}):undefined;
+  if(handoffSource&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(handoffSource.workspace)||
+    !/^[a-f0-9]{64}$/.test(handoffSource.configurationRevision)||
+    options.memoryWorkspace&&options.memoryWorkspace!==handoffSource.workspace))
     throw Error('ACP 退出证据工作区无效');
   const owner=Object.freeze({...options.owner}),expected=digest(ownerToken);
   const ledger=new PostgresRuntimeRepository(options.store,clock,options.onCommittedWork),app=new Hono();
@@ -66,7 +68,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
       return;
     }
     // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
-    return ledger.receive(who,event,driverId,900_000,{workspace:options.handoffProofWorkspace??'default',mode:'direct',
+    return ledger.receive(who,event,driverId,900_000,{workspace:handoffSource?.workspace??'default',mode:'direct',
       intakeNotice:intakeNotice(sender,undefined,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
@@ -80,7 +82,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
-  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:options.handoffProofWorkspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -113,8 +115,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
         if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))hooks.onText(event);
       }).catch(()=>{writeFailed=true;});
     },
-    retirementReceipt:options.handoffProofWorkspace?async(receipt,actor)=>{
-      if(!actor||receipt.workspace!==options.handoffProofWorkspace||!await ledger.recordAcpRetirement(actor,receipt))
+    retirementReceipt:handoffSource?async(receipt,actor)=>{
+      if(!actor||receipt.workspace!==handoffSource.workspace||!await ledger.recordAcpRetirement(actor,{...receipt,sourceConfigurationRevision:handoffSource.configurationRevision}))
         throw Error('退出回执未确认');
     }:undefined,
     async finalReceipt(run,externalId,status,actor){

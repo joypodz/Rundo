@@ -235,21 +235,28 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.sessionNode(who,source.id)?.workspace!==proof.workspace||
         !this.#db.prepare('SELECT 1 FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(source.id,proof.externalId))
         return false;
-      this.#db.prepare(`INSERT OR IGNORE INTO runtime_acp_retirements VALUES(?,?,?,?,?)`)
+      const inserted=this.#db.prepare(`INSERT OR IGNORE INTO runtime_acp_retirements VALUES(?,?,?,?,?)`)
         .run(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId);
-      return Boolean(this.#db.prepare(`SELECT 1 FROM runtime_acp_retirements
-        WHERE task_id=? AND external_id=? AND workspace=? AND session_id=? AND receipt_id=?`)
-        .get(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId));
+      // Never retrofit a config revision onto an existing, older receipt.
+      if(inserted.changes===1&&proof.sourceConfigurationRevision)
+        this.#db.prepare('INSERT INTO runtime_acp_retirement_configs VALUES(?,?)').run(source.id,proof.sourceConfigurationRevision);
+      const saved=this.#db.prepare(`SELECT c.revision FROM runtime_acp_retirements r
+        LEFT JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id
+        WHERE r.task_id=? AND r.external_id=? AND r.workspace=? AND r.session_id=? AND r.receipt_id=?`)
+        .get(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId);
+      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision;
     });
   }
-  acpRetirement(who:Principal,id:string):HandoffRetirement|undefined{
+  acpRetirement(who:Principal,id:string):(HandoffRetirement & {sourceConfigurationRevision?:string})|undefined{
     const task=this.get(who,id);
     if(!task?.externalId||!['succeeded','failed','cancelled'].includes(task.state))return;
-    const row=this.#db.prepare(`SELECT workspace,receipt_id FROM runtime_acp_retirements WHERE task_id=? AND external_id=?`)
+    const row=this.#db.prepare(`SELECT r.workspace,r.receipt_id,c.revision FROM runtime_acp_retirements r
+      LEFT JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id WHERE r.task_id=? AND r.external_id=?`)
       .get(id,task.externalId);
     if(typeof row?.workspace!=='string'||typeof row.receipt_id!=='string'||this.sessionNode(who,id)?.workspace!==row.workspace)return;
     return {scope:{tenant:who.tenant,owner:who.actor,threadId:task.thread,workspace:row.workspace},sessionId:id,
-      attemptId:task.externalId,receiptId:row.receipt_id,state:'confirmed-stopped',backgroundClear:true};
+      attemptId:task.externalId,receiptId:row.receipt_id,state:'confirmed-stopped',backgroundClear:true,
+      ...(typeof row.revision==='string'?{sourceConfigurationRevision:row.revision}:{})};
   }
 
   handoffRevision(who:Principal,id:string){
@@ -282,6 +289,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
           prior.target_driver===permitted.binding.targetDriverId&&typeof prior.successor_id==='string'?
           {kind:'replayed',receipt:{digest:plan.digest,threadId:plan.scope.threadId,successorId:prior.successor_id}}:
           {kind:'blocked'};
+        if(['succeeded','failed','cancelled'].includes(permitted.source.state)&&
+          this.acpRetirement(who,plan.fromSessionId)?.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return {kind:'blocked'};
         if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
           this.handoffRevision(who,plan.fromSessionId)!==plan.sourceRevision)return {kind:'blocked'};
         const fence=randomUUID();
@@ -293,10 +302,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       enqueue:async (plan,fence,proof)=>this.#tx(()=>{
         const permitted=sourceFor(plan);
         const prior=this.#db.prepare('SELECT * FROM runtime_handoffs WHERE source_id=?').get(plan.fromSessionId);
+        const retirement=this.acpRetirement(who,plan.fromSessionId);
         if(!permitted||!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
           prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null||
           !['succeeded','failed','cancelled'].includes(permitted.source.state)||
-          !validHandoffRetirement(who,plan,proof)||this.acpRetirement(who,plan.fromSessionId)?.receiptId!==proof.receiptId)return;
+          !validHandoffRetirement(who,plan,proof)||retirement?.receiptId!==proof.receiptId||retirement.sourceConfigurationRevision!==plan.sourceConfigurationRevision)return;
         const terminal=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
           .get(plan.fromSessionId,plan.fromAttemptId);
         if(typeof terminal?.status!=='string')return;
