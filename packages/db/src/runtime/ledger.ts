@@ -1,3 +1,4 @@
+import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
@@ -17,7 +18,7 @@ const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -88,6 +89,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       UNIQUE(tenant,channel,installation,thread,message_id)
     ) WITHOUT ROWID;
     ${intakeReceiptsMigration('runtime_')}
+    ${feishuReviewsMigration('runtime_')}
     ${sqliteHandoffMigration}
     ${acpRetirementMigration('runtime_')}
     CREATE TABLE IF NOT EXISTS runtime_memory_submission(
@@ -511,6 +513,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
         VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
           event.messageId,text,driverId);
+      if(!('parent' in session)&&session.feishuRegistration){
+        if(event.channel!=='feishu'||!/^[0-9a-f]{64}$/.test(session.feishuRegistration))throw error();
+        this.#db.prepare('INSERT INTO runtime_feishu_review_bindings VALUES(?,?)').run(id,session.feishuRegistration);
+      }
       if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
       const digest=hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);

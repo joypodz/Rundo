@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
@@ -16,7 +17,7 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  threadStop:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 });
 export const RuntimeTelegramRegistration=z.strictObject({
   installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
@@ -29,7 +30,15 @@ export type RuntimeChannelRegistration=Readonly<{
   feishu?:z.infer<typeof RuntimeFeishuRegistration>;
   telegram?:z.infer<typeof RuntimeTelegramRegistration>;
 }>;
-export type ThreadCommand=Readonly<{kind:'stop'|'rollback';id:string}>;
+export type ThreadCommand=Readonly<{kind:'stop'|'rollback';id:string}|{kind:'followup';id:string;messageId:string;text:string}>;
+
+export function feishuFollowupBinding(config:RuntimeChannelRegistration['feishu'],driverId:string){
+  if(config?.threadFollowup!==true)return;
+  const {installation,app,tenant,user,bot,chat}=RuntimeFeishuRegistration.parse(config);
+  // Deliberately exclude rotating secrets: the trusted identities (not the signing material) own the review.
+  const registration=createHash('sha256').update(JSON.stringify([installation,app,tenant,user,bot,chat])).digest('hex');
+  return {installation:'feishu-live-'+installation,chat,driverId,registration};
+}
 type Intake=(owner:Principal,event:Inbound,command?:ThreadCommand)=>unknown|Promise<unknown>;
 
 export function acceptedRuntimeSource(task:{channel:string;installation:string},sources:RuntimeExternalSources={}){
@@ -51,7 +60,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
     const parse=feishuIngress({
       scope:{tenant:owner.tenant,channel:'feishu',installation},encryptKey:config.encryptKey,verificationToken:config.verificationToken,
       appId:config.app,tenantKey:config.tenant,botOpenId:config.bot,
-      allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
+      allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
       findActor:id=>id===config.user?owner:undefined,acceptsChat:id=>id===config.chat,
     });
     const route='/v1/runtime/channels/feishu/events';
@@ -69,7 +78,13 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
       }
       if(event.kind==='accepted')try{
         const text=event.event.text;
-        if(/^\/(?:stop|rollback)(?:\s|$)/i.test(text)){
+        if(/^\/follow(?:\s|$)/i.test(text)){
+          // A signed, explicit supplement is private review material, never a new task or an execution grant.
+          const match=/^\/follow[ \t]+([0-9a-f-]{36})[ \t]+([\s\S]+)$/i.exec(text);
+          const id=z.uuid().safeParse(match?.[1]),body=match?.[2]?.trim();
+          if(config.threadFollowup&&event.replyMessageId&&id.success&&body&&Buffer.byteLength(body)<=3000)
+            await receive(event.actor,event.event,{kind:'followup',id:id.data.toLowerCase(),messageId:event.replyMessageId,text:body});
+        }else if(/^\/(?:stop|rollback)(?:\s|$)/i.test(text)){
           // Reserve the command even when disabled or malformed; it must never become an Agent prompt.
           const match=/^\/(stop|rollback)[ \t]+([0-9a-f-]{36})$/i.exec(text);
           const kind=match?.[1]?.toLowerCase(),id=z.uuid().safeParse(match?.[2]);

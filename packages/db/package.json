@@ -16,6 +16,7 @@
     "./runtime-ledger": "./src/runtime/ledger.ts",
     "./postgres-runtime": "./src/runtime/postgres.ts",
     "./postgres-runtime-artifacts": "./src/runtime/postgres-artifacts.ts",
+    "./feishu-followup-reviews": "./src/runtime/feishu-followup-reviews.ts",
     "./runtime-followups": "./src/runtime/followups.ts",
     "./runtime-status-delivery": "./src/runtime/status-delivery.ts",
     "./runtime-intake-receipts": "./src/runtime/intake-receipts.ts",

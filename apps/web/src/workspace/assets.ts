@@ -61,7 +61,10 @@ export const runtimeHtml=`<!doctype html>
 <form id="spend-form"><label>每日金额（美元，留空为不限制）<input id="spend-value" type="text" inputmode="decimal" maxlength="10" autocomplete="off"></label>
 <button id="spend-save" type="submit">保存阈值</button></form>
 <p role="status" id="spend-feedback"></p><form method="dialog"><button>关闭</button></form></dialog>
-<div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><div id="inbox-lanes"></div></aside><div class="workspace">
+<div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><section id="feishu-review" hidden aria-labelledby="feishu-review-heading"><h3 id="feishu-review-heading">待核对的飞书补充</h3>
+<p>这些消息未加入 Agent 会话。标记已阅只会将消息移出此列表，不会执行补充或更改任务。</p>
+<p id="feishu-review-status" role="status"></p><ul id="feishu-review-list"></ul></section>
+<div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
 <div id="capsule-controls" hidden><button id="capsule-open" type="button">＠ 添加参考资料</button>
 <span id="capsule-selection" aria-live="polite"></span>
@@ -145,10 +148,61 @@ section,form{background:white;margin:16px 0;padding:16px;border:1px solid #dde3e
 input[type=checkbox]{display:inline;width:auto;margin:0 5px 0 0}input,textarea,select{display:block;width:100%;font:inherit;padding:8px;margin:8px 0 12px;border:1px solid #abb8c7;border-radius:6px}
 button{font:inherit;padding:6px 12px;background:#193750;color:white;border:1px solid transparent;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;margin-bottom:14px}.actions[hidden]{display:none}
+#feishu-review-list{padding-inline-start:1.25rem}#feishu-review-list p{white-space:pre-wrap;overflow-wrap:anywhere}#feishu-review-list button{margin:0 .4rem .5rem 0}
 #prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
+// Owner-scoped attention, not an approval queue: no action here can dispatch a prompt.
+export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section,list,status,request,choose,button){
+  let alive=true,reading=false,writing=false,serial=0,revision='';
+  const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  function announce(message){if(status.textContent!==message)status.textContent=message;}
+  function draw(items){
+    const key=JSON.stringify(items);if(key===revision)return;
+    revision=key;list.replaceChildren();
+    for(const {id,taskId,text} of items){
+      const row=document.createElement('li'),detail=document.createElement('details');
+      const label=document.createElement('summary'),body=document.createElement('p');
+      label.textContent='任务 '+taskId.slice(0,8)+' · 查看补充';
+      body.textContent=text;detail.append(label,body);
+      // Bind to the receipt, never the task currently selected in the workspace.
+      const active=()=>alive&&list.contains(row);
+      const dismiss=button('标记已阅',async()=>{
+        if(!active()||writing)return;
+        writing=true;reading=false;++serial;
+        for(const action of list.querySelectorAll('[data-dismiss]'))action.disabled=true;
+        announce('正在标记已阅…');
+        try{
+          const result=await request('/v1/runtime/tasks/'+taskId+'/feishu-followup-reviews/'+id+'/dismiss',{});
+          if(!alive)return;
+          if(result?.dismissed!==true)throw Error();
+          row.remove();announce('已标记为已阅。');
+        }catch{if(alive)announce('未确认标记结果，将重新核对列表，不会自动重试标记。');}
+        finally{if(alive){writing=false;revision='';void refresh();}}
+      });
+      dismiss.dataset.dismiss='';
+      row.append(detail,button('查看原任务',()=>{if(active())choose(taskId);}),dismiss);
+      list.append(row);
+    }
+  }
+  async function refresh(){
+    if(!alive||reading||writing)return;
+    reading=true;const mine=++serial;
+    try{
+      const data=await request('/v1/runtime/tasks/feishu-followup-reviews');
+      if(!alive||mine!==serial)return;
+      if(!Array.isArray(data?.items)||data.items.length>50||!data.items.every(x=>x&&typeof x.id==='string'&&uuid.test(x.id)&&
+        typeof x.taskId==='string'&&uuid.test(x.taskId)&&typeof x.text==='string'&&x.text.length<=3000))throw Error();
+      draw(data.items);section.hidden=false;
+      announce(data.items.length?'当前显示 '+data.items.length+' 条待核对消息':'暂无待核对的补充。');
+    }catch{
+      if(alive&&mine===serial){revision='';list.replaceChildren();section.hidden=false;announce('暂时无法读取飞书补充，将自动重试。');}
+    }finally{if(mine===serial)reading=false;}
+  }
+  return {refresh,close(){alive=false;++serial;section.hidden=true;list.replaceChildren();status.textContent='';}};
+}`;
+
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -157,7 +211,7 @@ const followForm=find('followup'),followList=find('followup-list'),tree=find('tr
 let remoteReceipt,receiptBusy=false,approvalNotice,noticeBusy=false;
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
-let inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
+let feishuReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 let rollbackTask='';
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
@@ -214,6 +268,7 @@ function showExecutionAvailability(next){
   return changed;
 }
 function clearInbox(){
+  feishuReviews?.close();feishuReviews=undefined;
   ++inboxConnection;++executionSerial;clearTimeout(inboxTimer);inboxRevision='';showExecutionAvailability(undefined);
   find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
   ++spendEpoch;spendConfig=null;spendBusy=false;reportedLimitReached=false;
@@ -223,8 +278,11 @@ function clearInbox(){
 }
 function startInbox(){
   const current=++inboxConnection;
+  if(features.feishuFollowupReviews===true)feishuReviews=mountFeishuReviews(find('feishu-review'),
+    find('feishu-review-list'),find('feishu-review-status'),call,choose,button);
   async function update(){
     if(current!==inboxConnection)return;
+    void feishuReviews?.refresh();
     try{
       const request=executionSerial;
       const [{items,executionAvailability:reportedAvailability},observations,spend,limit]=await Promise.all([call('/v1/runtime/tasks'),

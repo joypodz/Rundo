@@ -1,3 +1,4 @@
+import type {FeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
 import {rollbackTaskEnded} from './feishu-rollback.ts';
 import {localExecutionStatus,type LocalExecutionAvailable} from '../runtime/execution-availability.ts';
 import {ownerGlobalRuleScope} from '@rundo/core';
@@ -31,7 +32,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -254,8 +255,20 @@ export function makeRuntimeTaskRoutes(config:Config){
       return saved?c.json(saved):c.json({error:'费用阈值已在另一页面更新'},409);
     }catch{return c.json({error:'费用阈值未保存'},409);}
   });
+  const reviews=config.feishuFollowupReviews;
+  if(reviews){
+    app.get('/v1/runtime/tasks/feishu-followup-reviews',async c=>c.json({items:await reviews.pending(c.get('actor'))}));
+    app.post('/v1/runtime/tasks/:id/feishu-followup-reviews/:reviewId/dismiss',async c=>{
+      if(c.req.header('sec-fetch-site')==='cross-site'||c.req.header('origin')!==undefined&&
+        c.req.header('origin')!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);
+      if(!z.strictObject({}).safeParse(await c.req.json().catch(()=>null)).success)return c.json({error:'请求格式无效'},400);
+      const taskId=id.safeParse(c.req.param('id')),reviewId=id.safeParse(c.req.param('reviewId'));
+      return taskId.success&&reviewId.success&&await reviews.dismiss(c.get('actor'),taskId.data,reviewId.data)?
+        c.json({dismissed:true}):c.json({error:'待阅补充不存在'},404);
+    });
+  }
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
-  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
+  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...(reviews?{feishuFollowupReviews:true}:{}),...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
     operatorSettings:{agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));

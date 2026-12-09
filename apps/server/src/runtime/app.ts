@@ -1,3 +1,4 @@
+import {sqliteFeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
 import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
@@ -23,7 +24,7 @@ import {sqliteIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
 import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
 import {sqliteOperatorControls,OperatorChannel} from './operator-controls.ts';
 import {channelStatusSender} from '../gateway/channel-status.ts';
-import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
+import {acceptedRuntimeSource,feishuFollowupBinding,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
 import {makeSqliteTunnelRoutes} from '../gateway/tunnel-sqlite.ts';
 import {mountLocalAcceptance,mountDevBrowserAccess,type createDevBrowserAccess} from '../security/local-acceptance.ts';
@@ -82,9 +83,13 @@ export function createRuntimeApp(options:Options){
   }
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
+  const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
+  const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    if(command?.kind==='followup')
+      return feishuFollowupReviews?.offer(who,command.id,event.thread,event.messageId,command.messageId,command.text);
     if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
@@ -92,6 +97,7 @@ export function createRuntimeApp(options:Options){
       return;
     }
     return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:handoffSource?.workspace??options.orchestration?.workspace??'default',
+      feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
@@ -112,7 +118,7 @@ export function createRuntimeApp(options:Options){
         !(await controls?.read(owner))?.pauseStarts);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

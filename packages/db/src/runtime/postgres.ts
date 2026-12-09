@@ -1,3 +1,4 @@
+import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,type HandoffPlan,type HandoffRetirement,type HandoffPort} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
@@ -27,7 +28,7 @@ const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
 const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
+type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
 );
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
 ${intakeReceiptsMigration('rundo_runtime_')}
+    ${feishuReviewsMigration('rundo_runtime_')}
 ${postgresHandoffMigration}
 ${acpRetirementMigration('rundo_runtime_')}
 CREATE TABLE IF NOT EXISTS rundo_runtime_memory_submission(
@@ -530,6 +532,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         return duplicate;
       }
       await tx.query('INSERT INTO rundo_runtime_task_workspaces VALUES($1,$2)',[id,session.workspace]);
+      if(session.feishuRegistration){
+        if(event.channel!=='feishu'||!/^[0-9a-f]{64}$/.test(session.feishuRegistration))throw invalid();
+        await tx.query('INSERT INTO rundo_runtime_feishu_review_bindings VALUES($1,$2)',[id,session.feishuRegistration]);
+      }
       if(memoryInput)await tx.query('INSERT INTO rundo_runtime_memory_submission VALUES($1,$2)',[id,memoryInput]);
       const approvalId=randomUUID();
       const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');

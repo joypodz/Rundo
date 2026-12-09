@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_acp_rate_limits','rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_acp_rate_limits','rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_feishu_review_bindings','rundo_runtime_feishu_reviews','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -1183,4 +1183,40 @@ test('PostgreSQL restores rate-limit cooldown and one review from sealed, scoped
   await restarted.pump();
   assert.deepEqual(await ledger.handoffLink(owner,row.id,target.driverId,'next'),review);
   assert.deepEqual(await ledger.recentAcpRateLimits(owner,driverId,revision,now-900_000,true),[]);
+});
+
+test('PostgreSQL pins Feishu follow-up reviews to original owner, thread, driver and registration across successful settlement',async t=>{
+  const {pgFeishuFollowupReviews}=await import('../src/runtime/feishu-followup-reviews.ts');
+  const pg=new PGlite();t.after(()=>pg.close());await pg.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(pg),scope={registration:'f'.repeat(64),installation:'feishu-live-test',chat:'oc_room',driverId:'local-acp'};
+  const thread=scope.chat+':om_root',reviews=pgFeishuFollowupReviews(pg,scope),session={workspace:'default',mode:'direct',feishuRegistration:scope.registration} as const;
+  const original={channel:'feishu',installation:scope.installation,thread,messageId:'event_1',text:'initial request'} as const;
+  const {task}=await store.receive(owner,original,scope.driverId,900000,session);
+  const {task:unrelated}=await store.receive(owner,{...original,thread:scope.chat+':om_other',messageId:'event_2'},scope.driverId,900000,session);
+  const add=(who:typeof owner,tid:string,root:string,eid:string,mid:string,body:string)=>reviews.offer(who,tid,root,eid,mid,body);
+  await add(other,task.id,thread,'e0','m0','not owner');
+  await add(owner,unrelated.id,thread,'e1','m1','wrong thread');
+  await add(owner,task.id,thread,'e2','m2','before result');
+  await add(owner,unrelated.id,unrelated.thread,'e3','m2','message replay in different thread');
+  await add(owner,unrelated.id,unrelated.thread,'e2','m3','event replay in different thread');
+  const before=await reviews.pending(owner);assert.deepEqual(before,[{id:before[0].id,taskId:task.id,text:'before result'}]);
+  const {id:approvalId,actionDigest}=task.approval;
+  await store.decideApproval(owner,task.id,{approvalId,actionDigest,decision:'approve'});
+  assert.equal(await store.begin(owner,task.id),true);await store.attach(owner,task.id,'actual-run');
+  await store.finish(owner,task.id,'actual-run',{state:'succeeded',summary:'original result'});
+  await add(owner,task.id,thread,'e4','m4','after result');
+  assert.deepEqual((await reviews.pending(owner)).map(r=>r.text),['after result','before result']);
+  assert.equal((await store.get(owner,task.id))?.state,'succeeded');
+  assert.equal((await store.get(owner,unrelated.id))?.approval?.state,'pending');
+  assert.deepEqual(await reviews.pending(other),[]);
+  for(const alt of [{...scope,installation:'feishu-live-alternate'},{...scope,registration:'c'.repeat(64)},
+    {...scope,driverId:'other-driver'},{...scope,chat:'oc_room_2'}]){
+    const rebound=pgFeishuFollowupReviews(pg,alt);
+    assert.deepEqual(await rebound.pending(owner),[]);assert.equal(await rebound.dismiss(owner,task.id,before[0].id),false);
+  }
+  assert.equal(await reviews.dismiss(owner,unrelated.id,before[0].id),false);
+  assert.equal(await reviews.dismiss(owner,task.id,before[0].id),true);
+  await add(owner,task.id,thread,'e5','m2','same message after dismissal');
+  assert.deepEqual((await reviews.pending(owner)).map(r=>r.text),['after result']);
+  assert.equal((await pg.query<{body:string|null}>('SELECT body FROM rundo_runtime_feishu_reviews WHERE id=$1',[before[0].id])).rows[0].body,null);
 });

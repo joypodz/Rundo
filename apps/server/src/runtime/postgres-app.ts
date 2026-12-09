@@ -1,3 +1,4 @@
+import {pgFeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
 import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
@@ -18,7 +19,7 @@ import {postgresIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
 import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
 import {postgresOperatorControls,OperatorChannel} from './operator-controls.ts';
 import {channelStatusSender} from '../gateway/channel-status.ts';
-import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
+import {acceptedRuntimeSource,feishuFollowupBinding,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
 import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {PostgresTunnelStore} from '@rundo/db/postgres-tunnel-store';
 import {makeStoredTunnelRoutes} from '../gateway/tunnel-routes.ts';
@@ -61,9 +62,13 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
+  const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
+  const feishuFollowupReviews=reviewBinding?pgFeishuFollowupReviews(options.store,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    if(command?.kind==='followup')
+      return feishuFollowupReviews?.offer(who,command.id,event.thread,event.messageId,command.messageId,command.text);
     if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
@@ -72,6 +77,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     }
     // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
     return ledger.receive(who,event,driverId,900_000,{workspace:handoffSource?.workspace??'default',mode:'direct',
+      feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,undefined,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
@@ -98,7 +104,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
         !(await controls?.read(owner))?.pauseStarts);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
