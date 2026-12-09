@@ -33,6 +33,9 @@ export function agentChatHtml(surface:ChatSurface){
 <section id="chat-thread" aria-label="对话与回复" hidden></section>
 </div>
 <div class="dock"><p id="chat-status" role="status">请先连接${surface.connectionLabel}。</p>
+<section id="chat-acceptance" aria-label="临时 Codex 验收" hidden>
+<button id="chat-acceptance-check" type="button">检查 Codex 接入</button>
+<p id="chat-acceptance-result" role="status"></p></section>
 <form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">提问或填写任务</label>
 <textarea id="chat-message" required maxlength="12000" rows="2" placeholder="例如：现在有几个任务在跑？"></textarea>
 <div class="composer-capsules" aria-label="任务权限与执行体">
@@ -70,7 +73,7 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 .send-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.send-actions button{white-space:nowrap}
 .composer-capsules{display:flex;flex-wrap:wrap;gap:7px;margin:5px 0 8px}.capsule{position:relative;max-width:100%}.capsule summary{list-style:none;cursor:pointer;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--sub);font-size:12px;overflow-wrap:anywhere}.capsule summary::after{content:' ‹';display:inline-block;transform:rotate(-90deg);padding:0 1px}.capsule summary::-webkit-details-marker{display:none}.capsule[open] summary{background:#efe9f8;color:var(--purple)}.capsule-panel{position:absolute;bottom:calc(100% + 8px);left:0;width:min(280px,75vw);background:white;border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:var(--shadow);font-size:13px;z-index:2;overflow-wrap:anywhere}.capsule-panel p{margin:5px 0}.capsule-panel .muted{color:var(--sub)}
 @media(max-width:520px){.capsule-panel{position:static;margin:5px 0;width:min(280px,calc(100vw - 60px));box-shadow:none}}
-#chat-status,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+#chat-status,#chat-acceptance-result,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 @media(max-width:690px){body{display:block}.rail{height:auto;position:static;display:grid;grid-template-columns:1fr auto;gap:7px;padding:9px 13px;border-right:0;border-bottom:1px solid var(--line)}.rail details{grid-column:1;max-height:130px}.rail .workspace-link{align-self:center;margin:0;padding:0;text-align:right}main{min-height:calc(100dvh - 118px)}main>header{min-height:46px}#chat-welcome{margin-top:36px}.note{font-size:12px}}
 `;
 
@@ -100,7 +103,7 @@ function lock(message='已断开。服务器上的任务不会因断开而停止
   who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
   talks=[];topic=undefined;talkIndex=0;
-  closeCapsules();
+  closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
   $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
@@ -154,6 +157,25 @@ $('executor-check').addEventListener('click',async()=>{
     $('executor-status').textContent=connection+' · '+(Object.hasOwn(auth,result.authentication)?auth[result.authentication]:auth.unknown)+'。模型和推理档位未上报。';
   }catch{if(activeExecutor(session,generation))$('executor-status').textContent='此次连接检查未确认。';}
   finally{if(activeExecutor(session,generation))button.disabled=false;}
+});
+$('acceptance-check').addEventListener('click',async()=>{
+  const session=who,button=$('acceptance-check'),result=$('acceptance-result');
+  if(!session||$('acceptance').hidden||button.disabled)return;
+  button.disabled=true;result.textContent='正在检查握手和登录状态，不会发出测试消息…';
+  try{
+    const state=await request(session,tasks+'/agent-readiness',{});
+    if(!same(session))return;
+    if(state?.handshake!=='confirmed'){
+      result.textContent='未确认 ACP 2.0 握手。请检查 Codex ACP 是否可启动、版本是否支持 ACP 2.0。';
+    }else if(state.authentication==='unauthenticated'){
+      result.textContent='ACP 握手正常，但 Codex 未登录。请在终端完成 codex login，然后回来重新检查。';
+    }else if(state.authentication==='authenticated'||state.authentication==='not_required'){
+      result.textContent='ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。';
+    }else{
+      result.textContent='ACP 握手正常，但未确认登录状态。请先在 Codex CLI 核对登录。';
+    }
+  }catch{if(same(session))result.textContent='未能检查接入，请重试。';}
+  finally{if(same(session))button.disabled=false;}
 });
 $('form').addEventListener('keydown',event=>{
   if(event.key!=='Escape')return;
@@ -377,6 +399,8 @@ async function connect(key,acceptance=false){
     who=session;connecting=undefined;$('token').value='';
     ui();updateHistory(value);
     if(acceptance){
+      $('acceptance').hidden=false;
+      $('acceptance-result').textContent='可以先检查 ACP 握手与 Codex 登录，或提交下面的测试消息。';
       $('message').value='只回复「Rundo 本机验收通过」，不要调用工具或读写文件。';
       showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
     }else showStatus('已连接。');

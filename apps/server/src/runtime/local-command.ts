@@ -71,7 +71,7 @@ export async function runLocalAcceptance(path:string){
     const handle=await startLocalRuntime(await readConfig(path),undefined,undefined,grant.redeem);
     try{
       const chat=handle.url+'/chat#rundo-try='+grant.code;
-      if(process.stdout.isTTY)console.log('打开临时 Codex 验收链接（5 分钟内、仅限本机）：\n'+chat);
+      if(process.stdout.isTTY)console.log('打开临时 Codex 验收链接（一次有效，5 分钟内、仅限本机）：\n'+chat);
       else console.log(JSON.stringify({ready:true,chat,expiresInSeconds:300}));
       await stop.wait;
     }finally{await handle.close();}

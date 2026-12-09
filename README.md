@@ -15,24 +15,22 @@ Rundo 将任务接单、调度、状态和交付集中在控制平面。Agent �
 
 [查看各目录的职责和入口](docs/project-layout.md) · [V2.0 迁移顺序与验收门槛](docs/v20-baseline.md) · [V1.9 ACP 协议验收记录](docs/v19-baseline.md) · [原 V1.8 Mock 验收清单](docs/v18-readiness.md)
 
-## 本机快速验收 Codex
+## 本机浏览器验证 Codex（无需手写配置）
 
-在已安装仓库依赖（Node.js 24.4+）和可信 Codex ACP npm 适配器的 Mac/Linux 上运行：
+macOS / Linux，Node.js 24.4+。先在 Rundo 仓库根目录用项目固定的 pnpm 安装依赖，然后启动：
 
 ```sh
-npm run try:codex
+pnpm install --frozen-lockfile
+npm run dev
 ```
 
-打开终端输出的 `chat` 链接。临时工作区、SQLite 和本机登记会自动创建；**不用准备 `server.json`，也不用手动输入令牌**。页面会填好一条测试消息，点击「交给 Agent」再单独批准。链接一次有效，5 分钟过期，仅限本机回环。退出按 Ctrl+C，临时数据随正常退出清理。该入口不触碰常用配置，不安装或登录 Agent，不自动发送任务，也不是操作系统沙盒。
+- **没有服务端登记**：自动进入临时真实 Codex 验收；发现缺少 ACP 适配器时，只有终端明确确认后才将其安装到 `~/.rundo-adapters/codex`，无需全局安装。
+- **已有登记，或明确设置了运行环境**：按原配置启动真实 Web 服务并监视源码。服务端源码变更会重启进程，可能打断正在执行的任务；浏览器按需刷新。坏配置不会自动转成临时验收。
+- **已登记但想单独验一次 Codex**：运行 `npm run try:codex`。它不读取已有服务端登记，使用临时工作区、SQLite 和一次性入口。自定义适配器可用 `npm run try:codex -- --adapter /absolute/path/to/codex-acp`。
 
-如果适配器装在自定义目录，使用 `npm run try:codex -- --adapter /绝对路径/node_modules/.bin/codex-acp`。如果尚未安装，交互终端会明确显示适配器包名，输入 `y` 后才用 npm 官方公共仓库安装到 `~/.rundo-adapters/codex` 并继续。不会运行安装脚本、覆盖已有安装或修改全局 PATH；非交互终端不会自动安装。仅安装原生 Codex CLI 不等于安装 ACP 适配器；账号也须先在本机准备好。
+打开终端给的本机 `/chat` 链接（临时链接一次有效，5 分钟过期，无需抄令牌）。可以先点「检查 Codex 接入」。如果握手正常但未登录，在终端用 `codex login` 完成 [Codex CLI 登录](https://developers.openai.com/codex/auth)，再回来检查。Rundo 不代登录，浏览器里的 Rundo 令牌也不是 Codex 登录。**点「交给 Agent」而不是「发送」**，确认测试指令后点「批准执行」；只有任务完成并能查看 Codex 的回复，才算真实验收通过。
 
-在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行命令可用 npm：
-
-- `npm run dev:local:watch`：修改服务端已加载的源码后自动重启，不用重新构建 CLI。只用于开发：重启会打断运行中的本机 Agent。这个入口不提供浏览器页面的 HMR，页面按需手动刷新。
-- `npm run dev:local`：直接从源码启动已有的私有配置，不自动重启；适合运行验收任务。
-- `npm run try:codex`：一次性真实 Codex 验收入口，不依赖已有的服务端配置。
-- `npm run doctor:local`：启动失败时只读检查配置、令牌、已登记的本地路径与 SQLite 文件；不启动 Agent、不检查账号、不占用端口。
+不需要先构建、手填 `server.json`、配置 PostgreSQL/Redis，也不需要共享任何凭据。临时工作区不是操作系统沙盒；退出按 Ctrl+C，正常退出会清理此次 Rundo 临时数据，不清理 Codex 安装或登录。长期验收不希望自动重启时，用 `npm run dev:local` 启动已有登记，失败可用 `npm run doctor:local` 只读检查。
 
 ## V2.2：从源码启动本机 Web 工作台
 
@@ -71,7 +69,7 @@ npm run dev:local
 
 [统一启动配置](docs/runtime-configuration.md) · [本机验收细项](docs/v21-local-acceptance.md) · [V2.2 已实现与待验证](docs/v22-acceptance-checklist.md)。构建的 CLI 是单文件产物；未验证通过外部包管理器安装。
 
-## 快速体验 Mock Web Channel
+## 调试测试替身（非日常开发入口）
 
 安装项目依赖后运行 `pnpm demo:web`。打开终端第一行的「聊天演练」地址（`/chat`），输入本次临时令牌。按 Enter 向本机操作助手询问状态或用法，不创建任务，也不调用模型；Shift + Enter 换行。只有点「交给 Agent」才会提交待审批任务，不会自动附带前面的问答。批准后可开新对话，不会停止原有任务。需要审批收件箱、产物或设置时，从侧栏打开原工作台（`/__test/workspace`）。演练只运行 Mock，不会调用真实 Agent。退出时清理临时数据，不读取或修改你现有的 Rundo 账本。真实本机入口也区分操作问答与执行；操作问答不等于通用模型聊天。
 
@@ -116,7 +114,7 @@ npm run dev:local
 pnpm rundo:mock up --local
 ```
 
-在相同项目目录的另一终端运行 `pnpm rundo:mock doctor`、`pnpm rundo:mock submit "模拟任务"`、`pnpm rundo:mock status <task-id>`。启动命令自动初始化令牌，只在前台监听 `127.0.0.1`，按 Ctrl+C 停止，不要通过代理公开。也可分别运行 `pnpm rundo:mock init` 和 `npm run dev:mock`。旧命令 `pnpm rundo`、`npm run dev` 保留原有 Mock 行为。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
+在相同项目目录的另一终端运行 `pnpm rundo:mock doctor`、`pnpm rundo:mock submit "模拟任务"`、`pnpm rundo:mock status <task-id>`。启动命令自动初始化令牌，只在前台监听 `127.0.0.1`，按 Ctrl+C 停止，不要通过代理公开。也可分别运行 `pnpm rundo:mock init` 和 `npm run dev:mock`。旧命令 `pnpm rundo` 仍是 Mock 兼容别名；`npm run dev` 不再运行 Mock。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
 
 启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo:mock schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。启用后也可以在 `/__test/workspace` 页面创建、查看和停止定时任务。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
 

@@ -69,7 +69,9 @@ if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGW
   pinned_pnpm exec node scripts/proof-local-source-start.ts --retirement
   pinned_pnpm exec node scripts/proof-local-source-start.ts --web-up
   pinned_pnpm exec node scripts/proof-local-acceptance.ts
+  pinned_pnpm exec node scripts/proof-local-acceptance.ts --dev
   pinned_pnpm exec node scripts/proof-local-watch.ts
+  pinned_pnpm exec node scripts/proof-local-watch.ts --dev
 fi
 pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts
 if ((mock_transports)); then

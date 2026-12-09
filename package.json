@@ -14,7 +14,7 @@
     "dev:mock": "node tests/helpers/server/preview-entry.ts",
     "demo:web": "node scripts/web-demo.ts",
     "rundo:mock": "node scripts/rundo.ts",
-    "dev": "node tests/helpers/server/preview-entry.ts",
+    "dev": "node scripts/dev-browser.ts",
     "rundo": "node scripts/rundo.ts",
     "build": "pnpm run build:web && pnpm run build:cli",
     "build:web": "pnpm --filter @rundo/web build",

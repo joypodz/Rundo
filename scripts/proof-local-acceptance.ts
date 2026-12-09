@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
@@ -15,17 +15,30 @@ assert.equal(Boolean(browserTool),Boolean(executablePath),'Set both browser proo
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-try-proof-')));
 const preserved=join(root,'existing'),scratch=join(root,'scratch'),log=join(root,'calls');
 const adapter=join(root,'synthetic-adapter.mjs');
+const dev=process.argv.includes('--dev');
 const peer=files('../tests/helpers/acp-authenticated-session-peer.mjs').href;
 let child:ReturnType<typeof spawn>|undefined,closed:Promise<unknown[]>|undefined,stopped=false;
 try{
   await mkdir(scratch);await mkdir(preserved);
   await writeFile(join(preserved,'server.json'),'must not be read or replaced');
   await writeFile(adapter,'process.argv.push("authenticated",'+JSON.stringify(log)+'); await import('+JSON.stringify(peer)+');',{flag:'wx',mode:0o600});
-  child=spawn(process.execPath,[fileURLToPath(files('../apps/cli/src/production-cli.ts')),'try','--codex','--adapter',adapter],{
-    env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:'',RUNDO_HOME:preserved,
-      RUNDO_DB_URL:'ignored-deployment-config',RUNDO_PLUGINS_DIR:'/not-read'},
-    cwd:root,stdio:['ignore','pipe','inherit'],
-  });
+  if(dev){
+    // Exercise actual first-run discovery with no RUNDO_HOME or prior registration.
+    const modules=join(root,'.rundo-adapters','codex','node_modules');
+    const pkg=join(modules,'@agentclientprotocol','codex-acp'),bin=join(modules,'.bin');
+    await mkdir(pkg,{recursive:true,mode:0o700});await mkdir(bin,{mode:0o700});
+    await writeFile(join(pkg,'start.mjs'),await readFile(adapter,'utf8'),{mode:0o600});
+    await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'start.mjs'}}),{mode:0o600});
+    await symlink(join(pkg,'start.mjs'),join(bin,'codex-acp'));
+    child=spawn('npm',['--silent','run','dev'],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
+      cwd:fileURLToPath(files('../')),detached:true,stdio:['ignore','pipe','inherit']});
+  }else{
+    child=spawn(process.execPath,[fileURLToPath(files('../apps/cli/src/production-cli.ts')),'try','--codex','--adapter',adapter],{
+      env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:'',RUNDO_HOME:preserved,
+        RUNDO_DB_URL:'ignored-deployment-config',RUNDO_PLUGINS_DIR:'/not-read'},
+      cwd:root,stdio:['ignore','pipe','inherit'],
+    });
+  }
   closed=once(child,'close');
   const output=createInterface({input:child.stdout!});
   const timeout=AbortSignal.timeout(20_000);
@@ -34,9 +47,15 @@ try{
   assert.equal(ready,true);assert.equal(expiresInSeconds,300);
   assert.match(chat,/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/chat#rundo-try=[a-f0-9]{48}$/);
   const url=new URL(chat),code=url.hash.slice('#rundo-try='.length);
-  assert.equal((await readdir(scratch)).length,1);
+  const scratchEntries=async()=>{
+    const all=await readdir(scratch);
+    return dev?all.filter(name=>name.startsWith('rundo-codex-acceptance-')):all;
+  };
+  assert.equal((await scratchEntries()).length,1);
   assert.equal(await readFile(join(preserved,'server.json'),'utf8'),'must not be read or replaced');
   await assert.rejects(readFile(log),{code:'ENOENT'});
+  const methods=async()=>(await readFile(log,'utf8')).trim().split('\n');
+  const probe=['initialize','auth/status'];
   const redeem=()=>fetch(url.origin+'/v1/runtime/local-acceptance/connect',{
     method:'POST',headers:{origin:url.origin,'sec-fetch-site':'same-origin','content-type':'application/json'},
     body:JSON.stringify({code}),signal:timeout,redirect:'error',
@@ -58,9 +77,12 @@ try{
       assert.match(await page.locator('#chat-message').inputValue(),/Rundo 本机验收通过/);
       assert.equal(await page.locator('#chat-connect').isVisible(),false);
       await assert.rejects(readFile(log),{code:'ENOENT'});
+      await page.getByRole('button',{name:'检查 Codex 接入'}).click();
+      await page.getByText('ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。',{exact:true}).waitFor();
+      assert.deepEqual(await methods(),probe);
       await page.getByRole('button',{name:'交给 Agent'}).click();
       await page.getByRole('button',{name:'批准执行'}).waitFor();
-      await assert.rejects(readFile(log),{code:'ENOENT'});
+      assert.deepEqual(await methods(),probe);
       await page.getByRole('button',{name:'批准执行'}).click();
       await page.getByText('任务已完成。',{exact:true}).first().waitFor();
       await page.getByRole('button',{name:'查看 Agent 回复'}).click();
@@ -94,14 +116,18 @@ try{
     }
     assert.equal((await redeem()).status,409);
   }
-  assert.deepEqual((await readFile(log,'utf8')).trim().split('\n'),['initialize','auth/status','session/new','session/prompt']);
-  child.kill('SIGTERM');
-  assert.deepEqual(await closed,[0,null]);stopped=true;
-  assert.deepEqual(await readdir(scratch),[]);
+  assert.deepEqual(await methods(),[...(browserTool?probe:[]),...probe,'session/new','session/prompt']);
+  if(dev)process.kill(-child.pid!,'SIGTERM');else child.kill('SIGTERM');
+  const end=await closed;
+  if(dev)assert.ok(end[0]===0||end[1]==='SIGTERM');else assert.deepEqual(end,[0,null]);
+  stopped=true;
+  // npm can exit on the signal before the acceptance child finishes cleaning up.
+  for(let tries=0;tries<60&&(await scratchEntries()).length;tries++)await delay(50,undefined,{signal:timeout});
+  assert.deepEqual(await scratchEntries(),[]);
   assert.deepEqual(await readdir(preserved),['server.json']);
   console.log(browserTool?'Chromium: temporary Codex acceptance link, prefill, explicit approval, simulated ACP output, replay rejection and cleanup passed.':
     'Temporary Codex acceptance: loopback, one-time link, explicit approval, simulated ACP, and isolated cleanup passed.');
 }finally{
-  if(child&&!stopped){child.kill('SIGTERM');await closed?.catch(()=>undefined);}
+  if(child&&!stopped){if(dev&&child.pid){try{process.kill(-child.pid,'SIGTERM');}catch{/* stopped */}}else child.kill('SIGTERM');await closed?.catch(()=>undefined);}
   await rm(root,{recursive:true,force:true});
 }

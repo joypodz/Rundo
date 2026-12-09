@@ -21,7 +21,8 @@ const executable=join(root,'unused-agent');
 await writeFile(executable,'#!/bin/sh\n: > '+JSON.stringify(marker)+'\n',{mode:0o700,flag:'wx'});
 await writeFile(join(home,'server.json'),JSON.stringify({directory:home,owner:'fixture',tenant:'test',port:0,
   agent:{workspace:'test',root:cwd,executable,args:[]}}),{mode:0o600,flag:'wx'});
-const child=spawn('npm',['run','dev:local:watch'],{cwd:repo,detached:true,
+const command=process.argv.includes('--dev')?'dev':'dev:local:watch';
+const child=spawn('npm',['run',command],{cwd:repo,detached:true,
   env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,LANG:'C.UTF-8',RUNDO_HOME:home},stdio:['ignore','pipe','pipe']});
 const closed=once(child,'close');
 void closed.catch(()=>{});
@@ -66,7 +67,7 @@ try{
   await closed;
   stopped=true;
   await assert.rejects(fetch(second+'/chat',{signal:timer,redirect:'error'}));
-  console.log('npm run dev:local:watch：服务端源码变动后自动重启，继续使用原开发账本，未执行待审批任务，停止后监听端口已关闭。');
+  console.log('npm run '+command+'：服务端源码变动后自动重启，继续使用原开发账本，未执行待审批任务，停止后监听端口已关闭。');
 }finally{
   output.close();
   if(!stopped&&child.pid!==undefined){
