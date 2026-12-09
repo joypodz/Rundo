@@ -22,6 +22,15 @@ export function agentChatHtml(production:boolean){
 <div class="dock"><p id="chat-status" role="status">请先连接${production?'本机运行端':'本机演练'}。</p>
 <form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">提问或填写任务</label>
 <textarea id="chat-message" required maxlength="12000" rows="2" placeholder="例如：现在有几个任务在跑？"></textarea>
+<div class="composer-capsules" aria-label="任务权限与执行体">
+<details id="chat-permission-pill" class="capsule"><summary>权限 · 启动前审批</summary><div class="capsule-panel">
+<strong>启动前审批 · 当前策略</strong><p>任务须经你批准才启动。Rundo 不会把工作区白名单当作操作系统沙盒。</p>
+<p class="muted">自动编辑和完全访问未开放；当前不能独立保证所有写入和终端命令逐项受控。</p></div></details>
+<details id="chat-executor-pill" class="capsule"><summary>执行体 · <span id="chat-executor-name">${production?'查看接入':'Mock'}</span></summary><div class="capsule-panel">
+<p id="chat-executor-status" role="status">${production?'打开后可核对已登记的接入。':'演练只运行 Mock，没有真实模型或推理档位。'}</p>
+<button id="chat-executor-check" type="button" hidden>检查已登记 Agent</button>
+<p id="chat-executor-model" class="muted">${production?'仅显示原生上报的选项，不猜测模型或推理档位。':''}</p></div></details>
+</div>
 <div class="tools"><span>Enter 问答 · Shift + Enter 换行</span><div class="send-actions">
 <button type="submit" id="chat-send">发送<span aria-hidden="true"> ↑</span></button>
 <button type="submit" id="chat-delegate">交给 Agent</button></div></div></form>
@@ -46,6 +55,8 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 .dock{position:sticky;bottom:0;background:var(--paper);padding-bottom:8px}#chat-form{padding:10px 12px 8px;background:white;border:1px solid #d8cee8;border-radius:17px;box-shadow:var(--shadow)}#chat-form:focus-within{border-color:var(--purple)}
 #chat-message{display:block;width:100%;min-height:52px;max-height:35vh;border:0;resize:vertical;background:white;color:inherit;padding:4px;outline:none}.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sub);font-size:12px}
 .send-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.send-actions button{white-space:nowrap}
+.composer-capsules{display:flex;flex-wrap:wrap;gap:7px;margin:5px 0 8px}.capsule{position:relative;max-width:100%}.capsule summary{list-style:none;cursor:pointer;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--sub);font-size:12px;overflow-wrap:anywhere}.capsule summary::after{content:' ‹';display:inline-block;transform:rotate(-90deg);padding:0 1px}.capsule summary::-webkit-details-marker{display:none}.capsule[open] summary{background:#efe9f8;color:var(--purple)}.capsule-panel{position:absolute;bottom:calc(100% + 8px);left:0;width:min(280px,75vw);background:white;border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:var(--shadow);font-size:13px;z-index:2;overflow-wrap:anywhere}.capsule-panel p{margin:5px 0}.capsule-panel .muted{color:var(--sub)}
+@media(max-width:520px){.capsule-panel{position:static;margin:5px 0;width:min(280px,calc(100vw - 60px));box-shadow:none}}
 #chat-status,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 @media(max-width:690px){body{display:block}.rail{height:auto;position:static;display:grid;grid-template-columns:1fr auto;gap:7px;padding:9px 13px;border-right:0;border-bottom:1px solid var(--line)}.rail details{grid-column:1;max-height:130px}.rail .workspace-link{align-self:center;margin:0;padding:0;text-align:right}main{min-height:calc(100dvh - 118px)}main>header{min-height:46px}#chat-welcome{margin-top:36px}.note{font-size:12px}}
 `;
@@ -63,6 +74,7 @@ const statusText={queued:'任务已保存，等待执行。',submitting:'任务�
 const rows=new Map();
 let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
 let talks=[],topic,talkIndex=0;
+let executorGeneration=0;
 const showStatus=text=>{$('status').textContent=text;};
 const failure=status=>Object.assign(Error('request failed'),{status});
 const same=session=>who===session&&!session.signal.aborted;
@@ -76,6 +88,7 @@ function lock(message='已断开。服务器上的任务不会因断开而停止
   who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
   talks=[];topic=undefined;talkIndex=0;
+  closeCapsules();
   $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
@@ -88,6 +101,53 @@ async function request(session,path,body){
   if(!response.ok)throw failure(response.status);
   return response.json();
 }
+function clearExecutor(){
+  ++executorGeneration;
+  $('executor-check').hidden=true;$('executor-check').disabled=false;
+  $('executor-name').textContent=production?'查看接入':'Mock';
+  $('executor-status').textContent=production?'打开后可核对已登记的接入。':'演练只运行 Mock，没有真实模型或推理档位。';
+}
+function closeCapsules(){
+  $('permission-pill').open=false;$('executor-pill').open=false;clearExecutor();
+}
+function activeExecutor(session,generation){return same(session)&&generation===executorGeneration&&$('executor-pill').open;}
+$('permission-pill').addEventListener('toggle',()=>{if($('permission-pill').open)$('executor-pill').open=false;});
+$('executor-pill').addEventListener('toggle',async()=>{
+  if(!$('executor-pill').open){clearExecutor();return;}
+  $('permission-pill').open=false;
+  if(!production||!who)return;
+  const session=who,generation=++executorGeneration;
+  $('executor-status').textContent='正在读取运行端能力…';
+  try{
+    const capabilities=await request(session,tasks+'/features');
+    if(!activeExecutor(session,generation))return;
+    if(capabilities?.operatorSettings?.agentReadiness!==true){$('executor-status').textContent='此运行端没有可核对的本机接入。';return;}
+    $('executor-check').hidden=false;
+    $('executor-status').textContent='可主动检查已登记 Agent 的握手和认证，不会创建会话或启动任务。';
+  }catch{if(activeExecutor(session,generation))$('executor-status').textContent='暂时无法读取接入状态。';}
+});
+$('executor-check').addEventListener('click',async()=>{
+  const session=who,generation=executorGeneration,button=$('executor-check');
+  if(!session||!activeExecutor(session,generation)||button.hidden||button.disabled)return;
+  button.disabled=true;$('executor-status').textContent='正在检查握手与认证…';
+  try{
+    const result=await request(session,tasks+'/agent-readiness',{});
+    if(!activeExecutor(session,generation))return;
+    if(result?.registration!=='registered'||typeof result.label!=='string'){
+      $('executor-status').textContent='当前未确认可用的本机 Agent。';return;
+    }
+    $('executor-name').textContent=result.label.slice(0,48);
+    const connection=result.handshake==='confirmed'?'握手已确认':'握手未确认';
+    const auth={authenticated:'认证已确认',unauthenticated:'尚未认证',not_required:'不要求认证',unknown:'未上报认证状态'};
+    $('executor-status').textContent=connection+' · '+(Object.hasOwn(auth,result.authentication)?auth[result.authentication]:auth.unknown)+'。模型和推理档位未上报。';
+  }catch{if(activeExecutor(session,generation))$('executor-status').textContent='此次连接检查未确认。';}
+  finally{if(activeExecutor(session,generation))button.disabled=false;}
+});
+$('form').addEventListener('keydown',event=>{
+  if(event.key!=='Escape')return;
+  const capsule=event.target.closest?.('details.capsule');
+  if(capsule?.open){event.preventDefault();capsule.open=false;capsule.querySelector('summary').focus();}
+});
 function record(value,id){
   const task=value?.task;
   if(!task||!uuid.test(task.id)||(id&&id!==task.id)||!Object.hasOwn(labels,task.state))throw Error('task');
@@ -293,6 +353,7 @@ $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock(
 $('new').addEventListener('click',()=>{
   if(sending||draft||!who)return;
   clearReply();
+  closeCapsules();
   threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
   showStatus('新的对话不会打断正在后台运行的任务。');
 });

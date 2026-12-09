@@ -31,3 +31,4 @@ export {ChildLeaseMs,ChildLifetimeMs,messageWindowDueAt,childLeaseAtStart,childL
 export {SessionToolNames,sessionTools,permitsSessionTool,type SessionNode,type SessionToolName} from './session-policy.ts';
 export {initialPromptWithRules,ownerGlobalRuleScope} from './initial-rules.ts';
 export {memoryWorkerWakeBus,type WorkerWakeBus} from './worker-wake-bus.ts';
+export {createStateBus,memoryStateBus,stateBusWorkerWake,stateBusChannels,type StateBus,type StateBusChannel,type StateBusEvent,type StateLease,type ExpiringStateStore} from './state-bus.ts';

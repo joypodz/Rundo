@@ -29,7 +29,8 @@ try{
   await npm(['install','--no-package-lock','--no-save',archive,zodArchive]);
   assert.equal(await realpath(join(consumer,'node_modules/@rundo/sdk')),join(consumer,'node_modules/@rundo/sdk'));
   const src=join(consumer,'detached.mts');
-  await writeFile(src,`import {RundoPluginApiVersion,type RundoPlugin} from '@rundo/sdk';
+  await writeFile(src,`import {RundoPluginApiVersion,type RundoPlugin,type StateBus} from '@rundo/sdk';
+export type AdvisorySignal=Parameters<StateBus['publish']>[1];
 export default {
   id: 'detached', apiVersion: RundoPluginApiVersion,
   setup(context) {

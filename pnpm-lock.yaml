@@ -175,6 +175,9 @@ importers:
       '@rundo/agent-drivers':
         specifier: workspace:*
         version: link:../agent-drivers
+      '@rundo/core':
+        specifier: workspace:*
+        version: link:../core
       '@rundo/protocol':
         specifier: workspace:*
         version: link:../protocol

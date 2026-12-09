@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@rundo/agent-drivers": "workspace:*",
+    "@rundo/core": "workspace:*",
     "@rundo/protocol": "workspace:*"
   }
 }

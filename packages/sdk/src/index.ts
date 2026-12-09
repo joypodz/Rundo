@@ -1,6 +1,7 @@
 import type {Driver} from '@rundo/agent-drivers';
 import type {Inbound,Principal} from '@rundo/protocol';
 import type {SandboxProvider} from '@rundo/protocol/sandbox';
+export type {StateBus,StateBusChannel,StateBusEvent,StateLease} from '@rundo/core';
 
 export const RundoPluginApiVersion=1 as const;
 export interface ChannelProvider {

@@ -35,7 +35,7 @@ RUNDO_DAEMON_DIR="$RUNDO_HOME" node apps/cli/dist/rundo.mjs daemon init
 node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
 ```
 
-打开同一地址下的 `/runtime/chat` 进入 Agent 聊天，或者访问 `/runtime/` 打开工作台。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
+打开同一地址下的 `/runtime/chat` 进入 Agent 聊天，或者访问 `/runtime/` 打开工作台。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。聊天底栏可核对权限策略和已登记 Agent 的握手、认证状态；未上报的模型或推理档位不会被猜测，也没有自动编辑或完全访问的开关。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
 
 三个入口不要混用：
 

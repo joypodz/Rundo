@@ -1,4 +1,4 @@
-import {memoryWorkerWakeBus} from '@rundo/core';
+import {memoryStateBus,stateBusWorkerWake} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {lstat,open} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -24,7 +24,7 @@ export async function openPrivateRuntimeDb(dir:string){
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
 export async function startLocalRuntime(config:LocalRuntimeConfig,plugins?:RundoPluginRegistry){
   const enrolled=await enrollLocalRuntime(config);
-  const db=await openPrivateRuntimeDb(enrolled.directory),wake=memoryWorkerWakeBus();
+  const db=await openPrivateRuntimeDb(enrolled.directory),wake=stateBusWorkerWake(memoryStateBus());
   try{
     const runtime=createRuntimeApp({db,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,

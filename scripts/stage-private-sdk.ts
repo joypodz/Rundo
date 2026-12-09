@@ -30,6 +30,7 @@ export async function stagePrivateSdk(output:string){
     await writeFile(config,'export default '+JSON.stringify({entry:['packages/sdk/src/index.ts'],format:['esm'],
       target:'node24',outDir:build,dts:{compilerOptions:{baseUrl:repo,paths:{
         '@rundo/agent-drivers':['./packages/agent-drivers/src/index.ts'],
+        '@rundo/core':['./packages/core/src/state-bus.ts'],
         '@rundo/protocol':['./packages/protocol/src/index.ts'],
         '@rundo/protocol/sandbox':['./packages/protocol/src/sandbox.ts'],
       }}}})+'\n',{mode:0o600});

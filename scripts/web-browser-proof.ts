@@ -227,6 +227,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const executable=await realpath(process.execPath);
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,
+      agentReadiness:chatMode?async()=>({label:'Fixture Agent',handshake:'confirmed',authentication:'not_required'}):undefined,
       readArtifact:artifactMode||annotationMode?runtimeArtifactReader(root,()=>true):undefined,hooks:{
       async bind(_actor,task){if(chatMode)chatLaunches++;return {agent:{executable,cwd:root,args:[peer,chatMode?'chat-lane':annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
@@ -246,7 +247,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     await context.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.origin===origin){
-        if(chatMode&&route.request().method()==='POST'&&url.pathname.startsWith('/v1/runtime/tasks'))chatWrites.push(url.pathname);
+        if(chatMode&&route.request().method()==='POST'&&/^\/v1\/runtime\/tasks(?:\/[a-f0-9-]{36}(?:\/(?:approval|cancel))?)?$/.test(url.pathname))chatWrites.push(url.pathname);
         if(url.pathname.endsWith('/output-stream'))outputStreamObserved=true;
         if(url.pathname.endsWith('/output'))outputDetailObserved=true;
         return route.continue();
@@ -260,6 +261,21 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       step='生产聊天连接和审批快照';
       if(!(await page.goto(origin+'/runtime/chat'))?.ok())throw Error();
       await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
+      step='底栏权限只展示真实策略；执行体只检查已登记接入';
+      await loc('#chat-permission-pill summary').press('Enter');
+      await page.waitForFunction(()=>{
+        const panel=document.querySelector('#chat-permission-pill[open] .capsule-panel');
+        return panel?.textContent?.includes('完全访问未开放')===true&&!panel.querySelector('button,input');
+      },null);
+      await loc('#chat-permission-pill summary').press('Escape');
+      await page.waitForFunction(()=>!document.querySelector('#chat-permission-pill[open]')&&document.activeElement===document.querySelector('#chat-permission-pill summary'),null);
+      await loc('#chat-executor-pill summary').click();await loc('#chat-executor-check').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-executor-name')?.textContent==='Fixture Agent'&&
+        document.querySelector('#chat-executor-status')?.textContent?.includes('模型和推理档位未上报')===true,null);
+      await loc('#chat-executor-pill summary').press('Escape');
+      await page.waitForFunction(()=>document.querySelector('#chat-executor-name')?.textContent==='查看接入',null);
+      if(chatWrites.length||chatLaunches)throw Error();
+      step='核对任务审批快照';
       await loc('#chat-message').fill('synthetic approved text');await loc('#chat-delegate').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='synthetic approved text',null);
       await loc('#chat-thread button:has-text("批准执行")').click();
@@ -285,7 +301,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#chat-new').click();
       await page.waitForFunction(()=>!document.querySelector('#chat-thread pre')&&localStorage.length===0&&sessionStorage.length===0,null);
       if(blocked||!outputDetailObserved||outputStreamObserved)throw Error();
-      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,readOnlyFollowUp:true,explicitDelegation:true,
+      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,readOnlyFollowUp:true,explicitDelegation:true,permissionAndExecutorCapsules:true,
         explicitReply:true,workerStreamNotRequested:true,credentialsNotStored:true,realAgent:false}));
       return;
     }

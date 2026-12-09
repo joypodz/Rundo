@@ -1,6 +1,8 @@
-import {memoryWorkerWakeBus,type WorkerWakeBus} from '@rundo/core';
+import {createHash} from 'node:crypto';
+import {createStateBus,memoryWorkerWakeBus,stateBusWorkerWake,type WorkerWakeBus} from '@rundo/core';
 import {createRedisTaskWake,type TaskWake} from './redis-task-wake.ts';
 import type {productionRedisWakeConfig} from './production-wake-config.ts';
+import {connectRedisExpiringState} from './production-redis-state.ts';
 
 /** Reuse only the bounded Redis transport; production hints are emitted by committed ledger writes. */
 export function redisWorkerWakeBus(hints:TaskWake):WorkerWakeBus{
@@ -28,8 +30,16 @@ export function redisWorkerWakeBus(hints:TaskWake):WorkerWakeBus{
   };
 }
 
+export function createProductionRedisStateBus(settings:NonNullable<ReturnType<typeof productionRedisWakeConfig>>){
+  return createStateBus(channel=>{
+    // Retain the existing task topic for rolling upgrades. A node hint never wakes a task subscriber.
+    const namespace=channel==='tasks'?settings.namespace:'n'+createHash('sha256').update(settings.namespace+':nodes').digest('hex').slice(0,39);
+    const hints=createRedisTaskWake({RUNDO_REDIS_EVENTS_URL:settings.url,RUNDO_REDIS_EVENTS_NAMESPACE:namespace});
+    if(!hints)throw Error('共享唤醒配置无效');
+    return redisWorkerWakeBus(hints);
+  },connectRedisExpiringState(settings));
+}
+
 export function createProductionRedisWorkerWake(settings:NonNullable<ReturnType<typeof productionRedisWakeConfig>>){
-  const hints=createRedisTaskWake({RUNDO_REDIS_EVENTS_URL:settings.url,RUNDO_REDIS_EVENTS_NAMESPACE:settings.namespace});
-  if(!hints)throw Error('共享唤醒配置无效');
-  return redisWorkerWakeBus(hints);
+  return stateBusWorkerWake(createProductionRedisStateBus(settings));
 }
