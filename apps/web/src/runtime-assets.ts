@@ -24,6 +24,14 @@ export const runtimeHtml=`<!doctype html>
 <div id="im-operator-controls" hidden><p>暂停接单期间收到的请求不会保存或补发。</p>
 <div id="im-pause-list"></div></div>
 <div id="device-management" hidden><h3>设备租约</h3>
+<form id="device-pair-form"><label>设备上的六位配对码
+<input id="device-pair-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></label>
+<button id="device-pair-inspect" type="submit">核对设备</button></form>
+<section id="device-pair-review" hidden aria-label="确认设备配对">
+<p>请将设备名和指纹与当前设备上的显示逐字核对。</p>
+<p id="device-pair-identity"></p><button id="device-pair-confirm" type="button">确认配对</button>
+</section>
+<p id="device-pair-status" role="status"></p>
 <ul id="device-leases" aria-label="当前设备租约"></ul>
 <p id="device-task-feedback" role="status" aria-live="polite"></p>
 <form id="device-lease-form"><label>设备标识<input id="device-node-id" required maxlength="96" autocomplete="off"></label>
@@ -146,6 +154,7 @@ function clearNotes(){
 }
 let spendConfig=null,spendBusy=false,spendEpoch=0;
 let deviceEpoch=0,deviceRead=0,deviceTaskRead=0,deviceBusy=false;
+let pairSerial=0,pairDraft;
 let liveControls,controlBusy=false,controlOp=0;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
@@ -787,6 +796,44 @@ find('preferences-dialog').addEventListener('close',()=>{
   ++controlOp;controlBusy=false;liveControls=undefined;find('operator-control-feedback').textContent='';
 });
 const deviceEndpoint='/v1/runtime/devices/leases';
+const pairingEndpoint='/v1/runtime/devices/pairing';
+function clearPairing(){
+  ++pairSerial;pairDraft=undefined;find('device-pair-review').hidden=true;
+  find('device-pair-identity').textContent='';find('device-pair-status').textContent='';
+  find('device-pair-inspect').disabled=false;find('device-pair-confirm').disabled=false;
+}
+find('device-pair-code').addEventListener('input',clearPairing);
+find('device-pair-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const epoch=deviceEpoch,field=find('device-pair-status'),input=find('device-pair-code');
+  if(!deviceOpen(epoch))return;
+  clearPairing();const serial=pairSerial,code=input.value;
+  const current=()=>deviceOpen(epoch)&&serial===pairSerial;
+  if(!/^[0-9]{6}$/.test(code))return;
+  find('device-pair-inspect').disabled=true;
+  try{
+    const {id,nodeId,fingerprint}=await call(pairingEndpoint+'/inspect',{code});
+    if(!current())return;
+    if(!/^[0-9a-f-]{36}$/.test(id)||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(nodeId)||
+      !/^[0-9a-f]{12}$/.test(fingerprint))throw Error('invalid response');
+    pairDraft={id,code,nodeId,fingerprint};
+    find('device-pair-identity').textContent='设备 '+nodeId+'，指纹 '+fingerprint;
+    find('device-pair-review').hidden=false;
+  }catch{if(current())field.textContent='未找到可配对设备，或尝试过多。请核对设备上的六位码。';}
+  finally{if(current())find('device-pair-inspect').disabled=false;}
+});
+find('device-pair-confirm').addEventListener('click',async()=>{
+  const epoch=deviceEpoch,field=find('device-pair-status'),pending=pairDraft;
+  if(!pending||!deviceOpen(epoch))return;
+  clearPairing();const serial=pairSerial;
+  find('device-pair-code').value='';
+  const current=()=>deviceOpen(epoch)&&serial===pairSerial;
+  try{
+    const result=await call(pairingEndpoint+'/confirm',pending);
+    if(result.confirmed!==true)throw Error('unconfirmed pairing');
+    if(current())field.textContent='已确认设备。请在原设备上领取短期租约。';
+  }catch{if(current())field.textContent='未确认配对。请先在原设备上核对，不要反复确认。';}
+});
 function clearDeviceGrant(){
   find('device-grant-value').textContent='';
   find('device-grant').hidden=true;
@@ -795,7 +842,8 @@ function clearDeviceTaskStatus(){
   ++deviceTaskRead;find('device-task-feedback').textContent='';
 }
 function clearDevices(){
-  ++deviceEpoch;deviceBusy=false;clearDeviceGrant();clearDeviceTaskStatus();
+  ++deviceEpoch;deviceBusy=false;clearDeviceGrant();clearDeviceTaskStatus();clearPairing();
+  find('device-pair-code').value='';
   find('device-leases').replaceChildren();find('device-feedback').textContent='';
   find('device-node-id').value='';find('device-issue').disabled=false;
 }

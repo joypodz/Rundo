@@ -12,6 +12,7 @@ import {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from './runtime-device-owner.ts';
+import {devicePairingRoutes} from './runtime-device-pairing.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
 import {sqliteOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
@@ -78,6 +79,7 @@ export function createRuntimeApp(options:Options){
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
+    app.route('/',devicePairingRoutes(tunnel,authenticate,clock));
   }
   if(sessions)app.route('/',sessions.app);
   const backend=options.hostedPlugin?

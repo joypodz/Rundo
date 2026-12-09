@@ -17,6 +17,7 @@ import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {PostgresTunnelStore} from '@rundo/db/postgres-tunnel-store';
 import {makeStoredTunnelRoutes} from './tunnel-routes.ts';
 import {deviceOwnerRoutes} from './runtime-device-owner.ts';
+import {devicePairingRoutes} from './runtime-device-pairing.ts';
 import {mountRuntimeAssets} from './runtime-assets-routes.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
@@ -67,6 +68,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
+    app.route('/',devicePairingRoutes(tunnel,authenticate,clock));
   }
   const backend=options.hostedPlugin?
     createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
