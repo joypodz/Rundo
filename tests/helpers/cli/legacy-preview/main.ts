@@ -6,13 +6,13 @@ import { prepareWorkspace,registerPreparedWorkspace,workspaceCommand } from './c
 import { agentCommand } from '../../../../apps/cli/src/commands/agent.ts';
 
 const usage = [
-  'pnpm rundo up --local | init [--interactive | --workspace <name> <directory>] | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
-  'pnpm rundo children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
-  'pnpm rundo workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]',
-  'pnpm rundo schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
-  'pnpm rundo pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock grant <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
-  'pnpm rundo device <mock|mock-batch> <node-id> <idle|busy> [idle|busy ...] | device worker <node-id> [seconds]',
-  'pnpm rundo agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>',
+  '测试预览 CLI up --local | init [--interactive | --workspace <name> <directory>] | doctor [--offline|--capabilities] | submit <text> | status <task-id> | trace <task-id> [after] | cancel <task-id>',
+  '测试预览 CLI children <task-id> | tree <task-id> | inputs <task-id> | spawn <parent-id> <request-id> [--artifact <ref> --] <prompt> | approve <task-id> | reject <task-id>',
+  '测试预览 CLI workspace add <name> <directory> | workspace check <name> [relative-path] | workspace revoke <name> | workspace read-text <name> <relative-file> | workspace preflight <name> <inspect|read|write|execute> [relative-path]',
+  '测试预览 CLI schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <seconds> <max-runs> -- <prompt>',
+  '测试预览 CLI pair mock issue <node-id> | pair mock status <node-id> | pair mock revoke <node-id> | pair mock grant <node-id> | pair mock redeem <node-id> <challenge-id> --code-stdin',
+  '测试预览 CLI device <mock|mock-batch> <node-id> <idle|busy> [idle|busy ...] | device worker <node-id> [seconds]',
+  '测试预览 CLI agent create <name> | agent validate [file] | agent add <file> | agent add --builtin <name> | agent list | agent catalog | agent plan <name> | agent install <name> <npm|pnpm|brew>',
 ].join('\n');
 const taskCommands=new Set(['submit','status','trace','cancel','children','tree','inputs','spawn','approve','reject']);
 

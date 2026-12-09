@@ -93,7 +93,7 @@ async function main(){
     }),{mode:0o600});
     const port=await loopbackPort(),origin='http://127.0.0.1:'+port;
     const env={PATH:'/usr/bin:/bin',HOME:home,TMPDIR:toolTmp,XDG_CONFIG_HOME:home,XDG_CACHE_HOME:home};
-    server=launch(process.execPath,[fromRepo('scripts/rundo.ts'),'up','--local'],workspace,{
+    server=launch(process.execPath,[fromRepo('tests/helpers/rundo-preview-cli.ts'),'up','--local'],workspace,{
       ...env,PORT:String(port),RUNDO_DATA_DIR:data,RUNDO_STORAGE_BACKEND:'sqlite',RUNDO_PREVIEW_APPROVAL:'1',
     });
     let ready=false;

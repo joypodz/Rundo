@@ -13,7 +13,7 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   const directory=await mkdtemp(join(tmpdir(),'rundo-demo-existing-')),existing=join(directory,'existing');
   await mkdir(existing);await writeFile(join(existing,'local.token'),'old private fixture');
   t.after(()=>rm(directory,{recursive:true,force:true}));
-  const entry=fileURLToPath(new URL('../../../scripts/web-demo.ts',import.meta.url));
+  const entry=fileURLToPath(new URL('../../../tests/helpers/web-demo.ts',import.meta.url));
   const fixtureToken='old-fixture-must-not-be-inherited-0123456789';
   const child=spawn(process.execPath,[entry,'--project-sample'],{
     env:{PATH:'/usr/bin:/bin',HOME:directory,RUNDO_DATA_DIR:existing,RUNDO_PREVIEW_TOKEN:fixtureToken,

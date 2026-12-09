@@ -6,13 +6,18 @@ import {DatabaseSync} from 'node:sqlite';
 import {sqliteSandboxCreateFence} from '../../packages/db/src/runtime/sandbox-create-fence.ts';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
+import {mapFixtureOrigins} from '../helpers/msw-loopback.ts';
 import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
 import {makeE2bLeaseClient} from '../../packages/agent-drivers/src/sandbox/e2b-lease.ts';
 
 const server=setupServer();
-beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+let restoreFetch:()=>void;
+beforeAll(()=>{
+  server.listen({onUnhandledFrame:'error'});
+  restoreFetch=mapFixtureOrigins(new Map([['https://api.e2b.app',origin]]));
+});
 afterEach(()=>server.resetHandlers());
-afterAll(()=>server.close());
+afterAll(()=>{restoreFetch?.();server.close();});
 const scope={tenant:'tenant-fixture',actor:'owner-fixture',leaseId:'approved-run-fixture'};
 let connection:DatabaseSync|undefined,directory:string|undefined;
 afterEach(async()=>{
@@ -23,7 +28,7 @@ function createFence(){
   directory=mkdtempSync(join(tmpdir(),'rundo-e2b-test-'));
   return sqliteSandboxCreateFence(connection=new DatabaseSync(join(directory,'state.sqlite')));
 }
-const origin='https://api.e2b.app',apiKey='synthetic_e2b_key_not_live';
+const origin='http://127.0.0.1:19106',apiKey='synthetic_e2b_key_not_live';
 
 it('allows only lease-scoped lifecycle, disables access and never returns vendor credentials',async()=>{
   const create=vi.fn(),pause=vi.fn(),resume=vi.fn(),destroy=vi.fn(),authorize=vi.fn(()=>true);

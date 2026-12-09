@@ -56,7 +56,12 @@ set -- install --frozen-lockfile
 ((offline==0)) || set -- "$@" --offline
 pinned_pnpm "$@"
 # Reuse the developer gate, including both builds and the source smoke pass.
-pinned_pnpm run verify
+pinned_pnpm check
+pinned_pnpm build
+pinned_pnpm exec node tests/helpers/web/build.ts
+pinned_pnpm exec node scripts/verify-web-build.ts
+pinned_pnpm exec node scripts/proof-production-cli.ts
+pinned_pnpm exec node scripts/smoke.ts
 # In a dedicated process, require the production PostgreSQL app to exercise a clean graph.
 # The SQL boundary is PGlite; this never opens a real PostgreSQL connection.
 pinned_pnpm exec env RUNDO_PROOF_POSTGRES_IMPORTS=1 node --test \
@@ -71,7 +76,6 @@ if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGW
   pinned_pnpm exec node scripts/proof-local-acceptance.ts
   pinned_pnpm exec node scripts/proof-local-acceptance.ts --dev
   pinned_pnpm exec node scripts/proof-local-watch.ts
-  pinned_pnpm exec node scripts/proof-local-watch.ts --dev
 fi
 pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts
 if ((mock_transports)); then

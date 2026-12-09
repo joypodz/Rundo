@@ -13,7 +13,7 @@ import WebSocket from 'ws';
 
 const exec=promisify(execFile);
 const fixture=await mkdtemp(join(tmpdir(),'rundo-device-tls-'));
-const entry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
+const entry=fileURLToPath(new URL('../tests/helpers/rundo-preview-cli.ts',import.meta.url));
 const clients:WebSocket[]=[];
 const reserves=[createServer(),createServer()];
 const [httpPort,tlsPort]=await Promise.all(reserves.map(async reservation=>{

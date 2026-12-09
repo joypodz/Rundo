@@ -1,27 +1,34 @@
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
+import {mapFixtureOrigins} from '../helpers/msw-loopback.ts';
 import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
 import {HttpsAgentDriver} from '../../packages/agent-drivers/src/index.ts';
 
 const endpoint='https://agent.fixture.test/rundo/',server=setupServer();
+const wireEndpoint='http://127.0.0.1:19104/rundo/',redirect='http://127.0.0.1:19105/path';
+let restoreFetch:()=>void;
 const owner={tenant:'fixture',actor:'owner'},credential='synthetic-credential-only';
 const request={runId:'fixture-run',idempotencyKey:'fixture-run:start',prompt:'synthetic task'};
-beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+beforeAll(()=>{
+  server.listen({onUnhandledFrame:'error'});
+  restoreFetch=mapFixtureOrigins(new Map([[new URL(endpoint).origin,new URL(wireEndpoint).origin],
+    [new URL(redirect).origin,new URL(redirect).origin]]));
+});
 afterEach(()=>server.resetHandlers());
-afterAll(()=>server.close());
+afterAll(()=>{restoreFetch?.();server.close();});
 
 it('sends only one approved HTTPS run and one cancellation and verifies their scoped receipts',async()=>{
   const calls:string[]=[],observed:unknown[]=[],approve=vi.fn(()=>true);
   server.use(
-    http.post(endpoint+'runs',async({request:wire})=>{
+    http.post(wireEndpoint+'runs',async({request:wire})=>{
       calls.push('start');
       observed.push({authorization:wire.headers.get('authorization'),key:wire.headers.get('idempotency-key'),body:await wire.json()});return HttpResponse.json({runId:'fixture-run',externalId:'provider-job'});
     }),
-    http.get(endpoint+'runs/provider-job',({request:wire})=>{
+    http.get(wireEndpoint+'runs/provider-job',({request:wire})=>{
       observed.push({key:wire.headers.get('idempotency-key')});
       calls.push('status');return HttpResponse.json({runId:'fixture-run',externalId:'provider-job',status:{state:'running'}});
     }),
-    http.post(endpoint+'runs/provider-job/cancel',async({request:wire})=>{
+    http.post(wireEndpoint+'runs/provider-job/cancel',async({request:wire})=>{
       calls.push('cancel');
       observed.push({key:wire.headers.get('idempotency-key'),body:await wire.json()});return HttpResponse.json({ack:true,runId:'fixture-run',externalId:'provider-job'});
     }),
@@ -45,12 +52,12 @@ it('sends only one approved HTTPS run and one cancellation and verifies their sc
 
 it.each(['redirect','wrong-identity','oversized','unauthorized'])('fails closed on %s without another dispatch or credential forwarding',async mode=>{
   const provided=vi.fn(),posted=vi.fn();
-  server.use(http.post(endpoint+'runs',()=>{
+  server.use(http.post(wireEndpoint+'runs',()=>{
     posted();
-    if(mode==='redirect')return HttpResponse.redirect('https://redirect.fixture.test/path');
+    if(mode==='redirect')return HttpResponse.redirect(redirect);
     if(mode==='wrong-identity')return HttpResponse.json({runId:'different',externalId:'id'});
     return HttpResponse.json({runId:'fixture-run',externalId:'x'.repeat(17_000)});
-  }),http.all('https://redirect.fixture.test/path',()=>{provided();return HttpResponse.json({});}));
+  }),http.all(redirect,()=>{provided();return HttpResponse.json({});}));
   const driver=new HttpsAgentDriver({endpoint,owner,credential:()=>credential,approve:()=>mode!=='unauthorized'});
   await expect(driver.start(request,owner)).rejects.toThrow('不会自动重试');
   await expect(driver.start(request,owner)).rejects.toThrow('不会自动重试');
@@ -60,12 +67,12 @@ it.each(['redirect','wrong-identity','oversized','unauthorized'])('fails closed 
 
 it.each([401,402,429] as const)('blocks new runs after HTTP %s without blocking checks of an existing receipt',async(status)=>{
   const posted=vi.fn(),approve=vi.fn(()=>true);
-  server.use(http.post(endpoint+'runs',async({request:wire})=>{
+  server.use(http.post(wireEndpoint+'runs',async({request:wire})=>{
     const {runId}=await wire.json() as {runId:string};
     posted(runId);
     if(runId==='fixture-run')return HttpResponse.json({runId,externalId:'existing-provider-job'});
     return HttpResponse.json({error:'provider private detail'},{status});
-  }),http.get(endpoint+'runs/existing-provider-job',()=>
+  }),http.get(wireEndpoint+'runs/existing-provider-job',()=>
     HttpResponse.json({runId:'fixture-run',externalId:'existing-provider-job',status:{state:'running'}})));
   const driver=new HttpsAgentDriver({endpoint,owner,credential:()=>credential,approve});
   await expect(driver.start(request,owner)).resolves.toEqual({externalId:'existing-provider-job'});

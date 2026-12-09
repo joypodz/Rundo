@@ -1,6 +1,6 @@
 # 生产启动配置
 
-生产 Workspace 固定在 `/`，纯对话在 `/chat`；任务 API 仍在 `/v1/runtime/`。旧 URL 不会隐式回退到演练，`pnpm demo:web` 单独在回环的测试服务上运行。
+生产 Workspace 固定在 `/`，纯对话在 `/chat`；任务 API 仍在 `/v1/runtime/`。旧 URL 不会隐式回退到演练。源码开发统一用 `pnpm dev`；测试夹具不由生产入口提供。
 
 | 变量 | 作用 |
 | --- | --- |
@@ -12,7 +12,7 @@
 
 从 `packages/protocol` 的 `runtime-environment` 入口统一校验。错误只显示配置项，不输出 URL 内容或凭据。默认 SQLite 不依赖外部服务；配置错误不会改用另一个后端。把 URL 和令牌保留在当前用户的私有配置中，不提交到仓库。
 
-所有工作区基于 `tsconfig.base.json`：生产源码使用 `strict` 与 `noUncheckedIndexedAccess`。`pnpm typecheck` 也检查测试及验证脚本；历史夹具暂保留原来的严格基线，不用它来放宽生产配置。全量回归入口是 `pnpm check` 与 `pnpm smoke`。
+所有工作区基于 `tsconfig.base.json`：生产源码使用 `strict` 与 `noUncheckedIndexedAccess`。`pnpm typecheck` 也检查测试及验证脚本；历史夹具暂保留原来的严格基线，不用它来放宽生产配置。使用 `pnpm check` 运行类型检查和单元、集成回归，使用 `pnpm build` 构建生产产物。
 
 ## 无头 CLI 配置
 

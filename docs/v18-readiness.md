@@ -41,8 +41,8 @@ SQLite 和可选 PostgreSQL 预览共用同一个无账本的本机入口。仅�
 
 ## 先验收什么
 
-1. 用 `pnpm demo:web --project-sample` 体验 Web；使用当次临时令牌和合成项目，停用后清理数据。不需要 PostgreSQL、机器人、模型账号或真实文件。
-2. 开发验收用 `pnpm check` 和 `pnpm smoke`。用 `pnpm verify:web-build` 构建并比较 Vite 产物与源码；用 `pnpm demo:web --project-sample --built-web` 让同源服务使用构建产物。干净目录验证脚本会分别跑源码和构建产物的回环冒烟，可另加 `--mock-transports` 验证 WSS。
+1. 这个历史版本的合成项目作为测试夹具保留，不是当前开发入口。浏览器开发和无账号测试驱动见[当前快速开始](../README.md#快速开始)。
+2. 当前用 `pnpm check` 和 `pnpm build` 验收。干净目录验证脚本分别覆盖源码与构建资源，可另加 `--mock-transports` 验证 WSS。
 3. 真正对外联调前，先检查[隔离环境与授权条件](staging-validation.md)。有独立隔离环境后，可先验收真实编辑器和一次无副作用的 Agent 流程，再考虑外部渠道及付费沙盒；不要将回环预览暴露到公网，也不要把测试凭据写进仓库。
 
 目录与入口见[项目结构](project-layout.md)，技术边界见[功能现状](feature-status.md)。

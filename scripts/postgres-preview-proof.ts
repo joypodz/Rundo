@@ -31,7 +31,7 @@ async function availablePort(){
   await new Promise<void>(resolve=>holder.close(()=>resolve()));
   return port;
 }
-const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'scripts','rundo.ts');
+const root=fileURLToPath(new URL('../',import.meta.url)),entry=join(root,'tests','helpers','rundo-preview-cli.ts');
 const requirePg=createRequire(join(root,'apps','server','package.json'));
 const {Client}=requirePg('pg') as {Client:new(options:Record<string,unknown>)=>{
   connect():Promise<void>;

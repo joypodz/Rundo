@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import test from 'node:test';
 
-const entry=fileURLToPath(new URL('../../../scripts/rundo.ts',import.meta.url));
+const entry=fileURLToPath(new URL('../../../tests/helpers/rundo-preview-cli.ts',import.meta.url));
 const exec=promisify(execFile);
 test('up --local initializes credentials, starts foreground loopback and shuts down on SIGTERM',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-up-'));

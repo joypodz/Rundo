@@ -8,7 +8,7 @@ import {inspectPrivateRuntimeDb,startLocalRuntime} from './local.ts';
 import {enrollLocalRuntime} from './local-enrollment.ts';
 import {LocalStartupFailure,reportStartup,startupStep} from './startup-error.ts';
 import {readConfig} from './config-file.ts';
-import {createLocalAcceptanceGrant} from '../security/local-acceptance.ts';
+import {createLocalAcceptanceGrant,type createDevBrowserAccess} from '../security/local-acceptance.ts';
 import {applyRuntimeEnvironment} from './environment-overlay.ts';
 
 function termination(){
@@ -21,7 +21,7 @@ function termination(){
   }};
 }
 
-async function readWebStartup(path?:string){
+export async function readWebStartup(path?:string){
   const {env,environment}=await startupStep('ENVIRONMENT',async()=>{
     const {env}=await loadLocalRuntimeConfig();
     return {env,environment:parseRuntimeEnvironment(env)};
@@ -31,6 +31,12 @@ async function readWebStartup(path?:string){
   const file=path??join(environment.home??env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo'),'server.json');
   const config=applyRuntimeEnvironment(await readConfig(file),environment);
   return {config,env,environment};
+}
+
+export async function startRegisteredDev(browser:ReturnType<typeof createDevBrowserAccess>,port?:number){
+  const {config,environment,env}=await readWebStartup();
+  return startLocalRuntime(port===undefined?config:{...config,port},
+    await startupStep('PLUGINS',()=>loadRundoPlugins(env)),environment.dbUrl,undefined,browser);
 }
 
 /** Read only the registered setup and SQLite metadata. No Agent probe or listener. */

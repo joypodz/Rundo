@@ -6,8 +6,7 @@ import {basename,delimiter,dirname,isAbsolute,join} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 
 export const codexAcpPackage='@agentclientprotocol/codex-acp';
-export const adapterInstallHelp='npm install --prefix "$HOME/.rundo-adapters/codex" --save-exact @agentclientprotocol/codex-acp';
-export const missingAdapter=()=>Error('未找到 Codex ACP 适配器。请在交互终端运行 npm run try:codex 确认安装，或先运行 '+adapterInstallHelp+'。');
+export const missingAdapter=()=>Error('未找到 Codex ACP 适配器。请在交互终端运行 pnpm dev --driver=codex 确认安装，或使用 --adapter 指向已有的可信入口。');
 
 export async function trustedAdapterAncestors(path:string){
   const uid=process.getuid?.();
@@ -21,21 +20,24 @@ export async function trustedAdapterAncestors(path:string){
 }
 const code=(error:unknown)=>error instanceof Error&&'code' in error?error.code:undefined;
 
-async function trustedNpm(){
-  const node=await realpath(process.execPath),locator=process.env.npm_execpath??join(dirname(node),'npm');
-  if(!isAbsolute(locator))throw Error('未找到可信的 npm，请从终端运行 npm run try:codex');
+async function trustedPnpm(){
+  const node=await realpath(process.execPath),locator=process.env.npm_execpath;
+  const unavailable=()=>Error('未找到可信的 pnpm 入口。请用项目指定的 pnpm 11.25.0 运行开发命令。');
+  if(!locator||!isAbsolute(locator))throw unavailable();
   const entry=await realpath(locator);
-  if(basename(entry)!=='npm-cli.js'||!await trustedAdapterAncestors(dirname(entry)))
-    throw Error('未找到可信的 npm，请从终端运行 npm run try:codex');
+  if(!/^pnpm\.(?:mjs|cjs|js)$/.test(basename(entry))||!await trustedAdapterAncestors(dirname(entry)))throw unavailable();
   const stat=await lstat(entry,{bigint:true});
   const manifest=join(dirname(dirname(entry)),'package.json'),metadata=await lstat(manifest);
-  if(!stat.isFile()||(stat.mode&0o022n)!==0n||!metadata.isFile()||(metadata.mode&0o022)!==0||metadata.size>64_000||
-    JSON.parse(await readFile(manifest,'utf8')).name!=='npm')throw Error('未找到可信的 npm 安装入口');
+  if(!stat.isFile()||(stat.mode&0o022n)!==0n||!metadata.isFile()||(metadata.mode&0o022)!==0||metadata.size>64_000)
+    throw unavailable();
+  const names=JSON.parse(await readFile(manifest,'utf8')) as {name?:unknown;version?:unknown};
+  if(names.name!=='pnpm'||names.version!=='11.25.0')throw unavailable();
   return {node,entry,identity:[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':')};
 }
 
 export function adapterInstallArgv(prefix:string){
-  return ['install','--prefix',prefix,'--save-exact','--ignore-scripts','--no-audit','--no-fund',
+  return ['--dir',prefix,'add','--save-exact','--ignore-scripts','--ignore-workspace',
+    '--config.node-linker=hoisted','--config.enable-global-virtual-store=false',
     '--registry=https://registry.npmjs.org/','--fetch-retries=0',codexAcpPackage] as const;
 }
 type Installer=Readonly<{
@@ -58,7 +60,7 @@ export async function installPrivateCodexAdapter(home:string,installer:Installer
     stage=await mkdtemp(join(parent,'.codex-install-'));
     await writeFile(join(stage,'package.json'),'{"private":true}\n',{flag:'wx',mode:0o600});
     await installer.run(stage,adapterInstallArgv(stage));
-    if(!await installer.validate(stage))throw Error('npm 未产生可用的 Codex ACP 入口；没有启用验收');
+    if(!await installer.validate(stage))throw Error('pnpm 未产生可用的 Codex ACP 入口；没有启用验收');
     try{await lstat(target);throw Error('安装期间目标目录已出现；没有覆盖');}
     catch(error){if(code(error)!=='ENOENT')throw error;}
     await rename(stage,target);
@@ -84,7 +86,7 @@ export async function selectCodexAdapter(explicit:string|undefined,port:InstallP
 
 export async function offerCodexAdapterInstall(validate:(directory:string)=>Promise<boolean>){
   if(!process.stdin.isTTY||!process.stdout.isTTY)throw missingAdapter();
-  const before=await trustedNpm();
+  const before=await trustedPnpm();
   const tty=createInterface({input:process.stdin,output:process.stdout});
   let answer:string;
   try{
@@ -92,15 +94,15 @@ export async function offerCodexAdapterInstall(validate:(directory:string)=>Prom
       ' 到 ~/.rundo-adapters/codex。不会运行安装脚本、登录或修改全局 PATH。安装并继续验收？[y/N] ');
   }finally{tty.close();}
   if(!/^(?:y|yes)$/i.test(answer.trim()))return;
-  const current=await trustedNpm();
+  const current=await trustedPnpm();
   if(current.node!==before.node||current.entry!==before.entry||current.identity!==before.identity)
-    throw Error('确认后 npm 入口发生变化；没有安装');
+    throw Error('确认后 pnpm 入口发生变化；没有安装');
   const home=await realpath(homedir());
   return ()=>installPrivateCodexAdapter(home,{
     async run(directory,args){
       const path=[dirname(current.node),'/usr/bin','/bin'].join(delimiter);
       const child=spawn(current.node,[current.entry,...args],{cwd:directory,shell:false,stdio:'inherit',
-        env:{HOME:home,PATH:path,LANG:'C.UTF-8',NPM_CONFIG_USERCONFIG:'/dev/null',NPM_CONFIG_GLOBALCONFIG:'/dev/null'},
+        env:{HOME:home,PATH:path,LANG:'C.UTF-8',PNPM_CONFIG_USERCONFIG:'/dev/null',PNPM_CONFIG_GLOBALCONFIG:'/dev/null'},
         signal:AbortSignal.timeout(90_000)});
       const [exit]=await once(child,'close').catch(()=>[]);
       if(exit!==0)throw Error('Codex ACP 安装未完成。请检查能否访问 npm 官方公共仓库；原有配置未改动。');

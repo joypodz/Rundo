@@ -32,7 +32,7 @@ node scripts/staging-readiness.ts --require linux-isolation --require editor-hos
 真实 VS Code 宿主可与同一测试机上的回环 Mock 后端联调；它不需要 Linux Agent 隔离通过，也不需要模型、沙盒或渠道凭据。这项联调仍需一个已授权的独立桌面测试机，或支持正常 Electron 安全配置及显示服务的 Linux 测试机。
 
 1. 对于放在非系统路径的测试编辑器，可运行 `node scripts/staging-readiness.ts --editor-executable /absolute/path/to/code --require editor-host`。探测只检查指定常规文件的可执行权限和显示环境标志，不运行、不打印路径，也不证明实际宿主已经启动。
-2. 使用批准的编辑器版本，配合全新的临时用户数据、扩展目录和合成工作区。服务端用当次 `pnpm demo:web` 的回环实例，临时令牌只在测试机本地导入。使用 [VS Code 扩展测试说明](https://code.visualstudio.com/api/working-with-extensions/testing-extension) 的 Extension Development Host，或在 [无头 Linux CI](https://code.visualstudio.com/api/working-with-extensions/continuous-integration) 由测试机提供显示；不要关闭编辑器沙盒或工作区信任。
+2. 使用批准的编辑器版本，配合全新的临时用户数据、扩展目录和合成工作区。旧扩展预览夹具使用宿主验收脚本创建的回环服务，临时令牌只在测试机本地导入。使用 [VS Code 扩展测试说明](https://code.visualstudio.com/api/working-with-extensions/testing-extension) 的 Extension Development Host，或在 [无头 Linux CI](https://code.visualstudio.com/api/working-with-extensions/continuous-integration) 由测试机提供显示；不要关闭编辑器沙盒或工作区信任。
 在已经限制为仅回环通信、具备正常 Electron 安全配置的独立 Linux 测试机，可用这个测试入口：
 
 ```sh
@@ -61,15 +61,15 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 
 ## 本机授权目录的只读 Web 核对
 
-默认不读取工作区登记。若确实需要在本机设置查看，可显式以 `RUNDO_WEB_WORKSPACE_ALIASES=1 pnpm rundo up --local` 启动。仅预览所有者可以在「设备与渠道」点击核对 CLI 已登记的别名；不提供路径、授权 ID、内容、修改或执行入口。撤销条目不再显示，目录身份或权限变化会显示不可用。启用后仍只接受已认证的直连回环，不接受模拟外部渠道的身份。
+旧工作台测试夹具默认不读取工作区登记；别名可见性由回环夹具在测试中显式配置，不是生产设置。仅预览所有者可以在「设备与渠道」点击核对 CLI 已登记的别名；不提供路径、授权 ID、内容、修改或执行入口。撤销条目不再显示，目录身份或权限变化会显示不可用。启用后仍只接受已认证的直连回环，不接受模拟外部渠道的身份。
 
 ## 独立云端 Chromium 一键验收
 
 同机准备已获准的非 root Linux 隔离运行机、预装的 Chromium（保留沙箱）及独立目录中已核对的 Playwright 或 Playwright Core 1.62.0。先构建 Web，再执行：
 
 ```sh
-pnpm build:web
-pnpm build:web:fixtures
+pnpm --filter @rundo/web build
+pnpm exec node tests/helpers/web/build.ts
 node scripts/web-browser-proof.ts --isolated-runner --playwright-root /absolute/approved-tools --browser /absolute/chromium
 ```
 

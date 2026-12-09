@@ -6,15 +6,26 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
-import {afterAll,beforeAll,expect,it,vi} from 'vitest';
+import {mapFixtureOrigins} from '../helpers/msw-loopback.ts';
+import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
 import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 import {channelStatusSender} from '../../apps/server/src/gateway/channel-status.ts';
 import {RuntimeStatusCardUrl} from '../../apps/server/src/gateway/status-card-url.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 const server=setupServer();
-beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
-afterAll(()=>server.close());
+const fixtureOrigins=new Map([
+  ['https://slack.com','http://127.0.0.1:19101'],
+  ['https://open.feishu.cn','http://127.0.0.1:19102'],
+  ['https://api.telegram.org','http://127.0.0.1:19103'],
+]);
+let restoreFetch:()=>void;
+beforeAll(()=>{
+  server.listen({onUnhandledFrame:'error'});
+  restoreFetch=mapFixtureOrigins(fixtureOrigins);
+});
+afterEach(()=>server.resetHandlers());
+afterAll(()=>{restoreFetch?.();server.close();});
 
 const workspaceUrl='https://rundo.example.test/';
 it.each([false,true])('sends only an owner-requested Telegram status to the original topic (card=%s)',async(card)=>{
@@ -25,7 +36,7 @@ it.each([false,true])('sends only an owner-requested Telegram status to the orig
   const ledger=new SqliteRuntimeLedger(db),base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
   const observed=vi.fn(),command='/rundo@samplebot';
   let wrongThread=false;
-  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19103/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
     observed(await request.json());
     return HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},
       message_thread_id:wrongThread?41:40,reply_to_message:{message_id:327}}});
@@ -87,10 +98,10 @@ it.each([false,true])('keeps Slack and Feishu status private and refuses a recei
     const slack=task('slack','C123:'+slackThread),feishu=task('feishu','oc_fixture:'+messageId);
     const slackBody=vi.fn(),feishuBody=vi.fn();
     let matching=true;
-    server.use(http.post('https://slack.com/api/chat.postMessage',async({request})=>{
+    server.use(http.post('http://127.0.0.1:19101/api/chat.postMessage',async({request})=>{
       slackBody(request.headers.get('authorization'),await request.json());
       return HttpResponse.json({ok:true,channel:'C123',ts:'1700000000.000010',message:{thread_ts:matching?slackThread:'1700000000.000099'}});
-    }),http.post('https://open.feishu.cn/open-apis/im/v1/messages/'+messageId+'/reply',async({request})=>{
+    }),http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/'+messageId+'/reply',async({request})=>{
       feishuBody(request.headers.get('authorization'),await request.json());
       return HttpResponse.json({code:0,data:{root_id:matching?messageId:'om_other'}});
     }));
@@ -133,7 +144,7 @@ it('sends a single owner-requested approval card, without granting approval or e
   const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
   const observed=vi.fn(),command='/rundo@samplebot';
   let accepted=true;
-  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19103/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
     observed(await request.json());
     return accepted?HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},
       message_thread_id:40,reply_to_message:{message_id:327}}}):HttpResponse.json({ok:false},{status:502});
@@ -185,7 +196,7 @@ it('accepts Telegram native approvals only for the registered original reply, ow
   const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'};
   const chat={id:-200022,type:'supergroup'},topic=40,command='/rundo@samplebot';
   let card:Record<string,unknown>|undefined;
-  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19103/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
     card=await request.json() as Record<string,unknown>;
     return HttpResponse.json({ok:true,result:{message_id:328,chat,message_thread_id:topic,reply_to_message:{message_id:327}}});
   }));
@@ -232,7 +243,7 @@ it('requires the verified Feishu card message ID and operator for native approva
   const timestamp=String(Math.floor(Date.now()/1000)),nonce='test-nonce';
   type Button={behaviors:{value:{rundo_decision:string;rundo_value:string}}[]};
   let card:{body:{elements:Button[]}}|undefined;
-  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/'+root+'/reply',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/'+root+'/reply',async({request})=>{
     const body=await request.json() as {content:string};card=JSON.parse(body.content);
     return HttpResponse.json({code:0,data:{root_id:root,message_id:messageId}});
   }));
@@ -280,7 +291,7 @@ it('acknowledges another intake while an ACP Worker is running and sends only ex
   const telegram={installation:'split-fixture',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',
     webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live'};
   const outbound=vi.fn();
-  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19103/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
     outbound(await request.json());
     return HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},message_thread_id:40,
       reply_to_message:{message_id:327}}});
@@ -354,7 +365,7 @@ it('acknowledges an opted-in Telegram intake without waiting for sender or execu
   const bind=vi.fn(async()=>undefined);
   const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',telegram,
     localExecutionAvailable:()=>false,hooks:{bind,onText(){}}});
-  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+  server.use(http.post('http://127.0.0.1:19103/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
     observed(await request.json());
     sendSeen.resolve();
     await release.promise;
@@ -413,7 +424,7 @@ it('offers Feishu rollback review once in the verified original thread and never
   const api=(path:string,body?:object,auth=authorization)=>runtime.app.request('/v1/runtime/tasks'+path,{
     method:body?'POST':'GET',headers:{authorization:auth,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const observed=vi.fn();
-  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/:root/reply',async({params,request})=>{
+  server.use(http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/:root/reply',async({params,request})=>{
     observed(params.root,await request.json());
     return HttpResponse.json({code:0,data:{root_id:params.root==='om_uncertain'?'om_wrong':params.root}});
   }));
@@ -492,7 +503,7 @@ it('does not send or reserve old channel receipts after an installation is rebou
   }});
   const ledger=new SqliteRuntimeLedger(db),base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
   const network=vi.fn();
-  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/om_old_root/reply',()=>{
+  server.use(http.post('http://127.0.0.1:19102/open-apis/im/v1/messages/om_old_root/reply',()=>{
     network();return HttpResponse.json({code:0,data:{root_id:'om_old_root'}});
   }));
   try{

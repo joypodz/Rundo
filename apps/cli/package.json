@@ -13,6 +13,7 @@
     "tsup": "9.0.0"
   },
   "scripts": {
-    "build": "tsup && node ./build-package.mjs"
+    "build": "tsup && node ./build-package.mjs",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   }
 }

@@ -7,11 +7,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {workspaceCommand} from '../tests/helpers/cli/legacy-preview/commands/workspace.ts';
-import {agentCommand} from '../apps/cli/src/commands/agent.ts';
-import {sampleWorkbook} from './sample-workbook.ts';
+import {workspaceCommand} from './cli/legacy-preview/commands/workspace.ts';
+import {agentCommand} from '../../apps/cli/src/commands/agent.ts';
+import {sampleWorkbook} from '../../scripts/sample-workbook.ts';
 
-const usage='用法：pnpm demo:web [--project-sample] [--built-web]（仅本机 Mock，退出后清理临时数据）';
+const usage='用法：Web test fixture [--project-sample] [--built-web]（仅本机 Mock，退出后清理临时数据）';
 async function seedChannel(origin:string,tokenFile:string,secret:string){
   const token=(await readFile(tokenFile,'utf8')).trim();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('本机演练令牌未初始化。');
@@ -94,7 +94,7 @@ async function main(){
     await new Promise<void>((resolve,reject)=>reservation.close(error=>error?reject(error):resolve()));
     if(stopping)return;
     const fixtureSecret=randomBytes(32).toString('hex');
-    const origin='http://127.0.0.1:'+port,entry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
+    const origin='http://127.0.0.1:'+port,entry=fileURLToPath(new URL('./rundo-preview-cli.ts',import.meta.url));
     // Do not inherit database URLs, API keys, Node hooks, preview tokens or user workspaces.
     child=spawn(process.execPath,[entry,'up','--local'],{cwd:root,stdio:'ignore',env:{
       PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,PORT:String(port),RUNDO_DATA_DIR:data,RUNDO_STORAGE_BACKEND:'sqlite',

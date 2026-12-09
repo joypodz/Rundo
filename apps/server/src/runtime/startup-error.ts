@@ -15,7 +15,7 @@ const messages={
   PLUGINS:'无法安全加载明确配置的本机插件目录。验收 Codex 不需要插件。',
   PORT_IN_USE:'配置的端口已被占用。可停止旧服务，或把 port 设为 0 自动选一个空闲端口。',
   LISTENER:'无法打开本机回环监听。请检查端口和本机权限。',
-  STARTUP_UNKNOWN:'当前阶段未能启动。可重试 npm run doctor:local 查看配置检查结果。',
+  STARTUP_UNKNOWN:'当前阶段未能启动。可重试 pnpm dev --doctor 查看配置检查结果。',
 } as const;
 export type StartupCode=keyof typeof messages;
 

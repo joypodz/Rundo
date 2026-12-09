@@ -8,7 +8,7 @@ import test from 'node:test';
 import {workspaceCommand} from '../../helpers/cli/legacy-preview/commands/workspace.ts';
 import {systemWorkspacePath,withinWorkspace} from '../../helpers/cli/legacy-preview/commands/workspace-path-policy.ts';
 
-const cli=fileURLToPath(new URL('../../../scripts/rundo.ts',import.meta.url));
+const cli=fileURLToPath(new URL('../../../tests/helpers/rundo-preview-cli.ts',import.meta.url));
 test('workspace CLI records explicit directory identity without printing paths or reading content',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-workspace-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

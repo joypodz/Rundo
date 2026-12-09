@@ -27,7 +27,7 @@
 
 ## 用本机 Mock 验证
 
-`pnpm demo:web` 启动独立临时预览，不读取旧账本或使用外部账号。完整检查见[验收说明](acceptance.md)，真实联调条件见[独立环境前置条件](staging-validation.md)。
+开发使用 `pnpm dev`；只验证界面与执行流程时可显式选择测试驱动，自动化回归用 `pnpm test`。完整检查见[验收说明](acceptance.md)，真实联调条件见[独立环境前置条件](staging-validation.md)。
 
 当前数据库使用显式 SQL，不是 ORM 映射；这不改变 SQLite 默认、PostgreSQL 可选的配置选择。测试项数仅表示测试套件结果，不能当成技术规划百分比。新增真实集成必须单独标明已实现、已联调或仍未验证。
 

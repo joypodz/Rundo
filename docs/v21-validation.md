@@ -21,7 +21,7 @@
 
 在自己的电脑上试已安装的 Agent 时，另见 [本地验收清单](v21-local-acceptance.md)。
 
-- 基本门禁：`pnpm typecheck`、`pnpm test`、`pnpm smoke`。生产构建还检查 ESM 单文件及大小，现有 Mock 回环和 WSS 覆盖不删减。
+- 基本门禁：`pnpm typecheck`、`pnpm test`（单元与集成，含冒烟覆盖）。生产构建还检查 ESM 单文件及大小，现有 Mock 回环和 WSS 覆盖不删减。
 - PostgreSQL：`pnpm --filter @rundo/db test:core`。测试用 PGlite，不需要真实账号。
 - 浏览器：`scripts/web-browser-proof.ts` 明确要求预装 Chromium 与 Playwright 的隔离测试机；不会自行下载或关闭沙箱。生产 UI 证明只访问本机的服务并使用合成 Agent。
 - 原生 IPC、真实 Agent/渠道、浏览器接管及真实部署，与上述自动化门禁分开签收。

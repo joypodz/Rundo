@@ -33,7 +33,7 @@ it.skipIf(process.getuid===undefined)('finds an explicitly installed home-prefix
     const entry=join(packageRoot,'index.js');
     await writeFile(entry,'throw Error("discovery must not start it");');
     await writeFile(join(packageRoot,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'index.js'}}));
-    await symlink(entry,join(bin,'codex-acp'));
+    await writeFile(join(bin,'codex-acp'),'exit 7 # synthetic pnpm shim, must never run');
     expect(await findInstalledCodexAdapter('',home)).toBe(entry);
   }finally{await rm(home,{recursive:true,force:true});}
 });

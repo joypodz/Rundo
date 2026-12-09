@@ -2,6 +2,7 @@ import {createHmac,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
+import {mapFixtureOrigins} from '../helpers/msw-loopback.ts';
 import {expect,it} from 'vitest';
 import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 
@@ -14,11 +15,12 @@ it('allows only the mapped Slack owner to decide the confirmed card and fences c
     hooks:{async bind(){return undefined;},onText(){}}});
   const root='1700000000.000001',cardTs='1700000001.000002',scope='/v1/runtime/tasks';
   const requested:Array<{body:string;parsed:{blocks:{elements?:{value?:string}[]}[]}}>=[],server=setupServer(
-    http.post('https://slack.com/api/chat.postMessage',async({request})=>{
+    http.post('http://127.0.0.1:19101/api/chat.postMessage',async({request})=>{
       const body=await request.text();requested.push({body,parsed:JSON.parse(body)});
       return HttpResponse.json({ok:true,channel:slack.channel,ts:cardTs,message:{thread_ts:root}});
     }));
   server.listen({onUnhandledFrame:'error'});
+  const restoreFetch=mapFixtureOrigins(new Map([['https://slack.com','http://127.0.0.1:19101']]));
   const ownerHeaders={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
   const signed=(route:string,body:string,type:string,offset=0,corrupt=false)=>{
     const timestamp=String(Math.floor(now/1000)+offset);
@@ -59,5 +61,5 @@ it('allows only the mapped Slack owner to decide the confirmed card and fences c
     expect((await choose('reject',no.value!)).status).toBe(409);
     expect((await detail()).task.approval.state).toBe('approved');
     expect(requested).toHaveLength(1);
-  }finally{server.close();await runtime.close();db.close();}
+  }finally{restoreFetch();server.close();await runtime.close();db.close();}
 });

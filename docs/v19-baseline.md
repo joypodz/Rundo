@@ -1,6 +1,6 @@
 # Rundo V1.9 接入顺序与验收门槛
 
-V1.9 采用增量接入，不替换控制平面账本、审批、幂等接单、原线程回执或 `MockDriver`。SQLite 仍是默认；PostgreSQL 继续显式配置。原 Web Mock 示例、`pnpm check` 和 `pnpm smoke` 是回归基线，不是生产就绪证据。
+V1.9 采用增量接入，不替换控制平面账本、审批、幂等接单、原线程回执或 `MockDriver`。SQLite 仍是默认；PostgreSQL 继续显式配置。当时的 Web Mock 示例与单元、契约、冒烟覆盖是历史回归基线，不是生产就绪证据。
 
 | 范围 | 已有证据 | V1.9 下一道验收门槛 |
 |---|---|---|

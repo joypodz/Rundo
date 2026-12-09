@@ -6,7 +6,7 @@ import {delimiter,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 
-const cli=fileURLToPath(new URL('../../../scripts/rundo.ts',import.meta.url));
+const cli=fileURLToPath(new URL('../../../tests/helpers/rundo-preview-cli.ts',import.meta.url));
 test('offline doctor detects fixed PATH entries without executing them or leaking paths',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rundo-doctor-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const bin=join(dir,'bin'),marker=join(dir,'ran');await mkdir(bin);

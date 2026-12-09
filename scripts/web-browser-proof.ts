@@ -608,7 +608,7 @@ async function proof(){
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }
-  const demo=fileURLToPath(new URL('./web-demo.ts',import.meta.url));
+  const demo=fileURLToPath(new URL('../tests/helpers/web-demo.ts',import.meta.url));
   let browser:Browser|undefined;
   const service=spawn(process.execPath,[demo,'--project-sample','--built-web'],{env,cwd:root,stdio:['ignore','pipe','ignore']});
   const finished=new Promise<void>(resolve=>{service.once('exit',()=>resolve());service.once('error',()=>resolve());});

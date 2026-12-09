@@ -2,7 +2,7 @@ import {lstat,realpath} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
-const missing=()=>Error('Web 启动需要已安装依赖的 Rundo 源码目录；请在该目录运行 npm run dev:local');
+const missing=()=>Error('Web 启动需要已安装依赖的 Rundo 源码目录；请在该目录运行 pnpm dev');
 
 /** Locate the server next to this built CLI, never via the working directory or an environment module path. */
 export async function loadLocalWebEntry(entryUrl:string,allowSource=false){

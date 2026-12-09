@@ -11,7 +11,7 @@ import WebSocket from 'ws';
 import {promisify} from 'node:util';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const localEntry=fileURLToPath(new URL('./rundo.ts',import.meta.url));
+const localEntry=fileURLToPath(new URL('../tests/helpers/rundo-preview-cli.ts',import.meta.url));
 const data=await mkdtemp(tmpdir()+'/rundo-smoke-');
 const reservation=createServer().listen(0,'127.0.0.1');
 await once(reservation,'listening');

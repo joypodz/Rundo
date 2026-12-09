@@ -34,3 +34,46 @@ export function mountLocalAcceptance(app:Hono,redeem:(value:unknown)=>boolean,ow
     return c.json({token:ownerToken});
   });
 }
+
+/** The browser receives a development-only bearer, not the stored owner token.
+ * A new runtime generation revokes all tab sessions automatically. */
+export function createDevBrowserAccess(sample=false,now:()=>number=()=>performance.now(),fake=false){
+  let current:ReturnType<typeof createLocalAcceptanceGrant>|undefined;
+  const sessions=new Map<string,number>();
+  function issue(){
+    current=createLocalAcceptanceGrant(now);
+    return current.code;
+  }
+  function redeem(value:unknown){
+    if(!current?.redeem(value))return;
+    current=undefined;
+    const token=randomBytes(32).toString('hex');
+    for(const [key,until] of sessions)if(now()>=until)sessions.delete(key);
+    if(sessions.size>=16)sessions.delete(sessions.keys().next().value!);
+    sessions.set(digest(token).toString('hex'),now()+8*60*60_000);
+    return {token,sample,fake};
+  }
+  function accepts(token:string,request:Request,origin:string|undefined){
+    if(!origin||new URL(request.url).origin!==origin||
+      request.headers.get('sec-fetch-site')!=='same-origin'||!/^[a-f0-9]{64}$/.test(token))return false;
+    const found=sessions.get(digest(token).toString('hex'));
+    return found!==undefined&&now()<found;
+  }
+  return Object.freeze({issue,redeem,accepts});
+}
+
+export function mountDevBrowserAccess(app:Hono,access:ReturnType<typeof createDevBrowserAccess>,origin:()=>string|undefined){
+  app.post('/v1/runtime/dev/connect',bodyLimit({maxSize:256,onError:c=>c.json({error:'无效连接'},413)}),async c=>{
+    c.header('Cache-Control','no-store');
+    c.header('X-Content-Type-Options','nosniff');
+    const loopback=origin();
+    if(!loopback||new URL(c.req.url).origin!==loopback||c.req.header('origin')!==loopback||
+      c.req.header('sec-fetch-site')!=='same-origin'||c.req.header('content-type')!=='application/json')
+      return c.json({error:'仅允许本机同源连接'},403);
+    const value:unknown=await c.req.json().catch(()=>undefined);
+    if(!value||typeof value!=='object'||Object.keys(value).length!==1||!('code' in value))
+      return c.json({error:'无效连接'},400);
+    const browser=access.redeem(value.code);
+    return browser?c.json(browser):c.json({error:'开发登录链接已失效'},409);
+  });
+}

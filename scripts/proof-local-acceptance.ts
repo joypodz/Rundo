@@ -30,7 +30,7 @@ try{
     await writeFile(join(pkg,'start.mjs'),await readFile(adapter,'utf8'),{mode:0o600});
     await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'start.mjs'}}),{mode:0o600});
     await symlink(join(pkg,'start.mjs'),join(bin,'codex-acp'));
-    child=spawn('npm',['--silent','run','dev'],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
+    child=spawn('pnpm',['--silent','dev'],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
       cwd:fileURLToPath(files('../')),detached:true,stdio:['ignore','pipe','inherit']});
   }else{
     child=spawn(process.execPath,[fileURLToPath(files('../apps/cli/src/production-cli.ts')),'try','--codex','--adapter',adapter],{
@@ -45,18 +45,18 @@ try{
   const [line]=await Promise.race([once(output,'line',{signal:timeout}),closed.then(()=>{throw Error('Acceptance command exited before connecting');})]);
   const {ready,chat,expiresInSeconds}=JSON.parse(String(line)) as {ready:boolean;chat:string;expiresInSeconds:number};
   assert.equal(ready,true);assert.equal(expiresInSeconds,300);
-  assert.match(chat,/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/chat#rundo-try=[a-f0-9]{48}$/);
+  assert.match(chat,dev?/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/chat#rundo-dev=[a-f0-9]{48}$/:/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/chat#rundo-try=[a-f0-9]{48}$/);
   const url=new URL(chat),code=url.hash.slice('#rundo-try='.length);
   const scratchEntries=async()=>{
     const all=await readdir(scratch);
-    return dev?all.filter(name=>name.startsWith('rundo-codex-acceptance-')):all;
+    return dev?all.filter(name=>name.startsWith('rundo-dev-')):all;
   };
   assert.equal((await scratchEntries()).length,1);
   assert.equal(await readFile(join(preserved,'server.json'),'utf8'),'must not be read or replaced');
   await assert.rejects(readFile(log),{code:'ENOENT'});
   const methods=async()=>(await readFile(log,'utf8')).trim().split('\n');
   const probe=['initialize','auth/status'];
-  const redeem=()=>fetch(url.origin+'/v1/runtime/local-acceptance/connect',{
+  const redeem=()=>fetch(url.origin+(dev?'/v1/runtime/dev/connect':'/v1/runtime/local-acceptance/connect'),{
     method:'POST',headers:{origin:url.origin,'sec-fetch-site':'same-origin','content-type':'application/json'},
     body:JSON.stringify({code}),signal:timeout,redirect:'error',
   });
@@ -89,7 +89,7 @@ try{
       await page.getByText('fixture authenticated output',{exact:true}).waitFor();
       const replay=await context.newPage();
       await replay.goto(chat);
-      await replay.getByText('验收链接已使用或过期。请停止并重新运行 npm run try:codex。',{exact:true}).waitFor();
+      await replay.getByText(dev?'开发登录链接已使用或过期。请在终端按 o 获取新链接。':'验收链接已使用或过期。请停止并重新运行 pnpm dev --driver=codex。',{exact:true}).waitFor();
       assert.equal(replay.url(),url.origin+'/chat');
     }finally{await browser.close();}
   }else{
@@ -99,7 +99,7 @@ try{
     const {token}=await unlocked.json() as {token:string};
     assert.match(token,/^[a-f0-9]{64}$/);assert.ok(!String(line).includes(token));
     const request=(path:string,body?:object)=>fetch(url.origin+path,{method:body?'POST':'GET',
-      headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},signal:timeout,
+      headers:{authorization:'Bearer rundo-owner-'+token,'content-type':'application/json','sec-fetch-site':'same-origin'},signal:timeout,
       body:body?JSON.stringify(body):undefined,redirect:'error'});
     const received=await request('/v1/runtime/tasks',{messageId:crypto.randomUUID(),text:'synthetic acceptance only'});
     assert.equal(received.status,201);

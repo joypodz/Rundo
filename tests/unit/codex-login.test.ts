@@ -20,11 +20,11 @@ it.skipIf(process.getuid===undefined)('uses a verified bundled Codex in status-o
     await writeFile(join(codex,'package.json'),JSON.stringify({name:'@openai/codex',bin:{codex:'bin/codex.js'}}));
     await writeFile(entry,'console.log(JSON.stringify({args:process.argv.slice(2),keyPresent:!!process.env.OPENAI_API_KEY}));');
     expect(await findBundledCodex(peer)).toBe(entry);
-    const script=fileURLToPath(new URL('../../scripts/codex-login.ts',import.meta.url)),run=promisify(execFile);
+    const script=fileURLToPath(new URL('../../scripts/dev.mjs',import.meta.url)),run=promisify(execFile);
     const env={HOME:home,PATH:'',OPENAI_API_KEY:'synthetic-not-forwarded'};
-    const {stdout}=await run(process.execPath,[script,'--status'],{env});
+    const {stdout}=await run(process.execPath,[script,'--login-status'],{env});
     expect(JSON.parse(stdout)).toEqual({args:['login','status'],keyPresent:false});
-    await expect(run(process.execPath,[script],{env})).rejects.toThrow('交互终端');
+    await expect(run(process.execPath,[script,'--login'],{env})).rejects.toThrow('交互终端');
     await rm(entry);await symlink(peer,entry);
     expect(await findBundledCodex(peer)).toBeUndefined();
   }finally{await rm(home,{recursive:true,force:true});}

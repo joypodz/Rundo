@@ -10,12 +10,10 @@
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test
-pnpm smoke
-pnpm --filter @rundo/db test:core
-pnpm verify:cli-build
+pnpm build
 ```
 
-不需要 Agent 或 PostgreSQL 账号。根目录单测和旧契约由 Vitest 运行；回环脚本使用合成协议对端。可选数据库测试使用 PGlite，不等于真实网络 PostgreSQL 驱动联调。
+不需要 Agent 或 PostgreSQL 账号。Vitest 运行单元及集成测试，回环使用合成协议对端。数据库回归覆盖 PGlite，不等于真实网络 PostgreSQL 驱动联调。优先按[快速开始](../README.md#快速开始)用统一开发入口；以下显式配置只用于独立验收。
 
 ## 2. 受控的本机 Agent
 

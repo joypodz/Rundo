@@ -8,6 +8,7 @@ import {enrollLocalRuntime} from './local-enrollment.ts';
 import {createRuntimeApp} from './app.ts';
 import {listenRuntimeLoopback} from './loopback.ts';
 import {localDatabasePath} from './environment-overlay.ts';
+import type {createDevBrowserAccess} from '../security/local-acceptance.ts';
 import {errorCode,LocalStartupFailure,startupStep} from './startup-error.ts';
 
 const invalid=()=>Error('本机生产运行端配置无效');
@@ -36,20 +37,21 @@ export async function openPrivateRuntimeDb(dir:string,databaseUrl?:string){
 }
 
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
-export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegistry,databaseUrl?:string,acceptanceRedeem?:(code:unknown)=>boolean){
+export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegistry,databaseUrl?:string,acceptanceRedeem?:(code:unknown)=>boolean,
+  devBrowser?:ReturnType<typeof createDevBrowserAccess>){
   const enrolled=await enrollLocalRuntime(config);
   const db=await startupStep('DATABASE_OPEN',()=>openPrivateRuntimeDb(enrolled.directory,databaseUrl))
     .catch(error=>{enrolled.close();throw error;});
   const wake=stateBusWorkerWake(memoryStateBus());
   try{
-    const runtime=createRuntimeApp({db,acceptanceRedeem,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,handoffTarget:enrolled.handoffTarget,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
+    const runtime=createRuntimeApp({db,acceptanceRedeem,devBrowser,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,handoffTarget:enrolled.handoffTarget,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,exclusiveWorkspaceReady:enrolled.exclusiveWorkspaceReady,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake).catch(error=>{
       throw new LocalStartupFailure(errorCode(error)==='EADDRINUSE'?'PORT_IN_USE':'LISTENER');
     });
     let closing:Promise<void>|undefined;
-    return Object.freeze({url:listener.url,close(){
+    return Object.freeze({url:listener.url,pauseDev:runtime.pauseDev,close(){
       enrolled.close();wake.close();
       return closing??=listener.close().finally(()=>db.close());
     }});

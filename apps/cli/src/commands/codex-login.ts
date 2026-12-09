@@ -30,10 +30,10 @@ export async function findBundledCodex(adapter:string){
 
 export async function loginBundledCodex(statusOnly:boolean){
   if(!statusOnly&&(!process.stdin.isTTY||!process.stdout.isTTY))
-    throw Error('请在交互终端运行 npm run codex:login，由你在浏览器完成登录。');
+    throw Error('请在交互终端运行 pnpm dev --login，由你在浏览器完成登录。');
   const installed=await findInstalledCodexAdapter();
   const entry=installed&&await findBundledCodex(installed);
-  if(!entry)throw Error('未找到适配器自带的 Codex。请先运行 npm run try:codex 并确认安装，或使用已安装的 codex login。');
+  if(!entry)throw Error('未找到适配器自带的 Codex。请先运行 pnpm dev --driver=codex 并确认安装，或使用已安装的 codex login。');
   const node=await realpath(process.execPath);
   const child=spawn(node,[entry,'login',...(statusOnly?['status']:[])],{shell:false,stdio:'inherit',
     env:{HOME:homedir(),PATH:[dirname(node),'/usr/bin','/bin'].join(delimiter),LANG:'C.UTF-8'}});

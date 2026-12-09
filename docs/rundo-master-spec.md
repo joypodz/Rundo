@@ -1,5 +1,7 @@
 # Rundo 系统架构总纲与生产级重构执行手册（Master Spec）
 
+> 当前仓库的开发和验收入口以[开发说明](../README.md)为准。以下历史阶段中的独立冒烟脚本是覆盖要求；这部分回归现由默认集成测试运行。
+
 ## 1. 项目定位与核心架构哲学
 **Rundo** 是一个用户自备环境的端云混合通用 Agent 统一控制平面（Control Plane）。它不自研大模型推理循环，而是通过标准化协议连接全渠道交互端（IM + VS Code 插件 + Web 指挥台）与统一执行节点（本地电脑 / 自备云服务器 / 容器内的 `@rundo/cli`），调度现成 Agent（Qoder CLI、Claude Code、Codex CLI 等）。
 

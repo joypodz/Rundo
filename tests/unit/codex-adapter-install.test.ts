@@ -24,13 +24,14 @@ it('never installs without an affirmative response and rechecks the result when 
   expect(port.install).toHaveBeenCalledTimes(1);
 });
 
-it.skipIf(process.getuid===undefined)('pins official npm package args, publishes only a validated staging directory and never overwrites',async()=>{
+it.skipIf(process.getuid===undefined)('pins official pnpm package args, publishes only a validated staging directory and never overwrites',async()=>{
   const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-adapter-install-')));
   try{
     const regular=join(home,'.rundo');await mkdir(regular);
     const saved=join(regular,'server.json');await writeFile(saved,'must not be modified');
     const run=vi.fn(async(directory:string,args:readonly string[])=>{
-      expect(args).toEqual(['install','--prefix',directory,'--save-exact','--ignore-scripts','--no-audit','--no-fund',
+      expect(args).toEqual(['--dir',directory,'add','--save-exact','--ignore-scripts','--ignore-workspace',
+        '--config.node-linker=hoisted','--config.enable-global-virtual-store=false',
         '--registry=https://registry.npmjs.org/','--fetch-retries=0','@agentclientprotocol/codex-acp']);
       await writeFile(join(directory,'synthetic-marker'),'synthetic install only');
     });

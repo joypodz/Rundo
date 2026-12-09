@@ -26,12 +26,12 @@ import {channelStatusSender} from '../gateway/channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
 import {makeSqliteTunnelRoutes} from '../gateway/tunnel-sqlite.ts';
-import {mountLocalAcceptance} from '../security/local-acceptance.ts';
+import {mountLocalAcceptance,mountDevBrowserAccess,type createDevBrowserAccess} from '../security/local-acceptance.ts';
 import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {createRuntimeSessionMcp} from '../session/mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;devBrowser?:ReturnType<typeof createDevBrowserAccess>;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -61,21 +61,23 @@ export function createRuntimeApp(options:Options){
   const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups):undefined;
   const app=new Hono();
   let localOrigin:string|undefined;
-  let closed=false;
+  let closed=false,devPaused=false,requests=0;
   let pumping:Promise<number>|undefined;
   app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
   app.use('*',async(c,next)=>{
-    if(closed)return c.json({error:'Rundo 运行端已关闭'},503);
-    return next();
+    if(closed||devPaused)return c.json({error:'Rundo 运行端暂不可用'},503);
+    requests++;
+    try{await next();}finally{requests--;}
   });
   app.get('/healthz',c=>c.json({ok:true}));
   mountRuntimeAssets(app);
   if(options.acceptanceRedeem)mountLocalAcceptance(app,options.acceptanceRedeem,ownerToken,()=>localOrigin);
+  if(options.devBrowser)mountDevBrowserAccess(app,options.devBrowser,()=>localOrigin);
   async function authenticate(request:Request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
-    if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
+    if(!options.devBrowser?.accepts(present,request,localOrigin)&&(!hex.test(present)||!timingSafeEqual(expected,digest(present))))return undefined;
     return owner;
   }
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
@@ -156,7 +158,7 @@ export function createRuntimeApp(options:Options){
     return hooks.finalReceipt?.(run,externalId,status,actor);
   }});}
   function pump(){
-    if(closed)return Promise.resolve(0);
+    if(closed||devPaused)return Promise.resolve(0);
     notices.kick();
     pumping??=(async()=>{
       await handoff?.poll(owner);
@@ -191,5 +193,17 @@ export function createRuntimeApp(options:Options){
     if(localOrigin||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))throw Error('运行端地址无效');
     localOrigin=origin;
   }
-  return Object.freeze({app,pump,close,bindLoopback,startHandoff});
+  function pauseDev(intent:'switch'|'reset'|'reload'='switch'){
+    if(!options.devBrowser||closed||devPaused||requests||pumping)return false;
+    // Never transfer an old approval to a new configuration, or abandon an
+    // attached/uncertain execution. Reset may drop only unstarted temp tasks.
+    const busy=db.prepare(`SELECT 1 FROM runtime_tasks t LEFT JOIN runtime_approvals a ON a.task_id=t.id
+      WHERE t.tenant=? AND t.actor=? AND (t.state IN ('submitting','running','cancel_requested') OR
+      (t.state='queued' AND (?='switch' OR (?='reload' AND COALESCE(a.state,'')<>'pending')))) LIMIT 1`)
+      .get(owner.tenant,owner.actor,intent,intent);
+    if(busy)return false;
+    devPaused=true;
+    return true;
+  }
+  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev});
 }

@@ -83,6 +83,12 @@ const $=id=>document.getElementById('chat-'+id);
 const tasks=surface.taskPath,listPath=surface.listPath;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const digest=/^[a-f0-9]{64}$/;
+const devKey='rundo:loopback-dev-session';
+function tabDevToken(value){
+  try{if(value===undefined)return sessionStorage.getItem(devKey);
+    if(value===null)sessionStorage.removeItem(devKey);else sessionStorage.setItem(devKey,value);
+  }catch{}
+}
 const runningStates=new Set(['queued','submitting','running','cancel_requested']);
 const labels={queued:'已接单',submitting:'等待启动确认',running:'执行中',cancel_requested:'等待停止确认',succeeded:'已完成',failed:'未完成',cancelled:'已取消'};
 const statusText={queued:'任务已保存，等待执行。',submitting:'任务已交给执行端，正在等确认，不必重新发送。',running:'Agent 正在后台处理，你可以发新的任务。',cancel_requested:'已请求取消，正在等待执行端确认。',succeeded:'任务已完成。',failed:'本次任务未能完成，可在工作台查看。',cancelled:'任务已取消。'};
@@ -94,13 +100,15 @@ const showStatus=text=>{$('status').textContent=text;};
 const failure=status=>Object.assign(Error('request failed'),{status});
 const same=session=>who===session&&!session.signal.aborted;
 function ui(){
+  const tag=document.querySelector('main header .tag');
+  if(tag)tag.textContent=who?.fake?'Fake · 不调用真实模型':surface.badge;
   $('connect').hidden=Boolean(who);$('lock').hidden=!who;$('form').hidden=!who;
   $('new').disabled=!who||sending||Boolean(draft);$('send').disabled=!who||sending||Boolean(draft);
   $('delegate').disabled=!who||sending;$('delegate').textContent=draft?'重试委派':'交给 Agent';
   $('message').readOnly=sending||Boolean(draft);
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
-  who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
+  tabDevToken(null);who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
   talks=[];topic=undefined;talkIndex=0;
   closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
@@ -168,11 +176,11 @@ $('acceptance-check').addEventListener('click',async()=>{
     if(state?.handshake!=='confirmed'){
       result.textContent='未确认 ACP 2.0 握手。请检查 Codex ACP 是否可启动、版本是否支持 ACP 2.0。';
     }else if(state.authentication==='unauthenticated'){
-      result.textContent='ACP 握手正常，但 Codex 未登录。请在终端运行 npm run codex:login，再回来重新检查。';
+      result.textContent='ACP 握手正常，但 Codex 未登录。请在终端运行 pnpm dev --login，再回来重新检查。';
     }else if(state.authentication==='authenticated'||state.authentication==='not_required'){
       result.textContent='ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。';
     }else{
-      result.textContent='ACP 握手正常，但未确认登录状态。可在终端运行 npm run codex:login -- --status 核对登录。';
+      result.textContent='ACP 握手正常，但未确认登录状态。可在终端运行 pnpm dev --login-status 核对登录。';
     }
   }catch{if(same(session))result.textContent='未能检查接入，请重试。';}
   finally{if(same(session))button.disabled=false;}
@@ -390,9 +398,9 @@ function decide(row,decision){
   return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
-async function connect(key,acceptance=false){
+async function connect(key,acceptance=false,fake=false){
   if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
-  const session=new AbortController();session.key=key;connecting=session;
+  const session=new AbortController();session.key=key;session.fake=fake;connecting=session;
   $('connect').querySelector('button').disabled=true;showStatus('正在连接…');
   try{
     const value=await request(session,listPath);parseHistory(value);
@@ -404,8 +412,8 @@ async function connect(key,acceptance=false){
       $('acceptance-result').textContent='可以先检查 ACP 握手与 Codex 登录，或提交下面的测试消息。';
       $('message').value='只回复「Rundo 本机验收通过」，不要调用工具或读写文件。';
       showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
-    }else showStatus('已连接。');
-    $('message').focus();void schedule(session);
+    }else showStatus(fake?'已连接 Fake。此模式不调用真实 Agent 或供应商。':'已连接。');
+    $('message').focus();void schedule(session);return true;
   }catch{
     if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus('连接未确认，请检查令牌和本机服务。');}
   }
@@ -426,7 +434,43 @@ async function openLocalAcceptance(){
     const {token}=await result.json();
     if(typeof token!=='string'||!digest.test(token))throw Error('acceptance');
     await connect(token,true);
-  }catch{showStatus('验收链接已使用或过期。请停止并重新运行 npm run try:codex。');}
+  }catch{showStatus('验收链接已使用或过期。请停止并重新运行 pnpm dev --driver=codex。');}
+}
+async function openDevBrowser(){
+  if(!production||location.origin!==('http://127.0.0.1:'+location.port))return false;
+  const address=new URL(location.href);
+  const fragment=address.hash.startsWith('#rundo-dev=')?address.hash.slice(11):null;
+  const code=fragment??address.searchParams.get('dev_token');
+  if(code!==null){
+    if(fragment!==null)address.hash='';
+    address.searchParams.delete('dev_token');
+    history.replaceState(null,'',address.pathname+address.search+address.hash);
+    tabDevToken(null);
+    if(!/^[a-f0-9]{48}$/.test(code)){showStatus('开发登录链接无效。请在终端按 o 获取新链接。');return true;}
+    try{
+      const response=await fetch('/v1/runtime/dev/connect',{method:'POST',cache:'no-store',
+        credentials:'omit',redirect:'error',headers:{'content-type':'application/json'},
+        body:JSON.stringify({code}),signal:AbortSignal.timeout(4000)});
+      if(!response.ok)throw Error();
+      const {token,sample,fake}=await response.json();
+      if(typeof token!=='string'||!digest.test(token)||!await connect(token,sample===true,fake===true))throw Error();
+      tabDevToken(JSON.stringify({token,fake:fake===true}));
+    }catch{showStatus('开发登录链接已使用或过期。请在终端按 o 获取新链接。');}
+    return true;
+  }
+  if(location.hash.startsWith('#rundo-try='))return false;
+  const retained=tabDevToken();
+  if(typeof retained==='string'){
+    try{
+      const saved=JSON.parse(retained);
+      if(typeof saved?.token==='string'&&digest.test(saved.token)){
+        if(!await connect(saved.token,false,saved.fake===true))tabDevToken(null);
+        return true;
+      }
+    }catch{}
+    tabDevToken(null);
+  }
+  return false;
 }
 $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock();$('token').focus();});
 $('new').addEventListener('click',()=>{
@@ -476,6 +520,6 @@ $('form').addEventListener('submit',async event=>{
   }catch(e){recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');}
   finally{if(same(session)){sending=false;ui();$('message').focus();}}
 });
-void openLocalAcceptance();
+void openDevBrowser().then(handled=>{if(!handled)void openLocalAcceptance();});
 `;
 }
