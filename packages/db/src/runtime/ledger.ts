@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,confirmHandoffLaunch,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -350,6 +350,33 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const row=this.#db.prepare(launchPinSql('runtime_')).get(...whoKey(who,id)) as LaunchRow|undefined;
     return approvedLaunchPin(row,this.#clock());
   }
+  /** Dedicated one-shot claim. No Web or generic queue caller can start this task. */
+  beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch){
+    return this.#tx(()=>{
+      const now=this.#now();
+      const row=this.#db.prepare(launchPinSql('runtime_','claim')).get(...whoKey(who,id)) as LaunchRow|undefined;
+      const pin=approvedLaunchPin(row,now);
+      if(!pin||!confirmHandoffLaunch(pin,observe,()=>Math.max(this.#clock(),now)))return;
+      if(this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
+        AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
+        AND ${handoffWorkspaceFreeSql('runtime_',false)}`).run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes!==1)return;
+      const claimId=randomUUID();
+      this.#db.prepare('INSERT INTO runtime_handoff_launch_claims(successor_id,claim_id,action_digest) VALUES (?,?,?)').run(id,claimId,pin.actionDigest);
+      return claimId;
+    });
+  }
+  /** Consume the launch authorization once. Never retry spawning after a lost result. */
+  authorizeHandoffLaunch(who:Principal,id:string,claimId:string,observe:ObserveHandoffLaunch){
+    return this.#tx(()=>{
+      const now=this.#now();
+      const row=this.#db.prepare(launchPinSql('runtime_','verify')).get(...whoKey(who,id),claimId) as LaunchRow|undefined;
+      const pin=approvedLaunchPin(row,now);
+      if(!pin||!confirmHandoffLaunch(pin,observe,()=>Math.max(this.#clock(),now)))return false;
+      return this.#db.prepare(`UPDATE runtime_handoff_launch_claims SET admitted=1 WHERE successor_id=? AND claim_id=?
+        AND admitted=0 AND ${spendAllowsStartSql(':tenant',':actor',':day')}`)
+        .run({tenant:who.tenant,actor:who.actor,day:Math.floor(now/utcDayMs)},id,claimId).changes===1;
+    });
+  }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
     try{const out=work();this.#db.exec('COMMIT');return out;}
@@ -579,14 +606,25 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       // This queue can store successors, but the current worker cannot enforce a pinned handoff grant.
       if(this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(id))return false;
       return this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
-        AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}`)
+        AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
+        AND ${handoffWorkspaceFreeSql('runtime_',true)}`)
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
     });
   }
   attach(who:Principal,id:string,externalId:string){
-    this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
+    this.#attach(who,id,externalId,null);
+  }
+  attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
+    return outputId.test(externalId)&&this.#attach(who,id,externalId,claimId);
+  }
+  #attach(who:Principal,id:string,externalId:string,claimId:string|null){
+    return this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
-      WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL`).run(externalId,...whoKey(who,id));
+      WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id
+        AND (? IS NULL OR h.claim_id<>? OR h.admitted=0))
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id))
+      `).run(externalId,...whoKey(who,id),claimId,claimId,claimId).changes===1;
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
     if(!outputId.test(externalId)||!validRuntimeToolActivity(event))return false;
@@ -701,15 +739,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       JOIN runtime_approvals a ON a.task_id=t.id
       WHERE t.driver_id=? AND (
         (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
-          AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)) OR a.expires_at<=?)) OR
+          AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
+          AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
-        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=?)
+        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')})
       ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();
     return this.#db.prepare(`UPDATE runtime_tasks SET retry_at=? WHERE ${ownerFilter} AND retry_at<=?
-      AND state IN ('submitting','running','cancel_requested')`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
+      AND state IN ('submitting','running','cancel_requested') AND ${notUnattachedHandoffSql('runtime_','runtime_tasks')}`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
   }
   deferRecovery(who:Principal,id:string){
     this.#db.prepare('UPDATE runtime_tasks SET retry_at=? WHERE '+ownerFilter).run(this.#now()+recoverMs,...whoKey(who,id));
@@ -752,7 +791,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
-      const next:RunState=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
+      const beforeLaunch=task.state==='submitting'&&this.#db.prepare(
+        'SELECT 1 FROM runtime_handoff_launch_claims WHERE successor_id=? AND admitted=0').get(id);
+      const next:RunState=task.state==='queued'||beforeLaunch?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));
       if(next==='cancelled')this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(id);
       this.#cancelDescendants(who,id);

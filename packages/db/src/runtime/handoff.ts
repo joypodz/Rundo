@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {checkHandoffAdmission,type HandoffAccess,type HandoffLaunchPin,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
+import {checkHandoffAdmission,matchesHandoffLaunch,type HandoffAccess,type HandoffLaunchPin,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 
 export type HandoffAuthority=Readonly<{
@@ -53,6 +53,12 @@ function handoffMigration(prefix:'runtime_'|'rundo_runtime_',tail:string){
     context_json TEXT,
     CHECK ((successor_id IS NULL AND retirement_receipt IS NULL AND context_json IS NULL) OR
       (successor_id IS NOT NULL AND retirement_receipt IS NOT NULL AND context_json IS NOT NULL))
+  )${tail};
+  CREATE TABLE IF NOT EXISTS ${prefix}handoff_launch_claims (
+    successor_id TEXT PRIMARY KEY REFERENCES ${prefix}handoffs(successor_id),
+    claim_id TEXT NOT NULL UNIQUE,
+    action_digest TEXT NOT NULL,
+    admitted INTEGER NOT NULL DEFAULT 0 CHECK (admitted IN (0,1))
   )${tail};`;
 }
 
@@ -103,9 +109,12 @@ export function handoffStartDigest(data:HandoffSeal){
 }
 
 /** Query all fields in one snapshot; callers must not stitch an approval onto a later task read. */
-export function launchPinSql(prefix:'runtime_'|'rundo_runtime_'){
+export function launchPinSql(prefix:'runtime_'|'rundo_runtime_',intent:'inspect'|'claim'|'verify'='inspect'){
   const postgres=prefix==='rundo_runtime_',parameters=postgres?['$1','$2','$3']:['?','?','?'];
   const workspaces=postgres?'task_workspaces':'session_nodes';
+  const claim=intent==='verify'? `JOIN ${prefix}handoff_launch_claims claim ON claim.successor_id=t.id
+    AND claim.action_digest=a.action_digest AND claim.admitted=0`:'';
+  const state=intent==='claim'?"t.state='queued'":intent==='verify'?"t.state='submitting'":"t.state IN ('queued','submitting')";
   return `SELECT t.tenant,t.actor,t.thread,t.channel,t.installation,t.id,t.driver_id AS "driverId",
     t.text AS instruction,w.workspace,h.target_driver AS "targetDriver",h.source_id AS "sourceId",
     h.source_attempt AS "sourceAttempt",h.retirement_receipt AS "retirementReceipt",h.plan_digest AS "planDigest",
@@ -119,8 +128,10 @@ export function launchPinSql(prefix:'runtime_'|'rundo_runtime_'){
       AND r.receipt_id=h.retirement_receipt AND r.workspace=w.workspace
     JOIN ${prefix}acp_retirement_configs ec ON ec.task_id=old.id
     JOIN ${prefix}clock c ON c.singleton=1
+    ${claim}
     WHERE t.tenant=${parameters[0]} AND t.actor=${parameters[1]} AND t.id=${parameters[2]}
-      AND t.state IN ('queued','submitting') AND t.cancel_pending=${postgres?'false':'0'} AND t.external_id IS NULL
+      ${intent==='verify'? `AND claim.claim_id=${postgres?'$4':'?'}`:''}
+      AND ${state} AND t.cancel_pending=${postgres?'false':'0'} AND t.external_id IS NULL
       AND old.state IN ('succeeded','failed','cancelled') AND a.state='approved'`;
 }
 
@@ -145,3 +156,31 @@ export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLau
 }
 
 export type {LaunchRow};
+
+export type ObserveHandoffLaunch=()=>Parameters<typeof matchesHandoffLaunch>[1]|undefined;
+
+export function confirmHandoffLaunch(pin:HandoffLaunchPin,observe:ObserveHandoffLaunch,clock:()=>number){
+  try{
+    const observed=observe();
+    return observed!==undefined&&matchesHandoffLaunch(pin,observed,clock());
+  }catch{return false;}
+}
+
+/** Hold out competing tasks in the same recorded workspace while a handoff is active.
+ * Treat unscoped legacy active rows as potential competitors rather than guessing. */
+export function handoffWorkspaceFreeSql(prefix:'runtime_'|'rundo_runtime_',onlyHandoffs:boolean,task=prefix+'tasks'){
+  const workspaces=prefix==='runtime_'?'session_nodes':'task_workspaces';
+  return `NOT EXISTS(SELECT 1 FROM ${prefix}tasks active
+    ${onlyHandoffs?`JOIN ${prefix}handoff_launch_claims h ON h.successor_id=active.id`:''}
+    LEFT JOIN ${prefix}${workspaces} active_scope ON active_scope.task_id=active.id
+    LEFT JOIN ${prefix}${workspaces} pending_scope ON pending_scope.task_id=${task}.id
+    WHERE active.tenant=${task}.tenant AND active.actor=${task}.actor
+      AND active.id<>${task}.id AND active.state IN ('submitting','running','cancel_requested')
+      AND (active_scope.workspace=pending_scope.workspace OR active_scope.workspace IS NULL OR pending_scope.workspace IS NULL))`;
+}
+
+/** Only the dedicated launcher can reconcile a claim without a confirmed provider handle. */
+export function notUnattachedHandoffSql(prefix:'runtime_'|'rundo_runtime_',task:string){
+  return `(${task}.external_id IS NOT NULL OR NOT EXISTS(
+    SELECT 1 FROM ${prefix}handoff_launch_claims h WHERE h.successor_id=${task}.id))`;
+}

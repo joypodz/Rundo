@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -889,6 +889,28 @@ test('PostgreSQL handoff commits one pending successor and replays after the sto
     assert.deepEqual(await handoffSession({...request,requestId:randomUUID()},repo.handoffPort(owner,authority)),
       {state:'blocked',reason:'source-not-reserved'});
     assert.equal(retires,1);assert.equal(await repo.get(other,id),undefined);
+    const observation=()=>({scope:handoffScope,taskId:id,idempotencyKey:id+':start',planDigest:result.receipt.digest,
+      driverId:'agent-b',agentId:'agent-b',configurationRevision:'cfg-b',enforcedAccess:'read' as const,
+      approvalId:gate.id,actionDigest:gate.actionDigest,instructionDigest:pin!.instructionDigest});
+    let observed=0;
+    assert.equal(await repo.beginHandoff(owner,id,()=>++observed===1?observation():undefined),undefined);
+    assert.equal((await repo.get(owner,id))?.state,'queued');
+    assert.equal((await pg.query('SELECT 1 FROM rundo_runtime_handoff_launch_claims')).rows.length,0);
+    const claims=await Promise.all([repo.beginHandoff(owner,id,observation),repo.beginHandoff(owner,id,observation)]);
+    const valid=claims.filter(claim=>typeof claim==='string');
+    assert.equal(valid.length,1);
+    assert.equal(await repo.authorizeHandoffLaunch(other,id,valid[0]!,observation),false);
+    assert.equal(await repo.claimRecoveryProbe(owner,id),false);
+    assert.equal((await repo.due('agent-b')).some(task=>task.id===id),false);
+    assert.equal(await repo.attachHandoff(owner,id,valid[0]!,'early-handle'),false);
+    observed=0;
+    assert.equal(await repo.authorizeHandoffLaunch(owner,id,valid[0]!,
+      ()=>++observed===1?observation():undefined),false);
+    assert.equal((await pg.query<{admitted:number}>('SELECT admitted FROM rundo_runtime_handoff_launch_claims')).rows[0]?.admitted,0);
+    // Cancellation before launch authorization can be confirmed without speaking to an Agent.
+    await repo.flagCancel(owner,id);
+    assert.equal((await repo.get(owner,id))?.state,'cancelled');
+    assert.equal(await repo.authorizeHandoffLaunch(owner,id,valid[0]!,observation),false);
   }finally{await pg.close();await rm(root,{recursive:true,force:true});}
 });
 

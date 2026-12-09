@@ -27,7 +27,12 @@ npm run try:codex
 
 如果适配器装在自定义目录，使用 `npm run try:codex -- --adapter /绝对路径/node_modules/.bin/codex-acp`。如果尚未安装，交互终端会明确显示适配器包名，输入 `y` 后才用 npm 官方公共仓库安装到 `~/.rundo-adapters/codex` 并继续。不会运行安装脚本、覆盖已有安装或修改全局 PATH；非交互终端不会自动安装。仅安装原生 Codex CLI 不等于安装 ACP 适配器；账号也须先在本机准备好。
 
-在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行脚本可用 npm：`npm run dev:local` 直接从源码启动已有的私有配置，不必反复构建 CLI；`npm run try:codex` 单独用于一次性验收。修改服务端代码后，按 Ctrl+C 停止再启动，避免在有任务时静默重启。 如果启动失败，`npm run doctor:local` 会只读检查配置、令牌、已登记的本地路径与 SQLite 文件；不启动 Agent、不检查账号、不占用端口。
+在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行命令可用 npm：
+
+- `npm run dev:local:watch`：修改服务端已加载的源码后自动重启，不用重新构建 CLI。只用于开发：重启会打断运行中的本机 Agent。这个入口不提供浏览器页面的 HMR，页面按需手动刷新。
+- `npm run dev:local`：直接从源码启动已有的私有配置，不自动重启；适合运行验收任务。
+- `npm run try:codex`：一次性真实 Codex 验收入口，不依赖已有的服务端配置。
+- `npm run doctor:local`：启动失败时只读检查配置、令牌、已登记的本地路径与 SQLite 文件；不启动 Agent、不检查账号、不占用端口。
 
 ## V2.2：从源码启动本机 Web 工作台
 

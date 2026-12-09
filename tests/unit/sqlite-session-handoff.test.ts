@@ -101,6 +101,38 @@ it('persists one pending successor and timeline atomically; retries across ledge
     expect(await handoffSession({...request,requestId:randomUUID()},ledger.handoffPort(owner,{admission,retire})))
       .toEqual({state:'blocked',reason:'source-not-reserved'});
     expect(ledger.get({tenant:owner.tenant,actor:'other'},id)).toBeUndefined();
+    const contender=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',
+      messageId:'competitor',text:'unrelated work'},'agent-other',900_000,{workspace:scope.workspace,mode:'direct'}).task;
+    ledger.decideApproval(owner,contender.id,{approvalId:contender.approval!.id,actionDigest:contender.approval!.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,contender.id)).toBe(true);
+    expect(ledger.beginHandoff(owner,id,()=>observation)).toBeUndefined();
+    ledger.attach(owner,contender.id,'competing-attempt');
+    ledger.finish(owner,contender.id,'competing-attempt',{state:'succeeded',summary:'competing work finished'});
+    expect(ledger.beginHandoff({...owner,actor:'another'},id,()=>observation)).toBeUndefined();
+    expect(ledger.beginHandoff(owner,id,()=>({...observation,configurationRevision:'changed'}))).toBeUndefined();
+    const claimed=ledger.beginHandoff(owner,id,()=>observation)!;
+    expect(claimed).toMatch(/^[a-f0-9-]{36}$/);
+    expect(ledger.authorizeHandoffLaunch(owner,id,randomUUID(),()=>observation)).toBe(false);
+    expect(ledger.authorizeHandoffLaunch(owner,id,claimed,()=>undefined)).toBe(false);
+    expect(ledger.beginHandoff(owner,id,()=>observation)).toBeUndefined();
+    expect(ledger.due('agent-b').some(job=>job.id===id)).toBe(false);
+    expect(ledger.claimRecoveryProbe(owner,id)).toBe(false);
+    const blocked=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',
+      messageId:'blocked',text:'unrelated work'},'agent-other',900_000,{workspace:scope.workspace,mode:'direct'}).task;
+    ledger.decideApproval(owner,blocked.id,{approvalId:blocked.approval!.id,actionDigest:blocked.approval!.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,blocked.id)).toBe(false);
+    db.close();db=new DatabaseSync(join(root,'runtime.sqlite'));ledger=new SqliteRuntimeLedger(db);
+    expect(ledger.beginHandoff(owner,id,()=>observation)).toBeUndefined();
+    ledger.attach(owner,id,'wrong-generic-handle');
+    expect(ledger.attachHandoff(owner,id,claimed,'early-handle')).toBe(false);
+    expect(ledger.get(owner,id)?.externalId).toBeNull();
+    expect(ledger.authorizeHandoffLaunch(owner,id,claimed,()=>observation)).toBe(true);
+    expect(ledger.authorizeHandoffLaunch(owner,id,claimed,()=>observation)).toBe(false);
+    ledger.flagCancel(owner,id);
+    expect(ledger.attachHandoff(owner,id,randomUUID(),'wrong-claim')).toBe(false);
+    expect(ledger.attachHandoff(owner,id,claimed,'confirmed-successor')).toBe(true);
+    expect(ledger.get(owner,id)?.state).toBe('cancel_requested');
+    expect(ledger.due('agent-b').some(job=>job.id===id)).toBe(true);
   }finally{db.close();await rm(root,{recursive:true,force:true});}
 });
 

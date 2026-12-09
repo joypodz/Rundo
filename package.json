@@ -17,6 +17,7 @@
     "smoke": "node scripts/smoke.ts && vitest run --project smoke",
     "demo:web": "node scripts/web-demo.ts",
     "dev:local": "node apps/cli/src/production-cli.ts up --web",
+    "dev:local:watch": "node --watch --watch-preserve-output --watch-kill-signal=SIGTERM apps/cli/src/production-cli.ts up --web",
     "doctor:local": "node apps/cli/src/production-cli.ts doctor --local",
     "try:codex": "node apps/cli/src/production-cli.ts try --codex",
     "rundo": "node scripts/rundo.ts",

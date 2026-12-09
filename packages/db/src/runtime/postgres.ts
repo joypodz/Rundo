@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,confirmHandoffLaunch,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -337,6 +337,48 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_'),key(who,id));
     return approvedLaunchPin(rows[0],this.#clock());
   }
+  /** Serialize against ordinary starts using the same ledger clock transaction. */
+  beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch){
+    const revoked=Symbol('handoff launch revoked');
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      // Cancellation also locks the task; do not overwrite a concurrent cancellation.
+      if((await this.#get(tx,who,id,true))?.state!=='queued')return;
+      const {rows}=await tx.query<LaunchRow>(launchPinSql('rundo_runtime_','claim'),key(who,id));
+      const current=()=>Math.max(this.#clock(),now);
+      const pin=approvedLaunchPin(rows[0],current());
+      if(!pin||!confirmHandoffLaunch(pin,observe,current))return;
+      const result=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
+        AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')}
+        AND ${handoffWorkspaceFreeSql('rundo_runtime_',false)} RETURNING id`,
+        [...key(who,id),Math.floor(now/86_400_000)]);
+      if(result.rows.length!==1)return;
+      const claimId=randomUUID();
+      await tx.query('INSERT INTO rundo_runtime_handoff_launch_claims(successor_id,claim_id,action_digest) VALUES ($1,$2,$3)',[id,claimId,pin.actionDigest]);
+      // An await may have crossed runtime opt-out, configuration changes, or the deadline.
+      if(!confirmHandoffLaunch(pin,observe,current))throw revoked;
+      return claimId;
+    }).catch(error=>{if(error!==revoked)throw error;});
+  }
+  /** Consume the launch authorization once. Never retry spawning after a lost result. */
+  authorizeHandoffLaunch(who:Principal,id:string,claimId:string,observe:ObserveHandoffLaunch){
+    const revoked=Symbol('handoff launch revoked');
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      if((await this.#get(tx,who,id,true))?.state!=='submitting')return false;
+      const {rows}=await tx.query<LaunchRow>(launchPinSql('rundo_runtime_','verify'),[...key(who,id),claimId]);
+      const current=()=>Math.max(this.#clock(),now);
+      const pin=approvedLaunchPin(rows[0],current());
+      if(!pin||!confirmHandoffLaunch(pin,observe,current))return false;
+      const result=await tx.query(`UPDATE rundo_runtime_handoff_launch_claims SET admitted=1
+        WHERE successor_id=$1 AND claim_id=$2 AND admitted=0
+        AND ${spendAllowsStartSql('$3','$4','$5')} RETURNING claim_id`,
+        [id,claimId,who.tenant,who.actor,Math.floor(now/86_400_000)]);
+      if(result.rows.length!==1)return false;
+      if(!confirmHandoffLaunch(pin,observe,current))throw revoked;
+      return true;
+    }).catch(error=>{if(error!==revoked)throw error;return false;});
+  }
   async #now(tx:Query){
     const requested=this.#clock();
     if(!Number.isSafeInteger(requested)||requested<0||requested>Number.MAX_SAFE_INTEGER-86_400_000)throw invalid();
@@ -477,7 +519,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       if(task.approval.expiresAt<=now){await this.#expire(tx,who,id);return false;}
       const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
         AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=rundo_runtime_tasks.id)
-        AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')} RETURNING id`,
+        AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')}
+        AND ${handoffWorkspaceFreeSql('rundo_runtime_',true)} RETURNING id`,
         [...key(who,id),Math.floor(now/86_400_000)]);
       return rows.length===1;
     });
@@ -492,9 +535,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
         WHERE t.driver_id=$1 AND ($6::text IS NULL OR (t.tenant=$6 AND t.actor=$7)) AND (
           (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}
-            AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=t.id)) OR a.expires_at<=$2)) OR
+            AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=t.id)
+            AND ${handoffWorkspaceFreeSql('rundo_runtime_',true,'t')}) OR a.expires_at<=$2)) OR
             (a.state='pending' AND a.expires_at<=$2))) OR
-          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND
+          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND ${notUnattachedHandoffSql('rundo_runtime_','t')} AND
             ($8::text[] IS NULL OR t.external_id=ANY($8::text[])))
         ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000),
           execution?.owner.tenant??null,execution?.owner.actor??null,execution?.localHandles??null])).rows;
@@ -604,19 +648,30 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       elapsedMs:elapsed===null?null:Number(elapsed)}));
   }
   async attach(who:Principal,id:string,externalId:string){
-    await this.#db.transaction(async tx=>{
+    await this.#attach(who,id,externalId,null);
+  }
+  async attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
+    return externalKey.test(externalId)&&await this.#attach(who,id,externalId,claimId);
+  }
+  #attach(who:Principal,id:string,externalId:string,claimId:string|null){
+    return this.#db.transaction(async tx=>{
       const {rows}=await tx.query<{cancelPending:boolean}>(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,
         state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
-        WHERE ${scope} AND state='submitting' AND external_id IS NULL RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId]);
-      if(!rows[0])return;
+        WHERE ${scope} AND state='submitting' AND external_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoff_launch_claims h WHERE h.successor_id=rundo_runtime_tasks.id
+          AND ($5::text IS NULL OR h.claim_id<>$5 OR h.admitted=0))
+        AND ($5::text IS NULL OR EXISTS(SELECT 1 FROM rundo_runtime_handoff_launch_claims h WHERE h.successor_id=rundo_runtime_tasks.id))
+        RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId,claimId]);
+      if(!rows[0])return false;
       // A fast ACP turn can report before its start acknowledgement is attached.
       // Unmatched receipts cannot finalize a different execution or replace its result.
       const receipt=(await tx.query<{status:string}>(`SELECT status FROM rundo_runtime_final_receipts
         WHERE task_id=$1 AND external_id=$2`,[id,externalId])).rows[0];
-      if(!receipt)return;
+      if(!receipt)return true;
       const status=ResultSchema.parse(JSON.parse(receipt.status));
       if(status.state==='running'||(status.state==='cancelled'&&!rows[0].cancelPending))throw invalid();
       await this.#finish(tx,who,id,externalId,status);
+      return true;
     });
   }
   async recordLocalFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
@@ -641,7 +696,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     return this.#db.transaction(async tx=>{
       const now=await this.#now(tx);
       const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET retry_at=$4 WHERE ${scope} AND retry_at<=$5
-        AND state IN ('submitting','running','cancel_requested') RETURNING id`,[...key(who,id),now+delay,now]);
+        AND state IN ('submitting','running','cancel_requested')
+        AND ${notUnattachedHandoffSql('rundo_runtime_','rundo_runtime_tasks')} RETURNING id`,[...key(who,id),now+delay,now]);
       return rows.length===1;
     });
   }
@@ -670,7 +726,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
-      const state=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
+      const beforeLaunch=task.state==='submitting'&&(await tx.query(
+        'SELECT 1 FROM rundo_runtime_handoff_launch_claims WHERE successor_id=$1 AND admitted=0',[id])).rows.length>0;
+      const state=task.state==='queued'||beforeLaunch?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       await tx.query('UPDATE rundo_runtime_tasks SET cancel_pending=true,state=$4 WHERE '+scope,[...key(who,id),state]);
       if(state==='cancelled')await tx.query("UPDATE rundo_runtime_approvals SET state='withdrawn' WHERE task_id=$1 AND state='pending'",[id]);
       changed=task.state==='running'||task.state==='submitting';
