@@ -18,10 +18,12 @@ type Hooks=Readonly<{
   reviewReadPermission?:NodeDriverOptions['reviewReadPermission'];
   reconcileResult?:NodeDriverOptions['reconcileResult'];
   finalReceipt?:NodeDriverOptions['finalReceipt'];
+  exclusiveWorkspaceReady?:NodeDriverOptions['exclusiveWorkspaceReady'];
 }>;
 
 export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,hooks:Hooks){
   const driver=new AcpLocalAgentDriver({
+    exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
     async resolve(request,actor){
       if(!actor)return;
       const task=await store.get(actor,request.runId);

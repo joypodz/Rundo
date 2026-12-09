@@ -1,3 +1,4 @@
+import {appendFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
@@ -19,7 +20,7 @@ for await(const line of lines){
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
     params.prompt?.[0]?.text==='synthetic approved text'&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
-      (['proved-terminal','busy-terminal','long-terminal'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
+      (['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){
@@ -43,7 +44,13 @@ for await(const line of lines){
     if(mode==='main-worker-boundary')update({sessionUpdate:'agent_thought_chunk',messageId:'fixture-thought',
       content:{type:'text',text:'synthetic private thought marker'}});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
-    if(mode==='permission'){
+    if(mode==='rollback-clear'||mode==='rollback-unknown'){
+      appendFileSync('tracked.txt','worker edit\n');
+      if(mode==='rollback-clear')
+        update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+      else update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',
+        background:[{type:'terminal',terminalId:'fixture-background'}]});
+    }else if(mode==='permission'){
       const path=process.cwd()+'/approval.txt';
       setTimeout(()=>send({method:'session/request_permission',id:'read-permission',params:{
         sessionId,title:'Read synthetic workspace file',

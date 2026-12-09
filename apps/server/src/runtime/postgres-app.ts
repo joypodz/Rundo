@@ -85,6 +85,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
     },
+    exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
     reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,
     onTool(event){
       writes=writes.then(async()=>{

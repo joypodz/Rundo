@@ -29,7 +29,7 @@ export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegis
   try{
     const runtime=createRuntimeApp({db,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
-      hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
+      hooks:{bind:enrolled.bind,exclusiveWorkspaceReady:enrolled.exclusiveWorkspaceReady,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake);
     let closing:Promise<void>|undefined;
     return Object.freeze({url:listener.url,close(){

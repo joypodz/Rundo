@@ -3,6 +3,7 @@ import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
 import {runApprovedAcpTurn,type AcpContextUsage,type AcpToolActivity,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
+import {beginGitRollback} from './git-rollback.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
 import type {ReviewAcpReadPermission} from './read-permission.ts';
@@ -11,6 +12,7 @@ type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Autho
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 type Hooks=Readonly<{
+  exclusiveWorkspaceReady?():boolean;
   resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
   followups?(run:Readonly<StartRequest>,externalId:string,principal?:Readonly<Principal>):LiveFollowUpPort|undefined;
   reviewReadPermission?:ReviewAcpReadPermission;
@@ -51,7 +53,10 @@ export class AcpLocalAgentDriver implements Driver {
   constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
 
   get acceptsNewRun(){
-    return !this.#stopped&&this.#attempts.size-this.#confirmed.size<maxUnresolved&&this.#running.size<maxConcurrent;
+    if(this.#stopped||this.#attempts.size-this.#confirmed.size>=maxUnresolved)return false;
+    // Do not claim another queued task while a dedicated worktree has a writer or a stale lock.
+    const ready=this.#hooks.exclusiveWorkspaceReady;
+    return ready?this.#running.size===0&&ready():this.#running.size<maxConcurrent;
   }
 
   localHandles(){
@@ -91,6 +96,8 @@ export class AcpLocalAgentDriver implements Driver {
         const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request,entry.principal));
         sessionMcp=binding?.sessionMcp;
         if(!binding||controller.signal.aborted)throw denied();
+        let rollback:ReturnType<typeof beginGitRollback>|undefined;
+        // No automatic rollback. Only a turn with confirmed background completion yields a sealed preview.
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
           {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt},binding.authorize,
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
@@ -98,7 +105,10 @@ export class AcpLocalAgentDriver implements Driver {
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
           }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor,this.#hooks.followups?.(entry.request,id,entry.principal),
           event=>this.#hooks.usage?.({...event,runId:entry.request.runId,externalId:id}),
-          event=>this.#hooks.tool?.({...event,runId:entry.request.runId,externalId:id}));
+          event=>this.#hooks.tool?.({...event,runId:entry.request.runId,externalId:id}),
+          binding.agent.gitRollback==='exclusive-worktree'?()=>{
+            rollback=beginGitRollback(entry.request.runId,binding.grant.root);
+          }:undefined);
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
@@ -106,6 +116,10 @@ export class AcpLocalAgentDriver implements Driver {
           if(final.data.state==='cancelled')await entry.cancelDelivery;
           // Publish only after terminal evidence and any requested cancellation have been confirmed.
           await this.#hooks.finalReceipt?.(entry.request,id,final.data,entry.principal);
+          if(rollback&&outcome.evidence?.backgroundClear){
+            // Unsupported changes must not turn a verified execution result into an ambiguous one.
+            try{rollback.finish();}catch{/* Unsealed snapshots fail closed at preview. */}
+          }
           entry.result=final.data;
           if(this.#hooks.finalReceipt)this.#retainConfirmed(entry.request.idempotencyKey);
         }

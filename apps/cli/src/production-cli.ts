@@ -36,7 +36,7 @@ try{
     console.log(JSON.stringify(await configCommand(args)));
   }
   else if(command==='rollback'){
-    const {gitRollbackCommand}=await import('./workspace/git-rollback.ts');
+    const {gitRollbackCommand}=await import('@rundo/agent-drivers/node/git-rollback');
     console.log(JSON.stringify(gitRollbackCommand(args)));
   }
   else if(command==='agent')console.log(JSON.stringify(await agentCommand(args)));

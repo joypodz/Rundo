@@ -13,7 +13,8 @@ import {promisify} from 'node:util';
 // Exercises the README's built-CLI init and separate source-based Web entry, without using a vendor account.
 if(process.platform==='win32')throw Error('This source-start proof requires a Unix-like host');
 const args=process.argv.slice(2),longTurn=args.length===1&&args[0]==='--long-turn';
-if(args.length&&!longTurn)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn]');
+const rollback=args.length===1&&args[0]==='--rollback';
+if(args.length&&!longTurn&&!rollback)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback]');
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
@@ -42,9 +43,16 @@ try{
   await assert.rejects(lstat(join(directory,'daemon.sock')),{code:'ENOENT'});
   const token=(await readFile(tokenFile,'utf8')).trim();
   const configuration=join(directory,'server.json');
+  const tracked=join(workspace,'tracked.txt'),bundle=file('../apps/cli/dist/rundo.mjs');
+  if(rollback){
+    const git=(...args:string[])=>run('git',args,{cwd:workspace,timeout:5000});
+    await git('init','-q');await git('config','user.name','Rundo Proof');await git('config','user.email','proof@example.invalid');
+    await writeFile(tracked,'committed version\n');await git('add','tracked.txt');await git('commit','-qm','base');
+    await writeFile(tracked,'operator draft\n');
+  }
   await writeFile(configuration,JSON.stringify({owner:'local-owner',tenant:'local',port:0,agent:{
-    workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':'proved-terminal'],
-    searchPath:[workspace],
+    workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':rollback?'rollback-clear':'proved-terminal'],
+    searchPath:[workspace],...(rollback?{gitRollback:'exclusive-worktree'}:{}),
   }}),{mode:0o600,flag:'wx'});
   const child=spawn(executable,['--import',guard,file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
     {env,cwd:root,stdio:['ignore','pipe','pipe']});
@@ -95,6 +103,15 @@ try{
     if(longTurn)assert.ok(sawRunningPastOldDeadline,'Must complete, not merely retain a stale running state past the former limit');
     const {chunks}=await (await send(path+'/output')).json() as {chunks:{text:string}[]};
     assert.equal(chunks[0]?.text,'fixture output');
+    if(rollback){
+      assert.equal(await readFile(tracked,'utf8'),'operator draft\nworker edit\n');
+      const preview=await run(executable,[bundle,'rollback','preview',task.id],{env,cwd:workspace,timeout:5000});
+      const {files,confirmation}=JSON.parse(preview.stdout) as {files:string[];confirmation:string};
+      assert.deepEqual(files,['tracked.txt']);
+      await run(executable,[bundle,'rollback','apply',task.id,'--confirm',confirmation],{env,cwd:workspace,timeout:5000});
+      assert.equal(await readFile(tracked,'utf8'),'operator draft\n');
+      console.log('生产登记配置、HTTP 授权任务、ACP 自动快照与构建后 CLI 回滚已联通。');
+    }
     assert.equal((await lstat(database)).mode&0o777,0o600);
     await assert.rejects(lstat(join(directory,'runtime.sqlite')),{code:'ENOENT'});
     child.kill('SIGTERM');

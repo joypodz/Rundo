@@ -6,7 +6,7 @@ import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
 import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2';
 
-export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number}>;
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;gitRollback?:'exclusive-worktree'}>;
 export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
 export const acpAdmissionMs=30_000;
 const invalid=()=>Error('ACP 启动配置无效');
@@ -14,7 +14,7 @@ const control=/[\x00-\x1f\x7f]/;
 
 /** All stdio calls share the same pinned executable, environment, bound and cleanup. */
 async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
-  op:(stream:ReturnType<typeof ndJsonStream>,stop:AbortSignal)=>Promise<T>,launchAuthorized?:()=>boolean){
+  op:(stream:ReturnType<typeof ndJsonStream>,stop:AbortSignal)=>Promise<T>,launchAuthorized?:()=>boolean,beforeLaunch?:()=>void){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>localAcpRunMinutes.max*60_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
@@ -39,6 +39,10 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
   };
   // All asynchronous file checks above may have crossed a revocation. No await separates this check and spawn.
   if(launchAuthorized&&!allowed())throw invalid();
+  beforeLaunch?.();
+  // The Git snapshot can take time; never rely on the earlier authorization after it.
+  if(launchAuthorized&&!allowed())throw invalid();
+  stop.throwIfAborted();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,
     stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8'}});
   const closed=once(child,'close').catch(()=>[]);
@@ -63,7 +67,7 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
 export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
   op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal,admission:AbortSignal)=>Promise<T>,
   permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
-  launchAuthorized?:()=>boolean){
+  launchAuthorized?:()=>boolean,beforeLaunch?:()=>void){
   return withLocalAcpTransport(option,timeoutMs,signal,(stream,stop)=>{
     const protocol=client({name:'rundo'});
     // Bound initialization and insertion without imposing this short deadline on the accepted turn.
@@ -77,7 +81,7 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
       return op(ctx,response,stop,admission);
     });
-  },launchAuthorized);
+  },launchAuthorized,beforeLaunch);
 }
 
 export type AcpReadiness=Readonly<{

@@ -10,6 +10,7 @@
     "./codex-probe": "./src/codex/probe.ts",
     "./codex-readonly-contract": "./src/codex/readonly-contract.ts",
     "./node": "./src/node/index.ts",
+    "./node/git-rollback": "./src/node/git-rollback.ts",
     "./node/local-plugin": "./src/node/local-plugin.ts",
     "./node/docker-sandbox": "./src/node/docker-sandbox.ts"
   },

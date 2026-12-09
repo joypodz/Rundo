@@ -4,6 +4,7 @@ import {delimiter,isAbsolute,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import {gitRollbackAvailability} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from '../gateway/channel-intake.ts';
 import {RuntimeSlackRegistration} from '../gateway/slack.ts';
@@ -17,6 +18,7 @@ const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:z.strictObject({label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),workspace:identifier,root:localPath,executable:localPath,
+    gitRollback:z.literal('exclusive-worktree').optional(),
     args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
     maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
     searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
@@ -42,7 +44,8 @@ export async function enrollLocalRuntime(config:unknown){
   }));
   const identity=Object.freeze({tenant,actor:owner});
   const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,
-    searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes});
+    searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes,gitRollback:entry.gitRollback});
+  const exclusiveWorkspaceReady=entry.gitRollback==='exclusive-worktree'?gitRollbackAvailability(entry.root):undefined;
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const ownerToken=await readLocalToken(directory);
   let active=true;
@@ -85,7 +88,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(['error','refusal','max_tokens','max_turn_requests'].includes(evidence.stopReason))
       return {state:'failed',summary:'已登记 Agent 确认未能完成本轮任务。'};
   }
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

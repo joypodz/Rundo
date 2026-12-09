@@ -78,7 +78,7 @@ async function run(path:string,hosted:boolean){
       createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
-        hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});
+        hooks:{bind:selection.runtime.bind,exclusiveWorkspaceReady:selection.runtime.exclusiveWorkspaceReady,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,selection.runtime.port,undefined,bus);
     closeRuntime=listener.close;

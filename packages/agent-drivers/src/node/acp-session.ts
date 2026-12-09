@@ -41,6 +41,7 @@ export async function runApprovedAcpTurn(
   followups?:LiveFollowUpPort,
   onUsage?:(event:AcpContextUsage)=>void,
   onTool?:(event:AcpToolActivity)=>void,
+  beforeLaunch?:()=>void,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   const minutes=agent.maxRunMinutes??localAcpRunMinutes.default;
@@ -185,5 +186,5 @@ export async function runApprovedAcpTurn(
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
-  },gate,active);
+  },gate,active,beforeLaunch);
 }

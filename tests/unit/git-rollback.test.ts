@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync,symlinkSync} from 'node:fs
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
-import {gitRollbackCommand} from '../../apps/cli/src/workspace/git-rollback.ts';
+import {gitRollbackCommand} from '../../packages/agent-drivers/src/node/git-rollback.ts';
 
 describe.skipIf(process.platform==='win32')('Git task rollback with a real disposable repository',()=>{
   let dir:string;
@@ -65,6 +65,12 @@ describe.skipIf(process.platform==='win32')('Git task rollback with a real dispo
     expect(()=>cli('snapshot','job1')).toThrow('Git 操作失败');
     git('commit','--allow-empty','-qm','user commit');
     expect(()=>cli('seal','job1')).toThrow('HEAD 与任务开始时不同');
+  });
+
+  it('refuses configured executable Git filters before creating a snapshot',()=>{
+    git('config','filter.fixture.clean','cat');
+    expect(()=>cli('snapshot','job1')).toThrow('外部 Git 内容过滤器');
+    expect(git('for-each-ref','refs/worktree/rundo')).toBe('');
   });
 
   it('previews and restores binary file changes, and permits a no-op run',()=>{
