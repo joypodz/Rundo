@@ -6,6 +6,7 @@ import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 const usage=[
   'rundo init [--interactive]',
   'rundo config list | get <键> | set <键> <值 | --stdin> | import <路径 | --stdin> | reset',
+  'rundo rollback snapshot|seal|preview <任务 ID> | apply <任务 ID> --confirm <预览校验码>',
   'rundo plugin run <私有配置绝对路径> --trusted-local （从标准输入读取，只有可信插件）',
   'rundo device pair <HTTPS 源> <设备标识> <私有绑定模板> <新配置路径>',
   'rundo daemon tunnel <私有配置文件>',
@@ -33,6 +34,10 @@ try{
   else if(command==='config'){
     const {configCommand}=await import('./commands/config.ts');
     console.log(JSON.stringify(await configCommand(args)));
+  }
+  else if(command==='rollback'){
+    const {gitRollbackCommand}=await import('./workspace/git-rollback.ts');
+    console.log(JSON.stringify(gitRollbackCommand(args)));
   }
   else if(command==='agent')console.log(JSON.stringify(await agentCommand(args)));
   else if(command==='plugin')console.log(JSON.stringify(await pluginCommand(args)));
