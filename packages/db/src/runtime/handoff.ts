@@ -1,12 +1,22 @@
 import {createHash} from 'node:crypto';
-import type {HandoffPort,HandoffPlan,HandoffRetirement} from '@rundo/core';
+import {checkHandoffAdmission,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 
 export type HandoffAuthority=Readonly<{
-  // These callbacks are supplied by an authenticated server adapter, not by a tool or request body.
-  authorize(plan:HandoffPlan):Readonly<{sourceDriverId:string;targetDriverId:string}>|undefined;
+  // Read independent, current runtime facts. Never echo request fields to satisfy these checks.
+  admission(plan:HandoffPlan):HandoffAdmission|undefined;
   retire: HandoffPort['retire'];
 }>;
+
+export function resolveHandoffAdmission(authority:HandoffAuthority,plan:HandoffPlan,sourceDriverId:string){
+  try{
+    const result=checkHandoffAdmission(plan,authority.admission(plan));
+    return result?.sourceDriverId===sourceDriverId?result:undefined;
+  }catch{
+    // Missing, revoked or malformed observations must not create an approval or a claim.
+    return undefined;
+  }
+}
 
 const objectId=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

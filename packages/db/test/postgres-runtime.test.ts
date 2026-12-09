@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
-import {handoffSession,initialPromptWithRules,ownerGlobalRuleScope,prepareSessionHandoff,type HandoffRequest} from '@rundo/core';
+import {handoffSession,initialPromptWithRules,ownerGlobalRuleScope,prepareSessionHandoff,type HandoffRequest,type HandoffAdmission,type HandoffPlan} from '@rundo/core';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
@@ -834,7 +834,13 @@ async function pgHandoffExit(repo:PostgresRuntimeRepository,input:HandoffRequest
   assert.equal(await repo.acpRetirement(other,sessionId),undefined);
   return (await repo.acpRetirement(owner,sessionId))!;
 }
-const allowPgHandoff=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
+const allowPgHandoff=(plan:HandoffPlan):HandoffAdmission=>({
+  reviewedDigest:plan.digest, // Fixture for a trusted approval lookup.
+  source:{scope:handoffScope,sessionId:plan.fromSessionId,attemptId:'attempt-a',agentId:'agent-a',driverId:'agent-a',
+    configurationRevision:'cfg-a',access:'read'},
+  target:{scope:handoffScope,agentId:'agent-b',driverId:'agent-b',configurationRevision:'cfg-b',
+    maximumAccess:'unrestricted',enforcedAccess:'read'},
+});
 
 test('PostgreSQL handoff commits one pending successor and replays after the store is reopened',async()=>{
   const root=await mkdtemp(join(tmpdir(),'rundo-pg-handoff-'));
@@ -848,7 +854,7 @@ test('PostgreSQL handoff commits one pending successor and replays after the sto
     const artifact=(await storage.save(owner,input.source.sessionId,{name:'review.txt',text:'artifact body'}))!;
     const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
     let retires=0;
-    const authority={authorize:allowPgHandoff,retire:async()=>{++retires;return pgHandoffExit(repo,request);}};
+    const authority={admission:allowPgHandoff,retire:async()=>{++retires;return pgHandoffExit(repo,request);}};
     const result=await handoffSession(request,repo.handoffPort(owner,authority));
     assert.equal(result.state,'queued');if(result.state!=='queued')throw Error('missing successor');
     const id=result.receipt.successorId;
@@ -879,9 +885,9 @@ test('PostgreSQL handoff denies legacy and stale workspace claims and rolls back
   const pg=new PGlite();t.after(()=>pg.close());await pg.exec(postgresRuntimeMigration);
   const repo=new PostgresRuntimeRepository(pg),input=await pgHandoffSource(repo);
   const plan=await prepareSessionHandoff(input);
-  const port=repo.handoffPort(owner,{authorize:allowPgHandoff,retire:async()=>pgHandoffExit(repo,input)});
+  const port=repo.handoffPort(owner,{admission:allowPgHandoff,retire:async()=>pgHandoffExit(repo,input)});
   assert.deepEqual(await port.reserve({...plan,targetConfigurationRevision:'tampered'}),{kind:'blocked'});
-  assert.deepEqual(await repo.handoffPort(other,{authorize:allowPgHandoff,retire:async()=>undefined}).reserve(plan),{kind:'blocked'});
+  assert.deepEqual(await repo.handoffPort(other,{admission:allowPgHandoff,retire:async()=>undefined}).reserve(plan),{kind:'blocked'});
   const foreignScope={...handoffScope,workspace:'other-workspace'};
   const foreign=await prepareSessionHandoff({...input,source:{...input.source,scope:foreignScope},
     target:{...input.target,scope:foreignScope}});
@@ -898,4 +904,23 @@ test('PostgreSQL handoff denies legacy and stale workspace claims and rolls back
   assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_tasks')).rows,[{total:1}]);
   assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_approvals')).rows,[{total:1}]);
   assert.deepEqual(await port.reserve(plan),{kind:'blocked'});
+});
+
+test('PostgreSQL rechecks target enforcement after asynchronous writes and rolls back on revocation',async t=>{
+  const pg=new PGlite();t.after(()=>pg.close());await pg.exec(postgresRuntimeMigration);
+  const repo=new PostgresRuntimeRepository(pg),input=await pgHandoffSource(repo),plan=await prepareSessionHandoff(input);
+  const facts=allowPgHandoff(plan);
+  const wide=repo.handoffPort(owner,{admission:()=>({...facts,target:{...facts.target,enforcedAccess:'unrestricted'}}),
+    retire:async()=>undefined});
+  assert.deepEqual(await wide.reserve(plan),{kind:'blocked'});
+  let checks=0;
+  const port=repo.handoffPort(owner,{admission:()=>++checks===2?undefined:facts,retire:async()=>undefined});
+  const reserve=await repo.handoffPort(owner,{admission:()=>facts,retire:async()=>undefined}).reserve(plan);
+  if(reserve.kind!=='acquired')throw Error('missing reserve');
+  const proof=await pgHandoffExit(repo,input);
+  await assert.rejects(port.enqueue(plan,reserve.fence,proof));
+  assert.equal(checks,2);
+  assert.deepEqual((await pg.query('SELECT successor_id FROM rundo_runtime_handoffs')).rows,[{successor_id:null}]);
+  assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_tasks')).rows,[{total:1}]);
+  assert.equal((await repo.timeline(owner,input.source.sessionId)).some(item=>item.kind==='handoff'),false);
 });

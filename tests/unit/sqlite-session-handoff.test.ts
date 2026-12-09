@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {handoffSession,prepareSessionHandoff,type HandoffPort,type HandoffRequest} from '../../packages/core/src/index.ts';
+import {handoffSession,prepareSessionHandoff,type HandoffPort,type HandoffRequest,type HandoffPlan,type HandoffAdmission} from '../../packages/core/src/index.ts';
 import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
@@ -36,7 +36,13 @@ function finalize(ledger:SqliteRuntimeLedger,request:HandoffRequest){
   expect(ledger.acpRetirement({tenant:owner.tenant,actor:'other'},sessionId)).toBeUndefined();
   return ledger.acpRetirement(owner,sessionId)!;
 }
-const authorize=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
+const admission=(plan:HandoffPlan):HandoffAdmission=>({
+  reviewedDigest:plan.digest, // Fixture for a trusted approval lookup.
+  source:{scope,sessionId:plan.fromSessionId,attemptId:'attempt-a',agentId:'agent-a',driverId:'agent-a',
+    configurationRevision:'settings-a',access:'read'},
+  target:{scope,agentId:'agent-b',driverId:'agent-b',configurationRevision:'settings-b',
+    maximumAccess:'unrestricted',enforcedAccess:'read'},
+});
 const rejected=async()=>undefined;
 
 it('persists one pending successor and timeline atomically; retries across ledger restart return the same task',async()=>{
@@ -48,7 +54,7 @@ it('persists one pending successor and timeline atomically; retries across ledge
     const artifact=new SqliteRuntimeArtifacts(db,ledger).save(owner,input.source.sessionId,{name:'report.txt',text:'private artifact bytes'})!;
     const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
     const retire=vi.fn<HandoffPort['retire']>(async()=>finalize(ledger,request));
-    const result=await handoffSession(request,ledger.handoffPort(owner,{authorize,retire}));
+    const result=await handoffSession(request,ledger.handoffPort(owner,{admission,retire}));
     expect(result.state).toBe('queued');
     if(result.state!=='queued')throw Error('missing queue receipt');
     const id=result.receipt.successorId;
@@ -66,10 +72,10 @@ it('persists one pending successor and timeline atomically; retries across ledge
     expect(ledger.begin(owner,id)).toBe(false);
     expect(ledger.due('agent-b').some(job=>job.id===id)).toBe(false);
     db.close();db=new DatabaseSync(join(root,'runtime.sqlite'));ledger=new SqliteRuntimeLedger(db);
-    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire}))).toMatchObject({state:'queued',
+    expect(await handoffSession(request,ledger.handoffPort(owner,{admission,retire}))).toMatchObject({state:'queued',
       replayed:true,receipt:{successorId:id,threadId:scope.threadId}});
     expect(retire).toHaveBeenCalledTimes(1);
-    expect(await handoffSession({...request,requestId:randomUUID()},ledger.handoffPort(owner,{authorize,retire})))
+    expect(await handoffSession({...request,requestId:randomUUID()},ledger.handoffPort(owner,{admission,retire})))
       .toEqual({state:'blocked',reason:'source-not-reserved'});
     expect(ledger.get({tenant:owner.tenant,actor:'other'},id)).toBeUndefined();
   }finally{db.close();await rm(root,{recursive:true,force:true});}
@@ -82,9 +88,9 @@ it('keeps an unconfirmed source fenced across connections and does not create a 
     const a=new SqliteRuntimeLedger(first),b=new SqliteRuntimeLedger(second),request=source(a);
     const retire=vi.fn<HandoffPort['retire']>(async()=>({scope,sessionId:request.source.sessionId,attemptId:'attempt-a',
       state:'confirmed-stopped',backgroundClear:true,receiptId:'claimed-exit-with-no-durable-result'}));
-    const port=a.handoffPort(owner,{authorize,retire});
+    const port=a.handoffPort(owner,{admission,retire});
     expect(await handoffSession(request,port)).toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
-    expect(await handoffSession(request,b.handoffPort(owner,{authorize,retire}))).toEqual({state:'blocked',reason:'source-not-reserved'});
+    expect(await handoffSession(request,b.handoffPort(owner,{admission,retire}))).toEqual({state:'blocked',reason:'source-not-reserved'});
     expect(retire).toHaveBeenCalledTimes(1);
     expect(first.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
     expect(a.timeline(owner,request.source.sessionId).some(e=>e.kind==='handoff')).toBe(false);
@@ -96,9 +102,9 @@ it('rejects stale source revisions, foreign scope, and mutated approved handoff 
   try{
     const ledger=new SqliteRuntimeLedger(db),request=source(ledger);
     const from=await prepareSessionHandoff(request);
-    const port=ledger.handoffPort(owner,{authorize,retire:rejected});
+    const port=ledger.handoffPort(owner,{admission,retire:rejected});
     expect(await port.reserve({...from,targetAgentId:'different-agent'})).toEqual({kind:'blocked'});
-    expect(await ledger.handoffPort({tenant:'team',actor:'other'},{authorize,retire:rejected}).reserve(from))
+    expect(await ledger.handoffPort({tenant:'team',actor:'other'},{admission,retire:rejected}).reserve(from))
       .toEqual({kind:'blocked'});
     expect(ledger.appendOutput(owner,request.source.sessionId,'attempt-a','new-wire-chunk','output')).toBe(true);
     expect(await port.reserve(from)).toEqual({kind:'blocked'});
@@ -113,7 +119,7 @@ it('does not enqueue when a referenced artifact belongs to another task',async()
     const {task}=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:'other',text:'other'},'agent-a');
     const artifact=new SqliteRuntimeArtifacts(db,ledger).save(owner,task.id,{name:'report.txt',text:'other task context'})!;
     const request={...input,source:{...input.source,artifacts:[{id:artifact.id,sha256:artifact.sha256}]}};
-    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire:async()=>finalize(ledger,request)})))
+    expect(await handoffSession(request,ledger.handoffPort(owner,{admission,retire:async()=>finalize(ledger,request)})))
       .toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
     expect(ledger.timeline(owner,input.source.sessionId).some(e=>e.kind==='handoff')).toBe(false);
   }finally{db.close();}
@@ -125,10 +131,53 @@ it('rolls back the successor and approval if writing the handoff timeline fails'
     const ledger=new SqliteRuntimeLedger(db),request=source(ledger);
     db.exec(`CREATE TRIGGER fixture_fail_handoff_timeline BEFORE INSERT ON runtime_timeline
       WHEN NEW.kind='handoff' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;`);
-    expect(await handoffSession(request,ledger.handoffPort(owner,{authorize,retire:async()=>finalize(ledger,request)})))
+    expect(await handoffSession(request,ledger.handoffPort(owner,{admission,retire:async()=>finalize(ledger,request)})))
       .toEqual({state:'blocked',reason:'enqueue-unconfirmed'});
     expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
     expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_approvals').get()?.total).toBe(1);
     expect(db.prepare('SELECT successor_id FROM runtime_handoffs').get()?.successor_id).toBeNull();
+  }finally{db.close();}
+});
+
+it('requires reviewed digest, original execution authority and actual target restrictions before a claim',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),request=source(ledger),plan=await prepareSessionHandoff(request);
+    const valid=admission(plan),retire=vi.fn(rejected);
+    const invalid:HandoffAdmission[]=[
+      {...valid,reviewedDigest:'0'.repeat(64)},
+      {...valid,source:{...valid.source,attemptId:'stale-attempt'}},
+      {...valid,source:{...valid.source,driverId:'other-source-driver'}},
+      {...valid,source:{...valid.source,configurationRevision:'stale-source-config'}},
+      {...valid,target:{...valid.target,scope:{...scope,threadId:'other-thread'}}},
+      {...valid,target:{...valid.target,scope:{...scope,owner:'other-owner'}}},
+      {...valid,target:{...valid.target,agentId:'some-other-agent'}},
+      {...valid,target:{...valid.target,configurationRevision:'stale-target-config'}},
+      {...valid,target:{...valid.target,enforcedAccess:'approved-writes'}},
+    ];
+    for(const facts of invalid){
+      const port=ledger.handoffPort(owner,{admission:()=>facts,retire});
+      await expect(handoffSession(request,port)).resolves.toEqual({state:'blocked',reason:'unauthorized'});
+      await expect(port.reserve(plan)).resolves.toEqual({kind:'blocked'});
+    }
+    expect(retire).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_handoffs').get()?.total).toBe(0);
+  }finally{db.close();}
+});
+
+it('keeps the original fence but writes no successor if target configuration changes before enqueue',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const ledger=new SqliteRuntimeLedger(db),request=source(ledger),plan=await prepareSessionHandoff(request);
+    let facts=admission(plan);
+    const port=ledger.handoffPort(owner,{admission:()=>facts,retire:rejected});
+    const claim=await port.reserve(plan);
+    if(claim.kind!=='acquired')throw Error('missing claim');
+    const proof=finalize(ledger,request);
+    expect(await port.authorize(plan)).toBe(true);
+    facts={...facts,target:{...facts.target,configurationRevision:'new-config'}};
+    expect(await port.enqueue(plan,claim.fence,proof)).toBeUndefined();
+    expect(db.prepare('SELECT successor_id FROM runtime_handoffs').get()?.successor_id).toBeNull();
+    expect(db.prepare('SELECT COUNT(*) AS total FROM runtime_tasks').get()?.total).toBe(1);
   }finally{db.close();}
 });

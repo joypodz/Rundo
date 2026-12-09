@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -241,8 +241,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const workspace=(await tx.query<{workspace:string}>(
         'SELECT workspace FROM rundo_runtime_task_workspaces WHERE task_id=$1',[source.id])).rows[0]?.workspace;
       if(workspace!==plan.scope.workspace)return;
-      const binding=authority.authorize(plan);
-      if(!binding||binding.sourceDriverId!==source.driverId||!workspaceName.test(binding.targetDriverId))return;
+      const binding=resolveHandoffAdmission(authority,plan,source.driverId);
+      if(!binding)return;
       return {source,binding};
     };
     const savedClaim=async(tx:Query,id:string)=>(await tx.query<{
@@ -261,6 +261,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           {kind:'blocked'};
         if(!['running','cancel_requested','succeeded','failed','cancelled'].includes(permitted.source.state)||
           await this.handoffRevision(who,plan.fromSessionId,tx)!==plan.sourceRevision)return {kind:'blocked'};
+        if(resolveHandoffAdmission(authority,plan,permitted.source.driverId)?.targetDriverId!==permitted.binding.targetDriverId)
+          return {kind:'blocked'};
         const fence=randomUUID();
         await tx.query(`INSERT INTO rundo_runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver)
           VALUES($1,$2,$3,$4,$5)`,[plan.fromSessionId,plan.fromAttemptId,plan.digest,fence,permitted.binding.targetDriverId]);
@@ -308,6 +310,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           [source.id,fence,id,proof.receiptId,handoffContext(plan)]);
         if(updated.rows.length!==1)throw invalid();
         await tx.query("SELECT rundo_runtime_note($1,'handoff','queued')",[source.id]);
+        // I/O may have crossed revocation, including after the writes. Throw to roll back.
+        if(resolveHandoffAdmission(authority,plan,source.driverId)?.targetDriverId!==binding.targetDriverId)throw invalid();
         return {digest:plan.digest,threadId:source.thread,successorId:id};
       }),
     });

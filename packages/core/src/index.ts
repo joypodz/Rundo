@@ -36,3 +36,4 @@ export {handoffSession,prepareSessionHandoff,maxHandoffSummaryBytes,
   type HandoffPort,type HandoffRequest,type HandoffResult,type HandoffPlan,
   type HandoffScope,type HandoffReason,type HandoffSource,type HandoffTarget,
   type HandoffRetirement,type HandoffReceipt,type HandoffArtifact,type HandoffAccess} from './session/handoff.ts';
+export {checkHandoffAdmission,type HandoffAdmission} from './session/handoff-admission.ts';

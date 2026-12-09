@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -268,8 +268,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const source=this.get(who,plan.fromSessionId),node=this.sessionNode(who,plan.fromSessionId),approval=source?.approval;
       if(!source||!node||node.workspace!==plan.scope.workspace||source.thread!==plan.scope.threadId||
         source.externalId!==plan.fromAttemptId||approval?.state!=='approved')return;
-      const binding=authority.authorize(plan);
-      if(!binding||binding.sourceDriverId!==source.driverId||!workspaceName.test(binding.targetDriverId))return;
+      const binding=resolveHandoffAdmission(authority,plan,source.driverId);
+      if(!binding)return;
       return {source,binding};
     };
     return Object.freeze<HandoffPort>({
