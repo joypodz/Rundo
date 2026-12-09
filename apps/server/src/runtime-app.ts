@@ -108,7 +108,7 @@ export function createRuntimeApp(options:Options){
     if(ledger.recordUsage(owner,event.runId,event.externalId,event))hooks.onUsage?.(event);
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
-    hooks.finalReceipt?.(run,externalId,status,actor);
+    return hooks.finalReceipt?.(run,externalId,status,actor);
   }});}
   function pump(){
     if(closed)return Promise.resolve(0);

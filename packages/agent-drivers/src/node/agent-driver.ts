@@ -19,7 +19,7 @@ type Hooks=Readonly<{
   usage?(event:AcpContextUsage & Readonly<{runId:string;externalId:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
-  finalReceipt?(run:Readonly<StartRequest>,externalId:string,status:FinalResult,principal?:Readonly<Principal>):void;
+  finalReceipt?(run:Readonly<StartRequest>,externalId:string,status:FinalResult,principal?:Readonly<Principal>):void|Promise<void>;
 }>;
 type Entry={request:Readonly<StartRequest>;principal?:Readonly<Principal>;id:string;controller:AbortController;
   receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean;
@@ -48,6 +48,10 @@ export class AcpLocalAgentDriver implements Driver {
   constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
 
   get acceptsNewRun(){return !this.#stopped&&this.#attempts.size<256&&this.#running.size<8;}
+
+  localHandles(){
+    return this.#stopped?[]:[...this.#handles].filter(([,entry])=>!entry.ambiguous).map(([id])=>id);
+  }
 
   async start(request:StartRequest,principal?:Principal){
     if(this.#stopped||!valid(request.runId)||request.idempotencyKey!==request.runId+':start'||
@@ -84,7 +88,7 @@ export class AcpLocalAgentDriver implements Driver {
           (entry.cancelDelivery!==undefined&&outcome.stopReason==='cancelled'))){
           if(final.data.state==='cancelled')await entry.cancelDelivery;
           // Publish only after terminal evidence and any requested cancellation have been confirmed.
-          this.#hooks.finalReceipt?.(entry.request,id,final.data,entry.principal);
+          await this.#hooks.finalReceipt?.(entry.request,id,final.data,entry.principal);
           entry.result=final.data;
         }
         else entry.ambiguous=true;

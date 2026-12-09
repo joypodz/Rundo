@@ -97,6 +97,16 @@ export function createPostgresRuntimeApp(options:Readonly<{
         if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))hooks.onText(event);
       }).catch(()=>{writeFailed=true;});
     },
+    async finalReceipt(run,externalId,status,actor){
+      // Commit after earlier output writes, independently of which server next reads the task.
+      const persist=writes.then(async()=>{
+        if(writeFailed||!actor||actor.tenant!==owner.tenant||actor.actor!==owner.actor||
+          !await ledger.recordLocalFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
+      });
+      writes=persist.catch(()=>{writeFailed=true;});
+      await persist;
+      await hooks.finalReceipt?.(run,externalId,status,actor);
+    },
   });}
   let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
   function pump(){
@@ -104,7 +114,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
     pumping??=(async()=>{
       await writes;
       let count=0;
-      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
+      const canStart=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts;
+      // Local stdio handles never belong to a sibling. Hosted drivers retain their recovery lookup.
+      const localHandles='localHandles' in backend?backend.localHandles():undefined;
+      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,canStart,{owner,localHandles})){
         if(ending||writeFailed)break;
         if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts||
           !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;

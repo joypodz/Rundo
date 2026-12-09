@@ -2,6 +2,7 @@ import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from './runtime-memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
+import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
@@ -22,6 +23,7 @@ const invalid=()=>Error('PostgreSQL 任务状态未确认');
 const scope='tenant=$1 AND actor=$2 AND id=$3';
 const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
+const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean}>;
 export const postgresRuntimeMigration=`
@@ -46,6 +48,10 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_output (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id),seq integer NOT NULL,
   external_id text NOT NULL,message_id text NOT NULL,body text NOT NULL,size integer NOT NULL,
   PRIMARY KEY(task_id,seq)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_final_receipts (
+  task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,status text NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
   id text PRIMARY KEY,task_id text NOT NULL UNIQUE REFERENCES rundo_runtime_tasks(id),
@@ -326,7 +332,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       return rows.length===1;
     });
   }
-  due(driverId:string,limit=16,acceptsNewRun=true){
+  due(driverId:string,limit=16,acceptsNewRun=true,execution?:Readonly<{owner:Principal;localHandles?:readonly string[]}>){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw invalid();
     return this.#db.transaction(async tx=>{
       const now=await this.#now(tx);
@@ -334,11 +340,13 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         SELECT t.id,t.tenant,t.actor,
           (t.state='queued' AND a.state='approved' AND a.expires_at>$2)::integer AS starts
         FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
-        WHERE t.driver_id=$1 AND (
+        WHERE t.driver_id=$1 AND ($6::text IS NULL OR (t.tenant=$6 AND t.actor=$7)) AND (
           (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}) OR a.expires_at<=$2)) OR
             (a.state='pending' AND a.expires_at<=$2))) OR
-          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2)
-        ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000)])).rows;
+          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND
+            ($8::text[] IS NULL OR t.external_id=ANY($8::text[])))
+        ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000),
+          execution?.owner.tenant??null,execution?.owner.actor??null,execution?.localHandles??null])).rows;
     });
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
@@ -445,9 +453,38 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       elapsedMs:elapsed===null?null:Number(elapsed)}));
   }
   async attach(who:Principal,id:string,externalId:string){
-    await this.#db.query(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,
-      state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
-      WHERE ${scope} AND state='submitting' AND external_id IS NULL`,[...key(who,id),externalId]);
+    await this.#db.transaction(async tx=>{
+      const {rows}=await tx.query<{cancelPending:boolean}>(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,
+        state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
+        WHERE ${scope} AND state='submitting' AND external_id IS NULL RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId]);
+      if(!rows[0])return;
+      // A fast ACP turn can report before its start acknowledgement is attached.
+      // Unmatched receipts cannot finalize a different execution or replace its result.
+      const receipt=(await tx.query<{status:string}>(`SELECT status FROM rundo_runtime_final_receipts
+        WHERE task_id=$1 AND external_id=$2`,[id,externalId])).rows[0];
+      if(!receipt)return;
+      const status=ResultSchema.parse(JSON.parse(receipt.status));
+      if(status.state==='running'||(status.state==='cancelled'&&!rows[0].cancelPending))throw invalid();
+      await this.#finish(tx,who,id,externalId,status);
+    });
+  }
+  async recordLocalFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
+    const parsed=ResultSchema.safeParse(value);
+    if(!externalKey.test(externalId)||!parsed.success||parsed.data.state==='running')return false;
+    const status=parsed.data,serialized=JSON.stringify(status);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      if(!task||(status.state==='cancelled'&&task.cancelPending!==1))return false;
+      const previous=(await tx.query<{externalId:string;status:string}>(`SELECT external_id AS "externalId",status
+        FROM rundo_runtime_final_receipts WHERE task_id=$1`,[id])).rows[0];
+      if(previous)return previous.externalId===externalId&&previous.status===serialized;
+      const attached=task.externalId===externalId&&['running','cancel_requested'].includes(task.state);
+      if(!attached&&!(task.state==='submitting'&&task.externalId===null))return false;
+      // Hold the same task row lock as attach. Whichever arrives second commits the terminal state.
+      await tx.query('INSERT INTO rundo_runtime_final_receipts VALUES($1,$2,$3)',[id,externalId,serialized]);
+      if(attached)await this.#finish(tx,who,id,externalId,status);
+      return true;
+    });
   }
   claimRecoveryProbe(who:Principal,id:string){
     return this.#db.transaction(async tx=>{
@@ -467,8 +504,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     await this.#db.query('UPDATE rundo_runtime_tasks SET retry_at=0 WHERE '+scope,key(who,id));
   }
   async finish(who:Principal,id:string,externalId:string,result:Exclude<RemoteStatus,{state:'running'}>){
+    await this.#finish(this.#db,who,id,externalId,result);
+  }
+  async #finish(tx:Query,who:Principal,id:string,externalId:string,result:Exclude<RemoteStatus,{state:'running'}>){
     if(!['succeeded','failed','cancelled'].includes(result.state))throw invalid();
-    await this.#db.query(`UPDATE rundo_runtime_tasks SET state=$5,summary=$6,retry_at=0 WHERE ${scope}
+    await tx.query(`UPDATE rundo_runtime_tasks SET state=$5,summary=$6,retry_at=0 WHERE ${scope}
       AND external_id=$4 AND state IN ('running','cancel_requested')`,
     [...key(who,id),externalId,result.state,result.state==='cancelled'?null:result.summary]);
   }

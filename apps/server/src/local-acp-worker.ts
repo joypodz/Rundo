@@ -52,5 +52,5 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
     finalReceipt:hooks.finalReceipt,
   });
   const worker=new ExecutionWorker(store,driver,driverId);
-  return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,close:()=>driver.close()});
+  return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,localHandles:()=>driver.localHandles(),close:()=>driver.close()});
 }

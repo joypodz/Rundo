@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -631,7 +631,8 @@ test('missed post-commit wake recovers from PostgreSQL and a rolled-back approva
   await pg.exec(postgresRuntimeMigration);
   const ownerToken='de'.repeat(32),executable=await realpath(process.execPath),
     peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
-  let rollBack=false,hints=0,launches=0;
+  let rollBack=false,hints=0,launches=0,launchSide:string|undefined;
+  const reconciliation=Promise.withResolvers<void>(),persisted=Promise.withResolvers<void>();
   const writerStore:import('../src/postgres-runtime.ts').RuntimePostgres={
     query:pg.query.bind(pg),
     transaction:body=>pg.transaction(async tx=>{
@@ -640,19 +641,21 @@ test('missed post-commit wake recovers from PostgreSQL and a rolled-back approva
       return result;
     }),
   };
-  const agentHooks={
+  const agentHooks=(side:string)=>({
     async bind(_owner:typeof owner,row:{id:string}){
-      launches++;
+      launches++;launchSide=side;
       return {agent:{executable,cwd:root,args:[peer,'ready',row.id+':start']},grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true};
     },onText(){},
     async reconcileResult(_row:unknown,result:{stopReason:string}){
+      await reconciliation.promise;
       if(result.stopReason==='end_turn')return {state:'succeeded' as const,summary:'fixture confirmed'};
     },
-  };
+    finalReceipt(){persisted.resolve();},
+  });
   // The wake subscriber may be absent; production always has an independent scan of this same ledger.
-  const writer=createPostgresRuntimeApp({store:writerStore,owner,ownerToken,driverId:'local-acp',onCommittedWork(){hints++;},hooks:agentHooks});
-  const reader=createPostgresRuntimeApp({store:pg,owner,ownerToken,driverId:'local-acp',hooks:agentHooks});
-  t.after(async()=>{await writer.close();await reader.close();await pg.close();await rm(root,{recursive:true,force:true});});
+  const writer=createPostgresRuntimeApp({store:writerStore,owner,ownerToken,driverId:'local-acp',onCommittedWork(){hints++;},hooks:agentHooks('writer')});
+  const reader=createPostgresRuntimeApp({store:pg,owner,ownerToken,driverId:'local-acp',hooks:agentHooks('reader')});
+  t.after(async()=>{reconciliation.resolve();await writer.close();await reader.close();await pg.close();await rm(root,{recursive:true,force:true});});
   const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
   const call=(path:string,body:object)=>writer.app.request(base+path,{method:'POST',headers,body:JSON.stringify(body)});
   const task=async()=>{
@@ -673,19 +676,61 @@ test('missed post-commit wake recovers from PostgreSQL and a rolled-back approva
   assert.equal((await approval(committed)).status,200);
   assert.equal(hints,1);
   const inspect=new PostgresRuntimeRepository(pg);
+  const unrelated=(await inspect.receive(other,{...first,messageId:'other-owner'},'local-acp')).task;
+  await inspect.decideApproval(other,unrelated.id,{approvalId:unrelated.approval.id,actionDigest:unrelated.approval.actionDigest,decision:'approve'});
   for(let attempt=0;attempt<20;attempt++){
     // Duplicate stale wakes can call both pumps. The transaction, not the hint, chooses one claimant.
     await Promise.all([writer.pump(),reader.pump()]);
     if((await inspect.get(owner,committed.id))?.externalId)break;
     await wait(30);
   }
-  // This proves durable admission and exactly one launch. Ownership of a live terminal
-  // receipt across distributed processes is a different feature.
   const started=await inspect.get(owner,committed.id);
   assert.ok(started?.externalId);
-  assert.ok(['running','succeeded'].includes(started.state));
-  for(let n=0;n<4;n++)await Promise.all([writer.pump(),reader.pump()]);
+  assert.equal(started.state,'running');
+  const executor=launchSide==='writer'?writer:reader,observer=executor===writer?reader:writer;
+  for(let n=0;n<4;n++)assert.equal(await observer.pump(),0);
+  assert.equal(await executor.pump(),1);
+  // Nobody pumps after the real stdio boundary reports terminal evidence.
+  reconciliation.resolve();
+  await Promise.race([persisted.promise,wait(2500,undefined,{ref:false}).then(()=>assert.fail('missing durable receipt'))]);
+  await executor.close();
+  const read=await observer.app.request(base+'/'+committed.id,{headers});
+  assert.equal(read.status,200);
   assert.equal((await inspect.get(owner,committed.id))?.externalId,started.externalId);
+  assert.equal((await read.json() as {task:{state:string}}).task.state,'succeeded');
+  assert.equal((await inspect.get(owner,committed.id))?.summary,'fixture confirmed');
+  assert.deepEqual(await inspect.readOutput(owner,committed.id,0),[{seq:1,messageId:'fixture-agent',text:'fixture output'}]);
   assert.equal(launches,1);
   assert.equal((await inspect.get(owner,rolled.id))?.approval.state,'pending');
+  assert.equal((await inspect.get(other,unrelated.id))?.state,'queued');
+});
+
+test('local terminal receipts are immutable, scoped, and require the matching start acknowledgement',async t=>{
+  const pg=new PGlite();t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(pg),reopened=new PostgresRuntimeRepository(pg);
+  const pending=async(messageId:string)=>{
+    const {task}=await store.receive(owner,{...first,messageId},'local-acp');
+    await store.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+    assert.equal(await store.begin(owner,task.id),true);
+    return task.id;
+  };
+  const status={state:'succeeded',summary:'verified local result'} as const;
+  const id=await pending('receipt-before-attach');
+  assert.equal(await store.recordLocalFinal(other,id,'run',status),false);
+  assert.equal(await store.recordLocalFinal(owner,id,'run',{state:'cancelled'}),false);
+  assert.equal(await store.recordLocalFinal(owner,id,'run',status),true);
+  assert.equal((await reopened.get(owner,id))?.state,'submitting');
+  assert.equal(await reopened.recordLocalFinal(owner,id,'run',{state:'failed',summary:'conflicting result'}),false);
+  await reopened.attach(owner,id,'run');
+  assert.equal((await store.get(owner,id))?.state,'succeeded');
+  assert.equal(await reopened.recordLocalFinal(owner,id,'run',status),true);
+  assert.equal((await store.timeline(owner,id)).filter(item=>item.kind==='task'&&item.state==='succeeded').length,1);
+
+  const mismatch=await pending('receipt-mismatched');
+  assert.equal(await store.recordLocalFinal(owner,mismatch,'stale-run',status),true);
+  await reopened.attach(owner,mismatch,'current-run');
+  assert.equal((await store.get(owner,mismatch))?.state,'running');
+  assert.equal((await reopened.due('local-acp',16,true,{owner,localHandles:[]})).length,0);
+  assert.deepEqual((await reopened.due('local-acp',16,true,{owner,localHandles:['current-run']})).map(row=>row.id),[mismatch]);
 });
