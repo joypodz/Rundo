@@ -32,3 +32,7 @@ export {SessionToolNames,sessionTools,permitsSessionTool,type SessionNode,type S
 export {initialPromptWithRules,ownerGlobalRuleScope} from './session/initial-rules.ts';
 export {memoryWorkerWakeBus,type WorkerWakeBus} from './bus/worker-wake.ts';
 export {createStateBus,memoryStateBus,stateBusWorkerWake,stateBusChannels,type StateBus,type StateBusChannel,type StateBusEvent,type StateLease,type ExpiringStateStore} from './bus/state.ts';
+export {handoffSession,prepareSessionHandoff,maxHandoffSummaryBytes,
+  type HandoffPort,type HandoffRequest,type HandoffResult,type HandoffPlan,
+  type HandoffScope,type HandoffReason,type HandoffSource,type HandoffTarget,
+  type HandoffRetirement,type HandoffReceipt,type HandoffArtifact,type HandoffAccess} from './session/handoff.ts';
