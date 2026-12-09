@@ -35,7 +35,7 @@ RUNDO_DAEMON_DIR="$RUNDO_HOME" node apps/cli/dist/rundo.mjs daemon init
 node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
 ```
 
-打开输出的 `http://127.0.0.1:<端口>/runtime/`，在页面输入 `$RUNDO_HOME/local.token` 中的令牌。提交一条测试任务后，应先停在审批，再由你明确批准启动。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
+打开同一地址下的 `/runtime/chat` 进入 Agent 聊天，或者访问 `/runtime/` 打开工作台。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
 
 三个入口不要混用：
 
@@ -47,7 +47,7 @@ node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
 
 ## 快速体验 Mock Web Channel
 
-安装项目依赖后运行 `pnpm demo:web`。它只启动本机 Mock 预览，显示网页地址和当次临时令牌文件的位置，默认开启模拟启动审批。填入预览令牌后，点「查看本机功能」可核对当前存储和启用的 Mock 功能。终端还会显示一条可在「Mock 原线程状态」中查询的 Slack 合成线程，不需要 Slack 账号。退出时清理临时数据，不读取或修改你现有的 Rundo 账本，也不需要 PostgreSQL 或真实账号。
+安装项目依赖后运行 `pnpm demo:web`。打开终端第一行的「聊天演练」地址（`/chat`），输入本次临时令牌；按 Enter 发送，Shift + Enter 换行。批准后可开新对话，不会停止原有任务；最近任务可重新打开。新消息默认创建独立任务，不会自动继承历史上下文。需要审批收件箱、产物或设置时，从侧栏打开原工作台（`/web`）。这是本机 Mock，不会调用真实 Agent。退出时清理临时数据，不读取或修改你现有的 Rundo 账本。
 
 要演练项目产物和 Agent 声明引用，运行 `pnpm demo:web --project-sample`。填入当次预览令牌，项目 ID 输入 `demo-project`，在任务内容里输入 `@` 并选中 `capsule.txt` 或 `demo-agent`。Agent 只保存为引用，不会用于执行。提交后可按项目重新打开任务查看引用。连接后，收件箱还有一份待确认计划；打开项目任务的 demo-report.md 可查看合成批注。终端会提示一份可用来验证只读预览的合成 XLSX。样例仅存在于当次临时目录，不会启动任务或读取你的文件。
 

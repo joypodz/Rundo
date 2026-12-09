@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {seedMockChildLog} from './fixtures/child-log.ts';
 
-const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup | --production-plan | --production-artifact | --production-annotation]';
+const usage='用法：node scripts/web-browser-proof.ts --isolated-runner --playwright-root /绝对/依赖目录 --browser /绝对/Chromium [--agent-chat | --production-chat | --synthetic-acp | --synthetic-acp-choice | --synthetic-overlap | --production-runtime | --production-followup | --production-plan | --production-artifact | --production-annotation]';
 const version='1.62.0';
 const within=(root:string,path:string)=>{
   const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);
@@ -207,7 +207,7 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
   }
 }
 
-async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false,artifactMode=false,annotationMode=false){
+async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false,artifactMode=false,annotationMode=false,chatMode=false){
   const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
   const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
   const {runtimeArtifactReader}=await import('../apps/server/src/runtime-artifact-reader.ts');
@@ -228,7 +228,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,
       readArtifact:artifactMode||annotationMode?runtimeArtifactReader(root,()=>true):undefined,hooks:{
-      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
+      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,chatMode?'ready':annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
       onText(){},
       async reconcileResult(_task,evidence){
@@ -254,6 +254,29 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const page=await context.newPage();
     page.setDefaultTimeout(6500);
     const loc=(selector:string)=>page.locator(selector);
+    if(chatMode){
+      step='生产聊天连接和审批快照';
+      if(!(await page.goto(origin+'/runtime/chat'))?.ok())throw Error();
+      await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
+      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-message').press('Enter');
+      await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='synthetic approved text',null);
+      await loc('#chat-thread button:has-text("批准执行")').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('已记录批准')===true,null);
+      step='离开聊天不影响后台完成，也不自动读取 Worker 正文';
+      await loc('#chat-new').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-recent')?.textContent?.includes('已完成')===true,null);
+      await loc('#chat-recent button:has-text("synthetic approved text")').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('任务已完成')===true,null);
+      if(outputDetailObserved||outputStreamObserved)throw Error();
+      await loc('#chat-thread button:has-text("查看 Agent 回复")').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-thread pre')?.textContent==='fixture output',null);
+      await loc('#chat-new').click();
+      await page.waitForFunction(()=>!document.querySelector('#chat-thread pre')&&localStorage.length===0&&sessionStorage.length===0,null);
+      if(blocked||!outputDetailObserved||outputStreamObserved)throw Error();
+      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,
+        explicitReply:true,workerStreamNotRequested:true,credentialsNotStored:true,realAgent:false}));
+      return;
+    }
     step='生产页面连接';
     if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
     await loc('#token').fill(ownerToken);
@@ -518,12 +541,14 @@ async function proof(){
   const acpChoice=argv.length===6&&argv[5]==='--synthetic-acp-choice';
   const synthetic=acpChoice||argv.length===6&&argv[5]==='--synthetic-acp';
   const overlap=argv.length===6&&argv[5]==='--synthetic-overlap';
+  const agentChat=argv.length===6&&argv[5]==='--agent-chat';
   const productionAnnotation=argv.length===6&&argv[5]==='--production-annotation';
   const productionFollowup=productionAnnotation||argv.length===6&&argv[5]==='--production-followup';
   const productionPlan=argv.length===6&&argv[5]==='--production-plan';
   const productionArtifact=argv.length===6&&argv[5]==='--production-artifact';
-  const production=productionFollowup||productionPlan||productionArtifact||argv.length===6&&argv[5]==='--production-runtime';
-  if((argv.length!==5&&!synthetic&&!overlap&&!production)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
+  const productionChat=argv.length===6&&argv[5]==='--production-chat';
+  const production=productionFollowup||productionPlan||productionArtifact||productionChat||argv.length===6&&argv[5]==='--production-runtime';
+  if((argv.length!==5&&!agentChat&&!synthetic&&!overlap&&!production)||argv[0]!=='--isolated-runner'||argv[1]!=='--playwright-root'||argv[3]!=='--browser'||
     !safePath(argv[2])||!safePath(argv[4]))throw Error(usage);
   if(process.platform!=='linux')throw Error('请使用已授权的独立 Linux 浏览器测试环境。');
   if(process.getuid?.()===0)throw Error('验收需使用保留 Chromium 沙箱的非 root 运行用户。');
@@ -551,7 +576,7 @@ async function proof(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-visual-')));
   const env={PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root};
   if(synthetic||overlap||production){
-    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup,productionPlan,productionArtifact,productionAnnotation);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
+    try{if(production)await proveProductionRuntime(playwright,binary,env,root,productionFollowup,productionPlan,productionArtifact,productionAnnotation,productionChat);else if(overlap)await proveSyntheticOverlap(playwright,binary,env);else await proveSyntheticAcp(playwright,binary,env,acpChoice);}
     finally{await rm(root,{recursive:true,force:true});}
     return;
   }
@@ -587,10 +612,11 @@ async function proof(){
       args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run'],
     });
     const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:false});
-    let denied=false,historicalFixture=false,historicalReads=0,historicalWrites=0;
+    let denied=false,historicalFixture=false,historicalReads=0,historicalWrites=0,chatCancellation=0;
     await context.route('**/*',route=>{
       const request=route.request(),url=new URL(request.url());
       if(url.origin!==origin){denied=true;return route.abort();}
+      if(agentChat&&url.pathname.endsWith('/cancel'))chatCancellation++;
       if(historicalFixture&&/^\/v1\/mock\/schedule/.test(url.pathname)){
         if(request.method()!=='GET'||url.pathname!=='/v1/mock/schedule-snapshots'||url.search){
           historicalWrites++;return route.abort();
@@ -619,6 +645,39 @@ async function proof(){
     },selector);
     const contains=(selector:string,text:string)=>until(input=>
       (document.querySelector(input.selector)?.textContent??'').includes(input.text),{selector,text});
+    if(agentChat){
+      step='默认聊天入口、键盘发送和审批';
+      if(!(await page.goto(origin+'/'))?.ok()||page.url()!==origin+'/chat')throw Error();
+      await until(()=>!document.querySelector('.workspace-grid')&&document.querySelector('a.workspace-link')?.getAttribute('href')==='/web',null);
+      await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
+      await loc('#chat-message').fill('聊天任务甲 <b>仅为文本</b>');
+      await loc('#chat-message').press('Enter');
+      await contains('#chat-thread','正在等待你确认执行');
+      await until(()=>!document.querySelector('#chat-thread b'),null);
+      await loc('#chat-thread button:has-text("批准执行")').click();
+      await contains('#chat-status','已记录批准');
+      step='新对话不取消原任务';
+      await loc('#chat-new').click();
+      await loc('#chat-message').fill('聊天任务乙');
+      await loc('#chat-message').press('Shift+Enter');
+      await until(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value.endsWith('\n')===true,null);
+      await loc('#chat-message').press('Enter');
+      await contains('#chat-thread','聊天任务乙');
+      await loc('#chat-recent button:has-text("聊天任务甲")').click();
+      await contains('#chat-thread','模拟完成，无真实代码变更');
+      step='重连可找回任务，窄屏容纳聊天，并清除令牌';
+      await page.goto(origin+'/chat');
+      await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
+      await contains('#chat-recent','已完成');
+      await page.setViewportSize({width:375,height:740});
+      await until(()=>document.documentElement.scrollWidth<=innerWidth&&localStorage.length===0&&sessionStorage.length===0,null);
+      await loc('#chat-lock').click();
+      await until(()=>document.querySelector('#chat-recent')?.textContent===''&&document.querySelector('#chat-thread')?.textContent==='',null);
+      if(denied||chatCancellation!==0)throw Error('意外网络或取消请求');
+      console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'sqlite-mock-loopback',chatDefault:true,approvedInChat:true,
+        newChatNeverCancels:true,taskRecoveredAfterReload:true,keyboardAndMobile:true,credentialsNotStored:true,realAgent:false}));
+      return;
+    }
     step='构建版布局和授权';
     if(!(await page.goto(web))?.ok()||page.url()!==web)throw Error('未连接同机预览');
     await until(()=>Boolean(document.querySelector('main.rundo-web-built')),null);

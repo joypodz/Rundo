@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
+import {Script} from 'node:vm';
 
 test('Web demo isolates existing configuration, starts a Mock-only API and removes its own temporary data',
   {timeout:12_000,skip:process.platform==='win32'},async t=>{
@@ -33,12 +34,24 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   });
   const {url,tokenFile,thread,workbookPath}=await Promise.race([ready.promise,exited.then(()=>{throw Error('Demo exited early');})]);
   assert.doesNotMatch(combined,new RegExp(fixtureToken));
+  assert.match(combined,/^聊天演练：http:\/\/127\.0\.0\.1:\d+\/chat\nWeb 演练：/);
   const token=(await readFile(tokenFile,'utf8')).trim();
   assert.match(token,/^[0-9a-f]{64}$/);
   assert.notEqual(token,fixtureToken);
   const page=await fetch(url,{signal:AbortSignal.timeout(1500)});
   assert.equal(page.status,200);
   assert.match(await page.text(),/Rundo Web Channel/);
+  const chat=await fetch(new URL('/chat',url),{signal:AbortSignal.timeout(1500)});
+  assert.equal(chat.status,200);
+  assert.equal(chat.headers.get('cache-control'),'no-store');
+  assert.match(chat.headers.get('content-security-policy')??'',/form-action 'none'/);
+  const shell=await chat.text();
+  assert.match(shell,/今天想交给 Agent 做什么/);
+  assert.match(shell,/href="\/web"/);
+  assert.doesNotMatch(shell,/workspace-grid|web-token|[a-f0-9]{64}/);
+  const script=await fetch(new URL('/chat.js',url),{signal:AbortSignal.timeout(1500)});
+  assert.equal(script.status,200);
+  new Script(await script.text());
   const sample=await fetch(new URL('/v1/mock/channels/slack/preview?thread='+encodeURIComponent(thread),url),{
     signal:AbortSignal.timeout(1500),headers:{authorization:'Bearer '+token},
   });

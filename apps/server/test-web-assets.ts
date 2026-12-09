@@ -1,5 +1,6 @@
 // Development-only resolver for the legacy browser rehearsal.
 export * from '@rundo/web/assets';
+export {agentChatHtml,agentChatCss,agentChatScript} from '@rundo/web/runtime-assets';
 
 // Resolve the workspace's existing public asset subpaths from the declaring package.
 export function builtPreviewAssets(){

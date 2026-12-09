@@ -19,10 +19,14 @@ const jsType='text/javascript; charset=utf-8';
 export function webChannel(){
   const app=new Hono();
   const files:[string,string,string][]=[
+    ['/chat','text/html; charset=utf-8',registry.agentChatHtml(false)],
+    ['/chat.css','text/css; charset=utf-8',registry.agentChatCss],
+    ['/chat.js',jsType,registry.agentChatScript(false)],
     ['/web','text/html; charset=utf-8',webPage(builtMode)],
     ['/web.css','text/css; charset=utf-8',webCss],
     ['/web.js',jsType,webScript],
   ];
+  app.get('/',c=>c.redirect('/chat'));
   if(inboxScript!==undefined)files.push(['/web-inbox.js',jsType,inboxScript]);
   if(themeCss!==undefined)files.push(['/web-theme.css','text/css; charset=utf-8',themeCss]);
   for(const [path,type,value] of files)app.get(path,c=>{

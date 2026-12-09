@@ -1,8 +1,10 @@
+export {agentChatHtml,agentChatCss,agentChatScript} from './agent-chat-assets.ts';
+
 export const runtimeHtml=`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rundo 本机任务</title><link rel="stylesheet" href="/runtime/runtime.css"><script type="module" src="/runtime/runtime.js"></script>
 </head><body><main><header><p class="brand">RUNDO</p><h1>本机任务</h1>
-<p>查看任务状态、批准在已登记工作区内执行的操作，或发出取消请求。</p></header>
+<p>查看任务状态、批准在已登记工作区内执行的操作，或发出取消请求。</p><p><a href="/runtime/chat">打开 Agent 聊天</a></p></header>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>

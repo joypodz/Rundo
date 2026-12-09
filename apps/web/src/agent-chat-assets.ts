@@ -1,0 +1,300 @@
+/** The chat shell is shared by the demo and the production owner UI. Only the server chooses the adapter. */
+export function agentChatHtml(production:boolean){
+  const base=production?'/runtime/chat':'/chat';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rundo 聊天</title><link rel="stylesheet" href="${base}.css"><script src="${base}.js" defer></script></head>
+<body><aside class="rail"><a class="brand" href="${base}"><span aria-hidden="true">R</span> Rundo</a>
+<button id="chat-new" class="new" type="button" disabled>＋ 新对话</button>
+<details id="chat-history" open><summary>最近任务</summary><ol id="chat-recent"></ol></details>
+<a class="workspace-link" href="${production?'/runtime/':'/web'}" target="_blank" rel="noopener">打开工作台 ↗</a></aside>
+<main><header><div><strong>Agent 聊天</strong> <span class="tag">${production?'实际运行':'Mock 演练'}</span></div>
+<button id="chat-lock" type="button" hidden>断开连接</button></header>
+<div class="flow"><section id="chat-welcome">
+<div class="mark" aria-hidden="true">R</div><h1>今天想交给 Agent 做什么？</h1>
+<p>发出一个任务，确认后就能让它在后台运行。你可以接着发新任务，不用留在原页面等。</p>
+</section>
+<form id="chat-connect" autocomplete="off"><label for="chat-token">${production?'本机运行令牌':'本次演练的预览令牌'}</label>
+<div class="field"><input id="chat-token" type="password" required minlength="64" maxlength="64" autocomplete="off"><button>连接</button></div></form>
+<section id="chat-thread" aria-label="对话与回复" hidden></section>
+</div>
+<div class="dock"><p id="chat-status" role="status">请先连接${production?'本机运行端':'本机演练'}。</p>
+<form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">给 Agent 发消息</label>
+<textarea id="chat-message" required maxlength="12000" rows="2" placeholder="给 Agent 发消息…"></textarea>
+<div class="tools"><span>Enter 发送 · Shift + Enter 换行</span><button type="submit" id="chat-send">发送 <span aria-hidden="true">↑</span></button></div></form>
+<p class="note">${production?'任务不会自动获批。新的任务不会自动继承之前的上下文。':'这是独立演练，不会调用真实 Agent。每条消息是一个独立任务。'}</p></div></main>
+</body></html>`;
+}
+
+export const agentChatCss=`
+:root{color-scheme:light;--ink:#242436;--sub:#5e5b70;--line:#e7e3ec;--paper:#fbfafc;--purple:#594286;--shadow:0 12px 36px #33245212}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100dvh;display:grid;grid-template-columns:238px minmax(0,1fr);background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+button,input,textarea{font:inherit}button,a,input,textarea,summary{outline-offset:4px}button{border:1px solid var(--line);border-radius:10px;padding:7px 13px;background:white;color:var(--ink);cursor:pointer}button:disabled{opacity:.48;cursor:default}a{color:inherit}
+.rail{position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;gap:18px;padding:23px 16px;background:#f0edf5;border-right:1px solid var(--line);min-width:0}
+.brand{display:flex;gap:9px;align-items:center;font-weight:750;text-decoration:none;padding:0 6px;font-size:20px}.brand span,.mark{display:grid;place-items:center;width:31px;height:31px;background:#503d75;color:#fff;border-radius:11px;font-weight:750}.rail .new{background:#fff;text-align:left}
+.rail details{overflow:auto;min-height:0;color:var(--sub)}.rail summary{cursor:pointer;padding:4px}.rail ol{padding:0;margin:8px 0;list-style:none}.rail li button{width:100%;border:0;background:transparent;text-align:left;white-space:normal;overflow-wrap:anywhere}.rail button:hover:not(:disabled){background:#e9e2f2}.rail button[aria-current=true]{background:#e6dbf0;font-weight:650}.workspace-link{margin-top:auto;color:var(--purple);padding:7px;text-underline-offset:3px}
+main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>header{display:flex;justify-content:space-between;align-items:center;min-height:65px;border-bottom:1px solid var(--line);padding:10px clamp(15px,4vw,48px)}
+.tag{display:inline-block;color:var(--purple);background:#efe9f8;border-radius:999px;font-size:12px;padding:2px 8px;margin-left:5px}.flow,.dock{width:min(780px,100%);margin-inline:auto;padding-inline:clamp(14px,4vw,32px)}.flow{flex:1}
+#chat-welcome{text-align:center;margin:clamp(38px,10vh,115px) auto 24px;max-width:520px}#chat-welcome h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.035em;margin:18px 0 8px}#chat-welcome p{color:var(--sub);margin:0}.mark{margin:auto;width:50px;height:50px;border-radius:16px;font-size:26px}
+#chat-connect{max-width:420px;margin:24px auto 40px;color:var(--sub)}.field{display:flex;gap:8px;margin-top:7px}.field input{min-width:0;flex:1;background:white;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+.field button,#chat-send{background:var(--purple);color:white;border-color:var(--purple)}
+#chat-thread{padding-block:20px}.exchange{display:grid;gap:12px;margin:14px 0 27px;min-width:0}.bubble{max-width:min(92%,700px);min-width:0;border-radius:16px;padding:10px 15px;overflow-wrap:anywhere}.you{justify-self:end;background:#ebe3f6}.agent{justify-self:start;background:white;border:1px solid var(--line)}.bubble strong{font-size:12px;color:var(--sub)}.bubble p,.bubble pre{margin:3px 0;white-space:pre-wrap;overflow-wrap:anywhere}.bubble pre{font:inherit}
+.exchange details{margin:8px 0}.exchange details pre{padding:8px;background:var(--paper);border-radius:8px}.exchange .actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+.dock{position:sticky;bottom:0;background:var(--paper);padding-bottom:8px}#chat-form{padding:10px 12px 8px;background:white;border:1px solid #d8cee8;border-radius:17px;box-shadow:var(--shadow)}#chat-form:focus-within{border-color:var(--purple)}
+#chat-message{display:block;width:100%;min-height:52px;max-height:35vh;border:0;resize:vertical;background:white;color:inherit;padding:4px;outline:none}.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sub);font-size:12px}
+#chat-status,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+@media(max-width:690px){body{display:block}.rail{height:auto;position:static;display:grid;grid-template-columns:1fr auto;gap:7px;padding:9px 13px;border-right:0;border-bottom:1px solid var(--line)}.rail details{grid-column:1;max-height:130px}.rail .workspace-link{align-self:center;margin:0;padding:0;text-align:right}main{min-height:calc(100dvh - 118px)}main>header{min-height:46px}#chat-welcome{margin-top:36px}.note{font-size:12px}}
+`;
+
+export function agentChatScript(production:boolean){
+  return `'use strict';\nconst production=${production};\n`+String.raw`
+const $=id=>document.getElementById('chat-'+id);
+const tasks=production?'/v1/runtime/tasks':'/v1/tasks';
+const listPath=production?tasks:'/v1/web/tasks?filter=all';
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const digest=/^[a-f0-9]{64}$/;
+const runningStates=new Set(['queued','submitting','running','cancel_requested']);
+const labels={queued:'已接单',submitting:'等待启动确认',running:'执行中',cancel_requested:'等待停止确认',succeeded:'已完成',failed:'未完成',cancelled:'已取消'};
+const statusText={queued:'任务已保存，等待执行。',submitting:'任务已交给执行端，正在等确认，不必重新发送。',running:'Agent 正在后台处理，你可以发新的任务。',cancel_requested:'已请求取消，正在等待执行端确认。',succeeded:'任务已完成。',failed:'本次任务未能完成，可在工作台查看。',cancelled:'任务已取消。'};
+const rows=new Map();
+let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
+const showStatus=text=>{$('status').textContent=text;};
+const failure=status=>Object.assign(Error('request failed'),{status});
+const same=session=>who===session&&!session.signal.aborted;
+function ui(){
+  $('connect').hidden=Boolean(who);$('lock').hidden=!who;$('form').hidden=!who;
+  $('new').disabled=!who||sending||Boolean(draft);$('send').disabled=!who||sending;
+  $('message').readOnly=sending||Boolean(draft);
+}
+function lock(message='已断开。服务器上的任务不会因断开而停止。'){
+  who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
+  rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
+  $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
+  $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
+  showStatus(message);ui();
+}
+async function request(session,path,body){
+  const sign=AbortSignal.any([session.signal,AbortSignal.timeout(4500)]);
+  const response=await fetch(path,{method:body===undefined?'GET':'POST',signal:sign,cache:'no-store',
+    redirect:'error',credentials:'omit',headers:{authorization:(production?'Bearer rundo-owner-':'Bearer ')+session.key,
+    ...(body===undefined?{}:{'content-type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+  if(!response.ok)throw failure(response.status);
+  return response.json();
+}
+function record(value,id){
+  const task=value?.task;
+  if(!task||!uuid.test(task.id)||(id&&id!==task.id)||!Object.hasOwn(labels,task.state))throw Error('task');
+  return task;
+}
+function history(payload){
+  const items=production?payload?.items:payload?.tasks;
+  if(!Array.isArray(items)||items.length>40)throw Error('history');
+  // The chat lane shows Web tasks only; original IM threads remain in the scoped workbench.
+  return items.filter(row=>row&&uuid.test(row.id)&&Object.hasOwn(labels,row.state)&&(!production||row.source===undefined));
+}
+function remember(id){
+  let row=rows.get(id);
+  if(!row){
+    row={id,state:'queued',after:0,output:'',loaded:false};
+    rows.set(id,row);
+  }
+  return row;
+}
+function renderHistory(items){
+  const old=Array.from(rows.values()).filter(r=>r.text||r.loaded);
+  const order=new Map([...old.reverse(),...items].map(row=>[row.id,row]));
+  for(const row of items)remember(row.id);
+  const sig=[selected,...Array.from(order.values(),row=>[row.id,rows.get(row.id)?.state,rows.get(row.id)?.text])];
+  const signature=JSON.stringify(sig);
+  if(renderHistory.last===signature)return;
+  // Do not put task or credential data into an attribute: the signature lives in memory.
+  renderHistory.last=signature;
+  $('recent').replaceChildren();
+  for(const item of Array.from(order.values()).slice(0,25)){
+    const row=rows.get(item.id),li=document.createElement('li'),button=document.createElement('button');
+    button.type='button';button.setAttribute('aria-current',String(row.id===selected));
+    const name=row.text?.replace(/\s+/g,' ').slice(0,28)||'任务 '+row.id.slice(0,8);
+    button.textContent=name+' · '+labels[row.state];
+    button.addEventListener('click',()=>void open(row.id));
+    li.append(button);$('recent').append(li);
+  }
+  // History is bounded independently of the durable tasks on the server.
+  for(const id of rows.keys()){
+    if(rows.size<=50)break;
+    if(id!==selected&&!threadIds.includes(id)&&!items.some(item=>item.id===id))rows.delete(id);
+  }
+}
+function updateHistory(value){
+  lastItems=history(value);lastHistory=Date.now();
+  for(const row of lastItems){const cached=remember(row.id);if(cached.id!==selected||!cached.loaded)cached.state=row.state;}
+  renderHistory(lastItems);paint();
+}
+function add(parent,tag,text,cls){
+  const element=document.createElement(tag);if(cls)element.className=cls;
+  if(text!==undefined)element.textContent=text;parent.append(element);return element;
+}
+function action(parent,label,fn,disabled=false){
+  const btn=add(parent,'button',label);btn.type='button';btn.disabled=disabled;btn.addEventListener('click',fn);return btn;
+}
+function paint(){
+  const row=selected&&rows.get(selected);
+  $('welcome').hidden=Boolean(row);$('thread').hidden=!row;
+  const prior=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
+  const signature=JSON.stringify([prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded]);
+  if(signature===viewSignature)return;
+  viewSignature=signature;$('thread').replaceChildren();
+  if(!row)return;
+  for(const earlier of prior){
+    const old=add($('thread'),'article',undefined,'exchange');
+    if(earlier.text){const user=add(old,'div',undefined,'bubble you');add(user,'strong','你');add(user,'p',earlier.text);}
+    const agent=add(old,'div',undefined,'bubble agent');add(agent,'strong','Agent');add(agent,'p',earlier.summary||statusText[earlier.state]);
+    action(agent,'查看这条任务',()=>void open(earlier.id));
+  }
+  const exchange=add($('thread'),'article',undefined,'exchange');
+  if(row.text){
+    const bubble=add(exchange,'div',undefined,'bubble you');add(bubble,'strong','你');add(bubble,'p',row.text);
+  }
+  const reply=add(exchange,'div',undefined,'bubble agent');add(reply,'strong','Agent');
+  const state=row.loaded?(row.gate?'正在等待你确认执行。':statusText[row.state]):'正在读取这条任务…';
+  add(reply,'p',state).setAttribute('role','status');
+  if(row.availability==='no_executor'||row.availability==='unknown')
+    add(reply,'p','接单时尚未确认可用的本机 Agent。任务仍保留，请检查工作台中的 Agent 接入。');
+  if(row.summary)add(reply,'p',row.summary);
+  if(row.gate){
+    if(row.review){
+      const review=add(reply,'details');review.open=true;
+      add(review,'summary','将发送给 Agent 的完整内容');add(review,'pre',row.review);
+    }
+    const bar=add(reply,'div',undefined,'actions');
+    action(bar,'批准执行',()=>void decide(row,'approve'),row.acting);
+    action(bar,'拒绝',()=>void decide(row,'reject'),row.acting);
+  }else if(row.loaded&&runningStates.has(row.state)&&row.state!=='cancel_requested'){
+    action(reply,'请求取消',()=>void cancel(row),row.acting);
+  }
+  if(production&&row.loaded&&!row.gate&&row.state!=='queued'){
+    if(!row.revealed)action(reply,'查看 Agent 回复',()=>{row.revealed=true;paint();void refreshSelected();});
+    else{
+      add(reply,'pre',row.output||'尚无已确认的输出。');
+      action(reply,'收起回复',()=>{row.revealed=false;row.after=0;row.output='';paint();});
+    }
+  }
+  exchange.setAttribute('aria-label','任务 '+row.id.slice(0,8));
+}
+async function inspect(session,row,ticket=focusTicket){
+  const value=await request(session,tasks+'/'+row.id);
+  if(!same(session)||rows.get(row.id)!==row||selected!==row.id||ticket!==focusTicket)return;
+  const task=record(value,row.id),a=task.approval,p=task.promptReview;
+  row.state=task.state;row.loaded=true;
+  if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
+  row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
+  row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';
+  row.gate=task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
+    {approvalId:a.id,actionDigest:a.actionDigest}:undefined;
+  paint();renderHistory(lastItems);
+  // Reading user-visible response is explicit. Never subscribe to Worker diagnostics from the chat.
+  if(production&&row.revealed){
+    const after=row.after;
+    const pages=await request(session,tasks+'/'+row.id+'/output?after='+after);
+    if(!same(session)||selected!==row.id||ticket!==focusTicket||!row.revealed||row.after!==after)return;
+    if(!Array.isArray(pages?.chunks)||pages.chunks.length>32||!pages.chunks.every((chunk,i)=>chunk?.seq===after+i+1&&typeof chunk.text==='string'&&chunk.text.length<=32000)||
+      pages.nextAfter!==after+pages.chunks.length||pages.nextAfter>128)throw Error('output cursor');
+    row.after=pages.nextAfter;row.moreOutput=pages.chunks.length===32&&row.after<128;
+    row.output=(row.output+pages.chunks.map(chunk=>chunk.text).join('')).slice(0,32000);
+    paint();
+  }
+}
+function recover(session,error,text){
+  if(!same(session))return;
+  if(error?.status===401)lock('令牌失效，请重新连接。服务器任务不受影响。');
+  else showStatus(text);
+}
+async function refreshSelected(){
+  const session=who,row=selected&&rows.get(selected);
+  if(!session||!row||row.acting||polling)return;
+  const ticket=focusTicket,marker={};polling=marker;
+  try{await inspect(session,row,ticket);}
+  catch(e){if(ticket===focusTicket)recover(session,e,'暂时无法读取任务；会继续尝试，不会重新发送。');}
+  finally{if(polling===marker)polling=undefined;}
+}
+async function schedule(session){
+  if(!same(session))return;
+  const row=selected&&rows.get(selected);
+  if(row&&(!row.loaded||runningStates.has(row.state)||(row.revealed&&row.moreOutput)))await refreshSelected();
+  if(same(session)&&Date.now()-lastHistory>3000){
+    try{const value=await request(session,listPath);if(same(session))updateHistory(value);}
+    catch(e){recover(session,e,'最近任务暂时无法更新。');}
+  }
+  if(same(session))ticker=setTimeout(()=>void schedule(session),1100);
+}
+async function open(id,append=false){
+  if(!who||!uuid.test(id))return;
+  clearReply();
+  threadIds=append?[...threadIds.filter(key=>key!==id),id].slice(-8):[id];
+  selected=id;++focusTicket;polling=undefined;
+  remember(id);paint();renderHistory(lastItems);await refreshSelected();
+}
+function clearReply(){
+  const previous=selected&&rows.get(selected);
+  if(previous){previous.revealed=false;previous.after=0;previous.output='';previous.moreOutput=false;}
+}
+async function mutate(row,suffix,body,pendingText){
+  const session=who;
+  if(!session||selected!==row.id||row.acting)return;
+  const ticket=++focusTicket;
+  row.acting=true;paint();
+  try{
+    await request(session,tasks+'/'+row.id+suffix,body);
+    if(same(session)&&ticket===focusTicket){showStatus(pendingText);await inspect(session,row,ticket);}
+  }catch(e){if(ticket===focusTicket)recover(session,e,'操作未确认。正在核对状态，不会自动重试。');}
+  finally{row.acting=false;if(same(session)&&ticket===focusTicket)paint();}
+}
+function decide(row,decision){
+  if(!row.gate)return;
+  return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
+}
+function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
+$('connect').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const key=$('token').value.trim();
+  if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
+  const session=new AbortController();session.key=key;connecting=session;
+  $('connect').querySelector('button').disabled=true;showStatus('正在连接…');
+  try{
+    const value=await request(session,listPath);history(value);
+    if(connecting!==session||session.signal.aborted)return;
+    who=session;connecting=undefined;$('token').value='';
+    ui();updateHistory(value);showStatus('已连接。');$('message').focus();void schedule(session);
+  }catch{
+    if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus('连接未确认，请检查令牌和本机服务。');}
+  }
+});
+$('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock();$('token').focus();});
+$('new').addEventListener('click',()=>{
+  if(sending||draft||!who)return;
+  clearReply();
+  threadIds=[];selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
+  showStatus('新的对话不会打断正在后台运行的任务。');
+});
+$('message').addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){
+    event.preventDefault();if(!$('send').disabled)$('form').requestSubmit();
+  }
+});
+$('form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const session=who,text=$('message').value.trim();
+  if(!session||sending||!text||new TextEncoder().encode(text).byteLength>12000)return;
+  // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.
+  const submitted=draft??={messageId:crypto.randomUUID(),text};
+  sending=true;ui();showStatus('正在接单…');
+  try{
+    const value=await request(session,tasks,production?submitted:{channel:'web',installation:'preview',thread:'web-console',...submitted});
+    if(!same(session))return;
+    const task=record(value),row=remember(task.id);
+    row.text=submitted.text;row.state=task.state;row.availability=value.executionAvailability;
+    draft=undefined;$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');
+    void open(task.id,true);
+  }catch(e){recover(session,e,'未收到接单确认。请再次点击发送核对同一条消息，不会另起任务。');}
+  finally{if(same(session)){sending=false;ui();$('message').focus();}}
+});
+`;
+}

@@ -17,4 +17,5 @@ export const workspaceNavigation=renderToStaticMarkup(h('nav',{
   h('a',{href:'#inbox-heading'},'收件箱'),
   h('a',{href:'#submit-heading'},'任务与决策'),
   h('a',{href:'#canvas-heading'},'工作台'),
+  h('a',{href:'/chat'},'Agent 聊天'),
 ));
