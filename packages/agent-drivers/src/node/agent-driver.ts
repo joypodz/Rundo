@@ -8,7 +8,9 @@ import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
 import type {ReviewAcpReadPermission} from './read-permission.ts';
 
-type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding}>;
+type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding;
+  // Private execution bindings only. A queue claim or client label never supplies this grant.
+  commitLaunch?:(signal:AbortSignal)=>Promise<boolean>}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
@@ -35,7 +37,7 @@ type Entry={request:Readonly<StartRequest>;principal?:Readonly<Principal>;id:str
 const denied=()=>Error('ACP 执行尚未确认；不自动重试');
 const maxUnresolved=256,maxRecentlyConfirmed=32,maxConcurrent=8;
 const valid=(key:string)=>typeof key==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key);
-async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
+async function within<T>(signal:AbortSignal,op:(signal:AbortSignal)=>Promise<T>){
   const bound=AbortSignal.any([signal,AbortSignal.timeout(3000)]);
   bound.throwIfAborted();
   let reject:()=>void=()=>{};
@@ -43,7 +45,7 @@ async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
     reject=()=>fail(denied());
     bound.addEventListener('abort',reject,{once:true});
   });
-  try{return await Promise.race([stopped,op()]);}
+  try{return await Promise.race([stopped,op(bound)]);}
   finally{bound.removeEventListener('abort',reject);}
 }
 
@@ -101,6 +103,7 @@ export class AcpLocalAgentDriver implements Driver {
         const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request,entry.principal));
         sessionMcp=binding?.sessionMcp;
         if(!binding||controller.signal.aborted)throw denied();
+        const commitLaunch=binding.commitLaunch;
         let rollback:ReturnType<typeof beginGitRollback>|undefined;
         // No automatic rollback. Only a turn with confirmed background completion yields a sealed preview.
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
@@ -113,7 +116,8 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.tool?.({...event,runId:entry.request.runId,externalId:id}),
           binding.agent.gitRollback==='exclusive-worktree'?()=>{
             rollback=beginGitRollback(entry.request.runId,binding.grant.root);
-          }:undefined,Boolean(this.#hooks.retirementReceipt));
+          }:undefined,Boolean(this.#hooks.retirementReceipt),
+          commitLaunch?signal=>within(signal,commitLaunch):undefined);
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||

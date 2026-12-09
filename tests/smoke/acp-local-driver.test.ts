@@ -1,4 +1,4 @@
-import {mkdtemp,realpath,rm} from 'node:fs/promises';
+import {lstat,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -71,6 +71,52 @@ it.each(['cancel','foreign-cancel','background-cancel'])('does not report cancel
       else expect(hooks.reconcileResult).not.toHaveBeenCalled();
     }
   }finally{
+    await driver.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+it.each(['denied','revoked','closed','committed'] as const)('gates actual stdio process creation on its last durable authorization (%s)',async scenario=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-acp-launch-')));
+  const executable=await realpath(process.execPath),peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const grant={owner:'owner',workspace:'fixture',root};
+  const intent={runId:'launch-task',idempotencyKey:'launch-task:start',prompt:'synthetic approved text'};
+  const marker=join(root,'spawned'),preload=join(root,'mark-spawn.mjs');
+  await writeFile(preload,'import {writeFileSync} from "node:fs";writeFileSync('+JSON.stringify(marker)+',"started");');
+  const observed=Promise.withResolvers<void>(),proceed=Promise.withResolvers<boolean>();
+  let live=true;
+  const commitLaunch=vi.fn(async(_signal:AbortSignal)=>{
+    // Cannot touch stdio, even initialize, while the durable launch grant is undecided.
+    observed.resolve();
+    return proceed.promise;
+  });
+  const driver=new AcpLocalAgentDriver({
+    async resolve(){return {agent:{executable,cwd:root,args:['--import',preload,peer,'ready',intent.idempotencyKey]},grant,
+      authorize:()=>live,commitLaunch};},
+    text(){},
+  });
+  try{
+    const launch=driver.start(intent);
+    void launch.catch(()=>{});
+    await Promise.race([observed.promise,launch.then(()=>{throw Error('started before committing launch');})]);
+    await expect(lstat(marker)).rejects.toMatchObject({code:'ENOENT'});
+    if(scenario==='closed'){
+      await driver.close();
+      expect(commitLaunch.mock.calls[0]?.[0].aborted).toBe(true);
+    }
+    live=scenario!=='revoked';
+    proceed.resolve(scenario!=='denied');
+    if(scenario==='committed'){
+      await expect(launch).resolves.toEqual({externalId:expect.any(String)});
+      await expect(lstat(marker)).resolves.toBeDefined();
+    }else{
+      await expect(launch).rejects.toThrow(/未确认/);
+      await expect(lstat(marker)).rejects.toMatchObject({code:'ENOENT'});
+      await expect(driver.start(intent)).rejects.toThrow(/不自动重试/);
+    }
+    expect(commitLaunch).toHaveBeenCalledTimes(1);
+  }finally{
+    proceed.resolve(false);
     await driver.close();
     await rm(root,{recursive:true,force:true});
   }

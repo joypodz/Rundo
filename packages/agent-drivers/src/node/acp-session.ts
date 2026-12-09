@@ -45,6 +45,7 @@ export async function runApprovedAcpTurn(
   onTool?:(event:AcpToolActivity)=>void,
   beforeLaunch?:()=>void,
   proveWorkerExit=false,
+  commitLaunch?:(signal:AbortSignal)=>Promise<boolean>,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   const minutes=agent.maxRunMinutes??localAcpRunMinutes.default;
@@ -193,7 +194,7 @@ export async function runApprovedAcpTurn(
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
-  },gate,active,beforeLaunch,proveWorkerExit?()=>{groupGone=true;}:undefined);
+  },gate,active,beforeLaunch,proveWorkerExit?()=>{groupGone=true;}:undefined,commitLaunch);
   if(!groupGone||!foregroundDrained||!scope||!keyPattern.test(scope)||!active())return turn;
   const exit:AcpExitEvidence=Object.freeze({sessionId:scope,processGroupGone:true,backgroundClear:true});
   return {...turn,exit};
