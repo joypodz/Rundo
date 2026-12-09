@@ -1,7 +1,7 @@
 {
   "name": "rundo-local-preview",
   "displayName": "Rundo",
-  "description": "Open your local Rundo chat from VS Code.",
+  "description": "Open local Rundo chat or check a local task from VS Code.",
   "version": "0.1.0",
   "publisher": "rundo-dev",
   "private": true,
@@ -14,7 +14,8 @@
   },
   "contributes": {
     "commands": [
-      { "command": "rundo.openChat", "title": "Open Local Chat", "category": "Rundo" }
+      { "command": "rundo.openChat", "title": "Open Local Chat", "category": "Rundo" },
+      { "command": "rundo.localTaskStatus", "title": "Check Local Task Status", "category": "Rundo" }
     ]
   }
 }

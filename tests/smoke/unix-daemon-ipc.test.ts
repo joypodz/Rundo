@@ -1,5 +1,6 @@
-import {randomBytes} from 'node:crypto';
-import {chmod,lstat,mkdtemp,realpath,rm} from 'node:fs/promises';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {chmod,lstat,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {createConnection} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -23,7 +24,11 @@ it.skipIf(process.platform==='win32'||process.env.RUNDO_VERIFY_UNIX_SOCKET!=='1'
     await chmod(directory,0o755);
     await expect(listenUnixDaemonHealth({directory,token})).rejects.toThrow();
     await chmod(directory,0o700);
-    daemon=await listenUnixDaemonHealth({directory,token});
+    await writeFile(join(directory,'local.token'),token+'\n',{flag:'wx',mode:0o600});
+    const id=randomUUID();
+    daemon=await listenUnixDaemonHealth({directory,token,async taskStatus(actual,operation){
+      if(actual===id&&operation==='status')return {id,state:'running',cancellationRequested:false};
+    }});
     const endpoint=join(directory,'daemon.sock');
     expect(daemon.path).toBe(endpoint);
     expect((await lstat(endpoint)).mode&0o777).toBe(0o600);
@@ -31,6 +36,8 @@ it.skipIf(process.platform==='win32'||process.env.RUNDO_VERIFY_UNIX_SOCKET!=='1'
     await expect(request(endpoint,{op:'ping',token:'f'.repeat(64)})).resolves.toEqual({ok:false});
     await expect(request(endpoint,{op:'run',token})).resolves.toEqual({ok:false});
     await expect(request(endpoint,{op:'ping',token})).resolves.toEqual({ok:true,transport:'unix'});
+    const {daemonTaskStatus}=createRequire(import.meta.url)('../../apps/vscode-extension/src/daemon-status.cjs');
+    await expect(daemonTaskStatus(id,{RUNDO_HOME:directory})).resolves.toEqual({state:'running',cancellationRequested:false});
     await daemon.close();
     await expect(lstat(endpoint)).rejects.toThrow();
   }finally{await daemon?.close();await rm(directory,{recursive:true,force:true});}

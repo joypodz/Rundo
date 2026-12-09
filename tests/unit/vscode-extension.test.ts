@@ -4,14 +4,14 @@ import {expect,test} from 'vitest';
 
 test('editor command opens only its user-confirmed local production chat port',async()=>{
   const manifest=JSON.parse(await readFile(new URL('../../apps/vscode-extension/package.json',import.meta.url),'utf8'));
-  expect(manifest.contributes.commands.map((command:{command:string})=>command.command)).toEqual(['rundo.openChat']);
+  expect(manifest.contributes.commands.map((command:{command:string})=>command.command)).toEqual(['rundo.openChat','rundo.localTaskStatus']);
   const entry=await readFile(new URL('../../apps/vscode-extension/extension.cjs',import.meta.url),'utf8');
   let run:(()=>Promise<void>)|undefined;
   let port:string|undefined;
   const opened:string[]=[];
   const vscode={
     commands:{registerCommand:(command:string,action:()=>Promise<void>)=>{
-      expect(command).toBe('rundo.openChat');run=action;return {dispose(){}};
+      if(command==='rundo.openChat')run=action;return {dispose(){}};
     }},
     window:{showInputBox:async(options:{value?:string;validateInput:(value:string)=>string|undefined})=>{
       expect(options.value).toBe('4444');
@@ -30,7 +30,7 @@ test('editor command opens only its user-confirmed local production chat port',a
   });
   const subscriptions:unknown[]=[];
   exported.activate!({subscriptions});
-  expect(subscriptions).toHaveLength(1);
+  expect(subscriptions).toHaveLength(2);
   await run!(); // Cancelled
   port='80@other-host';
   await run!(); // Values are checked again before the browser receives them.

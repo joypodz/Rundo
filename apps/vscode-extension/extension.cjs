@@ -19,4 +19,23 @@ exports.activate=context=>{
       await vscode.window.showErrorMessage('Could not open Rundo chat in your browser.');
     }
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('rundo.localTaskStatus',async()=>{
+    if(process.platform==='win32'){
+      await vscode.window.showInformationMessage('Local task status via VS Code requires a Unix Rundo daemon.');
+      return;
+    }
+    const {daemonTaskStatus,isTaskId}=require('./src/daemon-status.cjs');
+    const id=await vscode.window.showInputBox({
+      prompt:'Task UUID from your local Rundo workspace',
+      validateInput:value=>isTaskId(value)?undefined:'Enter a Rundo task UUID.',
+    });
+    if(!isTaskId(id))return;
+    try{
+      const result=await daemonTaskStatus(id);
+      await vscode.window.showInformationMessage('Rundo task: '+result.state+
+        (result.cancellationRequested?' (stop requested)':''));
+    }catch{
+      await vscode.window.showErrorMessage('Could not read local task status. Check the daemon and task UUID.');
+    }
+  }));
 };

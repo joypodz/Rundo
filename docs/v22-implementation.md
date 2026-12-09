@@ -61,3 +61,13 @@ PostgreSQL 入口同样支持 `--plugin-config`，把上述私有托管驱动配
 在工作台设置里，所有者可暂停新的 ACP 任务启动，也可暂停已登记的 Slack、飞书或 Telegram 接单。默认都不暂停，设置按所有者持久保存，并通过修订号处理并发网页修改。暂停不取消运行中的任务，不撤销既有审批，也不修改 Agent 可执行文件、工作区或 IM 身份密钥。暂停期间收到的 IM 请求不会排队。恢复后，已批准等待启动的任务可继续运行。
 
 Slack、飞书和 Telegram 可选择启用[原线程内审批](im-approval-notices.md)；开启须由部署者在私有配置中指定，不能在网页上隐式扩大权限。
+
+### Windows 同机 IPC
+
+Windows Named Pipe 目前默认禁用，仅可用 `RUNDO_EXPERIMENTAL_WINDOWS_IPC=1` 显式启用本机验收。启用后，Windows CLI 的 `rundo daemon init`、`rundo up --local` 和 `rundo daemon status` 使用 Windows PowerShell 5.1 提供的原生命名管道，默认目录为 `%USERPROFILE%\.rundo-ipc`。可用 `RUNDO_DAEMON_DIR` 选择本机物理盘上的专用目录；首次初始化创建当前用户独占目录，现有目录必须已满足权限限制。令牌使用当前用户的 DPAPI 加密，不与 Unix 的明文令牌文件互换。管道按用户 SID 和目录隔离，仅允许当前用户并拒绝网络登录；客户端检查管道句柄上的访问规则，再提交令牌和请求。已有 Unix socket 权限检查保持不变。
+
+`node scripts/windows-ipc-proof.ts` 必须在 Windows 原生环境运行。它覆盖创建、重复启动拒绝、认证、提交流转与清理。Linux 只跑协议与边界仿真，不算 Windows 验收。Windows 上的生产本地 Agent 工作区登记、设备隧道及 VS Code 的原生管道入口还未接通；设置运行端端口或尝试通过 Windows CLI 协议提交、查询、停止任务会明确被拒绝；底层协议的任务测试使用注入的回调，不等于生产执行。
+
+### VS Code 只读任务状态
+
+macOS/Linux 以同一用户运行本机 Server 与 Daemon；给 Daemon 配置同机 Server 的 `RUNDO_PORT`，令牌目录保持一致。VS Code 中运行 **Rundo: Check Local Task Status** 并输入任务 UUID。扩展使用进程的 `RUNDO_HOME`（兼容 `RUNDO_DAEMON_DIR`）或默认的 `~/.rundo`；不读取工作区配置、选择的代码或对话内容。只显示任务状态及是否已请求停止，不执行任务或替用户审批。单元测试连接合成套接字，原生测试需能绑定 Unix socket。

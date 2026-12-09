@@ -11,7 +11,7 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 | `packages/db` | 正式任务、审批、租约、事件与产物持久化。SQLite 默认，PostgreSQL 可选。 | `src/runtime/`、`src/tunnel/` 与 `src/schema/`；演练账本在 `tests/helpers/server/data/`。 |
 | `packages/channels` | 把签名渠道事件转换为统一事件，把回执限制在原线程。当前只以合成渠道验证。 | `src/ingress/{slack,feishu,telegram}.ts` 负责入站；`src/delivery/reply-format.ts` 负责回执格式。 |
 | `packages/agent-drivers` | Agent 执行契约、Node ACP 驱动与协议校验。登记过的 Agent 不会因此被执行。 | `src/index.ts` 是驱动接口，持久 Mock 位于 `tests/helpers/agent-drivers`。 |
-| `apps/vscode-extension` | 私有 VS Code 入口。用户明确确认本机端口后，用浏览器打开生产聊天页。 | `extension.cjs`；原预览验证夹具放在 `tests/helpers/vscode-preview/`。 |
+| `apps/vscode-extension` | 私有 VS Code 入口。用户明确确认本机端口后，用浏览器打开生产聊天页；也可在 POSIX 上经本机 Daemon 查询指定任务的只读状态。 | `extension.cjs`；原预览验证夹具放在 `tests/helpers/vscode-preview/`。 |
 | `tests` | 统一的根测试目录；旧演练不进入生产依赖。数据库的原生事务测试由 `packages/db` 的脚本另行执行。 | `tests/unit/`（契约套件见 `tests/unit/contract/`）、`tests/helpers/`、`tests/smoke/`。 |
 | `scripts` | 一键 Web 示例、回环冒烟、干净工作区验收以及独立存储或传输验证。 | `web-demo.ts` 对应 `pnpm demo:web`；`smoke.ts` 对应 `pnpm smoke`。 |
 | `docs` | 架构决策、功能验收边界及真实联调所需条件。 | [功能与边界](feature-status.md)、[验收说明](acceptance.md)、[联调条件](staging-validation.md)。 |
