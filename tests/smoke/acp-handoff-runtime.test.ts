@@ -71,7 +71,7 @@ async function setup(root:string,db:DatabaseSync,mode:Mode,running:ReturnType<ty
     ledger.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
   };
   const calls=async()=>JSON.parse('['+(await readFile(log,'utf8')).trim().split('\n').join(',')+']') as
-    Array<{event:'spawn'|'prompt';prompt?:Array<{type:string;text:string}>}>;
+    Array<{event:'spawn'|'prompt'|'cancel';prompt?:Array<{type:string;text:string}>}>;
   return {runtime,ledger,id,sourceId:old.id,artifact,log,approve,calls,db,changeRevision(){registered={...registered,revision:'c3'.repeat(32)};},
     resetRevision(){registered={...registered,revision:nextRevision};}};
 }
@@ -123,8 +123,9 @@ it.skipIf(!['linux','darwin'].includes(process.platform))('delivers cancellation
   expect((await a.app.request('/v1/runtime/tasks/'+s.id+'/cancel',{method:'POST',headers:{authorization:'Bearer rundo-owner-'+'ab'.repeat(32)}})).status).toBe(200);
   await b.pump();
   expect(s.ledger.get(owner,s.id)?.state).toBe('cancel_requested');
-  await vi.waitFor(async()=>{await a.pump();expect(s.ledger.get(owner,s.id)?.state).toBe('cancelled');},{timeout:3000});
   expect((await s.calls()).map(x=>x.event)).toEqual(['spawn','prompt']);
+  await vi.waitFor(async()=>{await a.pump();expect(s.ledger.get(owner,s.id)?.state).toBe('cancelled');},{timeout:3000});
+  expect((await s.calls()).map(x=>x.event)).toEqual(['spawn','prompt','cancel']);
 }));
 
 

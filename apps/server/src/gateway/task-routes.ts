@@ -97,11 +97,16 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
     app.post('/v1/runtime/tasks/:id/handoff/:step',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),step=c.req.param('step');
-      if(!task||step!=='preview'&&step!=='submit')return c.json({error:'没有可接班的任务'},404);
+      if(!task||step!=='preview'&&step!=='submit'&&step!=='stop')return c.json({error:'没有可接班的任务'},404);
       if(c.req.header('sec-fetch-site')==='cross-site'||c.req.header('origin')!==undefined&&
         c.req.header('origin')!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);
       const body=await c.req.json().catch(()=>null);
       if(c.req.raw.signal.aborted)return c.json({error:'接班请求已经结束'},409);
+      if(step==='stop'){
+        if(!z.strictObject({}).safeParse(body).success)return c.json({error:'停止请求格式无效'},400);
+        if(!await manualHandoff.stop(who,task.id,c.req.raw.signal))return c.json({error:'未确认停止请求，请检查原任务'},409);
+        return c.json({phase:'waiting'},202);
+      }
       if(step==='preview'){
         const input=z.strictObject({targetAgentId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
           nextInstruction:z.string().trim().min(1).max(3000).refine(s=>Buffer.byteLength(s)<=3000),artifactIds:z.array(id).max(3).optional()}).safeParse(body);
@@ -303,12 +308,11 @@ export function makeRuntimeTaskRoutes(config:Config){
     // It includes the exact snapshot bytes incorporated into the existing action digest.
     const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
-    const canRequestHandoff=manualHandoff&&!isHandoff&&!successor&&['succeeded','failed','cancelled'].includes(task.state)
-      &&(await manualHandoff.options(who,task.id)).length>0;
+    const handoffPhase=manualHandoff&&!isHandoff&&!successor?await manualHandoff.phase(who,task.id):undefined;
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     return c.json({task:{...detail(task),...review,...receiptSummary,
-      ...(canRequestHandoff?{manualHandoff:true}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
+      ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

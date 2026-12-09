@@ -97,8 +97,12 @@ export function createRuntimeApp(options:Options){
   const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
+  const backend=options.hostedPlugin?
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+  const liveSource=handoffSource&&'localHandles' in backend?{...handoffSource,
+    ownsHandle:(id:string)=>backend.localHandles().includes(id)}:undefined;
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
-    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined):undefined;
+    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined,liveSource):undefined;
   app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
@@ -106,8 +110,6 @@ export function createRuntimeApp(options:Options){
     app.route('/',devicePairingRoutes(tunnel,authenticate,clock));
   }
   if(sessions)app.route('/',sessions.app);
-  const backend=options.hostedPlugin?
-    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
   const {worker,acceptsNewRun,close:closeWorker}=backend;
   const dispatchApprovedHandoffs=options.handoffTarget?.dispatchApproved===true;
   const handoff=options.handoffTarget?createHandoffAcpWorker(ledger,options.handoffTarget.driverId,

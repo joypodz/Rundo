@@ -85,16 +85,18 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
+  const backend=options.hostedPlugin?
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+  const liveSource=handoffSource&&'localHandles' in backend?{...handoffSource,
+    ownsHandle:(id:string)=>backend.localHandles().includes(id)}:undefined;
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
-    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined):undefined;
+    artifacts?async(who,id)=>artifacts.store.list(who,id):undefined,liveSource):undefined;
   app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
     app.route('/',devicePairingRoutes(tunnel,authenticate,clock));
   }
-  const backend=options.hostedPlugin?
-    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
   const {worker,acceptsNewRun,close:closeWorker}=backend;
   const dispatchApprovedHandoffs=options.handoffTarget?.dispatchApproved===true;
   const handoff=options.handoffTarget?createHandoffAcpWorker(ledger,options.handoffTarget.driverId,

@@ -826,12 +826,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(childId);
     }
   }
-  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
+  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>,handoff?:Readonly<{driverId:string;externalId:string;workspace:string}>){
     let changed=false;
     const result=this.#tx(()=>{
       const task=this.get(who,id);
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
+      // Stop-and-handoff may never stop a different attempt or a queued task.
+      if(handoff&&(task?.driverId!==handoff.driverId||task.externalId!==handoff.externalId||
+        task.state!=='running'||task.cancelPending!==0||task.approval?.state!=='approved'||
+        this.sessionNode(who,id)?.workspace!==handoff.workspace))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
       const beforeLaunch=task.state==='submitting'&&this.#db.prepare(
         'SELECT 1 FROM runtime_handoff_launch_claims WHERE successor_id=? AND admitted=0').get(id);

@@ -182,8 +182,8 @@ function clearDiff(){
   find('diff-accept').disabled=true;find('diff-preview-button').disabled=false;find('diff-saved').replaceChildren();
 }
 const states={queued:'等待审批',submitting:'等待 Agent 确认',running:'执行中',cancel_requested:'已请求取消',succeeded:'已成功',failed:'已失败',cancelled:'已取消'};
-async function call(path,body,method='POST'){
-  const response=await fetch(path,{redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
+async function call(path,body,method='POST',signal){
+  const response=await fetch(path,{signal,redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+token,'content-type':'application/json'},
     ...(body&&{method,body:JSON.stringify(body)})});
   if(!response.ok)throw new Error(String(response.status));
   return response.json();
@@ -576,7 +576,7 @@ function renderTimeline(){
 find('handoff-start').addEventListener('click',()=>{
   if(!task?.manualHandoff)return;
   const own=taskId,key=token;
-  void openManualHandoff((path,body)=>call('/v1/runtime/tasks/'+own+path,body),
+  void openManualHandoff((path,body)=>call('/v1/runtime/tasks/'+own+path,body,'POST',AbortSignal.timeout(4500)),
     ()=>own===taskId&&key===token,choose);
 });
 find('handoff-next').addEventListener('click',()=>{

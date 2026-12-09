@@ -760,12 +760,16 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       AND external_id=$4 AND state IN ('running','cancel_requested')`,
     [...key(who,id),externalId,result.state,result.state==='cancelled'?null:result.summary]);
   }
-  async flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
+  async flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>,handoff?:Readonly<{driverId:string;externalId:string;workspace:string}>){
     let changed=false;
     const result=await this.#db.transaction(async tx=>{
       const task=await this.#get(tx,who,id,true);
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
+      // Stop-and-handoff may never stop a different attempt or a queued task.
+      if(handoff&&(task?.driverId!==handoff.driverId||task.externalId!==handoff.externalId||
+        task.state!=='running'||task.cancelPending!==0||task.approval?.state!=='approved'||
+        (await tx.query('SELECT 1 FROM rundo_runtime_task_workspaces WHERE task_id=$1 AND workspace=$2',[id,handoff.workspace])).rows.length===0))return undefined;
       if(!task||!['queued','submitting','running'].includes(task.state))return task;
       const beforeLaunch=task.state==='submitting'&&(await tx.query(
         'SELECT 1 FROM rundo_runtime_handoff_launch_claims WHERE successor_id=$1 AND admitted=0',[id])).rows.length>0;

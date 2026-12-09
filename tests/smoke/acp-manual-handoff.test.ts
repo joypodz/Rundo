@@ -16,29 +16,30 @@ const peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.met
 const base='/v1/runtime/tasks';
 const instruction='synthetic approved text',artifactBytes='private body must not travel automatically';
 const skip=!['linux','darwin'].includes(process.platform);
-type Row={id:string;state:string;manualHandoff?:boolean;handoffNext?:{id:string;state:string};
+type Row={id:string;state:string;manualHandoff?:boolean;handoffPhase?:string;handoffNext?:{id:string;state:string};
   handoffReview?:{artifactCount:number;access:string};approval:{id:string;actionDigest:string;state:string}};
 
-async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>){
+type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel';
+async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>,mode:SourceMode='proved-terminal'){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-manual-handoff-')));
-  try{await test(await setup(root));}finally{await rm(root,{recursive:true,force:true});}
+  try{await test(await setup(root,mode));}finally{await rm(root,{recursive:true,force:true});}
 }
-async function setup(root:string){
+async function setup(root:string,mode:SourceMode){
   const directory=join(root,'home'),project=join(root,'work'),log=join(root,'successor.log');
-  const executable=await realpath(process.execPath);
+  const executable=await realpath(process.execPath),sourceLog=join(root,'source.log');
   await mkdir(project,{mode:0o700});await initLocalToken(directory);
   await writeFile(join(project,'evidence.txt'),artifactBytes,{mode:0o600});
   const token=await readLocalToken(directory);
   const config={directory,tenant:'fixture',owner:'owner',port:0,artifacts:true,
-    agent:{workspace:'project',root:project,executable,args:[peer,'proved-terminal'],searchPath:[project],handoffExitProof:true},
+    agent:{workspace:'project',root:project,executable,args:[peer,mode,'durable-fixture',sourceLog],searchPath:[project],handoffExitProof:true},
     handoff:{policy:'same-host-unrestricted' as const,agentId:'alternate',label:'Alternate ACP',executable,
       args:[peer,'handoff-proof','durable-fixture',log]},
   };
   await writeFile(join(directory,'server.json'),JSON.stringify(config),{mode:0o600});
-  return {root,config,log,token};
+  return {root,config,log,token,sourceLog};
 }
-async function withServer(test:(arg:{url:string;log:string;token:string;source:Row;send(path:string,body?:object,headers?:Record<string,string>):Promise<Response>;read(id:string):Promise<Row>;approve(row:Row):Promise<Response>;signal:AbortSignal})=>Promise<void>){
-  await withConfig(async({root,config,token,log})=>{
+async function withServer(test:(arg:{url:string;log:string;sourceLog:string;token:string;source:Row;send(path:string,body?:object,headers?:Record<string,string>):Promise<Response>;read(id:string):Promise<Row>;approve(row:Row):Promise<Response>;signal:AbortSignal})=>Promise<void>,mode:SourceMode='proved-terminal'){
+  await withConfig(async({root,config,token,log,sourceLog})=>{
     const child=spawn(process.execPath,[cli,'up','--web'],{cwd:root,env:{HOME:root,RUNDO_HOME:config.directory,PATH:'',LANG:'C.UTF-8'},
       stdio:['ignore','pipe','pipe']});
     const closed=once(child,'close'),lines=createInterface({input:child.stdout});
@@ -61,14 +62,14 @@ async function withServer(test:(arg:{url:string;log:string;token:string;source:R
       expect((await approve(source)).status).toBe(200);
       for(;;){
         const row=await read(source.id);
-        if(row?.state==='succeeded'&&row.manualHandoff)break;
+        if(row?.handoffPhase===(mode==='proved-terminal'?'ready':'stop-required'))break;
         await delay(50,undefined,{signal});
       }
-      await test({url,source,token,log,send,read,approve,signal});
+      await test({url,source,token,log,sourceLog,send,read,approve,signal});
     }finally{
       lines.close();child.kill('SIGTERM');await closed;
     }
-  });
+  },mode);
 }
 
 it.skipIf(skip)('opts in one distinct native target without accepting a guessed sandbox label or absent exit proof',()=>withConfig(async({config})=>{
@@ -123,9 +124,50 @@ it.skipIf(skip)('from the actual up --web command previews a source and files, d
   expect(body).not.toContain(artifactBytes);
 }),20000);
 
+it.skipIf(skip)('only an explicit stop and independently proven exit let a live source enter review',()=>withServer(async({source,sourceLog,log,send,read,approve,signal})=>{
+  const prefix='/'+source.id;
+  const input={targetAgentId:'alternate',nextInstruction:instruction};
+  expect(await (await send(prefix+'/handoff-options')).json()).toMatchObject({phase:'stop-required',targets:[]});
+  expect((await send(prefix+'/handoff/preview',input)).status).toBe(409);
+  expect((await send(prefix+'/handoff/stop',{externalId:'untrusted'})).status).toBe(400);
+  expect((await send(prefix+'/handoff/stop',{},{origin:'https://cross.example'})).status).toBe(403);
+  expect((await send(prefix+'/handoff/stop',{},{authorization:'Bearer wrong'})).status).toBe(401);
+  const {item}=await (await send(prefix+'/followups',{requestId:crypto.randomUUID(),text:'Do not replay this queued follow-up',mode:'queue'})).json();
+  expect(item.state).toBe('pending');
+  expect((await read(source.id)).state).toBe('running');
+  expect(await readFile(sourceLog,'utf8')).not.toContain('"event":"cancel"');
+  expect((await send(prefix+'/handoff/stop',{})).status).toBe(202);
+  expect((await send(prefix+'/handoff/stop',{})).status).toBe(409);
+  while((await read(source.id)).handoffPhase!=='ready')await delay(40,undefined,{signal});
+  expect((await read(source.id)).state).toBe('cancelled');
+  expect((await readFile(sourceLog,'utf8')).match(/"event":"cancel"/g)).toHaveLength(1);
+  const {review}=await (await send(prefix+'/handoff/preview',input)).json();
+  expect(review.summary).toBe('fixture output');
+  const {taskId}=await (await send(prefix+'/handoff/submit',{id:review.id,digest:review.digest})).json();
+  const pending=await read(taskId);
+  expect(pending.approval.state).toBe('pending');
+  await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+  expect((await approve(pending)).status).toBe(200);
+  while((await read(taskId)).state!=='succeeded')await delay(40,undefined,{signal});
+  const body=await readFile(log,'utf8');
+  expect(body.match(/"event":"spawn"/g)).toHaveLength(1);
+  expect(body).not.toContain('Do not replay this queued follow-up');
+}, 'handoff-cancel'),20000);
+
+it.skipIf(skip)('foreground cancel with remaining background work cannot produce a handoff preview',()=>withServer(async({source,sourceLog,log,send,read,signal})=>{
+  const prefix='/'+source.id;
+  expect((await send(prefix+'/handoff/stop',{})).status).toBe(202);
+  while(!(await readFile(sourceLog,'utf8')).includes('"event":"cancel"'))await delay(40,undefined,{signal});
+  await delay(450,undefined,{signal});
+  expect((await read(source.id)).handoffPhase).toBe('waiting');
+  expect((await send(prefix+'/handoff/preview',{targetAgentId:'alternate',nextInstruction:instruction})).status).toBe(409);
+  expect((await read(source.id)).handoffNext).toBeUndefined();
+  await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+}, 'handoff-background-cancel'),20000);
+
 if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
   const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
-  it.each(['/','/chat'])('Chromium previews and launches a manual handoff in %s',path=>withServer(async({url,source,token,log,read,signal})=>{
+  it.each(['/','/chat'])('Chromium stops, reviews and launches a manual handoff in %s',path=>withServer(async({url,source,token,log,read,signal})=>{
     const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
     const browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
     try{
@@ -138,6 +180,11 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
       await page.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
       await page.getByRole('button',{name:'发起 Agent 接班'}).click();
       const dialog=page.getByRole('dialog',{name:'发起 Agent 接班'});
+      await dialog.getByRole('button',{name:'确认停止原 Agent'}).waitFor();
+      await dialog.getByRole('button',{name:'关闭'}).click();
+      expect((await read(source.id)).state).toBe('running');
+      await page.getByRole('button',{name:'发起 Agent 接班'}).click();
+      await dialog.getByRole('button',{name:'确认停止原 Agent'}).click();
       await dialog.getByRole('textbox',{name:'给新 Agent 的指令'}).fill(instruction);
       await dialog.getByRole('button',{name:'预览接班'}).click();
       await dialog.getByText('接班 Agent：Alternate ACP · 与原 Agent 相同的主机访问，不是沙盒',{exact:true}).waitFor();
@@ -150,5 +197,5 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
         await delay(50,undefined,{signal});
       }
     }finally{await browser.close();}
-  }),25000);
+  },'handoff-cancel'),25000);
 }

@@ -4,7 +4,7 @@ import type {Principal} from '@rundo/protocol';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from '../runtime/handoff-acp-worker.ts';
 
-type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'>;
+type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'|'flagCancel'>;
 type Store={ [K in keyof Methods]:(...args:Parameters<Methods[K]>)=>ReturnType<Methods[K]>|Promise<ReturnType<Methods[K]>> };
 export type ManualHandoffRegistration=Readonly<{
   targets:readonly Readonly<{id:string;label:string}>[];
@@ -24,7 +24,8 @@ const ttl=180_000;
 /** A short-lived private preview is inert; only submission can create a fresh approval task. */
 export function createManualHandoff(store:Store,registration:HandoffRuntimeRegistration,
   ordinaryDriver:string,clock:()=>number=Date.now,listArtifacts?:(who:Principal,id:string)=>
-    Promise<readonly Readonly<{id:string;name:string;sha256:string}>[]>){
+    Promise<readonly Readonly<{id:string;name:string;sha256:string}>[]>,
+  live?:Readonly<{workspace:string;configurationRevision:string;ownsHandle(id:string):boolean}>){
   const manual=registration.manual;
   if(!manual)return;
   const configured=manual.targets;
@@ -64,7 +65,33 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
     if(!old||await store.handoffLink(who,id,registration.driverId,'next'))return [];
     return targets.filter(t=>t.id!==old.source.agentId&&approvedTarget(old.proof.scope,t.id)).map(t=>({id:t.id,label:t.label}));
   }
+  async function stoppable(who:Principal,id:string){
+    if(closed||!live)return;
+    const task=await store.get(who,id);
+    if(!task||task.driverId!==ordinaryDriver||!task.externalId||task.approval?.state!=='approved'||
+      task.state!=='running'&&task.state!=='cancel_requested')return;
+    const scope={tenant:who.tenant,owner:who.actor,threadId:task.thread,workspace:live.workspace};
+    const source=sourcePolicy(scope,live.configurationRevision);
+    if(!source||!targets.some(t=>t.id!==source.agentId&&approvedTarget(scope,t.id)?.enrolled.enforcedAccess===source.access))return;
+    if(closed||task.state==='running'&&!live.ownsHandle(task.externalId))return;
+    return {task,externalId:task.externalId,workspace:live.workspace};
+  }
+  async function phase(who:Principal,id:string){
+    const running=await stoppable(who,id);
+    if(running)return running.task.state==='running'?'stop-required' as const:'waiting' as const;
+    if((await options(who,id)).length)return 'ready' as const;
+  }
+  async function stop(who:Principal,id:string,signal:AbortSignal){
+    const running=await stoppable(who,id);
+    if(!running||signal.aborted||closed||running.task.state!=='running'||!live?.ownsHandle(running.externalId))return false;
+    // This only records the stop intent. The original runtime must prove exit independently.
+    const result=await store.flagCancel(who,id,undefined,{driverId:ordinaryDriver,
+      externalId:running.externalId,workspace:running.workspace});
+    return result?.state==='cancel_requested';
+  }
   async function catalog(who:Principal,id:string){
+    const running=await stoppable(who,id);
+    if(running)return {targets:[],artifacts:[],phase:running.task.state==='running'?'stop-required':'waiting'};
     const eligible=await options(who,id);
     const artifacts=eligible.length&&listArtifacts?await listArtifacts(who,id):[];
     return {targets:eligible,artifacts:artifacts.map(item=>({id:item.id,name:item.name}))};
@@ -141,5 +168,5 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       return undefined;
     }
   }
-  return Object.freeze({options,catalog,preview,submit,close(){closed=true;drafts.clear();}});
+  return Object.freeze({phase,stop,catalog,preview,submit,close(){closed=true;drafts.clear();}});
 }

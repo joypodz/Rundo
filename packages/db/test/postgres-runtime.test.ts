@@ -1083,3 +1083,55 @@ test('PostgreSQL production workbench queues one manual preview only for the att
   assert.equal((await ledger.get(owner,taskId))?.state,'cancelled');
   assert.equal((await ledger.get(owner,taskId))?.approval.state,'expired');
 });
+
+test('PostgreSQL stop for handoff is fenced by the attached native attempt and still requires retirement',async t=>{
+  if(!['linux','darwin'].includes(process.platform))return t.skip('native process groups required');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const pg=new PGlite();
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-live-handoff-')));
+  const closes:Array<()=>Promise<void>>=[];
+  t.after(async()=>{try{await Promise.all(closes.map(close=>close()));}finally{await pg.close();await rm(root,{recursive:true,force:true});}});
+  await pg.exec(postgresRuntimeMigration);
+  const ledger=new PostgresRuntimeRepository(pg),workspace=handoffScope.workspace,driverId='agent-a';
+  const peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const executable=await realpath(process.execPath),grant={owner:owner.actor,workspace,root};
+  const source={executable,cwd:root,args:[peer,'handoff-cancel','durable-fixture',join(root,'old.log')]};
+  const target={driverId:'agent-b',agentId:'alternate',revision:'b2'.repeat(32),enforcedAccess:'unrestricted' as const,
+    agent:{executable,cwd:root,args:[peer,'handoff-proof','durable-fixture',join(root,'next.log')]},current:()=>true,grant};
+  const app=createPostgresRuntimeApp({store:pg,owner,ownerToken:'ab'.repeat(32),driverId,
+    handoffSource:{workspace,configurationRevision:handoffConfigRevision},handoffTarget:{driverId:'agent-b',
+      lookupTarget:()=>target,manual:{targets:[{id:'alternate',label:'Alternate'}],
+        source:(scope,revision)=>scope.workspace===workspace&&revision===handoffConfigRevision?{agentId:driverId,access:'unrestricted'}:undefined}},
+    hooks:{async bind(){return {agent:source,grant,current:()=>true};},onText(){},
+      async reconcileResult(_request,result){return result.stopReason==='cancelled'?{state:'cancelled'}:undefined;}}});
+  closes.push(app.close);
+  const row=(await ledger.receive(owner,{...first,text:'synthetic approved text'},driverId,90_000,{workspace,mode:'direct'})).task;
+  const base='/v1/runtime/tasks/'+row.id,headers={authorization:'Bearer rundo-owner-'+'ab'.repeat(32),'content-type':'application/json'};
+  const post=(step:string,body:object)=>app.app.request(base+'/handoff/'+step,{method:'POST',headers,body:JSON.stringify(body)});
+  assert.equal((await post('stop',{})).status,409);
+  await ledger.decideApproval(owner,row.id,{approvalId:row.approval.id,actionDigest:row.approval.actionDigest,decision:'approve'});
+  await app.pump();
+  const id=(await ledger.get(owner,row.id))?.externalId;
+  assert.ok(id);
+  const expected={driverId,workspace,externalId:id};
+  assert.equal(await ledger.flagCancel(other,row.id,undefined,expected),undefined);
+  assert.equal(await ledger.flagCancel(owner,row.id,undefined,{...expected,externalId:'other-attempt'}),undefined);
+  assert.equal(await ledger.flagCancel(owner,row.id,undefined,{...expected,workspace:'other-workspace'}),undefined);
+  assert.equal((await ledger.get(owner,row.id))?.state,'running');
+  const {task}=await (await app.app.request(base,{headers})).json();
+  assert.equal(task.handoffPhase,'stop-required');
+  const input={targetAgentId:'alternate',nextInstruction:'continue after proven exit'};
+  assert.equal((await post('preview',input)).status,409);
+  assert.equal((await post('stop',{})).status,202);
+  assert.equal((await post('stop',{})).status,409);
+  const deadline=AbortSignal.timeout(7000);
+  while(!await ledger.acpRetirement(owner,row.id)){await wait(30,undefined,{signal:deadline});await app.pump();}
+  const {review}=await (await post('preview',input)).json();
+  assert.equal(review.summary,'fixture output');
+  const submitted=await post('submit',{id:review.id,digest:review.digest});
+  assert.equal(submitted.status,201);
+  const {taskId}=await submitted.json();
+  assert.equal((await ledger.get(owner,taskId))?.approval.state,'pending');
+  assert.equal((await ledger.get(owner,taskId))?.thread,first.thread);
+  assert.equal(await app.startHandoff(taskId),'not-started');
+});
