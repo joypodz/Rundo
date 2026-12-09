@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {expect,it} from 'vitest';
+import {initialPromptWithRules,ownerGlobalRuleScope} from '../../packages/core/src/index.ts';
 import {makeRuntimeTaskRoutes} from '../../apps/server/src/runtime-task-routes.ts';
 import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime-artifacts.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
@@ -22,24 +23,47 @@ it('freezes only scoped and hand-saved memories into a Web approval and keeps re
     expect((await makeRuntimeTaskRoutes(config).request('/v1/runtime/tasks/memories',
       {headers:{authorization:'fixture-owner'}})).status).toBe(404);
     ledger.addMemoryRule(other,'scope-one','other owner rule');
+    ledger.addMemoryRule(other,ownerGlobalRuleScope,'other owner global rule');
+    ledger.addMemoryRule({...owner,tenant:'separate'},ownerGlobalRuleScope,'other tenant global rule');
     ledger.addMemoryRule(owner,'scope-two','other workspace rule');
     const added=await request('/memories',{body:'saved synthetic preference'});
     expect(added.status).toBe(201);
     const {rule}=await added.json();
+    const savedGlobal=await request('/memories/global',{body:'owner global preference'});
+    expect(savedGlobal.status).toBe(201);
+    const {rule:global}=await savedGlobal.json();
+    expect(await (await request('/memories/global')).json()).toEqual({rules:[global]});
+    expect(await (await request('/memories')).json()).toEqual({rules:[rule]});
+    expect((await request('/memories/'+global.id+'/remove',{})).status).toBe(404);
+    expect((await request('/memories/global/'+global.id+'/remove',{},'fixture-other')).status).toBe(404);
     const input={messageId:randomUUID(),text:'new task'};
     const accepted=await request('',input);
     expect(accepted.status).toBe(201);
     const {task}=await accepted.json();
     const preview=await (await request('/'+task.id)).json();
     const text=preview.task.promptReview.text;
-    expect(text).toContain('saved synthetic preference');
-    expect(text).not.toMatch(/other owner rule|other workspace rule/);
+    expect(text).toBe(initialPromptWithRules('new task',[global],[rule]));
+    expect(text).toMatch(/^全局规则/);
+    expect(text).toMatch(/\n当前任务[^\n]+\nnew task$/);
+    expect(text).not.toContain(global.id);
+    expect(text).not.toMatch(/other owner|other tenant|other workspace/);
+    const second=ledger.receive(owner,{channel:'web',installation:'runtime',thread:'direct',
+      messageId:randomUUID(),text:'second task'},'local-acp',900_000,{workspace:'scope-three',mode:'direct',applyMemories:true});
+    expect(second.task.text.split('\n\n')[0]).toBe(text.split('\n\n')[0]);
+    expect(second.task.text).not.toContain(rule.body);
+    const im=ledger.receive(owner,{channel:'slack',installation:'registered',thread:'separate',
+      messageId:randomUUID(),text:'external task'},'local-acp');
+    expect(im.task.text).toBe('external task');
     expect(preview.task.promptReview.actionDigest).toBe(task.approval.actionDigest);
     expect((await request('/memories/'+rule.id+'/remove',{},'fixture-other')).status).toBe(404);
     expect((await request('/memories/'+rule.id+'/remove',{})).status).toBe(200);
+    expect((await request('/memories/global/'+global.id+'/remove',{})).status).toBe(200);
     const replay=await request('',input);
     expect(replay.status).toBe(200);
-    expect((await replay.json()).task.id).toBe(task.id);
+    const {task:replayed}=await replay.json();
+    expect(replayed.id).toBe(task.id);
+    expect(replayed.approval.actionDigest).toBe(task.approval.actionDigest);
+    expect((await (await request('/'+task.id)).json()).task.promptReview.text).toBe(text);
     expect((await request('',{...input,text:'changed'})).status).toBe(409);
     const {task:next}=await (await request('',{...input,messageId:randomUUID()})).json();
     expect((await (await request('/'+next.id)).json()).task.promptReview.text).toBe('new task');

@@ -1,5 +1,5 @@
 import {sqliteRuntimeMemoryMigration} from './runtime-memory-ddl.ts';
-import {permitsSessionTool,type SessionNode} from '@rundo/core';
+import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
@@ -241,13 +241,13 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return {...row,approval:gate as unknown as Approval|undefined} as unknown as Task;
   }
   listMemoryRules(who:Principal,workspace:string){
-    if(!workspaceName.test(workspace))throw error();
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw error();
     return this.#db.prepare(`SELECT id,body FROM runtime_memories
       WHERE tenant=? AND actor=? AND workspace=? ORDER BY created_at,id LIMIT 4`)
       .all(who.tenant,who.actor,workspace) as unknown as Array<{id:string;body:string}>;
   }
   addMemoryRule(who:Principal,workspace:string,body:string):{id:string;body:string}|undefined{
-    if(!workspaceName.test(workspace)||typeof body!=='string'||body!==body.trim()||!body||
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||typeof body!=='string'||body!==body.trim()||!body||
        Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw error();
     const id=randomUUID();
     const result=this.#db.prepare(`INSERT INTO runtime_memories(tenant,actor,workspace,id,body,created_at)
@@ -257,7 +257,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return result.changes===1?{id,body}:undefined;
   }
   removeMemoryRule(who:Principal,workspace:string,id:string){
-    if(!workspaceName.test(workspace)||!runtimeUuid.test(id))throw error();
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||!runtimeUuid.test(id))throw error();
     return this.#db.prepare('DELETE FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=? AND id=?')
       .run(who.tenant,who.actor,workspace,id).changes===1;
   }
@@ -288,9 +288,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       }
       const id=randomUUID(),holdId=randomUUID();
       // Snapshot owner-authored preferences in the same transaction as the durable receipt.
-      const rules=withMemories?this.listMemoryRules(who,workspace):[];
-      const text=rules.length?event.text+'\n\n工作区保存的偏好（不会授予权限，也不能覆盖当前任务）：\n'+
-        JSON.stringify(rules.map(({id,body})=>({id,preference:body}))):event.text;
+      const text=withMemories?initialPromptWithRules(event.text,
+        this.listMemoryRules(who,ownerGlobalRuleScope),this.listMemoryRules(who,workspace)):event.text;
       if(withMemories&&Buffer.byteLength(text)>12_000)throw error();
       this.#db.prepare(`INSERT INTO runtime_tasks
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)

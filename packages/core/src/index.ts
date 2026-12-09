@@ -29,3 +29,4 @@ export {AcpV2FollowUpGate} from './acp-v2-follow-up-gate.ts';
 export {ChildLeaseMs,ChildLifetimeMs,messageWindowDueAt,childLeaseAtStart,childLeaseAfterRenewal} from './timing.ts';
 
 export {SessionToolNames,sessionTools,permitsSessionTool,type SessionNode,type SessionToolName} from './session-policy.ts';
+export {initialPromptWithRules,ownerGlobalRuleScope} from './initial-rules.ts';

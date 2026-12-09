@@ -1,5 +1,5 @@
 import {createInterface} from 'node:readline';
-const mode=process.argv[2];
+const mode=process.argv[2],firstPrompt=process.argv[3]?Buffer.from(process.argv[3],'base64').toString('utf8'):'first';
 const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
 const sessionId='live-fixture';
 const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n');
@@ -29,7 +29,7 @@ for await(const line of lines){
   }else if(stage===1&&method==='session/new'&&params.mcpServers.length===0){
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    params.idempotencyKey.endsWith(':start')&&params.prompt[0]?.text==='first'){
+    params.idempotencyKey.endsWith(':start')&&params.prompt[0]?.text===firstPrompt){
     turn(id,'initial','first');
     if(mode==='queue'||mode==='annotation')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),mode==='annotation'?3000:750);
   }else if(stage===3&&mode==='steer'&&method==='session/cancel'&&params.sessionId===sessionId&&id===undefined){

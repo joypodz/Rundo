@@ -1,3 +1,4 @@
+import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from './runtime-memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
@@ -210,13 +211,13 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   }
   get(who:Principal,id:string){return this.#get(this.#db,who,id);}
   async #memoryRules(tx:Query,who:Principal,workspace:string){
-    if(!workspaceName.test(workspace))throw invalid();
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw invalid();
     return (await tx.query<{id:string;body:string}>(`SELECT id,body FROM rundo_runtime_memories
       WHERE tenant=$1 AND actor=$2 AND workspace=$3 ORDER BY created_at,id LIMIT 4`,[who.tenant,who.actor,workspace])).rows;
   }
   listMemoryRules(who:Principal,workspace:string){return this.#memoryRules(this.#db,who,workspace);}
   addMemoryRule(who:Principal,workspace:string,body:string){
-    if(!workspaceName.test(workspace)||typeof body!=='string'||body!==body.trim()||!body||
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||typeof body!=='string'||body!==body.trim()||!body||
        Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw invalid();
     return this.#db.transaction(async tx=>{
       const now=await this.#now(tx),id=randomUUID();
@@ -229,7 +230,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     });
   }
   removeMemoryRule(who:Principal,workspace:string,id:string){
-    if(!workspaceName.test(workspace)||!/^[0-9a-f-]{36}$/.test(id))throw invalid();
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||!/^[0-9a-f-]{36}$/.test(id))throw invalid();
     return this.#db.transaction(async tx=>{
       await this.#now(tx);
       const {rows}=await tx.query('DELETE FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3 AND id=$4 RETURNING id',
@@ -262,9 +263,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       // still succeed after rules are deleted or replaced by longer text.
       const previous=await findReceipt();
       if(previous)return previous;
-      const rules=withMemories?await this.#memoryRules(tx,who,session.workspace):[];
-      const text=rules.length?event.text+'\n\n工作区保存的偏好（不会授予权限，也不能覆盖当前任务）：\n'+
-        JSON.stringify(rules.map(({id,body})=>({id,preference:body}))):event.text;
+      const text=withMemories?initialPromptWithRules(event.text,
+        await this.#memoryRules(tx,who,ownerGlobalRuleScope),await this.#memoryRules(tx,who,session.workspace)):event.text;
       if(withMemories&&Buffer.byteLength(text)>12_000)throw invalid();
       const {rows}=await tx.query<{id:string}>(`INSERT INTO rundo_runtime_tasks
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)

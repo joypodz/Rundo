@@ -1,3 +1,4 @@
+import {ownerGlobalRuleScope} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
@@ -98,20 +99,23 @@ export function makeRuntimeTaskRoutes(config:Config){
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
     c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
   if(memories){
-    app.get('/v1/runtime/tasks/memories',async c=>c.json({rules:await memories.store.listMemoryRules(c.get('actor'),memories.workspace)}));
-    app.post('/v1/runtime/tasks/memories',async c=>{
-      const body=z.strictObject({body:memoryText}).safeParse(await c.req.json().catch(()=>null));
-      if(!body.success)return c.json({error:'规则格式无效'},400);
-      try{
-        const rule=await memories.store.addMemoryRule(c.get('actor'),memories.workspace,body.data.body);
-        return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
-      }catch{return c.json({error:'规则格式无效'},400);}
-    });
-    app.post('/v1/runtime/tasks/memories/:id/remove',async c=>{
-      const rule=id.safeParse(c.req.param('id'));
-      return rule.success&&await memories.store.removeMemoryRule(c.get('actor'),memories.workspace,rule.data)?
-        c.json({removed:true}):c.json({error:'规则不存在'},404);
-    });
+    for(const [suffix,scope] of [['',memories.workspace],['/global',ownerGlobalRuleScope]] as const){
+      const route='/v1/runtime/tasks/memories'+suffix;
+      app.get(route,async c=>c.json({rules:await memories.store.listMemoryRules(c.get('actor'),scope)}));
+      app.post(route,async c=>{
+        const body=z.strictObject({body:memoryText}).safeParse(await c.req.json().catch(()=>null));
+        if(!body.success)return c.json({error:'规则格式无效'},400);
+        try{
+          const rule=await memories.store.addMemoryRule(c.get('actor'),scope,body.data.body);
+          return rule?c.json({rule},201):c.json({error:'规则重复或已达到 4 条上限'},409);
+        }catch{return c.json({error:'规则格式无效'},400);}
+      });
+      app.post(route+'/:id/remove',async c=>{
+        const rule=id.safeParse(c.req.param('id'));
+        return rule.success&&await memories.store.removeMemoryRule(c.get('actor'),scope,rule.data)?
+          c.json({removed:true}):c.json({error:'规则不存在'},404);
+      });
+    }
   }
   app.post('/v1/runtime/tasks',async c=>{
     const parsed=create.safeParse(await c.req.json().catch(()=>null));

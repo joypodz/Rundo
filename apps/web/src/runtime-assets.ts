@@ -18,8 +18,10 @@ export const runtimeHtml=`<!doctype html>
 <details id="settings-session" open><summary>主会话编排</summary>
 <label>新任务默认模式<select id="preferences-mode"><option value="direct">单兵直连</option><option value="orchestrate">智能分派</option></select></label>
 <label>默认工作台视图<select id="preferences-pane"><option value="session">会话与终端</option><option value="artifacts">产物与变更</option><option value="browser">云浏览器</option></select></label>
-<div id="memory-settings" hidden><h3>工作区记忆规则</h3>
-<p>手动保存的偏好会出现在新 Web 任务的审批预览里。删除不影响已提交的任务。</p>
+<div id="memory-settings" hidden><h3>首轮规则</h3>
+<p>新 Web 任务会在审批前冻结规则。仅在首轮指令中使用，不写入项目文件。</p>
+<label>规则范围<select id="memory-scope">
+<option value="workspace">当前项目</option><option value="global">我的全局规则</option></select></label>
 <ul id="memory-rules"></ul><label>新规则<textarea id="memory-text" maxlength="512" rows="2"></textarea></label>
 <button id="memory-add" type="button">添加规则</button><p id="memory-feedback" role="status"></p></div>
 </details>
@@ -1040,33 +1042,39 @@ find('preferences-spend').addEventListener('click',()=>{
   find('preferences-dialog').close();
   find('spend-settings').click();
 });
+const memoryRoute=()=>'/v1/runtime/tasks/memories'+(find('memory-scope').value==='global'?'/global':'');
 async function loadMemoryRules(epoch){
-  const request=++memoryRead;
+  const request=++memoryRead,route=memoryRoute(),list=find('memory-rules');
+  list.replaceChildren();
   try{
-    const {rules}=await call('/v1/runtime/tasks/memories');
-    if(epoch!==preferencesEpoch||request!==memoryRead)return;
-    const list=find('memory-rules');list.replaceChildren();
+    const {rules}=await call(route);
+    if(epoch!==preferencesEpoch||request!==memoryRead||route!==memoryRoute())return;
     for(const rule of rules){
       const item=document.createElement('li');item.textContent=rule.body+' ';
       item.append(button('删除',async()=>{
-        if(epoch!==preferencesEpoch)return;
-        try{await call('/v1/runtime/tasks/memories/'+rule.id+'/remove',{});await loadMemoryRules(epoch);}
-        catch{if(epoch===preferencesEpoch)find('memory-feedback').textContent='未能删除这条规则。';}
+        if(epoch!==preferencesEpoch||route!==memoryRoute())return;
+        try{await call(route+'/'+rule.id+'/remove',{});if(route===memoryRoute())await loadMemoryRules(epoch);}
+        catch{if(epoch===preferencesEpoch&&route===memoryRoute())find('memory-feedback').textContent='未能删除这条规则。';}
       }));
       list.append(item);
     }
   }catch{if(epoch===preferencesEpoch&&request===memoryRead)find('memory-feedback').textContent='暂时无法读取规则。';}
 }
+find('memory-scope').addEventListener('change',()=>{
+  find('memory-feedback').textContent='';find('memory-text').value='';
+  if(features.memories)void loadMemoryRules(preferencesEpoch);
+});
 find('memory-add').addEventListener('click',async()=>{
-  const epoch=preferencesEpoch,control=find('memory-add'),input=find('memory-text'),feedback=find('memory-feedback');
+  const epoch=preferencesEpoch,control=find('memory-add'),input=find('memory-text'),scope=find('memory-scope'),
+    feedback=find('memory-feedback'),route=memoryRoute();
   if(control.disabled||!features.memories||!input.value.trim())return;
-  control.disabled=true;feedback.textContent='';
+  control.disabled=scope.disabled=true;feedback.textContent='';
   try{
-    await call('/v1/runtime/tasks/memories',{body:input.value});
+    await call(route,{body:input.value});
     if(epoch!==preferencesEpoch)return;
     input.value='';await loadMemoryRules(epoch);
-  }catch{if(epoch===preferencesEpoch)feedback.textContent='未能添加：规则不能重复，最多 4 条，每条最多 512 字节。';}
-  finally{if(epoch===preferencesEpoch)control.disabled=false;}
+  }catch{if(epoch===preferencesEpoch)feedback.textContent='未能添加：规则不能重复，每个范围最多 4 条，每条最多 512 字节。';}
+  finally{if(epoch===preferencesEpoch)control.disabled=scope.disabled=false;}
 });
 find('preferences-open').addEventListener('click',()=>{
   if(!ownerPreferences)return;
@@ -1103,6 +1111,7 @@ find('connect').addEventListener('submit',async event=>{
   ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;clearDevices();
   find('memory-settings').hidden=true;find('memory-text').value='';find('memory-feedback').textContent='';
   find('memory-rules').replaceChildren();find('memory-add').disabled=false;
+  find('memory-scope').value='workspace';find('memory-scope').disabled=false;
   const prefs=find('preferences-dialog');if(prefs.open)prefs.close();
   find('preferences-open').hidden=true;clearInbox();closeCapsules();capsuleItems=[];renderCapsules();find('capsule-controls').hidden=true;token=value;find('token').value='';submit.hidden=true;draft=undefined;choose('');
   const ownCycle=cycle;
