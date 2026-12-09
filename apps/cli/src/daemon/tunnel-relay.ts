@@ -1,6 +1,7 @@
 import {once} from 'node:events';
 import {setTimeout as pause} from 'node:timers/promises';
 import {type tunnelClient,type TunnelCommand} from './sse-post-client.ts';
+import type {RelayJournal,WatchCheckpoint} from './tunnel-journal.ts';
 import {tunnelBatchSender,tunnelOutbox} from './tunnel-outbox.ts';
 
 type Transport=ReturnType<typeof tunnelClient>;
@@ -10,14 +11,24 @@ type ReadObservation=()=>Promise<Observation|undefined>;
 const bad=()=>Error('设备命令结果尚不确定，未自动重派');
 
 export function tunnelRelay(transport:Transport,options:Readonly<{
-  lastCommand:number;lastEvent:number;
+  lastCommand:number;lastEvent:number;journal?:RelayJournal;
   observe?(command:Readonly<TunnelCommand>):ReadObservation|undefined;
   apply(command:Readonly<TunnelCommand>,stop:AbortSignal):Promise<Decision>;
 }>){
   if(!Number.isSafeInteger(options.lastCommand)||options.lastCommand<0)throw bad();
-  const outbox=tunnelOutbox(options.lastEvent);
-  const post=tunnelBatchSender(outbox,(events,signal)=>transport.post(events,signal));
-  let commandCursor=options.lastCommand,used=false;
+  const saved=options.journal?.previous;
+  if(saved&&(saved.commandInFlight!==false||!Number.isSafeInteger(saved.lastCommand)||
+    saved.lastCommand<options.lastCommand||!saved.outbox||!Array.isArray(saved.watching)||saved.watching.length>32))throw bad();
+  const outbox=tunnelOutbox(options.lastEvent,options.journal?Date.now:undefined,saved?.outbox);
+  let commandCursor=saved?.lastCommand??options.lastCommand,used=false,commandInFlight=false;
+  const watchStates=new Map<string,WatchCheckpoint>();
+  for(const item of saved?.watching??[]){
+    if(!item||typeof item.running!=='boolean'||!Number.isSafeInteger(item.until)||item.until<0||
+      !item.command||item.command.kind!=='TASK_DISPATCH'||!Number.isSafeInteger(item.command.seq)||
+      item.command.seq<1||item.command.seq>commandCursor||watchStates.has(item.command.taskId)||
+      !options.observe?.(item.command))throw bad();
+    if(item.until>Date.now())watchStates.set(item.command.taskId,item);
+  }
   return Object.freeze({
     get lastCommand(){return commandCursor;},
     async run(signal:AbortSignal){
@@ -28,31 +39,41 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
       let operationalFailure:unknown;
       const hold=async(ms:number)=>{try{await pause(ms,undefined,{signal:stop});}catch{/* caller checks stop */}};
       let changed=new AbortController();
-      const enqueue=(kind:Decision|Observation,taskId:string)=>{
-        outbox.put({kind,taskId});
-        const notify=changed;changed=new AbortController();notify.abort();
+      const persist=()=>{
+        if(!options.journal)return;
+        try{options.journal.save({lastCommand:commandCursor,commandInFlight,outbox:outbox.checkpoint(),watching:[...watchStates.values()]});}
+        catch(error){operationalFailure=error;own.abort();throw error;}
       };
+      const post=tunnelBatchSender(outbox,(events,signal)=>{
+        // Record the exact sealed slice before the network can commit it.
+        persist();return transport.post(events,signal);
+      },persist);
+      const wakeSender=()=>{const notify=changed;changed=new AbortController();notify.abort();};
       // At most one bounded read-only watcher per accepted binding; it never creates cloud commands.
       const watching=new Map<string,Promise<void>>();
       function watch(command:TunnelCommand){
         if(watching.has(command.taskId)||watching.size>=32)return;
-        const read=options.observe?.(command);
-        if(!read)return;
+        const read=options.observe?.(command),checkpoint=watchStates.get(command.taskId);
+        if(!read||!checkpoint)return;
+        const until=performance.now()+Math.min(180_000,Math.max(0,checkpoint.until-Date.now()));
         watching.set(command.taskId,(async()=>{
-          const deadline=performance.now()+180_000;
-          let last:Observation|undefined;
-          while(!stop.aborted&&performance.now()<deadline){
+          while(!stop.aborted&&performance.now()<until){
             let current:Observation|undefined;
             try{current=await read();}catch{/* A failed read is not a terminal result. */}
             if(stop.aborted)return;
-            if(current&&current!==last){
+            const previous=watchStates.get(command.taskId);
+            if(current&&previous&&!(current==='running'&&previous.running)){
               if(!outbox.canAccept())return;
-              enqueue(current,command.taskId);
-              last=current;
+              outbox.put({kind:current,taskId:command.taskId});
+              if(current==='running')watchStates.set(command.taskId,{...previous,running:true});
+              else watchStates.delete(command.taskId);
+              // Recording the observation and its next sequence is one journal update.
+              persist();wakeSender();
               if(current!=='running')return;
             }
             await hold(250);
           }
+          if(!stop.aborted){watchStates.delete(command.taskId);persist();}
         })().catch(error=>{if(!stop.aborted){operationalFailure=error;own.abort();}}).finally(()=>watching.delete(command.taskId)));
       }
       const sending=(async()=>{
@@ -77,6 +98,7 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
         }
       })().catch(error=>{operationalFailure=error;own.abort();});
       try{
+        for(const {command} of watchStates.values())watch(command);
         let faults=0;
         while(!stop.aborted&&faults<4){
           try{
@@ -86,10 +108,16 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
               // A command is never invoked if its receipt cannot be queued.
               if(!outbox.canAccept()){operationalFailure=bad();own.abort();break;}
               try{
+                commandInFlight=true;persist();
                 const decision=await options.apply(Object.freeze({...command}),stop);
                 if(!['accepted','refused'].includes(decision))throw bad();
-                enqueue(decision,command.taskId);
-                commandCursor=command.seq;faults=0;
+                outbox.put({kind:decision,taskId:command.taskId});
+                commandCursor=command.seq;commandInFlight=false;faults=0;
+                if(decision==='accepted'&&command.kind==='TASK_DISPATCH'&&!watchStates.has(command.taskId)&&
+                  watchStates.size<32&&options.observe?.(command))
+                  watchStates.set(command.taskId,{command:Object.freeze({...command}),running:false,until:Date.now()+180_000});
+                // The cursor, exact receipt, and any observation registration become durable together.
+                persist();wakeSender();
                 if(decision==='accepted'&&command.kind==='TASK_DISPATCH')watch(command);
               }catch(error){
                 // A local handler may have applied the operation before failing. Never replay it blindly.

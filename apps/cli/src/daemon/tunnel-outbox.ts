@@ -3,14 +3,29 @@ type Event=Readonly<{kind:(typeof deviceEventKinds)[number];taskId:string}>;
 type WireEvent=Event&Readonly<{seq:number}>;
 type Batch=readonly WireEvent[];
 type Slot=Readonly<{event:WireEvent;born:number}>;
+export type OutboxCheckpoint=Readonly<{cursor:number;observed:number;waiting:readonly Slot[];sealedCount:number}>;
 const taskKey=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
 const maxSlots=128,maxBatch=16,delayMs=50,maxOfflineMs=180_000;
 const invalid=()=>Error('设备回执队列无法恢复');
 
-export function tunnelOutbox(from=0,clock=()=>performance.now()){
+export function tunnelOutbox(from=0,clock=()=>performance.now(),saved?:OutboxCheckpoint){
   if(!Number.isSafeInteger(from)||from<0)throw invalid();
   let cursor=from,observed=0,sealed:Batch|undefined,expired=false;
   const waiting:Slot[]=[];
+  if(saved){
+    const {waiting:items,sealedCount}=saved;
+    if(!Number.isSafeInteger(saved.cursor)||saved.cursor<from||!Number.isFinite(saved.observed)||saved.observed<0||
+      !Array.isArray(items)||items.length>maxSlots||!Number.isInteger(sealedCount)||sealedCount<0||
+      sealedCount>Math.min(maxBatch,items.length)||saved.cursor-items.length<from)throw invalid();
+    cursor=saved.cursor;observed=saved.observed;
+    for(const [i,slot] of items.entries()){
+      if(!slot||!Number.isFinite(slot.born)||slot.born<0||slot.born>observed||
+        (i>0&&slot.born<items[i-1].born)||!slot.event||slot.event.seq!==cursor-items.length+i+1||
+        !deviceEventKinds.includes(slot.event.kind)||typeof slot.event.taskId!=='string'||!taskKey.test(slot.event.taskId))throw invalid();
+      waiting.push({born:slot.born,event:Object.freeze({seq:slot.event.seq,kind:slot.event.kind,taskId:slot.event.taskId})});
+    }
+    if(sealedCount)sealed=Object.freeze(waiting.slice(0,sealedCount).map(slot=>slot.event));
+  }
   function now(){
     const seen=clock();
     if(!Number.isFinite(seen)||seen<0)throw invalid();
@@ -22,6 +37,10 @@ export function tunnelOutbox(from=0,clock=()=>performance.now()){
     return observed;
   }
   return Object.freeze({
+    checkpoint():OutboxCheckpoint{
+      if(expired)throw invalid();
+      return {cursor,observed,waiting:[...waiting],sealedCount:sealed?.length??0};
+    },
     canAccept(){now();return !expired&&waiting.length<maxSlots&&cursor<Number.MAX_SAFE_INTEGER;},
     put(entry:Event){
       const born=now();
@@ -55,7 +74,7 @@ export function tunnelOutbox(from=0,clock=()=>performance.now()){
 }
 
 export function tunnelBatchSender(outbox:ReturnType<typeof tunnelOutbox>,
-  post:(events:Batch,signal?:AbortSignal)=>Promise<Readonly<{acceptedThrough:number}>>){
+  post:(events:Batch,signal?:AbortSignal)=>Promise<Readonly<{acceptedThrough:number}>>,onAcknowledged?:()=>void){
   let pending:Promise<boolean>|undefined;
   return Object.freeze({
     flush(signal?:AbortSignal){
@@ -64,6 +83,7 @@ export function tunnelBatchSender(outbox:ReturnType<typeof tunnelOutbox>,
       if(!batch||signal?.aborted)return Promise.resolve(false);
       return pending=Promise.resolve().then(()=>post(batch,signal)).then(ack=>{
         if(!outbox.acknowledge(batch,ack.acceptedThrough))throw invalid();
+        onAcknowledged?.();
         return true;
       }).finally(()=>{pending=undefined;});
     },

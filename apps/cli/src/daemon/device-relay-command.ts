@@ -4,6 +4,7 @@ import {isAbsolute} from 'node:path';
 import {daemonRuntimeLaunch,daemonRuntimeStatus,localLaunchGrant,localTaskId,type LocalLaunchGrant,type LocalTaskOperation,type LocalTaskStatus} from './runtime-bridge.ts';
 import {tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelRelay} from './tunnel-relay.ts';
+import {openRelayJournal} from './tunnel-journal.ts';
 
 type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant;observe?:true}>;
 type RelayConfig=Readonly<{
@@ -99,18 +100,19 @@ async function readPrivate(path:string){
 }
 
 export async function runDeviceRelay(path:string,localToken:string){
-  let stop:AbortController|undefined;
+  let stop:AbortController|undefined,journal:Awaited<ReturnType<typeof openRelayJournal>>|undefined;
   const finish=()=>stop?.abort();
   try{
     const config=await readPrivate(path);
     const local=daemonRuntimeStatus(String(config.port),localToken);
     if(!local)throw fail();
     const transport=tunnelClient(config.origin,{nodeId:config.nodeId,leaseId:config.leaseId},config.token);
-    const relay=tunnelRelay(transport,{lastCommand:config.lastCommand,lastEvent:config.lastEvent,observe:scopedDeviceObservation(config,local),apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
+    journal=await openRelayJournal(path,JSON.stringify(config));
+    const relay=tunnelRelay(transport,{journal,lastCommand:config.lastCommand,lastEvent:config.lastEvent,observe:scopedDeviceObservation(config,local),apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
     stop=new AbortController();
     process.once('SIGINT',finish);process.once('SIGTERM',finish);
     await relay.run(stop.signal);
     return {stopped:true,lastCommand:relay.lastCommand};
   }catch{throw fail();}
-  finally{process.off('SIGINT',finish);process.off('SIGTERM',finish);}
+  finally{process.off('SIGINT',finish);process.off('SIGTERM',finish);journal?.close();}
 }
