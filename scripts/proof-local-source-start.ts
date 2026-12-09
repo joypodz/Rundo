@@ -16,9 +16,10 @@ import {promisify} from 'node:util';
 if(process.platform==='win32')throw Error('This source-start proof requires a Unix-like host');
 const args=process.argv.slice(2),longTurn=args.length===1&&args[0]==='--long-turn';
 const webRollback=args.length===1&&args[0]==='--rollback-web';
+const webUp=args.length===1&&args[0]==='--web-up';
 const retirement=args.length===1&&args[0]==='--retirement';
 const rollback=webRollback||args.length===1&&args[0]==='--rollback';
-if(args.length&&!longTurn&&!rollback&&!retirement)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback|--rollback-web|--retirement]');
+if(args.length&&!longTurn&&!rollback&&!retirement&&!webUp)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback|--rollback-web|--retirement|--web-up]');
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
@@ -58,8 +59,15 @@ try{
     workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':rollback?'rollback-clear':'proved-terminal'],
     searchPath:[workspace],...(retirement?{handoffExitProof:true}:{}),...(rollback?{gitRollback:'exclusive-worktree'}:{}),
   }}),{mode:0o600,flag:'wx'});
-  const child=spawn(executable,['--import',guard,file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
-    {env,cwd:root,stdio:['ignore','pipe','pipe']});
+  if(webUp){
+    const missing=join(root,'not-initialized');
+    await assert.rejects(run(executable,[bundle,'up','--web'],{
+      env:{...env,RUNDO_HOME:missing},cwd:root,timeout:5000,
+    }),/未能启动本机生产运行端/);
+    await assert.rejects(lstat(missing),{code:'ENOENT'});
+  }
+  const start=webUp?[bundle,'up','--web']:[file('../apps/server/src/production-local-cli.ts'),'--config',configuration];
+  const child=spawn(executable,['--import',guard,...start],{env,cwd:root,stdio:['ignore','pipe','pipe']});
   const closed=once(child,'close');
   void closed.catch(()=>{});
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
@@ -74,9 +82,10 @@ try{
       const rejected=blocked.match(/RUNDO_PRODUCTION_IMPORT_GUARD:[^\r\n]{0,200}/)?.[0];
       throw Error(rejected??'The isolated production Web process closed before reporting readiness.');
     })]);
-    const {ready,url}=JSON.parse(line) as {ready:boolean;url:string};
+    const {ready,url,chat}=JSON.parse(line) as {ready:boolean;url:string;chat?:string};
     assert.equal(ready,true);
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(chat,webUp?url+'/chat':undefined);
     const send=async(path:string,body?:object,authorized=true)=>fetch(url+path,{
       method:body?'POST':'GET',signal,redirect:'error',
       headers:{...(authorized?{authorization:'Bearer rundo-owner-'+token}:{}),'content-type':'application/json'},
@@ -196,6 +205,10 @@ try{
     child.kill('SIGTERM');
     assert.doesNotMatch(blocked,/RUNDO_PRODUCTION_IMPORT_GUARD/);
     assert.deepEqual(await closed,[0,null]);
+    if(webUp){
+      await assert.rejects(fetch(url+'/healthz',{signal:AbortSignal.timeout(1000),redirect:'error'}));
+      console.log('构建版 rundo up --web：从其他工作目录前台启动、输出聊天地址、等待审批、处理终态并优雅停止。');
+    }
     console.log('源码启动验收通过：生产 CLI 初始化、独立回环 Web、SQLite 启动审批与合成 ACP 终态；生产进程未加载验收替身模块。');
     if(longTurn)console.log('已验证生产 ACP 任务跨过原 30 秒上限后继续运行，并保存真实终态回执。');
   }finally{

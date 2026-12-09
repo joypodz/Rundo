@@ -36,19 +36,19 @@ node apps/cli/dist/rundo.mjs daemon init
 node apps/cli/dist/rundo.mjs init --web-codex /absolute/test-workspace "$(command -v codex-acp)"
 ```
 
-这只生成私有 `server.json`，不会覆盖旧配置，也不会安装、传递密钥、登录或运行 Agent。继续使用下面的正式 Web 启动命令。在浏览器里先核对 ACP 握手与认证，再批准真实任务。
+这只生成私有 `server.json`，不会覆盖旧配置，也不会安装、传递密钥、登录或运行 Agent。接着运行下面的 Web 启动命令。在浏览器里先核对 ACP 握手与认证，再批准真实任务。
 
 **其他 Agent 或手动配置：** 在 `$RUNDO_HOME/server.json` 中保存 [本机运行端配置示例](docs/v21-local-acceptance.md#2-受控的本机-agent)。将 `directory` 改为上面得到的绝对路径，`agent.root` 指向独立的测试工作区，`agent.executable` 和 `args` 指向你已安装、可信且支持 ACP v2 的适配器。路径须为无符号链接的物理路径；配置仅供当前用户读取。没有 Agent 账号时，可跳过真实 Agent 验收，运行下文的 Mock 演练。
 
 ```sh
-node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
+node apps/cli/dist/rundo.mjs up --web
 ```
 
-访问输出地址的 `/` 打开生产工作台，访问 `/chat` 进入纯对话。旧的生产 `/runtime/` 以及演练 `/web`、`/console` 不再提供。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。聊天底栏可核对权限策略和已登记 Agent 的握手、认证状态；未上报的模型或推理档位不会被猜测，也没有自动编辑或完全访问的开关。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
+它读取当前 `RUNDO_HOME` 下已有的 `server.json`，在前台打印工作台地址和 `/chat` 地址；不会打开浏览器、重新登记或自动批准任务。脱离源码目录的独立 CLI 不含 Web 服务。旧的生产 `/runtime/` 以及演练 `/web`、`/console` 不再提供。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。聊天底栏可核对权限策略和已登记 Agent 的握手、认证状态；未上报的模型或推理档位不会被猜测，也没有自动编辑或完全访问的开关。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
 
 三个入口不要混用：
 
-- `node apps/server/src/production-local-cli.ts --config …` 启动 **Web 工作台和运行端**。
+- `node apps/cli/dist/rundo.mjs up --web` 启动 **Web 工作台和运行端**。旧的 `node apps/server/src/production-local-cli.ts --config …` 仍可用于显式配置路径。
 - `node apps/cli/dist/rundo.mjs up --local` 启动 **同机 Daemon**，不会启动 Web；如另验 Unix socket，请用短的物理私有目录。
 - `pnpm rundo up --local` 启动 **仓库 Mock 演练**，不是构建后的生产 CLI。
 

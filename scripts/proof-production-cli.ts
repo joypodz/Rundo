@@ -31,6 +31,7 @@ try{
   assert.equal(planned.available,false);
   assert.equal(planned.authStatus,'not-checked');
   if(process.platform!=='win32'){
+    await assert.rejects(cli('up','--web'),/需要已安装依赖的 Rundo 源码目录|支持 macOS 和 Linux/);
     const initialized=JSON.parse((await cli('init')).stdout);
     assert.deepEqual(initialized,{ready:true,created:true});
     assert.equal((await lstat(join(config,'local.token'))).mode&0o777,0o600);
