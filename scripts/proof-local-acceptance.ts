@@ -89,7 +89,40 @@ try{
       await page.getByRole('button',{name:'检查 Codex 接入'}).click();
       await page.getByText('ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。',{exact:true}).waitFor();
       assert.deepEqual(await methods(),probe);
-      await page.getByRole('button',{name:'交给 Agent'}).click();
+      if(dev){
+        const taskCollection=url.origin+'/v1/runtime/tasks';
+        let posted=0,commit=false;
+        await page.route(taskCollection,async(route:{request():{method():string;headers():Record<string,string>};fetch(options:{headers:Record<string,string>}):Promise<{status():number}>;abort():Promise<void>;continue():Promise<void>})=>{
+          if(route.request().method()!=='POST')return route.continue();
+          posted++;
+          // Playwright's API request is not itself a browser fetch; forward the same-origin marker.
+          if(commit)assert.equal((await route.fetch({headers:{...route.request().headers(),'sec-fetch-site':'same-origin'}})).status(),201);
+          await route.abort();
+        });
+        await page.getByRole('button',{name:'交给 Agent'}).click();
+        await page.getByRole('button',{name:'重试委派'}).waitFor();
+        await page.reload();
+        await page.getByText('上次委派尚未确认。请先核对工作台；没有自动重发。',{exact:true}).waitFor();
+        assert.equal(await page.getByRole('button',{name:'交给 Agent'}).isDisabled(),true);
+        assert.equal(await page.locator('#chat-message').inputValue(),'');
+        assert.equal(posted,1);
+        await page.locator('#chat-message').fill('现在有几个任务在跑？');
+        await page.getByRole('button',{name:'发送'}).click();
+        await page.getByText('只回答问题，未提交任务。',{exact:true}).waitFor();
+        page.once('dialog',(dialog:{accept():Promise<void>})=>dialog.accept());
+        await page.getByRole('button',{name:'停止核对'}).click();
+        commit=true;
+        await page.locator('#chat-message').fill('只回复验收结果，不读写文件。');
+        await page.getByRole('button',{name:'交给 Agent'}).click();
+        await page.getByRole('button',{name:'重试委派'}).waitFor();
+        const storage=await page.evaluate(()=>sessionStorage.getItem('rundo:loopback-dev-pending'));
+        assert.match(storage??'',/^[a-f0-9-]{36}$/);
+        await page.reload(); // The server committed; only the browser acknowledgement was dropped.
+        await page.getByRole('button',{name:'批准执行'}).waitFor();
+        assert.equal(await page.locator('#chat-recent li').count(),1);
+        assert.equal(await page.evaluate(()=>sessionStorage.getItem('rundo:loopback-dev-pending')),null);
+        assert.equal(posted,2);
+      }else await page.getByRole('button',{name:'交给 Agent'}).click();
       await page.getByRole('button',{name:'批准执行'}).waitFor();
       assert.deepEqual(await methods(),probe);
       await page.getByRole('button',{name:'批准执行'}).click();

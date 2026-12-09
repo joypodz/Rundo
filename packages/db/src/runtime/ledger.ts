@@ -444,6 +444,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     if(!row)throw error();
     return Number(row.watermark);
   }
+  webReceipt(who:Principal,messageId:string,driverId:string){
+    return this.#db.prepare(`SELECT id FROM runtime_tasks
+      WHERE tenant=? AND actor=? AND channel='web' AND installation='runtime'
+        AND thread='direct' AND message_id=? AND driver_id=?`)
+      .get(who.tenant,who.actor,messageId,driverId)?.id as string|undefined;
+  }
   get(who:Principal,id:string){
     const row=this.#db.prepare('SELECT '+phaseFields+' FROM runtime_tasks WHERE '+ownerFilter).get(...whoKey(who,id));
     if(!row)return undefined;

@@ -38,6 +38,15 @@ it('admits actual app requests and executes only the owning approval via synthet
     const {task}=await added.json() as {task:{id:string;approval:{id:string;actionDigest:string}}};
     expect(JSON.stringify(task)).not.toContain(input.text);
     expect((await request(source,input)).status).toBe(200);
+    const receipt=(key:string)=>source+'/submission-receipt?messageId='+key;
+    expect(await (await request(receipt(input.messageId))).json()).toEqual({taskId:task.id});
+    expect((await request(receipt(input.messageId),undefined,'Fixture other')).status).toBe(404);
+    expect((await request(receipt(input.messageId),undefined,'None')).status).toBe(401);
+    expect((await request(receipt(randomUUID()))).status).toBe(404);
+    expect((await request(receipt('untrusted'))).status).toBe(400);
+    const foreignMessageId=randomUUID();
+    db.receive(who,{channel:'web',installation:'runtime',thread:'non-direct',messageId:foreignMessageId,text:input.text},driverId);
+    expect((await request(receipt(foreignMessageId))).status).toBe(404);
     const taskPath=source+'/'+task.id;
     expect((await request(taskPath,undefined,'Fixture other')).status).toBe(404);
     expect((await request(taskPath,undefined,'None')).status).toBe(401);

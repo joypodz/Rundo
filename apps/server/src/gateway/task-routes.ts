@@ -21,7 +21,7 @@ import type {createManualHandoff} from '../session/manual-handoff.ts';
 import {streamRuntimeOutput} from '../session/output-stream.ts';
 import type {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 
-type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'|'reportedSpend'|'spendLimit'|'saveSpendLimit'>;
+type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'webReceipt'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'|'reportedSpend'|'spendLimit'|'saveSpendLimit'>;
 type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMethods[Name]>)=>
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
@@ -221,6 +221,13 @@ export function makeRuntimeTaskRoutes(config:Config){
         {workspace:config.executionWorkspace??orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories)});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate,...execution(who)},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
+  });
+  // Read-only recovery of an authenticated direct Web submission. Never resubmit on a lookup miss.
+  app.get('/v1/runtime/tasks/submission-receipt',async c=>{
+    const messageId=id.safeParse(c.req.query('messageId'));
+    if(!messageId.success)return c.json({error:'接单标识无效'},400);
+    const taskId=await ledger.webReceipt(c.get('actor'),messageId.data,driverId);
+    return taskId?c.json({taskId}):c.json({error:'尚未查到接单记录'},404);
   });
   app.get('/v1/runtime/tasks',async c=>{
     const who=c.get('actor'),tasks=await ledger.inbox(who,driverId,externalSources);

@@ -36,6 +36,7 @@ export function agentChatHtml(surface:ChatSurface){
 <section id="chat-acceptance" aria-label="临时 Codex 验收" hidden>
 <button id="chat-acceptance-check" type="button">检查 Codex 接入</button>
 <p id="chat-acceptance-result" role="status"></p></section>
+<section id="chat-recovery" aria-label="未确认的委派" hidden><button id="chat-recover" type="button">核对上次委派</button> <button id="chat-forget" type="button">停止核对</button></section>
 <form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">提问或填写任务</label>
 <textarea id="chat-message" required maxlength="12000" rows="2" placeholder="例如：现在有几个任务在跑？"></textarea>
 <div class="composer-capsules" aria-label="任务权限与执行体">
@@ -89,6 +90,14 @@ function tabDevToken(value){
     if(value===null)sessionStorage.removeItem(devKey);else sessionStorage.setItem(devKey,value);
   }catch{}
 }
+const pendingKey='rundo:loopback-dev-pending';
+let pendingId,checking=false;
+function tabPending(value){
+  try{if(value===undefined)return sessionStorage.getItem(pendingKey);
+    if(value===null)sessionStorage.removeItem(pendingKey);else sessionStorage.setItem(pendingKey,value);
+  }catch{}
+}
+function clearPending(){pendingId=undefined;tabPending(null);}
 const runningStates=new Set(['queued','submitting','running','cancel_requested']);
 const labels={queued:'已接单',submitting:'等待启动确认',running:'执行中',cancel_requested:'等待停止确认',succeeded:'已完成',failed:'未完成',cancelled:'已取消'};
 const statusText={queued:'任务已保存，等待执行。',submitting:'任务已交给执行端，正在等确认，不必重新发送。',running:'Agent 正在后台处理，你可以发新的任务。',cancel_requested:'已请求取消，正在等待执行端确认。',succeeded:'任务已完成。',failed:'本次任务未能完成，可在工作台查看。',cancelled:'任务已取消。'};
@@ -105,11 +114,13 @@ function ui(){
   if(tag)tag.textContent=who?.fake?'Fake · 不调用真实模型':surface.badge;
   $('connect').hidden=Boolean(who);$('lock').hidden=!who;$('form').hidden=!who;
   $('new').disabled=!who||sending||Boolean(draft);$('send').disabled=!who||sending||Boolean(draft);
-  $('delegate').disabled=!who||sending;$('delegate').textContent=draft?'重试委派':'交给 Agent';
+  $('recovery').hidden=!who||!pendingId||sending;
+  $('recover').disabled=checking;$('forget').disabled=checking;
+  $('delegate').disabled=!who||sending||checking||Boolean(pendingId&&!draft);$('delegate').textContent=draft?'重试委派':'交给 Agent';
   $('message').readOnly=sending||Boolean(draft);
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
-  tabDevToken(null);who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
+  tabDevToken(null);clearPending();checking=false;who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
   talks=[];topic=undefined;talkIndex=0;
   closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
@@ -399,6 +410,27 @@ function decide(row,decision){
   return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
+async function checkPending(){
+  const session=who,prior=pendingId;
+  if(!session?.dev||!prior||checking||sending)return;
+  checking=true;ui();showStatus('正在核对上次委派…');
+  try{
+    const {taskId}=await request(session,tasks+'/submission-receipt?messageId='+encodeURIComponent(prior));
+    if(!same(session)||pendingId!==prior)return;
+    if(typeof taskId!=='string'||!uuid.test(taskId))throw Error('invalid receipt');
+    clearPending();draft=undefined;
+    showStatus('找到了上次委派，没有重复提交。');
+    void open(taskId,true);
+  }catch(error){
+    recover(session,error,'上次委派尚未确认。请先核对工作台；没有自动重发。');
+  }finally{if(same(session)){checking=false;ui();}}
+}
+$('recover').addEventListener('click',()=>void checkPending());
+$('forget').addEventListener('click',()=>{
+  if(!who?.dev||!pendingId||checking||sending||
+    !window.confirm('停止核对不会撤销旧委派。它可能已接单，请先查看工作台再发新任务。仍要停止核对吗？'))return;
+  clearPending();draft=undefined;ui();showStatus('已停止核对，未取消或重发上次委派。');
+});
 async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
   if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
   const session=new AbortController();session.key=key;session.fake=fake;session.dev=dev;connecting=session;
@@ -407,6 +439,8 @@ async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
     const value=await request(session,listPath);parseHistory(value);
     if(connecting!==session||session.signal.aborted)return;
     who=session;connecting=undefined;$('token').value='';
+    const retained=dev&&resume?tabPending():null;
+    if(typeof retained==='string'&&uuid.test(retained))pendingId=retained;
     ui();updateHistory(value);
     if(sample){
       $('acceptance').hidden=false;
@@ -416,7 +450,9 @@ async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
         showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
       }else showStatus('临时验收已连接。可以重新检查 Codex 接入。');
     }else showStatus(fake?'已连接 Fake。此模式不调用真实 Agent 或供应商。':'已连接。');
-    $('message').focus();void schedule(session);return true;
+    $('message').focus();void schedule(session);
+    if(pendingId)void checkPending();
+    return true;
   }catch(error){
     if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus(dev&&(error?.status===401||resume)?devReconnect:'连接未确认，请检查令牌和本机服务。');}
   }
@@ -448,7 +484,7 @@ async function openDevBrowser(){
     if(fragment!==null)address.hash='';
     address.searchParams.delete('dev_token');
     history.replaceState(null,'',address.pathname+address.search+address.hash);
-    tabDevToken(null);
+    tabDevToken(null);clearPending();
     if(!/^[a-f0-9]{48}$/.test(code)){showStatus('开发登录链接无效。请在终端按 o 获取新链接。');return true;}
     try{
       const response=await fetch('/v1/runtime/dev/connect',{method:'POST',cache:'no-store',
@@ -471,7 +507,7 @@ async function openDevBrowser(){
         return true;
       }
     }catch{}
-    tabDevToken(null);
+    tabDevToken(null);clearPending();
   }
   return false;
 }
@@ -511,13 +547,17 @@ $('form').addEventListener('submit',async event=>{
     $('message').value='';paint();showStatus('只回答问题，未提交任务。');$('message').focus();return;
   }
   // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.
+  if(checking||pendingId&&!draft)return;
   const submitted=draft??={messageId:crypto.randomUUID(),text};
+  // Only the request identity survives reload; the prompt stays in memory.
+  if(session.dev){pendingId=submitted.messageId;tabPending(pendingId);}
   sending=true;ui();showStatus('正在接单…');
   try{
     const value=await request(session,tasks,{...surface.source,...submitted});
     if(!same(session))return;
     const task=record(value),row=remember(task.id);
     row.text=submitted.text;row.afterTalk=talkIndex;row.state=task.state;row.availability=value.executionAvailability;
+    if(session.dev)clearPending();
     draft=undefined;$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');
     void open(task.id,true);
   }catch(e){recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');}

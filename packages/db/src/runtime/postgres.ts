@@ -455,6 +455,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     if(!Number.isSafeInteger(expires))throw invalid();
     return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}} satisfies Task;
   }
+  async webReceipt(who:Principal,messageId:string,driverId:string){
+    return (await this.#db.query<{id:string}>(`SELECT id FROM rundo_runtime_tasks
+      WHERE tenant=$1 AND actor=$2 AND channel='web' AND installation='runtime'
+        AND thread='direct' AND message_id=$3 AND driver_id=$4`,[who.tenant,who.actor,messageId,driverId])).rows[0]?.id;
+  }
   get(who:Principal,id:string){return this.#get(this.#db,who,id);}
   async #memoryRules(tx:Query,who:Principal,workspace:string){
     if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw invalid();
