@@ -481,3 +481,37 @@ it('offers Feishu rollback review once in the verified original thread and never
     expect((await (await api('')).json() as {items:unknown[]}).items).toHaveLength(3);
   }finally{await runtime.close();db.close();}
 });
+
+it('does not send or reserve old channel receipts after an installation is rebound',async()=>{
+  const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},token='ef'.repeat(32);
+  const feishu={installation:'rebound',app:'cli_fixture',tenant:'tenant_fixture',user:'ou_owner',bot:'ou_bot',
+    chat:'oc_new',encryptKey:'fixture-encryption-key',verificationToken:'fixture-verification',
+    statusToken:'fixture_feishu_status_not_a_real_token',statusCardUrl:workspaceUrl};
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',feishu,hooks:{
+    async bind(){return undefined;},onText(){},
+  }});
+  const ledger=new SqliteRuntimeLedger(db),base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+token};
+  const network=vi.fn();
+  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/om_old_root/reply',()=>{
+    network();return HttpResponse.json({code:0,data:{root_id:'om_old_root'}});
+  }));
+  try{
+    const old=(messageId:string)=>ledger.receive(owner,{channel:'feishu',installation:'feishu-live-rebound',
+      thread:'oc_old:om_old_root',messageId,text:'old bound task'},'local-acp').task;
+    const completed=old('old-finish'),pending=old('old-approval'),gate=completed.approval!;
+    ledger.decideApproval(owner,completed.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.begin(owner,completed.id)).toBe(true);
+    ledger.attach(owner,completed.id,'old-run');
+    ledger.finish(owner,completed.id,'old-run',{state:'succeeded',summary:'private'});
+    const post=(id:string,method:string,body:object)=>runtime.app.request(base+'/'+id+'/'+method,{
+      method:'POST',headers,body:JSON.stringify(body),
+    });
+    const detail=async(id:string)=>(await runtime.app.request(base+'/'+id,{headers})).json();
+    expect(await detail(completed.id)).not.toHaveProperty('statusDelivery');
+    expect(await detail(pending.id)).not.toHaveProperty('approvalNotice');
+    expect((await post(completed.id,'send-status',{state:'succeeded'})).status).toBe(404);
+    expect((await post(pending.id,'send-approval-notice',{approvalId:pending.approval!.id,
+      actionDigest:pending.approval!.actionDigest})).status).toBe(404);
+    expect(network).not.toHaveBeenCalled();
+  }finally{await runtime.close();db.close();}
+});

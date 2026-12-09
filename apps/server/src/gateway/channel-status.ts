@@ -46,10 +46,10 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
   if(!Object.values(tokens).some(Boolean))return undefined;
   const reviewAvailable=(channel:string)=>available(channel)&&Boolean(cardUrls[channel as keyof typeof cardUrls]);
   const intakeAvailable=(channel:string)=>available(channel)&&config[channel as keyof RuntimeChannelRegistration]?.intakeReceipt===true;
-  function stillBound(receipt:IntakeReceipt){
+  function stillBound(receipt:Pick<Task,'channel'|'thread'>){
     if(receipt.channel==='slack')return receipt.thread.split(':')[0]===config.slack?.channel;
     if(receipt.channel==='feishu')return receipt.thread.split(':')[0]===config.feishu?.chat;
-    const target=parseTelegramThread(receipt.thread);
+    const target=receipt.channel==='telegram'?parseTelegramThread(receipt.thread):undefined;
     return Boolean(target&&config.telegram&&String(target.chat)===config.telegram.chat&&String(target.topic)===config.telegram.topic);
   }
   function scoped(task:Task,suffix:'terminal'|'approval'|'rollback'){
@@ -57,9 +57,11 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
   // Do not send task instructions, approval IDs, digests, or authentication material.
-  async function deliver(task:Pick<Task,'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
+  async function deliver(task:Pick<Task,'channel'|'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
     const token=tokens[intent.provider];
-    if(!token)throw rejected();
+    // The persisted source may predate a local channel rebind. Check the current
+    // destination before any network write, even if the installation ID stayed the same.
+    if(!token||intent.provider!==task.channel||!stillBound(task))throw rejected();
     if(intent.provider==='slack'){
       const result=slackConfirm.safeParse(await post('https://slack.com'+intent.path,{authorization:'Bearer '+token},intent.body));
       if(!result.success||result.data.channel!==intent.body.channel||result.data.message.thread_ts!==intent.body.thread_ts||
@@ -80,7 +82,7 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
     }
   }
   const rollbackAvailable=()=>config.feishu?.threadRollback===true&&reviewAvailable('feishu');
-  return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,
+  return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,stillBound,
     rollbackOrigin:()=>rollbackAvailable()?new URL(cardUrls.feishu!).origin:undefined,
     async sendRollbackReview(task:Task){
       if(task.channel!=='feishu'||!rollbackAvailable()||task.thread.split(':')[0]!==config.feishu?.chat)throw rejected();

@@ -82,7 +82,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(task.channel==='web')return true;
     // Following a public card link is not authentication or consent. The owner must still
     // authenticate here and separately elect to apply the normal worktree-bound preview.
-    return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&
+    return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&statusDelivery.sender.stillBound(task)&&
       await statusDelivery.store.view(who,task.id,'rollback')==='sent';
   }
   // Rollback never accepts a filesystem path, patch text, workspace ID, or Agent instruction.
@@ -257,9 +257,9 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.get('/v1/runtime/tasks/:id',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task)return c.json({error:'任务不存在'},404);
-    const eligible=statusDelivery?.sender.available(task.channel)&&['succeeded','failed','cancelled'].includes(task.state);
+    const eligible=statusDelivery?.sender.available(task.channel)&&statusDelivery.sender.stillBound(task)&&['succeeded','failed','cancelled'].includes(task.state);
     const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;
-    const noticeEligible=statusDelivery?.sender.reviewAvailable(task.channel)&&task.state==='queued'&&
+    const noticeEligible=statusDelivery?.sender.reviewAvailable(task.channel)&&statusDelivery.sender.stillBound(task)&&task.state==='queued'&&
       task.approval?.state==='pending'&&task.approval.expiresAt>clock();
     const approvalNotice=noticeEligible?await statusDelivery?.store.view(who,task.id,'approval')??null:undefined;
     // Only this authenticated, no-store detail response exposes the immutable Web prompt.
@@ -272,7 +272,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-    if(!task||!statusDelivery.sender.available(task.channel))return c.json({error:'回执不可用'},404);
+    if(!task||!statusDelivery.sender.available(task.channel)||!statusDelivery.sender.stillBound(task))return c.json({error:'回执不可用'},404);
     const request=z.strictObject({state:z.enum(['succeeded','failed','cancelled'])}).safeParse(await c.req.json().catch(()=>null));
     if(!request.success||task.state!==request.data.state)return c.json({error:'任务终态未匹配'},409);
     if(!await statusDelivery.store.reserve(who,task))
@@ -288,7 +288,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-approval-notice',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-    if(!task||!statusDelivery.sender.reviewAvailable(task.channel))return c.json({error:'审批通知不可用'},404);
+    if(!task||!statusDelivery.sender.reviewAvailable(task.channel)||!statusDelivery.sender.stillBound(task))return c.json({error:'审批通知不可用'},404);
     const request=z.strictObject({approvalId:id,actionDigest:hash}).safeParse(await c.req.json().catch(()=>null));
     const now=clock(),gate=task.approval;
     if(!request.success||task.state!=='queued'||gate?.state!=='pending'||gate.expiresAt<=now||
