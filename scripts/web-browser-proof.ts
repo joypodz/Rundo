@@ -214,7 +214,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
   const owner={tenant:'proof',actor:'owner'},ownerToken=randomBytes(32).toString('hex');
   const db=new DatabaseSync(':memory:');
   let runtime:ReturnType<typeof createRuntimeApp>|undefined,server:Awaited<ReturnType<typeof listenRuntimeLoopback>>|undefined;
-  let browser:Browser|undefined,step='生产运行端';
+  let browser:Browser|undefined,step='生产运行端',chatLaunches=0;
   try{
     await writeFile(join(root,'approval.txt'),'synthetic proof',{flag:'wx',mode:0o600});
     if(artifactMode){
@@ -228,7 +228,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const peer=fileURLToPath(new URL(followup?'../tests/helpers/acp-v2-live-followup-peer.mjs':'../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
     runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',enableReadReview:true,orchestration:planMode?{workspace:'runtime-proof'}:undefined,
       readArtifact:artifactMode||annotationMode?runtimeArtifactReader(root,()=>true):undefined,hooks:{
-      async bind(_actor,task){return {agent:{executable,cwd:root,args:[peer,chatMode?'ready':annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
+      async bind(_actor,task){if(chatMode)chatLaunches++;return {agent:{executable,cwd:root,args:[peer,chatMode?'chat-lane':annotationMode?'annotation':followup?'steer':'permission',task.id+':start']},
         grant:{owner:owner.actor,workspace:'runtime-proof',root},current:()=>true};},
       onText(){},
       async reconcileResult(_task,evidence){
@@ -242,9 +242,11 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
     const context=await browser.newContext({viewport:{width:1240,height:800},serviceWorkers:'block',acceptDownloads:false});
     let blocked=false,outputStreamObserved=false,outputDetailObserved=false;
+    const chatWrites:string[]=[];
     await context.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.origin===origin){
+        if(chatMode&&route.request().method()==='POST'&&url.pathname.startsWith('/v1/runtime/tasks'))chatWrites.push(url.pathname);
         if(url.pathname.endsWith('/output-stream'))outputStreamObserved=true;
         if(url.pathname.endsWith('/output'))outputDetailObserved=true;
         return route.continue();
@@ -258,10 +260,20 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       step='生产聊天连接和审批快照';
       if(!(await page.goto(origin+'/runtime/chat'))?.ok())throw Error();
       await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
-      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-message').press('Enter');
+      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-delegate').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='synthetic approved text',null);
       await loc('#chat-thread button:has-text("批准执行")').click();
       await page.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('已记录批准')===true,null);
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('Agent 正在后台处理')===true,null);
+      step='运行期间的问答与追问没有执行或审批副作用';
+      await loc('#chat-message').fill('现在后台任务进度如何？');await loc('#chat-message').press('Enter');
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('共 1 项')===true,null);
+      await loc('#chat-message').fill('那还有几个在跑？');await loc('#chat-message').press('Enter');
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('其中有 1 项')===true,null);
+      if(chatWrites.length!==2||chatLaunches!==1)throw Error();
+      await loc('#chat-message').fill('另一条明确委派任务');await loc('#chat-delegate').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='另一条明确委派任务',null);
+      if(Number(chatWrites.length)!==3||chatLaunches!==1)throw Error();
       step='离开聊天不影响后台完成，也不自动读取 Worker 正文';
       await loc('#chat-new').click();
       await page.waitForFunction(()=>document.querySelector('#chat-recent')?.textContent?.includes('已完成')===true,null);
@@ -273,7 +285,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#chat-new').click();
       await page.waitForFunction(()=>!document.querySelector('#chat-thread pre')&&localStorage.length===0&&sessionStorage.length===0,null);
       if(blocked||!outputDetailObserved||outputStreamObserved)throw Error();
-      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,
+      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,readOnlyFollowUp:true,explicitDelegation:true,
         explicitReply:true,workerStreamNotRequested:true,credentialsNotStored:true,realAgent:false}));
       return;
     }
@@ -650,8 +662,10 @@ async function proof(){
       if(!(await page.goto(origin+'/'))?.ok()||page.url()!==origin+'/chat')throw Error();
       await until(()=>!document.querySelector('.workspace-grid')&&document.querySelector('a.workspace-link')?.getAttribute('href')==='/web',null);
       await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
-      await loc('#chat-message').fill('聊天任务甲 <b>仅为文本</b>');
-      await loc('#chat-message').press('Enter');
+      await loc('#chat-message').fill('为什么需要审批？');await loc('#chat-message').press('Enter');
+      await contains('#chat-thread','普通问答不会创建任务');
+      await until(()=>!document.querySelector('#chat-thread button'),null);
+      await loc('#chat-message').fill('聊天任务甲 <b>仅为文本</b>');await loc('#chat-delegate').click();
       await contains('#chat-thread','正在等待你确认执行');
       await until(()=>!document.querySelector('#chat-thread b'),null);
       await loc('#chat-thread button:has-text("批准执行")').click();
@@ -661,7 +675,7 @@ async function proof(){
       await loc('#chat-message').fill('聊天任务乙');
       await loc('#chat-message').press('Shift+Enter');
       await until(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value.endsWith('\n')===true,null);
-      await loc('#chat-message').press('Enter');
+      await loc('#chat-delegate').click();
       await contains('#chat-thread','聊天任务乙');
       await loc('#chat-recent button:has-text("聊天任务甲")').click();
       await contains('#chat-thread','模拟完成，无真实代码变更');

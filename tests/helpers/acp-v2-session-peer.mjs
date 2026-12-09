@@ -52,6 +52,7 @@ for await(const line of lines){
       }}),25);
     }else if(mode==='proved-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
+    else if(mode==='chat-lane')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),4000);
     else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});
     else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&mode==='permission'&&id==='read-permission'){

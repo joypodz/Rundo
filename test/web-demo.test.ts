@@ -46,7 +46,8 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   assert.equal(chat.headers.get('cache-control'),'no-store');
   assert.match(chat.headers.get('content-security-policy')??'',/form-action 'none'/);
   const shell=await chat.text();
-  assert.match(shell,/今天想交给 Agent 做什么/);
+  assert.match(shell,/先聊一聊，或交给 Agent 执行/);
+  assert.match(shell,/id="chat-delegate"/);
   assert.match(shell,/href="\/web"/);
   assert.doesNotMatch(shell,/workspace-grid|web-token|[a-f0-9]{64}/);
   const script=await fetch(new URL('/chat.js',url),{signal:AbortSignal.timeout(1500)});

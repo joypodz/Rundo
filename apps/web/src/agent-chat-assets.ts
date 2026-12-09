@@ -1,3 +1,5 @@
+import {answerRundoQuestion} from './agent-chat-guide.ts';
+
 /** The chat shell is shared by the demo and the production owner UI. Only the server chooses the adapter. */
 export function agentChatHtml(production:boolean){
   const base=production?'/runtime/chat':'/chat';
@@ -10,18 +12,20 @@ export function agentChatHtml(production:boolean){
 <main><header><div><strong>Agent 聊天</strong> <span class="tag">${production?'实际运行':'Mock 演练'}</span></div>
 <button id="chat-lock" type="button" hidden>断开连接</button></header>
 <div class="flow"><section id="chat-welcome">
-<div class="mark" aria-hidden="true">R</div><h1>今天想交给 Agent 做什么？</h1>
-<p>发出一个任务，确认后就能让它在后台运行。你可以接着发新任务，不用留在原页面等。</p>
+<div class="mark" aria-hidden="true">R</div><h1>先聊一聊，或交给 Agent 执行</h1>
+<p>直接询问任务状态和用法，不需要审批。只有明确委派的任务才进入审批并在后台运行。</p>
 </section>
 <form id="chat-connect" autocomplete="off"><label for="chat-token">${production?'本机运行令牌':'本次演练的预览令牌'}</label>
 <div class="field"><input id="chat-token" type="password" required minlength="64" maxlength="64" autocomplete="off"><button>连接</button></div></form>
 <section id="chat-thread" aria-label="对话与回复" hidden></section>
 </div>
 <div class="dock"><p id="chat-status" role="status">请先连接${production?'本机运行端':'本机演练'}。</p>
-<form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">给 Agent 发消息</label>
-<textarea id="chat-message" required maxlength="12000" rows="2" placeholder="给 Agent 发消息…"></textarea>
-<div class="tools"><span>Enter 发送 · Shift + Enter 换行</span><button type="submit" id="chat-send">发送 <span aria-hidden="true">↑</span></button></div></form>
-<p class="note">${production?'任务不会自动获批。新的任务不会自动继承之前的上下文。':'这是独立演练，不会调用真实 Agent。每条消息是一个独立任务。'}</p></div></main>
+<form id="chat-form" autocomplete="off" hidden><label class="sr" for="chat-message">提问或填写任务</label>
+<textarea id="chat-message" required maxlength="12000" rows="2" placeholder="例如：现在有几个任务在跑？"></textarea>
+<div class="tools"><span>Enter 问答 · Shift + Enter 换行</span><div class="send-actions">
+<button type="submit" id="chat-send">发送<span aria-hidden="true"> ↑</span></button>
+<button type="submit" id="chat-delegate">交给 Agent</button></div></div></form>
+<p class="note">${production?'本机问答只提供任务状态和操作说明，未连接通用对话模型。':'问答是本机操作助手，不调用模型。委派后只会运行 Mock 任务。'}</p></div></main>
 </body></html>`;
 }
 
@@ -41,12 +45,13 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 .exchange details{margin:8px 0}.exchange details pre{padding:8px;background:var(--paper);border-radius:8px}.exchange .actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
 .dock{position:sticky;bottom:0;background:var(--paper);padding-bottom:8px}#chat-form{padding:10px 12px 8px;background:white;border:1px solid #d8cee8;border-radius:17px;box-shadow:var(--shadow)}#chat-form:focus-within{border-color:var(--purple)}
 #chat-message{display:block;width:100%;min-height:52px;max-height:35vh;border:0;resize:vertical;background:white;color:inherit;padding:4px;outline:none}.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sub);font-size:12px}
+.send-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.send-actions button{white-space:nowrap}
 #chat-status,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 @media(max-width:690px){body{display:block}.rail{height:auto;position:static;display:grid;grid-template-columns:1fr auto;gap:7px;padding:9px 13px;border-right:0;border-bottom:1px solid var(--line)}.rail details{grid-column:1;max-height:130px}.rail .workspace-link{align-self:center;margin:0;padding:0;text-align:right}main{min-height:calc(100dvh - 118px)}main>header{min-height:46px}#chat-welcome{margin-top:36px}.note{font-size:12px}}
 `;
 
 export function agentChatScript(production:boolean){
-  return `'use strict';\nconst production=${production};\n`+String.raw`
+  return `'use strict';\nconst production=${production};\nconst localReply=(${answerRundoQuestion.toString()});\n`+String.raw`
 const $=id=>document.getElementById('chat-'+id);
 const tasks=production?'/v1/runtime/tasks':'/v1/tasks';
 const listPath=production?tasks:'/v1/web/tasks?filter=all';
@@ -57,17 +62,20 @@ const labels={queued:'已接单',submitting:'等待启动确认',running:'执行
 const statusText={queued:'任务已保存，等待执行。',submitting:'任务已交给执行端，正在等确认，不必重新发送。',running:'Agent 正在后台处理，你可以发新的任务。',cancel_requested:'已请求取消，正在等待执行端确认。',succeeded:'任务已完成。',failed:'本次任务未能完成，可在工作台查看。',cancelled:'任务已取消。'};
 const rows=new Map();
 let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
+let talks=[],topic,talkIndex=0;
 const showStatus=text=>{$('status').textContent=text;};
 const failure=status=>Object.assign(Error('request failed'),{status});
 const same=session=>who===session&&!session.signal.aborted;
 function ui(){
   $('connect').hidden=Boolean(who);$('lock').hidden=!who;$('form').hidden=!who;
-  $('new').disabled=!who||sending||Boolean(draft);$('send').disabled=!who||sending;
+  $('new').disabled=!who||sending||Boolean(draft);$('send').disabled=!who||sending||Boolean(draft);
+  $('delegate').disabled=!who||sending;$('delegate').textContent=draft?'重试委派':'交给 Agent';
   $('message').readOnly=sending||Boolean(draft);
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
   who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
+  talks=[];topic=undefined;talkIndex=0;
   $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
@@ -137,18 +145,29 @@ function action(parent,label,fn,disabled=false){
 }
 function paint(){
   const row=selected&&rows.get(selected);
-  $('welcome').hidden=Boolean(row);$('thread').hidden=!row;
+  const hasMessages=Boolean(row||talks.length);
+  $('welcome').hidden=hasMessages;$('thread').hidden=!hasMessages;
   const prior=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
-  const signature=JSON.stringify([prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded]);
+  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded]);
   if(signature===viewSignature)return;
   viewSignature=signature;$('thread').replaceChildren();
-  if(!row)return;
+  let next=0;
+  const renderTalks=until=>{
+    while(next<talks.length&&talks[next].index<=until){
+      const talk=talks[next++],card=add($('thread'),'article',undefined,'exchange');
+      const user=add(card,'div',undefined,'bubble you');add(user,'strong','你');add(user,'p',talk.question);
+      const assistant=add(card,'div',undefined,'bubble agent');add(assistant,'strong','Rundo 操作问答');add(assistant,'p',talk.answer);
+    }
+  };
+  if(!row){renderTalks(Infinity);return;}
   for(const earlier of prior){
+    renderTalks(earlier.afterTalk??0);
     const old=add($('thread'),'article',undefined,'exchange');
     if(earlier.text){const user=add(old,'div',undefined,'bubble you');add(user,'strong','你');add(user,'p',earlier.text);}
     const agent=add(old,'div',undefined,'bubble agent');add(agent,'strong','Agent');add(agent,'p',earlier.summary||statusText[earlier.state]);
     action(agent,'查看这条任务',()=>void open(earlier.id));
   }
+  renderTalks(row.afterTalk??0);
   const exchange=add($('thread'),'article',undefined,'exchange');
   if(row.text){
     const bubble=add(exchange,'div',undefined,'bubble you');add(bubble,'strong','你');add(bubble,'p',row.text);
@@ -178,6 +197,7 @@ function paint(){
     }
   }
   exchange.setAttribute('aria-label','任务 '+row.id.slice(0,8));
+  renderTalks(Infinity);
 }
 async function inspect(session,row,ticket=focusTicket){
   const value=await request(session,tasks+'/'+row.id);
@@ -228,9 +248,11 @@ async function schedule(session){
 async function open(id,append=false){
   if(!who||!uuid.test(id))return;
   clearReply();
+  if(!append){talks=[];topic=undefined;talkIndex=0;}
   threadIds=append?[...threadIds.filter(key=>key!==id),id].slice(-8):[id];
   selected=id;++focusTicket;polling=undefined;
-  remember(id);paint();renderHistory(lastItems);await refreshSelected();
+  const row=remember(id);if(!append)row.afterTalk=0;
+  paint();renderHistory(lastItems);await refreshSelected();
 }
 function clearReply(){
   const previous=selected&&rows.get(selected);
@@ -271,18 +293,36 @@ $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock(
 $('new').addEventListener('click',()=>{
   if(sending||draft||!who)return;
   clearReply();
-  threadIds=[];selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
+  threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
   showStatus('新的对话不会打断正在后台运行的任务。');
 });
 $('message').addEventListener('keydown',event=>{
   if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){
-    event.preventDefault();if(!$('send').disabled)$('form').requestSubmit();
+    event.preventDefault();if(!$('send').disabled)$('form').requestSubmit($('send'));
   }
 });
 $('form').addEventListener('submit',async event=>{
   event.preventDefault();
   const session=who,text=$('message').value.trim();
-  if(!session||sending||!text||new TextEncoder().encode(text).byteLength>12000)return;
+  if(!session||sending||!text)return;
+  if(new TextEncoder().encode(text).byteLength>12000){showStatus('内容太长，请缩短后重试。');return;}
+  if(event.submitter!==$('delegate')){
+    if(draft)return;
+    // Local questions only use task metadata already loaded. They cannot submit a task or invoke its Worker.
+    const scoped=new Map(lastItems.map(item=>[item.id,item]));
+    for(const id of threadIds)if(!scoped.has(id)&&rows.has(id))scoped.set(id,rows.get(id));
+    const counts={pending:0,running:0,succeeded:0,other:0,total:scoped.size};
+    for(const item of scoped.values()){
+      const known=rows.get(item.id),state=known?.state??item.state;
+      if(state==='queued'&&(known?.gate||(!known?.loaded&&(item.approval==='pending'||item.attention==='task'))))counts.pending++;
+      else if(state!=='queued'&&runningStates.has(state))counts.running++;
+      else if(state==='succeeded')counts.succeeded++;
+      else counts.other++;
+    }
+    const result=localReply(text,topic,counts);
+    topic=result.topic;talks=[...talks,{index:++talkIndex,question:text,answer:result.answer}].slice(-12);
+    $('message').value='';paint();showStatus('只回答问题，未提交任务。');$('message').focus();return;
+  }
   // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.
   const submitted=draft??={messageId:crypto.randomUUID(),text};
   sending=true;ui();showStatus('正在接单…');
@@ -290,10 +330,10 @@ $('form').addEventListener('submit',async event=>{
     const value=await request(session,tasks,production?submitted:{channel:'web',installation:'preview',thread:'web-console',...submitted});
     if(!same(session))return;
     const task=record(value),row=remember(task.id);
-    row.text=submitted.text;row.state=task.state;row.availability=value.executionAvailability;
+    row.text=submitted.text;row.afterTalk=talkIndex;row.state=task.state;row.availability=value.executionAvailability;
     draft=undefined;$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');
     void open(task.id,true);
-  }catch(e){recover(session,e,'未收到接单确认。请再次点击发送核对同一条消息，不会另起任务。');}
+  }catch(e){recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');}
   finally{if(same(session)){sending=false;ui();$('message').focus();}}
 });
 `;
