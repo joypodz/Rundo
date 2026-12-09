@@ -99,6 +99,7 @@ let executorGeneration=0;
 const showStatus=text=>{$('status').textContent=text;};
 const failure=status=>Object.assign(Error('request failed'),{status});
 const same=session=>who===session&&!session.signal.aborted;
+const devReconnect='开发会话已失效。请在终端按 o 获取新链接。';
 function ui(){
   const tag=document.querySelector('main header .tag');
   if(tag)tag.textContent=who?.fake?'Fake · 不调用真实模型':surface.badge;
@@ -348,7 +349,7 @@ async function inspect(session,row,ticket=focusTicket){
 }
 function recover(session,error,text){
   if(!same(session))return;
-  if(error?.status===401)lock('令牌失效，请重新连接。服务器任务不受影响。');
+  if(error?.status===401)lock(session.dev?devReconnect:'令牌失效，请重新连接。服务器任务不受影响。');
   else showStatus(text);
 }
 async function refreshSelected(){
@@ -398,24 +399,26 @@ function decide(row,decision){
   return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
-async function connect(key,acceptance=false,fake=false){
+async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
   if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
-  const session=new AbortController();session.key=key;session.fake=fake;connecting=session;
+  const session=new AbortController();session.key=key;session.fake=fake;session.dev=dev;connecting=session;
   $('connect').querySelector('button').disabled=true;showStatus('正在连接…');
   try{
     const value=await request(session,listPath);parseHistory(value);
     if(connecting!==session||session.signal.aborted)return;
     who=session;connecting=undefined;$('token').value='';
     ui();updateHistory(value);
-    if(acceptance){
+    if(sample){
       $('acceptance').hidden=false;
-      $('acceptance-result').textContent='可以先检查 ACP 握手与 Codex 登录，或提交下面的测试消息。';
-      $('message').value='只回复「Rundo 本机验收通过」，不要调用工具或读写文件。';
-      showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
+      $('acceptance-result').textContent='可以检查 ACP 握手与 Codex 登录。';
+      if(!resume&&!$('message').value){
+        $('message').value='只回复「Rundo 本机验收通过」，不要调用工具或读写文件。';
+        showStatus('临时验收已连接。测试消息已填好，点「交给 Agent」，再批准执行。');
+      }else showStatus('临时验收已连接。可以重新检查 Codex 接入。');
     }else showStatus(fake?'已连接 Fake。此模式不调用真实 Agent 或供应商。':'已连接。');
     $('message').focus();void schedule(session);return true;
-  }catch{
-    if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus('连接未确认，请检查令牌和本机服务。');}
+  }catch(error){
+    if(connecting===session){connecting=undefined;$('connect').querySelector('button').disabled=false;showStatus(dev&&(error?.status===401||resume)?devReconnect:'连接未确认，请检查令牌和本机服务。');}
   }
 }
 $('connect').addEventListener('submit',event=>{event.preventDefault();void connect($('token').value.trim());});
@@ -433,7 +436,7 @@ async function openLocalAcceptance(){
     if(!result.ok)throw Error('acceptance');
     const {token}=await result.json();
     if(typeof token!=='string'||!digest.test(token))throw Error('acceptance');
-    await connect(token,true);
+    await connect(token,{sample:true});
   }catch{showStatus('验收链接已使用或过期。请停止并重新运行 pnpm dev --driver=codex。');}
 }
 async function openDevBrowser(){
@@ -453,8 +456,8 @@ async function openDevBrowser(){
         body:JSON.stringify({code}),signal:AbortSignal.timeout(4000)});
       if(!response.ok)throw Error();
       const {token,sample,fake}=await response.json();
-      if(typeof token!=='string'||!digest.test(token)||!await connect(token,sample===true,fake===true))throw Error();
-      tabDevToken(JSON.stringify({token,fake:fake===true}));
+      if(typeof token!=='string'||!digest.test(token)||!await connect(token,{sample:sample===true,fake:fake===true,dev:true}))throw Error();
+      tabDevToken(JSON.stringify({token,sample:sample===true,fake:fake===true}));
     }catch{showStatus('开发登录链接已使用或过期。请在终端按 o 获取新链接。');}
     return true;
   }
@@ -464,7 +467,7 @@ async function openDevBrowser(){
     try{
       const saved=JSON.parse(retained);
       if(typeof saved?.token==='string'&&digest.test(saved.token)){
-        if(!await connect(saved.token,false,saved.fake===true))tabDevToken(null);
+        if(!await connect(saved.token,{sample:saved.sample===true,fake:saved.fake===true,dev:true,resume:true}))tabDevToken(null);
         return true;
       }
     }catch{}

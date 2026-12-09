@@ -43,12 +43,21 @@ async function ready(){
     const chat=new URL(value.chat);
     assert.equal(chat.origin+chat.pathname,value.url+'/chat');
     assert.match(chat.hash,/^#rundo-dev=[a-f0-9]{48}$/);
-    return value.url;
+    return {url:value.url,code:chat.hash.slice('#rundo-dev='.length)};
   }
+}
+async function redeem(url:string,code:string){
+  const response=await fetch(url+'/v1/runtime/dev/connect',{method:'POST',signal:timer,redirect:'error',
+    headers:{origin:url,'sec-fetch-site':'same-origin','content-type':'application/json'},body:JSON.stringify({code})});
+  assert.equal(response.status,200);
+  const {token}=await response.json() as {token:string};
+  assert.match(token,/^[a-f0-9]{64}$/);
+  return token;
 }
 let stopped=false;
 try{
-  const first=await ready();
+  const {url:first,code:firstCode}=await ready();
+  const oldDevToken=await redeem(first,firstCode);
   const task=await fetch(first+'/v1/runtime/tasks',{
     method:'POST',signal:timer,redirect:'error',headers:{authorization:'Bearer rundo-owner-'+token,
       'content-type':'application/json'},body:JSON.stringify({messageId:crypto.randomUUID(),text:'Pending task remains pending'}),
@@ -56,11 +65,14 @@ try{
   assert.equal(task.status,201);
   const {task:{id}}=await task.json() as {task:{id:string}};
   await utimes(file,times.atime,new Date());
-  const second=await ready();
+  const {url:second,code:secondCode}=await ready();
   if(first!==second)await assert.rejects(fetch(first+'/chat',{signal:timer,redirect:'error'}));
   assert.equal((await fetch(second+'/chat',{signal:timer,redirect:'error'})).status,200);
-  const status=await fetch(second+'/v1/runtime/tasks/'+id,{signal:timer,redirect:'error',
-    headers:{authorization:'Bearer rundo-owner-'+token}});
+  const taskURL=second+'/v1/runtime/tasks/'+id;
+  const lookup=(devToken:string)=>fetch(taskURL,{signal:timer,redirect:'error',
+    headers:{authorization:'Bearer rundo-owner-'+devToken,'sec-fetch-site':'same-origin'}});
+  assert.equal((await lookup(oldDevToken)).status,401);
+  const status=await lookup(await redeem(second,secondCode));
   assert.equal(status.status,200);
   assert.equal((await status.json() as {task:{approval:{state:string}}}).task.approval.state,'pending');
   await assert.rejects(lstat(marker),{code:'ENOENT'});

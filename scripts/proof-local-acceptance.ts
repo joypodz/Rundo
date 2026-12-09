@@ -77,6 +77,15 @@ try{
       assert.match(await page.locator('#chat-message').inputValue(),/Rundo 本机验收通过/);
       assert.equal(await page.locator('#chat-connect').isVisible(),false);
       await assert.rejects(readFile(log),{code:'ENOENT'});
+      if(dev){
+        await page.locator('#chat-message').fill('');
+        await page.reload();
+        await page.getByText('临时验收已连接。可以重新检查 Codex 接入。',{exact:true}).waitFor();
+        assert.equal(page.url(),url.origin+'/chat');
+        assert.equal(await page.locator('#chat-message').inputValue(),'');
+        await assert.rejects(readFile(log),{code:'ENOENT'});
+        await page.locator('#chat-message').fill('只回复验收结果，不读写文件。');
+      }
       await page.getByRole('button',{name:'检查 Codex 接入'}).click();
       await page.getByText('ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。',{exact:true}).waitFor();
       assert.deepEqual(await methods(),probe);
