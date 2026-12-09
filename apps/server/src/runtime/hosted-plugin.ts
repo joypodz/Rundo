@@ -3,8 +3,8 @@ import {createRuntimeApp} from './app.ts';
 import {openPrivateRuntimeDb} from './local.ts';
 import {listenRuntimeLoopback} from './loopback.ts';
 
-export async function startHostedPluginRuntime(input:unknown,databaseUrl?:string){
-  const enrolled=await enrollHostedPluginRuntime(input);
+export async function startHostedPluginRuntime(input:unknown,databaseUrl?:string,env:NodeJS.ProcessEnv=process.env){
+  const enrolled=await enrollHostedPluginRuntime(input,env);
   const db=await openPrivateRuntimeDb(enrolled.directory,databaseUrl);
   try{
     const runtime=createRuntimeApp({db,...enrolled});

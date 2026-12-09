@@ -22,7 +22,7 @@ try{
   const directory=join(root,'owner'),workspace=join(root,'test-workspace');
   await mkdir(workspace,{mode:0o700});
   const database=join(directory,'canonical.sqlite');
-  const env={HOME:root,PATH:'',LANG:'C.UTF-8',RUNDO_HOME:directory,RUNDO_DB_URL:pathToFileURL(database).href};
+  const env={HOME:root,PATH:'',LANG:'C.UTF-8',RUNDO_HOME:directory};
   // Prove the preload actually rejects a known preview module, including when application code catches it.
   await assert.rejects(run(executable,['--import',guard,'--input-type=module','--eval',
     'try { await import(process.argv[1]); } catch (error) { console.error(error.message); }',
@@ -30,6 +30,13 @@ try{
     error=>error instanceof Error&&'stderr' in error&&String(error.stderr).includes('RUNDO_PRODUCTION_IMPORT_GUARD: tests/helpers/protocol/preview.ts'));
   const init=await run(executable,[file('../apps/cli/dist/rundo.mjs'),'daemon','init'],{env,cwd:root,timeout:5000});
   assert.deepEqual(JSON.parse(init.stdout),{ready:true,created:true});
+  const set=spawn(executable,[file('../apps/cli/dist/rundo.mjs'),'config','set','RUNDO_DB_URL','--stdin'],
+    {env,cwd:root,stdio:['pipe','ignore','inherit']});
+  const setClosed=once(set,'close');
+  set.stdin.end(pathToFileURL(database).href+'\n');
+  assert.deepEqual(await setClosed,[0,null]);
+  const recorded=await run(executable,[file('../apps/cli/dist/rundo.mjs'),'config','get','RUNDO_DB_URL'],{env,cwd:root,timeout:5000});
+  assert.deepEqual(JSON.parse(recorded.stdout),{key:'RUNDO_DB_URL',source:'file',value:'***'});
   const tokenFile=join(directory,'local.token');
   assert.equal((await lstat(tokenFile)).mode&0o777,0o600);
   await assert.rejects(lstat(join(directory,'daemon.sock')),{code:'ENOENT'});

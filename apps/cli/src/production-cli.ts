@@ -5,6 +5,7 @@ import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 
 const usage=[
   'rundo init [--interactive]',
+  'rundo config list | get <键> | set <键> <值 | --stdin> | import <路径 | --stdin> | reset',
   'rundo plugin run <私有配置绝对路径> --trusted-local （从标准输入读取，只有可信插件）',
   'rundo device pair <HTTPS 源> <设备标识> <私有绑定模板> <新配置路径>',
   'rundo daemon tunnel <私有配置文件>',
@@ -14,7 +15,9 @@ const usage=[
   'rundo agent install <name> <manager> | list',
 ].join('\n');
 
-function daemonEnvironment(env:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv{
+async function daemonEnvironment():Promise<NodeJS.ProcessEnv>{
+  const {loadLocalRuntimeConfig}=await import('@rundo/protocol/runtime-config-file');
+  const {env}=await loadLocalRuntimeConfig();
   const current=parseRuntimeEnvironment(env);
   if(current.home&&env.RUNDO_DAEMON_DIR&&current.home!==env.RUNDO_DAEMON_DIR)
     throw Error('运行配置冲突：RUNDO_HOME 与 RUNDO_DAEMON_DIR');
@@ -27,6 +30,10 @@ function daemonEnvironment(env:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv{
 try{
   const [command,...args]=process.argv.slice(2);
   if(command===undefined||['help','--help','-h'].includes(command))console.log(usage);
+  else if(command==='config'){
+    const {configCommand}=await import('./commands/config.ts');
+    console.log(JSON.stringify(await configCommand(args)));
+  }
   else if(command==='agent')console.log(JSON.stringify(await agentCommand(args)));
   else if(command==='plugin')console.log(JSON.stringify(await pluginCommand(args)));
   else if(command==='device'){
@@ -34,15 +41,15 @@ try{
     try{console.log(JSON.stringify(await devicePairCommand(args)));}
     catch{throw Error('设备配对或配置保存未确认。先在 Web 核对是否已有租约，再重新配对。');}
   }
-  else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args,daemonEnvironment())));
+  else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args,await daemonEnvironment())));
   else if(command==='init'&&(args.length===0||args.length===1&&args[0]==='--interactive')){
     if(args.length||process.stdin.isTTY&&process.stdout.isTTY){
       const {interactiveInit}=await import('./commands/guided-init.ts');
-      console.log(JSON.stringify(await interactiveInit(daemonEnvironment())));
-    }else console.log(JSON.stringify(await daemonCommand(['init'],daemonEnvironment())));
+      console.log(JSON.stringify(await interactiveInit(await daemonEnvironment())));
+    }else console.log(JSON.stringify(await daemonCommand(['init'],await daemonEnvironment())));
   }
   else if(command==='up'&&args.length===1&&args[0]==='--local')
-    console.log(JSON.stringify(await daemonCommand(['serve'],daemonEnvironment())));
+    console.log(JSON.stringify(await daemonCommand(['serve'],await daemonEnvironment())));
   else{
     console.error(usage);
     process.exitCode=1;

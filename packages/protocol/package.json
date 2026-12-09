@@ -13,7 +13,8 @@
     "./agent": "./src/agent/manifest.ts",
     "./ingress-contract": "./src/channel/ingress.ts",
     "./execution": "./src/execution.ts",
-    "./runtime-environment": "./src/config/environment.ts"
+    "./runtime-environment": "./src/config/environment.ts",
+    "./runtime-config-file": "./src/config/file.ts"
   },
   "dependencies": {
     "zod": "^4.1.13"

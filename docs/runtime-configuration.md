@@ -13,3 +13,20 @@
 从 `packages/protocol` 的 `runtime-environment` 入口统一校验。错误只显示配置项，不输出 URL 内容或凭据。默认 SQLite 不依赖外部服务；配置错误不会改用另一个后端。把 URL 和令牌保留在当前用户的私有配置中，不提交到仓库。
 
 所有工作区基于 `tsconfig.base.json`：生产源码使用 `strict` 与 `noUncheckedIndexedAccess`。`pnpm typecheck` 也检查测试及验证脚本；历史夹具暂保留原来的严格基线，不用它来放宽生产配置。全量回归入口是 `pnpm check` 与 `pnpm smoke`。
+
+## 无头 CLI 配置
+
+Unix 上，`rundo config` 不询问、不会启动服务，适用于流水线和没有 TTY 的终端。默认配置文件为 `~/.rundo/config.json`；设置 `RUNDO_HOME` 可选择现有的私有运行目录。所有操作都只处理这个配置文件，不读项目中的 `.env`，不修改令牌、Agent 登记、服务器身份或数据库。
+
+```sh
+rundo config set RUNDO_PORT 8787
+rundo config set RUNDO_DB_URL --stdin < private-db-url.txt
+rundo config get RUNDO_DB_URL
+rundo config import --stdin < private-config.json
+rundo config list
+```
+
+- 文件接受 `RUNDO_PORT`、`RUNDO_DB_URL`、`RUNDO_REDIS_URL` 和 `RUNDO_PLUGINS_DIR`；`RUNDO_HOME` 只由进程环境（或兼容的 `RUNDO_DAEMON_DIR`）指定。未知键和无效值会在写入前拒绝。
+- `list` / `get` 标注 `env`、`file` 或 `default`，连接地址总是显示为 `***`。这两类值不能直接放进 `set` 命令参数。导入文件应是独立的私有 JSON，内容为键值对象。
+- 生产 Server 和 Daemon 启动时使用「进程环境 > 文件 > 既有启动默认值」；它们不会为了读配置自动安装 Agent。显式选择 PostgreSQL 入口和配置 Redis 命名空间的要求不变。
+- `import` 替换文件配置，`reset` 将该文件配置清空，两者都不改变环境变量。配置以私有权限原子写入。Windows 的私有文件写入未开放。

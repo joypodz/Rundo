@@ -1,3 +1,4 @@
+import {loadLocalRuntimeConfig} from '@rundo/protocol/runtime-config-file';
 import {productionRedisWakeConfig} from './bus/wake-config.ts';
 import type {WorkerWakeBus} from '@rundo/core';
 import {enrollHostedPluginRuntime} from './runtime/hosted-plugin-enrollment.ts';
@@ -29,14 +30,15 @@ const port=(connection:Queryable)=>({
 });
 
 async function run(path:string,hosted:boolean){
-  const redis=productionRedisWakeConfig(process.env);
-  const environment=parseRuntimeEnvironment(process.env);
+  const {env}=await loadLocalRuntimeConfig();
+  const redis=productionRedisWakeConfig(env);
+  const environment=parseRuntimeEnvironment(env);
   const {local,postgres}=config.parse(await readConfig(path));
   const url=PostgresConnectionUrl.parse(environment.dbUrl??postgres.url);
   const localConfig=applyRuntimeEnvironment(local,environment);
   const selection=hosted?
-    {type:'hosted' as const,runtime:await enrollHostedPluginRuntime(localConfig)}:
-    {type:'local' as const,runtime:await enrollLocalRuntime(localConfig),plugins:await loadRundoPlugins()};
+    {type:'hosted' as const,runtime:await enrollHostedPluginRuntime(localConfig,env)}:
+    {type:'local' as const,runtime:await enrollLocalRuntime(localConfig),plugins:await loadRundoPlugins(env)};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
   if(enrolled?.orchestration)

@@ -14,13 +14,13 @@ const config=z.strictObject({
 });
 
 /** One administrator-selected hosted driver; does not replace the built-in ACP entry. */
-export async function enrollHostedPluginRuntime(input:unknown){
+export async function enrollHostedPluginRuntime(input:unknown,env:NodeJS.ProcessEnv=process.env){
   const selected=config.parse(input);
   const owner=Object.freeze({tenant:selected.tenant,actor:selected.owner});
   const ownerToken=await readLocalToken(selected.directory);
   const [pluginId]=selected.driver.split(':');
   if(!pluginId)throw Error('未配置可信的托管驱动');
-  const plugins=await loadRundoPlugins(process.env,{pluginId,sha256:selected.entrySha256});
+  const plugins=await loadRundoPlugins(env,{pluginId,sha256:selected.entrySha256});
   const hostedPlugin=plugins.get('driver',selected.driver);
   if(!hostedPlugin||hostedPlugin.capabilities.execution!=='hosted')throw Error('未配置可信的托管驱动');
   // Changing entry bytes or the deployment revision can never run tasks approved for an older revision.
