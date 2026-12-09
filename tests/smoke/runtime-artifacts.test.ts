@@ -4,8 +4,8 @@ import {mkdir,mkdtemp,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {runtimeArtifactReader} from '../../apps/server/src/runtime-artifact-reader.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {runtimeArtifactReader} from '../../apps/server/src/runtime/artifact-reader.ts';
 
 it.skipIf(process.platform==='win32')('imports only explicitly selected immutable text under the enrolled workspace',async()=>{
   const parent=await realpath(await mkdtemp(join(tmpdir(),'rundo-runtime-artifact-'))),root=join(parent,'workspace');

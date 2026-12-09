@@ -1,0 +1,535 @@
+import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
+import {postgresRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
+import {createHash,randomUUID} from 'node:crypto';
+import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
+import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
+import type {Approval,RuntimeExternalSources,Task} from './types.ts';
+import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
+import type {ExecutionRepository} from './execution-port.ts';
+import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
+
+type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
+export type RuntimePostgres=Query&{transaction<T>(body:(tx:Query)=>Promise<T>):Promise<T>};
+type Row=Omit<Task,'approval'>&{
+  approvalId:string;actionDigest:string;expiresAt:string|number;approvalState:Approval['state'];
+};
+function spendAllowsStartSql(tenant:string,actor:string,day:string){
+  return `NOT EXISTS (SELECT 1 FROM rundo_runtime_spend_limits cap
+    WHERE cap.tenant=${tenant} AND cap.actor=${actor} AND cap.limit_cents IS NOT NULL
+    AND cap.limit_cents::bigint*10000 <= (SELECT SUM(s.usd_delta) FROM rundo_runtime_reported_spend s
+      JOIN rundo_runtime_tasks billed ON billed.id=s.task_id AND billed.external_id=s.external_id
+      WHERE billed.tenant=cap.tenant AND billed.actor=cap.actor AND s.day=${day}))`;
+}
+const invalid=()=>Error('PostgreSQL 任务状态未确认');
+const scope='tenant=$1 AND actor=$2 AND id=$3';
+const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
+const delay=2000;
+const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
+export const postgresRuntimeMigration=`
+${postgresRuntimeMemoryMigration}
+CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
+  singleton smallint PRIMARY KEY CHECK(singleton=1),watermark bigint NOT NULL CHECK(watermark>=0)
+);
+INSERT INTO rundo_runtime_clock VALUES(1,0) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
+  id text PRIMARY KEY,tenant text NOT NULL,actor text NOT NULL,
+  channel text NOT NULL,installation text NOT NULL,thread text NOT NULL,message_id text NOT NULL,
+  text text NOT NULL,driver_id text NOT NULL,
+  state text NOT NULL CHECK(state IN ('queued','submitting','running','cancel_requested','succeeded','failed','cancelled')),
+  external_id text,cancel_pending boolean NOT NULL DEFAULT false,summary text,retry_at bigint NOT NULL DEFAULT 0,
+  UNIQUE(tenant,channel,installation,thread,message_id)
+);
+CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
+${intakeReceiptsMigration('rundo_runtime_')}
+CREATE TABLE IF NOT EXISTS rundo_runtime_memory_submission(
+  task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,input_digest text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_output (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id),seq integer NOT NULL,
+  external_id text NOT NULL,message_id text NOT NULL,body text NOT NULL,size integer NOT NULL,
+  PRIMARY KEY(task_id,seq)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_final_receipts (
+  task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,status text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
+  id text PRIMARY KEY,task_id text NOT NULL UNIQUE REFERENCES rundo_runtime_tasks(id),
+  action_digest text NOT NULL,expires_at bigint NOT NULL,
+  state text NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn'))
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_tool_activity (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,tool_key text NOT NULL,kind text NOT NULL,status text NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_reported_spend (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,external_id text NOT NULL,
+  day bigint NOT NULL,usd_delta bigint NOT NULL CHECK(usd_delta>=0),PRIMARY KEY(task_id,external_id,day)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_context_usage (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  external_id text NOT NULL,used integer NOT NULL,size integer NOT NULL,PRIMARY KEY(task_id,external_id)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_spend_limits(
+  tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision>0),
+  limit_cents integer CHECK(limit_cents BETWEEN 1 AND 10000000),PRIMARY KEY(tenant,actor)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_preferences (
+  tenant text NOT NULL,actor text NOT NULL,revision integer NOT NULL CHECK(revision BETWEEN 1 AND 1000000),
+  mode text NOT NULL CHECK(mode IN ('direct','orchestrate')),
+  pane text NOT NULL CHECK(pane IN ('session','artifacts','browser')),PRIMARY KEY(tenant,actor)
+);
+CREATE TABLE IF NOT EXISTS rundo_runtime_timeline (
+  task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
+  seq integer NOT NULL,kind text NOT NULL,state text NOT NULL,at bigint NOT NULL,
+  PRIMARY KEY(task_id,seq),UNIQUE(task_id,kind,state)
+);
+CREATE OR REPLACE FUNCTION rundo_runtime_note(p_task text,p_kind text,p_state text) RETURNS void
+LANGUAGE sql AS $timeline$
+  INSERT INTO rundo_runtime_timeline(task_id,seq,kind,state,at)
+  SELECT p_task,COALESCE(MAX(seq),0)+1,p_kind,p_state,(extract(epoch FROM clock_timestamp())*1000)::bigint
+    FROM rundo_runtime_timeline WHERE task_id=p_task
+  ON CONFLICT(task_id,kind,state) DO NOTHING
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_task_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF TG_OP='INSERT' THEN
+    PERFORM rundo_runtime_note(NEW.id,'task',NEW.state);
+  ELSE
+    IF NEW.cancel_pending AND NOT OLD.cancel_pending THEN
+      PERFORM rundo_runtime_note(NEW.id,'cancel','requested');
+      PERFORM pg_notify('rundo_runtime_'||current_schema(),'');
+    END IF;
+    IF NEW.state<>OLD.state THEN
+      PERFORM rundo_runtime_note(NEW.id,'task',NEW.state);
+    END IF;
+    IF NEW.external_id IS NOT NULL AND NEW.external_id IS DISTINCT FROM OLD.external_id AND EXISTS(
+      SELECT 1 FROM rundo_runtime_output WHERE task_id=NEW.id AND external_id=NEW.external_id
+    ) THEN
+      PERFORM rundo_runtime_note(NEW.id,'output','attached');
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_approval_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF TG_OP='INSERT' OR NEW.state<>OLD.state THEN
+    PERFORM rundo_runtime_note(NEW.task_id,'approval',NEW.state);
+    IF NEW.state='approved' THEN
+      -- A wake hint is never an execution receipt or a carrier of tenant data.
+      PERFORM pg_notify('rundo_runtime_'||current_schema(),'');
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+CREATE OR REPLACE FUNCTION rundo_runtime_output_timeline() RETURNS trigger LANGUAGE plpgsql AS $timeline$
+BEGIN
+  IF EXISTS(SELECT 1 FROM rundo_runtime_tasks WHERE id=NEW.task_id AND external_id=NEW.external_id) THEN
+    PERFORM rundo_runtime_note(NEW.task_id,'output','attached');
+  END IF;
+  RETURN NEW;
+END
+$timeline$;
+DROP TRIGGER IF EXISTS rundo_runtime_task_timeline ON rundo_runtime_tasks;
+CREATE TRIGGER rundo_runtime_task_timeline AFTER INSERT OR UPDATE OF state,cancel_pending,external_id ON rundo_runtime_tasks
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_task_timeline();
+DROP TRIGGER IF EXISTS rundo_runtime_approval_timeline ON rundo_runtime_approvals;
+CREATE TRIGGER rundo_runtime_approval_timeline AFTER INSERT OR UPDATE OF state ON rundo_runtime_approvals
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_approval_timeline();
+DROP TRIGGER IF EXISTS rundo_runtime_output_timeline ON rundo_runtime_output;
+CREATE TRIGGER rundo_runtime_output_timeline AFTER INSERT ON rundo_runtime_output
+  FOR EACH ROW EXECUTE FUNCTION rundo_runtime_output_timeline();
+
+`;
+
+/** Isolated production repository. It does not create or read any preview tables. */
+export class PostgresRuntimeRepository implements ExecutionRepository{
+  readonly #db:RuntimePostgres;
+  readonly #clock:()=>number;
+  readonly #wake?:()=>void;
+  constructor(db:RuntimePostgres,clock=Date.now,wake?:()=>void){this.#db=db;this.#clock=clock;this.#wake=wake;}
+  async spendLimit(who:Principal,db:Query=this.#db):Promise<RuntimeSpendLimit>{
+    const {rows}=await db.query<RuntimeSpendLimit>(`SELECT revision,limit_cents AS "limitCents"
+      FROM rundo_runtime_spend_limits WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
+    return rows[0]??{revision:0,limitCents:null};
+  }
+  async saveSpendLimit(who:Principal,input:RuntimeSpendLimit):Promise<RuntimeSpendLimit|undefined>{
+    if(!validRuntimeSpendLimit(input))throw invalid();
+    return this.#db.transaction(async tx=>{
+      // Serialize changes with usage observation and task admission. No read-modify-write race across workers.
+      await this.#now(tx);
+      const before=await this.spendLimit(who,tx);
+      if(before.revision!==input.revision)return;
+      if(before.limitCents===input.limitCents)return before;
+      if(input.revision>=1_000_000)throw invalid();
+      const {rows}=await tx.query<RuntimeSpendLimit>(`INSERT INTO rundo_runtime_spend_limits VALUES($1,$2,$3,$4)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,limit_cents=excluded.limit_cents
+        RETURNING revision,limit_cents AS "limitCents"`,[who.tenant,who.actor,input.revision+1,input.limitCents]);
+      return rows[0];
+    });
+  }
+  async preferences(who:Principal):Promise<RuntimePreferences>{
+    const {rows}=await this.#db.query<RuntimePreferences>(`SELECT revision,mode,pane FROM rundo_runtime_preferences
+      WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
+    return rows[0]??{revision:0,mode:'direct',pane:'session'};
+  }
+  async savePreferences(who:Principal,input:RuntimePreferences):Promise<RuntimePreferences|undefined>{
+    const current=await this.preferences(who);
+    if(input.revision!==current.revision)return undefined;
+    if(input.mode===current.mode&&input.pane===current.pane)return current;
+    if(input.revision>=1_000_000)throw invalid();
+    // Revision arbitration happens in SQL, even across independent connections.
+    const {rows}=await this.#db.query<RuntimePreferences>(`INSERT INTO rundo_runtime_preferences(tenant,actor,revision,mode,pane)
+      VALUES($1,$2,$3+1,$4,$5) ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,
+      mode=excluded.mode,pane=excluded.pane WHERE rundo_runtime_preferences.revision=$3 RETURNING revision,mode,pane`,
+      [who.tenant,who.actor,input.revision,input.mode,input.pane]);
+    return rows[0];
+  }
+  async timeline(who:Principal,id:string):Promise<TimelineItem[]>{
+    const {rows}=await this.#db.query<Omit<TimelineItem,'at'>&{at:string|number}>(`SELECT e.seq,e.kind,e.state,e.at
+      FROM rundo_runtime_timeline e JOIN rundo_runtime_tasks t ON t.id=e.task_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 ORDER BY e.seq LIMIT 64`,key(who,id));
+    return rows.map(row=>({...row,at:Number(row.at)}));
+  }
+  async #now(tx:Query){
+    const requested=this.#clock();
+    if(!Number.isSafeInteger(requested)||requested<0||requested>Number.MAX_SAFE_INTEGER-86_400_000)throw invalid();
+    const {rows}=await tx.query<{watermark:string|number}>(
+      'UPDATE rundo_runtime_clock SET watermark=greatest(watermark,$1) WHERE singleton=1 RETURNING watermark',[requested]);
+    const safe=Number(rows[0]?.watermark);
+    if(!Number.isSafeInteger(safe)||safe<requested)throw invalid();
+    return safe;
+  }
+  async #get(tx:Query,who:Principal,id:string,lock=false){
+    const {rows}=await tx.query<Row>(`
+      SELECT t.id,t.tenant,t.actor,t.channel,t.installation,t.thread,t.text,t.driver_id AS "driverId",t.state,
+        t.external_id AS "externalId",t.cancel_pending::integer AS "cancelPending",t.summary,
+        a.id AS "approvalId",a.action_digest AS "actionDigest",a.expires_at AS "expiresAt",a.state AS "approvalState"
+      FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 ${lock?' FOR UPDATE OF t,a':''}`,key(who,id));
+    const value=rows[0];
+    if(!value)return undefined;
+    const {approvalId,actionDigest,expiresAt,approvalState,...task}=value;
+    const expires=Number(expiresAt);
+    if(!Number.isSafeInteger(expires))throw invalid();
+    return {...task,approval:{id:approvalId,action:'start',actionDigest,expiresAt:expires,state:approvalState}} satisfies Task;
+  }
+  get(who:Principal,id:string){return this.#get(this.#db,who,id);}
+  async #memoryRules(tx:Query,who:Principal,workspace:string){
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw invalid();
+    return (await tx.query<{id:string;body:string}>(`SELECT id,body FROM rundo_runtime_memories
+      WHERE tenant=$1 AND actor=$2 AND workspace=$3 ORDER BY created_at,id LIMIT 4`,[who.tenant,who.actor,workspace])).rows;
+  }
+  listMemoryRules(who:Principal,workspace:string){return this.#memoryRules(this.#db,who,workspace);}
+  addMemoryRule(who:Principal,workspace:string,body:string){
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||typeof body!=='string'||body!==body.trim()||!body||
+       Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw invalid();
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),id=randomUUID();
+      const {rows}=await tx.query<{id:string;body:string}>(`INSERT INTO rundo_runtime_memories(tenant,actor,workspace,id,body,created_at)
+        SELECT $1,$2,$3,$4,$5,$6 WHERE
+          (SELECT count(*) FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3)<4
+          AND NOT EXISTS(SELECT 1 FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3 AND body=$5)
+        RETURNING id,body`,[who.tenant,who.actor,workspace,id,body,now]);
+      return rows[0];
+    });
+  }
+  removeMemoryRule(who:Principal,workspace:string,id:string){
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||!/^[0-9a-f-]{36}$/.test(id))throw invalid();
+    return this.#db.transaction(async tx=>{
+      await this.#now(tx);
+      const {rows}=await tx.query('DELETE FROM rundo_runtime_memories WHERE tenant=$1 AND actor=$2 AND workspace=$3 AND id=$4 RETURNING id',
+        [who.tenant,who.actor,workspace,id]);
+      return rows.length===1;
+    });
+  }
+  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RuntimeRoot={workspace:'default',mode:'direct'}){
+    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000||!workspaceName.test(session.workspace)||session.mode!=='direct')throw invalid();
+    const withMemories=session.applyMemories===true;
+    if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw invalid();
+    const memoryInput=withMemories?createHash('sha256').update(JSON.stringify(['memory-input',session.workspace,event.text])).digest('hex'):null;
+    return this.#db.transaction(async tx=>{
+      // Take time before row locks consistently across transactions.
+      const now=await this.#now(tx),id=randomUUID(),hold=id+'-start';
+      const findReceipt=async()=>{
+        const old=(await tx.query<{id:string;actor:string;text:string;driverId:string;memoryInput:string|null}>(`
+          SELECT t.id,t.actor,t.text,t.driver_id AS "driverId",m.input_digest AS "memoryInput"
+          FROM rundo_runtime_tasks t LEFT JOIN rundo_runtime_memory_submission m ON m.task_id=t.id
+          WHERE t.tenant=$1 AND t.channel=$2 AND t.installation=$3 AND t.thread=$4 AND t.message_id=$5`,
+          [who.tenant,event.channel,event.installation,event.thread,event.messageId])).rows[0];
+        if(!old)return undefined;
+        const sameInput=old.memoryInput?old.memoryInput===memoryInput:memoryInput===null&&old.text===event.text;
+        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId)throw invalid();
+        const task=await this.#get(tx,who,old.id);
+        if(!task)throw invalid();
+        return {task,duplicate:true};
+      };
+      // Reuse a receipt without reselecting mutable preferences. An exact replay can
+      // still succeed after rules are deleted or replaced by longer text.
+      const previous=await findReceipt();
+      if(previous)return previous;
+      const text=withMemories?initialPromptWithRules(event.text,
+        await this.#memoryRules(tx,who,ownerGlobalRuleScope),await this.#memoryRules(tx,who,session.workspace)):event.text;
+      if(withMemories&&Buffer.byteLength(text)>12_000)throw invalid();
+      const {rows}=await tx.query<{id:string}>(`INSERT INTO rundo_runtime_tasks
+        (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')
+        ON CONFLICT(tenant,channel,installation,thread,message_id) DO NOTHING RETURNING id`,
+        [id,who.tenant,who.actor,event.channel,event.installation,event.thread,event.messageId,text,driverId]);
+      if(!rows.length){
+        const duplicate=await findReceipt();
+        if(!duplicate)throw invalid();
+        return duplicate;
+      }
+      if(memoryInput)await tx.query('INSERT INTO rundo_runtime_memory_submission VALUES($1,$2)',[id,memoryInput]);
+      const approvalId=randomUUID();
+      const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
+      await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approvalId,id,digest,now+ttl]);
+      if(session.intakeNotice)await tx.query("INSERT INTO rundo_runtime_intake_receipts VALUES($1,$2,$3,'pending')",
+        [id,session.intakeNotice,now+intakeReceiptTtl]);
+      const task=await this.#get(tx,who,id);
+      if(!task)throw invalid();
+      return {task,duplicate:false};
+    });
+  }
+  async decideApproval(who:Principal,id:string,input:ApprovalDecision){
+    let changed=false;
+    const result=await this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
+      if(!task)return undefined;
+      const gate=task.approval;
+      if(!['approve','reject'].includes(input.decision)||gate.id!==input.approvalId||gate.actionDigest!==input.actionDigest)throw invalid();
+      const desired=input.decision==='approve'?'approved':'rejected';
+      if(gate.state===desired)return task;
+      if(task.state!=='queued'||gate.state!=='pending'||gate.expiresAt<=now)throw invalid();
+      await tx.query('UPDATE rundo_runtime_approvals SET state=$2 WHERE task_id=$1',[id,desired]);
+      if(desired==='rejected')await tx.query("UPDATE rundo_runtime_tasks SET state='cancelled' WHERE "+scope,key(who,id));
+      changed=desired==='approved';
+      return this.#get(tx,who,id);
+    });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
+  }
+  async #expire(tx:Query,who:Principal,id:string){
+    await tx.query("UPDATE rundo_runtime_approvals SET state='expired' WHERE task_id=$1",[id]);
+    await tx.query("UPDATE rundo_runtime_tasks SET state='cancelled' WHERE "+scope,key(who,id));
+  }
+  expireApproval(who:Principal,id:string){
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
+      if(task?.state!=='queued'||task.approval.state!=='pending'||task.approval.expiresAt>now)return false;
+      await this.#expire(tx,who,id);return true;
+    });
+  }
+  begin(who:Principal,id:string){
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
+      if(task?.state!=='queued'||task.cancelPending||task.approval.state!=='approved')return false;
+      if(task.approval.expiresAt<=now){await this.#expire(tx,who,id);return false;}
+      const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
+        AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')} RETURNING id`,
+        [...key(who,id),Math.floor(now/86_400_000)]);
+      return rows.length===1;
+    });
+  }
+  due(driverId:string,limit=16,acceptsNewRun=true,execution?:Readonly<{owner:Principal;localHandles?:readonly string[]}>){
+    if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw invalid();
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      return (await tx.query<Principal&{id:string;starts:number}>(`
+        SELECT t.id,t.tenant,t.actor,
+          (t.state='queued' AND a.state='approved' AND a.expires_at>$2)::integer AS starts
+        FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
+        WHERE t.driver_id=$1 AND ($6::text IS NULL OR (t.tenant=$6 AND t.actor=$7)) AND (
+          (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}) OR a.expires_at<=$2)) OR
+            (a.state='pending' AND a.expires_at<=$2))) OR
+          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND
+            ($8::text[] IS NULL OR t.external_id=ANY($8::text[])))
+        ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000),
+          execution?.owner.tenant??null,execution?.owner.actor??null,execution?.localHandles??null])).rows;
+    });
+  }
+  recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
+    if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(externalId)||!validRuntimeToolActivity(event))return Promise.resolve(false);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const count=(await tx.query<{n:number}>('SELECT COUNT(*)::int AS n FROM rundo_runtime_tool_activity WHERE task_id=$1',[id])).rows[0]?.n;
+      if(count===undefined||count>=64)return false;
+      return (await tx.query('INSERT INTO rundo_runtime_tool_activity VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING 1',
+        [id,externalId,event.key,event.kind,event.status])).rows.length===1;
+    });
+  }
+  async toolSummary(who:Principal,id:string){
+    return (await this.#db.query<RuntimeToolSummary>(`SELECT a.kind,a.status,COUNT(*)::int AS count FROM rundo_runtime_tool_activity a
+      JOIN rundo_runtime_tasks t ON t.id=a.task_id AND t.external_id=a.external_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 GROUP BY a.kind,a.status ORDER BY a.kind,a.status`,key(who,id))).rows;
+  }
+  recordUsage(who:Principal,id:string,externalId:string,event:RuntimeUsage){
+    if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(externalId)||!validRuntimeUsage(event))return Promise.resolve(false);
+    return this.#db.transaction(async tx=>{
+      const now=validReportedMicros(event.usdMicros)?await this.#now(tx):0;
+      const task=await this.#get(tx,who,id,true);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const {rows}=await tx.query<{n:number;known:boolean}>(`SELECT COUNT(*)::int AS n,
+        COALESCE(bool_or(external_id=$2),false) AS known FROM rundo_runtime_context_usage WHERE task_id=$1`,[id,externalId]);
+      if(!rows[0]||(!rows[0].known&&rows[0].n>=4))return false;
+      await tx.query(`INSERT INTO rundo_runtime_context_usage VALUES($1,$2,$3,$4)
+        ON CONFLICT(task_id,external_id) DO UPDATE SET used=excluded.used,size=excluded.size`,[id,externalId,event.used,event.size]);
+      if(validReportedMicros(event.usdMicros)){
+        const {rows}=await tx.query<{amount:string|number}>(`SELECT COALESCE(SUM(usd_delta),0) AS amount
+          FROM rundo_runtime_reported_spend WHERE task_id=$1 AND external_id=$2`,[id,externalId]);
+        const amount=Number(rows[0]?.amount);
+        if(validSpentSum(amount)&&event.usdMicros>=amount){
+          await tx.query(`INSERT INTO rundo_runtime_reported_spend VALUES($1,$2,$3,$4)
+            ON CONFLICT(task_id,external_id,day) DO UPDATE SET usd_delta=rundo_runtime_reported_spend.usd_delta+excluded.usd_delta`,
+            [id,externalId,Math.floor(now/86_400_000),event.usdMicros-amount]);
+        }
+      }
+      return true;
+    });
+  }
+  reportedSpend(who:Principal){
+    return this.#db.transaction(async tx=>{
+      const day=Math.floor(await this.#now(tx)/86_400_000);
+      const {rows}=await tx.query<{amount:string|number|null}>(`SELECT SUM(s.usd_delta) AS amount FROM rundo_runtime_reported_spend s
+        JOIN rundo_runtime_tasks t ON t.id=s.task_id AND t.external_id=s.external_id
+        WHERE t.tenant=$1 AND t.actor=$2 AND s.day=$3`,[who.tenant,who.actor,day]);
+      const amount=rows[0]?.amount;
+      const total=amount===null||amount===undefined?null:Number(amount);
+      return {dayUtc:new Date(day*86_400_000).toISOString().slice(0,10),usdMicros:validSpentSum(total)?total:null};
+    });
+  }
+  appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
+    const valid=(value:string)=>/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
+    const size=Buffer.byteLength(text);
+    if(!valid(externalId)||!valid(messageId)||!size||size>32_000)return Promise.resolve(false);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      // The exact attached execution controls which pre-ack chunks can later be seen.
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const {rows}=await tx.query<{cursor:number;bytes:string|number}>(`SELECT COALESCE(MAX(seq),0) AS cursor,
+        COALESCE(SUM(size),0) AS bytes FROM rundo_runtime_output WHERE task_id=$1`,[id]);
+      const seq=(rows[0]?.cursor??128)+1;
+      if(seq>128||Number(rows[0]?.bytes)+size>32_000)return false;
+      await tx.query('INSERT INTO rundo_runtime_output VALUES($1,$2,$3,$4,$5,$6)',[id,seq,externalId,messageId,text,size]);
+      return true;
+    });
+  }
+  async readOutput(who:Principal,id:string,after:number){
+    if(!Number.isSafeInteger(after)||after<0||after>128)throw invalid();
+    return (await this.#db.query<{seq:number;messageId:string;text:string}>(`
+      SELECT o.seq,o.message_id AS "messageId",o.body AS text FROM rundo_runtime_tasks t
+      JOIN rundo_runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND o.seq>$4 ORDER BY o.seq LIMIT 32`,[...key(who,id),after])).rows;
+  }
+  async inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+    return (await this.#db.query<{id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state']}>(`
+      SELECT t.id,t.state,t.channel,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
+      FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON t.id=a.task_id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.driver_id=$3 AND
+        ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=$4) OR
+          (t.channel='feishu' AND t.installation=$5) OR (t.channel='telegram' AND t.installation=$6))
+      ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
+        WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
+        a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null])).rows;
+  }
+  async sessionTree(who:Principal,id:string){
+    const {rows}=await this.#db.query<{id:string;state:RunState;elapsed:string|number|null;contextUsed:number|null;contextSize:number|null}>(`
+      SELECT t.id,t.state,u.used AS "contextUsed",u.size AS "contextSize",CASE WHEN start.at IS NULL THEN NULL
+        WHEN finish.at IS NOT NULL THEN GREATEST(0,finish.at-start.at)
+        WHEN t.state IN ('running','cancel_requested') THEN GREATEST(0,(extract(epoch FROM clock_timestamp())*1000)::bigint-start.at)
+        ELSE NULL END AS elapsed
+      FROM rundo_runtime_tasks t
+      LEFT JOIN rundo_runtime_context_usage u ON u.task_id=t.id AND u.external_id=t.external_id
+      LEFT JOIN rundo_runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
+      LEFT JOIN rundo_runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
+        AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3`,key(who,id));
+    return rows.map(({id,state,elapsed,contextUsed,contextSize})=>({id,state,contextUsed,contextSize,mode:'direct' as const,depth:0,parentId:null,
+      elapsedMs:elapsed===null?null:Number(elapsed)}));
+  }
+  async attach(who:Principal,id:string,externalId:string){
+    await this.#db.transaction(async tx=>{
+      const {rows}=await tx.query<{cancelPending:boolean}>(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,
+        state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
+        WHERE ${scope} AND state='submitting' AND external_id IS NULL RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId]);
+      if(!rows[0])return;
+      // A fast ACP turn can report before its start acknowledgement is attached.
+      // Unmatched receipts cannot finalize a different execution or replace its result.
+      const receipt=(await tx.query<{status:string}>(`SELECT status FROM rundo_runtime_final_receipts
+        WHERE task_id=$1 AND external_id=$2`,[id,externalId])).rows[0];
+      if(!receipt)return;
+      const status=ResultSchema.parse(JSON.parse(receipt.status));
+      if(status.state==='running'||(status.state==='cancelled'&&!rows[0].cancelPending))throw invalid();
+      await this.#finish(tx,who,id,externalId,status);
+    });
+  }
+  async recordLocalFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
+    const parsed=ResultSchema.safeParse(value);
+    if(!externalKey.test(externalId)||!parsed.success||parsed.data.state==='running')return false;
+    const status=parsed.data,serialized=JSON.stringify(status);
+    return this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      if(!task||(status.state==='cancelled'&&task.cancelPending!==1))return false;
+      const previous=(await tx.query<{externalId:string;status:string}>(`SELECT external_id AS "externalId",status
+        FROM rundo_runtime_final_receipts WHERE task_id=$1`,[id])).rows[0];
+      if(previous)return previous.externalId===externalId&&previous.status===serialized;
+      const attached=task.externalId===externalId&&['running','cancel_requested'].includes(task.state);
+      if(!attached&&!(task.state==='submitting'&&task.externalId===null))return false;
+      // Hold the same task row lock as attach. Whichever arrives second commits the terminal state.
+      await tx.query('INSERT INTO rundo_runtime_final_receipts VALUES($1,$2,$3)',[id,externalId,serialized]);
+      if(attached)await this.#finish(tx,who,id,externalId,status);
+      return true;
+    });
+  }
+  claimRecoveryProbe(who:Principal,id:string){
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET retry_at=$4 WHERE ${scope} AND retry_at<=$5
+        AND state IN ('submitting','running','cancel_requested') RETURNING id`,[...key(who,id),now+delay,now]);
+      return rows.length===1;
+    });
+  }
+  async deferRecovery(who:Principal,id:string){
+    await this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      await tx.query('UPDATE rundo_runtime_tasks SET retry_at=$4 WHERE '+scope,[...key(who,id),now+delay]);
+    });
+  }
+  async clearRecovery(who:Principal,id:string){
+    await this.#db.query('UPDATE rundo_runtime_tasks SET retry_at=0 WHERE '+scope,key(who,id));
+  }
+  async finish(who:Principal,id:string,externalId:string,result:Exclude<RemoteStatus,{state:'running'}>){
+    await this.#finish(this.#db,who,id,externalId,result);
+  }
+  async #finish(tx:Query,who:Principal,id:string,externalId:string,result:Exclude<RemoteStatus,{state:'running'}>){
+    if(!['succeeded','failed','cancelled'].includes(result.state))throw invalid();
+    await tx.query(`UPDATE rundo_runtime_tasks SET state=$5,summary=$6,retry_at=0 WHERE ${scope}
+      AND external_id=$4 AND state IN ('running','cancel_requested')`,
+    [...key(who,id),externalId,result.state,result.state==='cancelled'?null:result.summary]);
+  }
+  async flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
+    let changed=false;
+    const result=await this.#db.transaction(async tx=>{
+      const task=await this.#get(tx,who,id,true);
+      // Check immutable source inside the same transaction that applies the stop intent.
+      if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
+      if(!task||!['queued','submitting','running'].includes(task.state))return task;
+      const state=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
+      await tx.query('UPDATE rundo_runtime_tasks SET cancel_pending=true,state=$4 WHERE '+scope,[...key(who,id),state]);
+      if(state==='cancelled')await tx.query("UPDATE rundo_runtime_approvals SET state='withdrawn' WHERE task_id=$1 AND state='pending'",[id]);
+      changed=task.state==='running'||task.state==='submitting';
+      return this.#get(tx,who,id);
+    });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
+  }
+}

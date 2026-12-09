@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {expect,it,vi} from 'vitest';
-import type {PgConnection} from '../../apps/server/src/postgres-pool.ts';
-import {startPostgresWake} from '../../apps/server/src/runtime-postgres-wake.ts';
+import type {PgConnection} from '../../apps/server/src/storage/postgres-pool.ts';
+import {startPostgresWake} from '../../apps/server/src/bus/postgres-wake.ts';
 
 function fixture(){
   const events=new EventEmitter();
@@ -37,7 +37,7 @@ it('uses only schema-scoped empty wake hints and destroys or reconnects its dedi
 
 it('coalesces wake hints and retains the fallback poll without overlapping a busy pump',async()=>{
   const [{DatabaseSync},{createRuntimeApp},{listenRuntimeLoopback}]=await Promise.all([
-    import('node:sqlite'),import('../../apps/server/src/runtime-app.ts'),import('../../apps/server/src/runtime-loopback.ts'),
+    import('node:sqlite'),import('../../apps/server/src/runtime/app.ts'),import('../../apps/server/src/runtime/loopback.ts'),
   ]);
   const db=new DatabaseSync(':memory:');
   const runtime=createRuntimeApp({db,owner:{tenant:'fixture',actor:'owner'},ownerToken:'de'.repeat(32),driverId:'local-acp',

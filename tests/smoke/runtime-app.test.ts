@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 
 it('separates owner credentials from device leases and pumps only approved work',async()=>{
   const db=new DatabaseSync(':memory:');

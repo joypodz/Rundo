@@ -1,8 +1,7 @@
 {
-  "compilerOptions": {
-    "target": "ES2024", "module": "NodeNext", "strict": true,
-    "allowImportingTsExtensions": true, "noEmit": true,
-    "verbatimModuleSyntax": true, "erasableSyntaxOnly": true, "skipLibCheck": true
-  },
-  "include": ["apps/**/*.ts", "packages/**/*.ts", "test/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "apps/*/src/**/*.ts",
+    "packages/*/src/**/*.ts"
+  ]
 }

@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {WebChannelSource} from '../packages/protocol/src/preview.ts';
-import {makeWebScript,webCss,webHtml,webPage} from '../apps/web/src/workspace.ts';
+import {WebChannelSource} from '../tests/helpers/protocol/preview.ts';
+import {runtimeHtml,runtimeCss,runtimeJs} from '../apps/web/src/workspace/assets.ts';
+import {makeWebScript,webCss,webHtml,webPage} from '../tests/helpers/web/workspace.ts';
+
+// The production bundle is independent of the rehearsal and contains no fixture routes.
+const runtimeBundle=new URL('../apps/web/dist/assets.js',import.meta.url);
+const runtime=await import(runtimeBundle.href);
+assert.equal(runtime.runtimeHtml,runtimeHtml);
+assert.equal(runtime.runtimeCss,runtimeCss);
+assert.equal(runtime.runtimeJs,runtimeJs);
+assert.match(runtimeHtml,/href="\/chat"/);
+const chat=runtime.agentChatHtml(runtime.runtimeChatSurface);
+assert.match(chat,/href="\/assets\/chat\.css"/);
+assert.match(chat,/src="\/assets\/chat\.js"/);
+assert.match(chat,/class="workspace-link" href="\/"/);
+assert.doesNotThrow(()=>new vm.Script(runtime.agentChatScript(runtime.runtimeChatSurface)));
+assert.doesNotMatch(await readFile(runtimeBundle,'utf8'),/\/v1\/mock\/|\/__test\/|RUNDO_MOCK_/);
 
 // The Vite output and the Mock server must agree before using built assets.
-const built=await import(new URL('../apps/web/dist/workspace.js',import.meta.url).href);
+const built=await import(new URL('../tests/helpers/web/dist/workspace.js',import.meta.url).href);
 assert.equal(built.webHtml,webHtml);
 assert.equal(built.webCss,webCss);
 assert.equal(built.makeWebScript(WebChannelSource),makeWebScript(WebChannelSource));
@@ -15,12 +30,12 @@ assert.match(webPage(true),/<script src="\/web-inbox.js" defer><\/script><script
 assert.doesNotMatch(webPage(),/web-inbox\.js/);
 assert.match(webPage(true),/href="\/web\.css"[^>]*>[\s\S]*href="\/web-theme\.css"[^>]*>\s*<main class="rundo-web-built">/);
 assert.doesNotMatch(webPage(),/web-theme\.css|rundo-web-built/);
-const style=await readFile(new URL('../apps/web/dist/web-theme.css',import.meta.url),'utf8');
+const style=await readFile(new URL('../tests/helpers/web/dist/web-theme.css',import.meta.url),'utf8');
 assert.match(style,/\.rundo-web-built\s+\.rundo-action\s*\{/);
 assert.match(style,/:focus-visible\s*\{/);
 assert.match(style,/min-height\s*:/);
 assert.doesNotMatch(style.replace(/\/\*[\s\S]*?\*\//g,''),/@(?:apply|import)|https?:\/\/[^\s*)]+/);
-const inboxBundle=await readFile(new URL('../apps/web/dist/web-inbox.js',import.meta.url),'utf8');
+const inboxBundle=await readFile(new URL('../tests/helpers/web/dist/web-inbox.js',import.meta.url),'utf8');
 const sandbox=vm.createContext({console,TextEncoder,TextDecoder,URL,setTimeout,clearTimeout,queueMicrotask});
 vm.runInContext(inboxBundle,sandbox);
 assert.equal(vm.runInContext('typeof globalThis.rundoInboxView.mount',sandbox),'function');

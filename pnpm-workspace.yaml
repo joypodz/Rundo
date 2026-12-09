@@ -1,3 +1,4 @@
+# apps/* includes the VS Code extension; tests/helpers/* are not workspace packages.
 packages:
   - apps/*
   - packages/*

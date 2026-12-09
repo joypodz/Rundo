@@ -26,7 +26,8 @@ pnpm --filter @rundo/cli build
 umask 077
 RUNDO_HOME="$(mktemp -d)"
 RUNDO_HOME="$(cd "$RUNDO_HOME" && pwd -P)"
-RUNDO_DAEMON_DIR="$RUNDO_HOME" node apps/cli/dist/rundo.mjs daemon init
+export RUNDO_HOME
+node apps/cli/dist/rundo.mjs daemon init
 ```
 
 在 `$RUNDO_HOME/server.json` 中保存 [本机运行端配置示例](docs/v21-local-acceptance.md#2-受控的本机-agent)。将 `directory` 改为上面得到的绝对路径，`agent.root` 指向独立的测试工作区，`agent.executable` 和 `args` 指向你已安装、可信且支持 ACP v2 的适配器。路径须为无符号链接的物理路径；配置仅供当前用户读取。没有 Agent 账号时，可跳过真实 Agent 验收，运行下文的 Mock 演练。
@@ -35,7 +36,7 @@ RUNDO_DAEMON_DIR="$RUNDO_HOME" node apps/cli/dist/rundo.mjs daemon init
 node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
 ```
 
-打开同一地址下的 `/runtime/chat` 进入 Agent 聊天，或者访问 `/runtime/` 打开工作台。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。聊天底栏可核对权限策略和已登记 Agent 的握手、认证状态；未上报的模型或推理档位不会被猜测，也没有自动编辑或完全访问的开关。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
+访问输出地址的 `/` 打开生产工作台，访问 `/chat` 进入纯对话。旧的生产 `/runtime/` 以及演练 `/web`、`/console` 不再提供。输入 `$RUNDO_HOME/local.token` 中的令牌；任务在你明确批准后才会启动，切换页面不会取消它。聊天底栏可核对权限策略和已登记 Agent 的握手、认证状态；未上报的模型或推理档位不会被猜测，也没有自动编辑或完全访问的开关。退出服务按 Ctrl+C；上面的临时目录不会自动删除，请核对后再清理。不要把配置或令牌放进仓库或发给别人。
 
 三个入口不要混用：
 
@@ -43,11 +44,11 @@ node apps/server/src/production-local-cli.ts --config "$RUNDO_HOME/server.json"
 - `node apps/cli/dist/rundo.mjs up --local` 启动 **同机 Daemon**，不会启动 Web；如另验 Unix socket，请用短的物理私有目录。
 - `pnpm rundo up --local` 启动 **仓库 Mock 演练**，不是构建后的生产 CLI。
 
-[本机验收细项](docs/v21-local-acceptance.md) · [V2.2 已实现与待验证](docs/v22-acceptance-checklist.md)。构建的 CLI 是单文件产物；未验证通过外部包管理器安装。
+[统一启动配置](docs/runtime-configuration.md) · [本机验收细项](docs/v21-local-acceptance.md) · [V2.2 已实现与待验证](docs/v22-acceptance-checklist.md)。构建的 CLI 是单文件产物；未验证通过外部包管理器安装。
 
 ## 快速体验 Mock Web Channel
 
-安装项目依赖后运行 `pnpm demo:web`。打开终端第一行的「聊天演练」地址（`/chat`），输入本次临时令牌。按 Enter 向本机操作助手询问状态或用法，不创建任务，也不调用模型；Shift + Enter 换行。只有点「交给 Agent」才会提交待审批任务，不会自动附带前面的问答。批准后可开新对话，不会停止原有任务。需要审批收件箱、产物或设置时，从侧栏打开原工作台（`/web`）。演练只运行 Mock，不会调用真实 Agent。退出时清理临时数据，不读取或修改你现有的 Rundo 账本。真实本机入口也区分操作问答与执行；操作问答不等于通用模型聊天。
+安装项目依赖后运行 `pnpm demo:web`。打开终端第一行的「聊天演练」地址（`/chat`），输入本次临时令牌。按 Enter 向本机操作助手询问状态或用法，不创建任务，也不调用模型；Shift + Enter 换行。只有点「交给 Agent」才会提交待审批任务，不会自动附带前面的问答。批准后可开新对话，不会停止原有任务。需要审批收件箱、产物或设置时，从侧栏打开原工作台（`/__test/workspace`）。演练只运行 Mock，不会调用真实 Agent。退出时清理临时数据，不读取或修改你现有的 Rundo 账本。真实本机入口也区分操作问答与执行；操作问答不等于通用模型聊天。
 
 要演练项目产物和 Agent 声明引用，运行 `pnpm demo:web --project-sample`。填入当次预览令牌，项目 ID 输入 `demo-project`，在任务内容里输入 `@` 并选中 `capsule.txt` 或 `demo-agent`。Agent 只保存为引用，不会用于执行。提交后可按项目重新打开任务查看引用。连接后，收件箱还有一份待确认计划；打开项目任务的 demo-report.md 可查看合成批注。终端会提示一份可用来验证只读预览的合成 XLSX。样例仅存在于当次临时目录，不会启动任务或读取你的文件。
 
@@ -67,7 +68,7 @@ pnpm smoke
 
 如需本机加密演练，在 SQLite 服务端额外设定 `RUNDO_MOCK_DEVICE_TLS_PORT`（例如 `8791`，不能与 HTTP 端口相同）、`RUNDO_MOCK_DEVICE_TLS_CERT_FILE` 和 `RUNDO_MOCK_DEVICE_TLS_KEY_FILE`。客户端运行 `device mock` 时设定同一 TLS 端口和 `RUNDO_MOCK_DEVICE_TLS_CA_FILE`，不需要服务端私钥。证书必须覆盖 IP `127.0.0.1`；私钥应为当前用户可读的 `0600` 文件。加密模式关闭普通预览端口的 WebSocket 升级；常规本机 HTTP API 保持不变，不提供公网接入。
 
-`pnpm rundo device worker <node-id> [seconds]` 可在本机等待一个 Mock 指派（最多 30 秒）。收到后只记录固定检查点，不执行命令、不读取任务正文，也不会把检查点当作实际执行结果。设备等待期间，可从 `/web` 打开一个已批准的 Mock 任务，选择本机模拟执行端，明确点击发布指派并查询检查点。
+`pnpm rundo device worker <node-id> [seconds]` 可在本机等待一个 Mock 指派（最多 30 秒）。收到后只记录固定检查点，不执行命令、不读取任务正文，也不会把检查点当作实际执行结果。设备等待期间，可从 `/__test/workspace` 打开一个已批准的 Mock 任务，选择本机模拟执行端，明确点击发布指派并查询检查点。
 
 可再启用 `RUNDO_MOCK_DEVICE_REQUIRE_GRANT=1`（必须同时启用本机 WSS 和强制配对）。用 `pnpm rundo pair mock grant <node-id>` 为已配对节点签发两分钟的模拟凭证；支持轮换和撤销。客户端可通过 `RUNDO_MOCK_DEVICE_GRANT` 提供该凭证，仍须配置 TLS 端口和受信 CA。专用凭证不能访问管理员 API，也不能替代真实设备密钥。
 
@@ -87,7 +88,7 @@ pnpm rundo up --local
 
 在相同项目目录的另一终端运行 `pnpm rundo doctor`、`pnpm rundo submit "模拟任务"`、`pnpm rundo status <task-id>`。启动命令自动初始化令牌，只在前台监听 `127.0.0.1`，按 Ctrl+C 停止，不要通过代理公开。也可分别运行 `pnpm rundo init` 和 `pnpm dev`。默认数据目录 `.rundo-local`，不会读写旧原型数据库。`init` 不启动服务，也不打印或覆盖令牌；令牌保存在数据目录下的私有文件 `local.token`。已有预览数据可用 `RUNDO_DATA_DIR` 指向原数据目录，Server 和 CLI 须使用相同目录。仍可显式提供 `RUNDO_PREVIEW_TOKEN`，此时两端使用该变量而不读取文件。
 
-启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。启用后也可以在 `/web` 页面创建、查看和停止定时任务。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
+启动时设置 `RUNDO_MOCK_SCHEDULES=1` 可演练只读定时任务。使用 `pnpm rundo schedule mock add <request-id> <间隔秒> <最多次数> -- <任务>`、`schedule mock list` 或 `schedule mock stop <id>`。请求标识用 UUID；相同请求可复用同一标识，列表不显示任务正文。启用后也可以在 `/__test/workspace` 页面创建、查看和停止定时任务。只生成本地 Mock 任务，不调用真实 Agent 或发送通知。
 
 ## Mock 演练范围
 
@@ -104,9 +105,9 @@ pnpm rundo up --local
 
 `pnpm rundo doctor --offline` 不连接服务，只报告 Node 主版本、本地凭据是否可用，以及常见 Agent 命令是否出现在 PATH 上。不会运行这些命令，也不显示本地目录、令牌或版本。
 
-启动后打开本机 `http://127.0.0.1:8787/web`，可在网页输入预览令牌、提交 Mock 任务、查看状态和结果、刷新任务树与轨迹、跟随实时状态、请求取消。网页重开后可用「读取记录」找回同一操作者的 Web 任务；记录按任务 ID 分页，不展示任务正文。任务树支持查看子任务、单独审批，以及保存、预览和显式授权继承本机 Mock 文本产物。启动服务时加 `RUNDO_PREVIEW_APPROVAL=1`，也可在同一页批准或拒绝任务。令牌只保留在当前页面内存中，可手动锁定；不发送到外部渠道。也可以查看不派发的 Mock 选路计划，或运行不调用模型的短文本操作。仅在显式启用托管 Mock 后，可为当前任务演练只读预约、启动和释放，不访问真实供应商。另设 `RUNDO_MOCK_HOSTED_CREDENTIALS=1` 可演练由服务生成、短时加密且只能消费一次的合成凭据；界面不接受真实密钥。网页还可用示例路径演练安全预检。它不打开文件、不执行命令，也不给出操作授权。页面和服务均为本机预览，不要公开端口。
+启动后打开本机 `http://127.0.0.1:8787/__test/workspace`，可在网页输入预览令牌、提交 Mock 任务、查看状态和结果、刷新任务树与轨迹、跟随实时状态、请求取消。网页重开后可用「读取记录」找回同一操作者的 Web 任务；记录按任务 ID 分页，不展示任务正文。任务树支持查看子任务、单独审批，以及保存、预览和显式授权继承本机 Mock 文本产物。启动服务时加 `RUNDO_PREVIEW_APPROVAL=1`，也可在同一页批准或拒绝任务。令牌只保留在当前页面内存中，可手动锁定；不发送到外部渠道。也可以查看不派发的 Mock 选路计划，或运行不调用模型的短文本操作。仅在显式启用托管 Mock 后，可为当前任务演练只读预约、启动和释放，不访问真实供应商。另设 `RUNDO_MOCK_HOSTED_CREDENTIALS=1` 可演练由服务生成、短时加密且只能消费一次的合成凭据；界面不接受真实密钥。网页还可用示例路径演练安全预检。它不打开文件、不执行命令，也不给出操作授权。页面和服务均为本机预览，不要公开端口。
 
-服务启动后也可打开本机 `http://127.0.0.1:8787/console`，用任务 ID 和本地预览令牌查看只读会话树、状态和审批轨迹。令牌仅当次读取使用，不写入 URL、浏览器存储或页面输出。不显示任务正文，也不能审批或执行。
+服务启动后也可打开本机 `http://127.0.0.1:8787/__test/console`，用任务 ID 和本地预览令牌查看只读会话树、状态和审批轨迹。令牌仅当次读取使用，不写入 URL、浏览器存储或页面输出。不显示任务正文，也不能审批或执行。
 
 
 ## 可选 PostgreSQL 预览

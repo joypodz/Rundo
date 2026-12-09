@@ -1,7 +1,7 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import type {Ledger} from '../../../../apps/server/test-dependencies.ts';
-import type {Principal} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import type {Ledger} from '../dependencies.ts';
+import type {Principal} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
 import {applyMockTextDiff,MockDiffApply} from './mock-diff-apply.ts';
 
 const prefix='/v1/tasks/:id/artifacts/:artifact/mock-review';

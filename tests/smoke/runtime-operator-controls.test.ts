@@ -1,8 +1,8 @@
 import {createHmac,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {sqliteOperatorControls} from '../../apps/server/src/runtime-operator-controls.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {sqliteOperatorControls} from '../../apps/server/src/runtime/operator-controls.ts';
 
 it('persists owner-only controls, pauses new starts and acknowledges im without accepting a task',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},ownerToken='dd'.repeat(32);

@@ -33,15 +33,16 @@ const installConfirmed:typeof import('./agent-install.ts').interactiveInstall=as
 export async function agentCommand(args:string[],cwd=process.cwd(),env=process.env,install=installConfirmed) {
   const [command, value, ...extra] = args;
   if(command==='add'&&value==='--builtin'&&(extra.length===1||extra.length===3&&extra[1]==='--install')){
-    const candidate=builtinAgent(extra[0]);
+    const [name,,manager]=extra;
+    if(name===undefined)throw Error('未知内置 Agent');
+    const candidate=builtinAgent(name);
     if(!candidate)throw Error('未知内置 Agent');
-    let plan=await builtInPlan(extra[0],env);
-    const manager=extra[2];
+    let plan=await builtInPlan(name,env);
     if(manager!==undefined&&!plan.options.some(option=>option.packageManager===manager))throw Error('这个 Agent 没有对应的安装配方');
     if(!plan.available&&manager){
-      const outcome=await install(extra[0],manager,env);
+      const outcome=await install(name,manager,env);
       // An installer exit status is not proof that the expected executable is now on PATH.
-      plan=await builtInPlan(extra[0],env);
+      plan=await builtInPlan(name,env);
       if(outcome.status==='declined'||!plan.available)return {registered:false,plan,installation:outcome};
     }
     if(!plan.available)return {registered:false,plan};
@@ -50,8 +51,9 @@ export async function agentCommand(args:string[],cwd=process.cwd(),env=process.e
     return {registered:candidate.manifest.name,authStatus:plan.authStatus,
       ...(native==='not-found'||native==='not-supported'?{}:{nativeAuthStatus:native})};
   }
-  if(command==='install'&&value&&extra.length===1){
-    return install(value,extra[0],env);
+  const [manager]=extra;
+  if(command==='install'&&value&&extra.length===1&&manager!==undefined){
+    return install(value,manager,env);
   }
   if (extra.length > 0) throw new Error(usage);
   if (command === 'create') {

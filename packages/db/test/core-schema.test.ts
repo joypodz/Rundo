@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {PGlite} from '@electric-sql/pglite';
 import {drizzle} from 'drizzle-orm/pglite';
 import {migrate} from 'drizzle-orm/pglite/migrator';
-import * as schema from '../src/core-schema.ts';
+import * as schema from '../src/schema/core.ts';
 
 const folder=fileURLToPath(new URL('../drizzle/core/',import.meta.url));
 const code=(wanted:string)=>(error:unknown)=>error instanceof Error&&

@@ -74,7 +74,8 @@ async function probeDeviceSocket(payload:object,...more:object[]){
 }
 try{
   await start();
-  const web=await get('/web');
+  for(const oldPath of ['/web','/console'])assert.equal((await get(oldPath)).status,404);
+  const web=await get('/__test/workspace');
   assert.equal(web.status,200);
   const webHtml=await web.text();
   assert.match(webHtml,/Web Channel/);
@@ -425,8 +426,8 @@ try{
   assert.equal((await callTool('session_close',{id:childRoot})).error?.code,-32004);
   const stopped=await callTool('session_close',{id:childId});
   assert.equal(JSON.parse(stopped.result!.content[0].text).state,'cancelled');
-  assert.equal((await get('/console')).status,200);
-  const rejected=await fetch(origin+'/console',{headers:{origin:'http://outside.invalid'}});
+  assert.equal((await get('/__test/console')).status,200);
+  const rejected=await fetch(origin+'/__test/console',{headers:{origin:'http://outside.invalid'}});
   assert.equal(rejected.status,403);
 
   let scheduleResult:undefined|{id:string;state:string;issuedRuns:number;lastTaskId:string};

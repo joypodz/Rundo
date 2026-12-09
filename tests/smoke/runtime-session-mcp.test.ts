@@ -5,10 +5,10 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {listenRuntimeLoopback} from '../../apps/server/src/runtime-loopback.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
-import {createRuntimeSessionMcp} from '../../apps/server/src/runtime-session-mcp.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+import {createRuntimeSessionMcp} from '../../apps/server/src/session/mcp.ts';
 
 const owner={tenant:'fixture',actor:'owner'},prompt='synthetic instruction';
 const event={channel:'web' as const,installation:'runtime',thread:'direct',messageId:'fixture',text:prompt};

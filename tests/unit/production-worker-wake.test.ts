@@ -1,8 +1,8 @@
 import {expect,it,vi} from 'vitest';
-import {memoryWorkerWakeBus} from '../../packages/core/src/worker-wake-bus.ts';
-import {productionRedisWakeConfig} from '../../apps/server/src/production-wake-config.ts';
-import {redisWorkerWakeBus} from '../../apps/server/src/production-redis-worker-wake.ts';
-import {taskWakeBus} from '../../apps/server/src/redis-task-wake.ts';
+import {memoryWorkerWakeBus} from '../../packages/core/src/bus/worker-wake.ts';
+import {productionRedisWakeConfig} from '../../apps/server/src/bus/wake-config.ts';
+import {redisWorkerWakeBus} from '../../apps/server/src/bus/redis-worker-wake.ts';
+import {taskWakeBus} from '../../apps/server/src/bus/redis-task-wake.ts';
 
 it('uses an in-process bus without services, isolates hint errors and releases subscriptions',()=>{
   const bus=memoryWorkerWakeBus(),working=vi.fn();

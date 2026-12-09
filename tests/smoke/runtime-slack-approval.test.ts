@@ -3,7 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 
 it('allows only the mapped Slack owner to decide the confirmed card and fences conflicting retries',async()=>{
   const now=Date.now(),ownerToken=randomBytes(32).toString('hex'),owner={tenant:'fixture',actor:'owner'};

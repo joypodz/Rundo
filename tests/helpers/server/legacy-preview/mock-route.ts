@@ -1,4 +1,4 @@
-import {z} from '../../../../apps/server/test-dependencies.ts';
+import {z} from '../dependencies.ts';
 
 const Feature=z.enum(['recovery','cancellation','steering']);
 type Feature=z.infer<typeof Feature>;

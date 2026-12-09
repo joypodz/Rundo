@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {Conflict} from '../src/index.ts';
-import {PostgresExecutionRepository} from '../src/postgres-execution.ts';
-import {PostgresIntake,postgresIntakeMigration} from '../src/postgres-intake.ts';
-import {PostgresMockSteering,postgresMockSteeringMigration} from '../src/postgres-mock-steering.ts';
+import {Conflict} from '../../../tests/helpers/server/data/index.ts';
+import {PostgresExecutionRepository} from '../../../tests/helpers/server/data/postgres-execution.ts';
+import {PostgresIntake,postgresIntakeMigration} from '../../../tests/helpers/server/data/postgres-intake.ts';
+import {PostgresMockSteering,postgresMockSteeringMigration} from '../../../tests/helpers/server/data/postgres-mock-steering.ts';
 
 test('isolated PostgreSQL Mock steering reserves an operator slot and never retries an uncertain claim',async t=>{
   const pg=new PGlite();t.after(()=>pg.close());

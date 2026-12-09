@@ -1,0 +1,636 @@
+import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
+import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode} from '@rundo/core';
+import {RemoteStatus} from '@rundo/protocol/execution';
+import {createHash,randomUUID} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
+import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
+import type {Approval,RuntimeExternalSources,Task} from './types.ts';
+import type {ExecutionRepository} from './execution-port.ts';
+import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
+
+const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
+const error=()=>Error('任务状态未确认');
+const recoverMs=2000;
+const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const outputBytes=32_000;
+const outputFrames=128;
+const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
+type ChildSpec=Readonly<{parent:SessionNode}>;
+type SessionSpec=RootSpec|ChildSpec;
+export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
+export type RuntimeToolSummary=Readonly<Pick<RuntimeToolActivity,'kind'|'status'>&{count:number}>;
+export function validRuntimeToolActivity(event:RuntimeToolActivity){
+  return /^[a-f0-9]{64}$/.test(event.key)&&['read','edit','search','execute','fetch'].includes(event.kind)&&
+    ['completed','failed'].includes(event.status);
+}
+export type RuntimeUsage=Readonly<{used:number;size:number;usdMicros?:number}>;
+const utcDayMs=86_400_000;
+export function validReportedMicros(value:unknown):value is number{
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<=100_000_000_000;
+}
+export function validSpentSum(value:unknown):value is number{
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+}
+export function validRuntimeUsage(event:RuntimeUsage){
+  return Number.isSafeInteger(event.used)&&Number.isSafeInteger(event.size)&&event.used>=0&&
+    event.size>=1&&event.size<=100_000_000&&event.used<=event.size;
+}
+export type RuntimeSpendLimit=Readonly<{revision:number;limitCents:number|null}>;
+export const maxRuntimeLimitCents=10_000_000;
+export function validRuntimeSpendLimit(value:RuntimeSpendLimit){
+  return Number.isSafeInteger(value.revision)&&value.revision>=0&&value.revision<=1_000_000&&
+    (value.limitCents===null||(Number.isSafeInteger(value.limitCents)&&value.limitCents>=1&&value.limitCents<=maxRuntimeLimitCents));
+}
+// Compare raw integer micros against exact cents. No rounded display amount participates in a decision.
+function spendAllowsStartSql(tenant:string,actor:string,day:string){
+  return `NOT EXISTS (SELECT 1 FROM runtime_spend_limits cap
+    WHERE cap.tenant=${tenant} AND cap.actor=${actor} AND cap.limit_cents IS NOT NULL
+    AND cap.limit_cents*10000 <= (SELECT SUM(s.usd_delta) FROM runtime_reported_spend s
+      JOIN runtime_tasks billed ON billed.id=s.task_id AND billed.external_id=s.external_id
+      WHERE billed.tenant=cap.tenant AND billed.actor=cap.actor AND s.day=${day}))`;
+}
+export type RuntimePreferences=Readonly<{revision:number;mode:'direct'|'orchestrate';pane:'session'|'artifacts'|'browser'}>;
+export type TimelineItem=Readonly<{seq:number;kind:'task'|'approval'|'cancel'|'output'|'plan';state:string;at:number}>;
+type PlanStep=Readonly<{id:string;text:string;enabled:boolean}>;
+type PlanDraft=Readonly<{taskId:string;revision:number;digest:string;state:'pending'|'confirmed';steps:PlanStep[]}>;
+function planSteps(input:readonly PlanStep[]){
+  if(!Array.isArray(input)||input.length<1||input.length>8)throw error();
+  const numbers=new Set<string>();
+  let bytes=0;
+  return input.map(step=>{
+    if(!step||!runtimeUuid.test(step.id)||numbers.has(step.id)||typeof step.enabled!=='boolean'||
+      typeof step.text!=='string'||!step.text.trim()||Buffer.byteLength(step.text)>3000)throw error();
+    numbers.add(step.id);bytes+=Buffer.byteLength(step.text);
+    if(bytes>12_000)throw error();
+    return {id:step.id,text:step.text,enabled:step.enabled};
+  });
+}
+const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS messageId,text,driver_id AS driverId,state,external_id AS externalId,cancel_pending AS cancelPending,summary';
+const ownerFilter='tenant=? AND actor=? AND id=?';
+const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
+
+/** Isolated SQLite production ledger. It does not create the legacy preview schema. */
+export class SqliteRuntimeLedger implements ExecutionRepository{
+  readonly #db:DatabaseSync;
+  readonly #clock:()=>number;
+  readonly #wake?:()=>void;
+  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void){
+    this.#db=db;this.#clock=clock;this.#wake=wake;
+    db.exec(`${sqliteRuntimeMemoryMigration}
+    CREATE TABLE IF NOT EXISTS runtime_tasks(
+      id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,
+      installation TEXT NOT NULL,thread TEXT NOT NULL,message_id TEXT NOT NULL,text TEXT NOT NULL,
+      driver_id TEXT NOT NULL,state TEXT NOT NULL,external_id TEXT,cancel_pending INTEGER NOT NULL DEFAULT 0,
+      summary TEXT,retry_at INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(tenant,channel,installation,thread,message_id)
+    ) WITHOUT ROWID;
+    ${intakeReceiptsMigration('runtime_')}
+    CREATE TABLE IF NOT EXISTS runtime_memory_submission(
+      task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_approvals(
+      id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_clock(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO runtime_clock VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS runtime_output(
+      task_id TEXT NOT NULL,seq INTEGER NOT NULL,external_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,body TEXT NOT NULL,size INTEGER NOT NULL,
+      PRIMARY KEY(task_id,seq)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_session_nodes(
+      task_id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,workspace TEXT NOT NULL,
+      mode TEXT NOT NULL,depth INTEGER NOT NULL CHECK(depth BETWEEN 0 AND 2),
+      CHECK((depth=0 AND parent_id IS NULL AND root_id=task_id) OR
+            (depth>0 AND parent_id IS NOT NULL AND root_id<>task_id))
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS runtime_session_parent ON runtime_session_nodes(parent_id);
+    CREATE TABLE IF NOT EXISTS runtime_plan_drafts(
+      task_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=1 AND revision<=128),
+      digest TEXT NOT NULL,steps TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed'))
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_final_receipts(
+      task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
+      PRIMARY KEY(task_id,external_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_tool_activity(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,tool_key TEXT NOT NULL,
+      kind TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(task_id,external_id,tool_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_reported_spend(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
+      day INTEGER NOT NULL,usd_delta INTEGER NOT NULL CHECK(usd_delta>=0),PRIMARY KEY(task_id,external_id,day)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_spend_limits(
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
+      limit_cents INTEGER CHECK(limit_cents BETWEEN 1 AND 10000000),PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_context_usage(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,external_id TEXT NOT NULL,
+      used INTEGER NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(task_id,external_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_preferences(
+      tenant TEXT NOT NULL,actor TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
+      mode TEXT NOT NULL CHECK(mode IN ('direct','orchestrate')),
+      pane TEXT NOT NULL CHECK(pane IN ('session','artifacts','browser')),
+      PRIMARY KEY(tenant,actor)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_timeline(
+      task_id TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,
+      at INTEGER NOT NULL,PRIMARY KEY(task_id,seq),
+      UNIQUE(task_id,kind,state),FOREIGN KEY(task_id) REFERENCES runtime_tasks(id) ON DELETE CASCADE
+    ) WITHOUT ROWID;`);
+    // Record only durable transitions, atomically with the update that established the evidence.
+    // Existing rows are not backfilled with invented timestamps.
+    db.exec(`DROP TRIGGER IF EXISTS runtime_timeline_output_first;
+      DROP TRIGGER IF EXISTS runtime_timeline_task_state;
+      DROP TRIGGER IF EXISTS runtime_timeline_task_cancel;
+      CREATE TRIGGER IF NOT EXISTS runtime_timeline_task_transition
+        AFTER UPDATE OF state,cancel_pending,external_id ON runtime_tasks
+        BEGIN
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'cancel','requested',
+            CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE OLD.cancel_pending=0 AND NEW.cancel_pending=1;
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'task',NEW.state,
+            CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE OLD.state<>NEW.state;
+          INSERT OR IGNORE INTO runtime_timeline SELECT NEW.id,1+COALESCE(
+            (SELECT MAX(seq) FROM runtime_timeline WHERE task_id=NEW.id),0),'output','attached',
+            CAST(unixepoch('subsec')*1000 AS INTEGER)
+          WHERE NEW.external_id IS NOT NULL AND NEW.external_id IS NOT OLD.external_id AND
+            EXISTS(SELECT 1 FROM runtime_output WHERE task_id=NEW.id AND external_id=NEW.external_id);
+        END;`);
+    for(const [name,action,table,key,kind,state,condition] of [
+      ['task_begin','INSERT','runtime_tasks','NEW.id','task','NEW.state',''],
+      ['approval_open','INSERT','runtime_approvals','NEW.task_id','approval','NEW.state',''],
+      ['approval_change','UPDATE OF state','runtime_approvals','NEW.task_id','approval','NEW.state','WHEN OLD.state<>NEW.state'],
+      ['output_matched','INSERT','runtime_output','NEW.task_id','output',"'attached'",
+        'WHEN EXISTS(SELECT 1 FROM runtime_tasks WHERE id=NEW.task_id AND external_id=NEW.external_id)'],
+      ['plan_confirmed','UPDATE OF state','runtime_plan_drafts','NEW.task_id','plan','NEW.state',"WHEN OLD.state<>NEW.state AND NEW.state='confirmed'"],
+    ]){
+      db.exec(`CREATE TRIGGER IF NOT EXISTS runtime_timeline_${name} AFTER ${action} ON ${table} ${condition}
+        BEGIN
+          INSERT OR IGNORE INTO runtime_timeline VALUES(${key},
+            1+COALESCE((SELECT MAX(seq) FROM runtime_timeline WHERE task_id=${key}),0),'${kind}',${state},
+            CAST(unixepoch('subsec')*1000 AS INTEGER));
+        END;`);
+    }
+  }
+  spendLimit(who:Principal):RuntimeSpendLimit{
+    const row=this.#db.prepare('SELECT revision,limit_cents AS limitCents FROM runtime_spend_limits WHERE tenant=? AND actor=?')
+      .get(who.tenant,who.actor);
+    return row?row as unknown as RuntimeSpendLimit:{revision:0,limitCents:null};
+  }
+  saveSpendLimit(who:Principal,input:RuntimeSpendLimit):RuntimeSpendLimit|undefined{
+    if(!validRuntimeSpendLimit(input))throw error();
+    return this.#tx(()=>{
+      const before=this.spendLimit(who);
+      if(before.revision!==input.revision)return;
+      if(before.limitCents===input.limitCents)return before;
+      if(input.revision>=1_000_000)throw error();
+      const revision=input.revision+1;
+      this.#db.prepare(`INSERT INTO runtime_spend_limits VALUES(?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,limit_cents=excluded.limit_cents`)
+        .run(who.tenant,who.actor,revision,input.limitCents);
+      return {revision,limitCents:input.limitCents};
+    });
+  }
+  preferences(who:Principal):RuntimePreferences{
+    const row=this.#db.prepare('SELECT revision,mode,pane FROM runtime_preferences WHERE tenant=? AND actor=?').get(who.tenant,who.actor);
+    return row?row as unknown as RuntimePreferences:{revision:0,mode:'direct',pane:'session'};
+  }
+  savePreferences(who:Principal,input:RuntimePreferences):RuntimePreferences|undefined{
+    return this.#tx(()=>{
+      const current=this.preferences(who);
+      if(input.revision!==current.revision)return undefined;
+      if(input.mode===current.mode&&input.pane===current.pane)return current;
+      if(input.revision>=1_000_000)throw error();
+      const revision=current.revision+1;
+      // Preferences are UI defaults only: no settings change grants runtime permissions.
+      this.#db.prepare(`INSERT INTO runtime_preferences(tenant,actor,revision,mode,pane) VALUES(?,?,?,?,?)
+        ON CONFLICT(tenant,actor) DO UPDATE SET revision=excluded.revision,mode=excluded.mode,pane=excluded.pane`)
+        .run(who.tenant,who.actor,revision,input.mode,input.pane);
+      return {...input,revision};
+    });
+  }
+  timeline(who:Principal,id:string){
+    return this.#db.prepare(`SELECT e.seq,e.kind,e.state,e.at FROM runtime_timeline e
+      JOIN runtime_tasks t ON t.id=e.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND NOT(e.kind='output' AND e.state='available')
+      ORDER BY e.seq LIMIT 64`)
+      .all(...whoKey(who,id)) as unknown as TimelineItem[];
+  }
+  #tx<T>(work:()=>T){
+    this.#db.exec('BEGIN IMMEDIATE');
+    try{const out=work();this.#db.exec('COMMIT');return out;}
+    catch(e){this.#db.exec('ROLLBACK');throw e;}
+  }
+  #now(){
+    const now=this.#clock();
+    if(!Number.isSafeInteger(now)||now<0||now>Number.MAX_SAFE_INTEGER-86_400_000)throw error();
+    // A clock adjustment must not extend a deadline the ledger has already observed expire.
+    const row=this.#db.prepare('UPDATE runtime_clock SET watermark=MAX(watermark,?) WHERE singleton=1 RETURNING watermark').get(now);
+    if(!row)throw error();
+    return Number(row.watermark);
+  }
+  get(who:Principal,id:string){
+    const row=this.#db.prepare('SELECT '+phaseFields+' FROM runtime_tasks WHERE '+ownerFilter).get(...whoKey(who,id));
+    if(!row)return undefined;
+    const gate=this.#db.prepare("SELECT id,'start' AS action,action_digest AS actionDigest,expires_at AS expiresAt,state FROM runtime_approvals WHERE task_id=?").get(id);
+    return {...row,approval:gate as unknown as Approval|undefined} as unknown as Task;
+  }
+  listMemoryRules(who:Principal,workspace:string){
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw error();
+    return this.#db.prepare(`SELECT id,body FROM runtime_memories
+      WHERE tenant=? AND actor=? AND workspace=? ORDER BY created_at,id LIMIT 4`)
+      .all(who.tenant,who.actor,workspace) as unknown as Array<{id:string;body:string}>;
+  }
+  addMemoryRule(who:Principal,workspace:string,body:string):{id:string;body:string}|undefined{
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||typeof body!=='string'||body!==body.trim()||!body||
+       Buffer.byteLength(body)>512||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body))throw error();
+    const id=randomUUID();
+    const result=this.#db.prepare(`INSERT INTO runtime_memories(tenant,actor,workspace,id,body,created_at)
+      SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=?)<4
+        AND NOT EXISTS(SELECT 1 FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=? AND body=?)`)
+      .run(who.tenant,who.actor,workspace,id,body,this.#clock(),who.tenant,who.actor,workspace,who.tenant,who.actor,workspace,body);
+    return result.changes===1?{id,body}:undefined;
+  }
+  removeMemoryRule(who:Principal,workspace:string,id:string){
+    if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace))||!runtimeUuid.test(id))throw error();
+    return this.#db.prepare('DELETE FROM runtime_memories WHERE tenant=? AND actor=? AND workspace=? AND id=?')
+      .run(who.tenant,who.actor,workspace,id).changes===1;
+  }
+  receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RootSpec={workspace:'default',mode:'direct'}){
+    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
+    if(!workspaceName.test(session.workspace)||!['direct','orchestrate'].includes(session.mode))throw error();
+    return this.#tx(()=>this.#createTask(who,event,driverId,ttl,session));
+  }
+  #createTask(who:Principal,event:Inbound,driverId:string,ttl:number,session:SessionSpec){
+      const parent='parent' in session?session.parent:undefined;
+      const workspace='parent' in session?session.parent.workspace:session.workspace;
+      const mode='parent' in session?'orchestrate':session.mode;
+      const withMemories=!('parent' in session)&&session.applyMemories===true;
+      if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
+      const memoryInput=withMemories?hash(['memory-input',workspace,event.text]):null;
+      const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
+        WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
+        .get(who.tenant,event.channel,event.installation,event.thread,event.messageId);
+      // An idempotency key cannot be reused to change the owner, text, or driver.
+      if(old){
+        const node=this.sessionNode(who,String(old.id));
+        const saved=this.#db.prepare('SELECT input_digest FROM runtime_memory_submission WHERE task_id=?').get(old.id as string);
+        const sameInput=saved?saved.input_digest===memoryInput:memoryInput===null&&old.text===event.text;
+        if(old.actor!==who.actor||!sameInput||old.driverId!==driverId||
+          (node?(node.workspace!==workspace||node.mode!==mode||node.parentId!==(parent?.id??null)):
+            (parent||workspace!=='default'||mode!=='direct')))throw error();
+        return {task:this.get(who,String(old.id))!,duplicate:true};
+      }
+      const id=randomUUID(),holdId=randomUUID();
+      // Snapshot owner-authored preferences in the same transaction as the durable receipt.
+      const text=withMemories?initialPromptWithRules(event.text,
+        this.listMemoryRules(who,ownerGlobalRuleScope),this.listMemoryRules(who,workspace)):event.text;
+      if(withMemories&&Buffer.byteLength(text)>12_000)throw error();
+      this.#db.prepare(`INSERT INTO runtime_tasks
+        (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
+          event.messageId,text,driverId);
+      if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
+      this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
+      const digest=hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
+      const now=this.#now();
+      this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
+      if(!('parent' in session)&&session.intakeNotice)
+        this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
+      return {task:this.get(who,id)!,duplicate:false};
+  }
+  sessionNode(who:Principal,id:string){
+    const row=this.#db.prepare(`SELECT t.id,t.tenant,t.actor AS owner,
+      (t.state='running' AND t.cancel_pending=0) AS active,n.root_id AS rootId,
+      n.parent_id AS parentId,n.workspace,n.mode,n.depth
+      FROM runtime_tasks t JOIN runtime_session_nodes n ON t.id=n.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
+    return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
+  }
+  inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+    return this.#db.prepare(`SELECT t.id,t.state,t.channel,t.cancel_pending AS cancelPending,a.state AS approvalState
+      FROM runtime_tasks t JOIN runtime_approvals a ON t.id=a.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.driver_id=? AND
+        ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=?) OR
+          (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?))
+      ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
+        WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
+        a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null) as unknown as Array<{
+          id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state'];
+        }>;
+  }
+  sessionTree(who:Principal,id:string){
+    const root=this.sessionNode(who,id);
+    if(!root)return undefined;
+    return this.#db.prepare(`WITH RECURSIVE branch(id,remaining) AS (
+      SELECT ?,2
+      UNION ALL
+      SELECT n.task_id,b.remaining-1 FROM branch b JOIN runtime_session_nodes n ON n.parent_id=b.id
+        JOIN runtime_tasks child ON child.id=n.task_id
+        WHERE b.remaining>0 AND n.root_id=? AND n.workspace=? AND child.tenant=? AND child.actor=?
+    ) SELECT b.id,n.parent_id AS parentId,n.depth,n.mode,t.state,u.used AS contextUsed,u.size AS contextSize,
+      CASE WHEN start.at IS NULL THEN NULL
+           WHEN finish.at IS NOT NULL THEN MAX(0,finish.at-start.at)
+           WHEN t.state IN ('running','cancel_requested') THEN MAX(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-start.at)
+           ELSE NULL END AS elapsedMs
+      FROM branch b JOIN runtime_session_nodes n ON b.id=n.task_id JOIN runtime_tasks t ON b.id=t.id
+      LEFT JOIN runtime_context_usage u ON u.task_id=t.id AND u.external_id=t.external_id
+      LEFT JOIN runtime_timeline start ON start.task_id=t.id AND start.kind='task' AND start.state='running'
+      LEFT JOIN runtime_timeline finish ON finish.task_id=t.id AND finish.kind='task'
+        AND finish.state=t.state AND finish.state IN ('succeeded','failed','cancelled')
+      WHERE t.tenant=? AND t.actor=? ORDER BY n.depth,b.id LIMIT 73`)
+      .all(root.rootId,root.rootId,root.workspace,who.tenant,who.actor,who.tenant,who.actor) as unknown as
+      Array<{id:string;parentId:string|null;depth:number;mode:SessionNode['mode'];state:RunState;elapsedMs:number|null;contextUsed:number|null;contextSize:number|null}>;
+  }
+  plan(who:Principal,id:string):PlanDraft|undefined{
+    const task=this.get(who,id);
+    if(!task)return undefined;
+    const row=this.#db.prepare('SELECT revision,digest,steps,state FROM runtime_plan_drafts WHERE task_id=?').get(id);
+    if(!row||typeof row.steps!=='string'||typeof row.digest!=='string'||
+      (row.state!=='pending'&&row.state!=='confirmed'))return undefined;
+    const revision=Number(row.revision);
+    if(!Number.isSafeInteger(revision)||revision<1||revision>128)throw error();
+    return {taskId:id,revision,digest:row.digest,state:row.state,steps:planSteps(JSON.parse(row.steps))};
+  }
+  savePlan(who:Principal,id:string,revision:number,input:readonly PlanStep[]){
+    const steps=planSteps(input);
+    return this.#tx(()=>{
+      const task=this.get(who,id),node=this.sessionNode(who,id);
+      if(task?.state!=='queued'||task.cancelPending!==0||node?.mode!=='orchestrate'||node.depth!==0)return undefined;
+      const before=this.plan(who,id);
+      if((before?.revision??0)!==revision||before?.state==='confirmed'||revision>=128)throw error();
+      const next=revision+1,digest=hash(['plan',who.tenant,who.actor,id,node.workspace,next,steps]);
+      this.#db.prepare(`INSERT INTO runtime_plan_drafts VALUES(?,?,?,?,'pending')
+        ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest,steps=excluded.steps`)
+        .run(id,next,digest,JSON.stringify(steps));
+      return this.plan(who,id);
+    });
+  }
+  confirmPlan(who:Principal,id:string,revision:number,digest:string){
+    return this.#tx(()=>{
+      const task=this.get(who,id),parent=this.sessionNode(who,id),plan=this.plan(who,id);
+      if(!task||!parent||!plan||parent.mode!=='orchestrate'||parent.depth!==0)return undefined;
+      if(plan.revision!==revision||plan.digest!==digest)throw error();
+      if(plan.state==='confirmed')return plan;
+      if(task.state!=='queued'||task.cancelPending!==0||!plan.steps.some(step=>step.enabled))throw error();
+      // Confirming a plan commits only its selected children; each launch still has its own approval.
+      for(const step of plan.steps)if(step.enabled){
+        this.#createTask(who,{channel:'web',installation:'runtime',thread:id,messageId:step.id,text:step.text},
+          task.driverId,900_000,{parent});
+      }
+      this.#db.prepare("UPDATE runtime_plan_drafts SET state='confirmed' WHERE task_id=?").run(id);
+      return this.plan(who,id);
+    });
+  }
+  spawnSession(who:Principal,parentId:string,requestId:string,prompt:string){
+    if(!runtimeUuid.test(requestId)||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw error();
+    return this.#tx(()=>{
+      const parent=this.sessionNode(who,parentId),task=this.get(who,parentId);
+      if(!task||!parent||!permitsSessionTool(parent,{tool:'session_spawn',parentId},id=>this.sessionNode(who,id)))return undefined;
+      // Record child scope and its own approval atomically; a parent approval cannot launch a child.
+      const children=Number(this.#db.prepare('SELECT COUNT(*) AS amount FROM runtime_session_nodes WHERE parent_id=?').get(parentId)?.amount);
+      const old=this.#db.prepare("SELECT 1 FROM runtime_tasks WHERE tenant=? AND actor=? AND channel='web' AND installation='runtime' AND thread=? AND message_id=?")
+        .get(who.tenant,who.actor,parentId,requestId);
+      if(!old&&children>=8)return undefined;
+      return this.#createTask(who,{channel:'web',installation:'runtime',thread:parentId,messageId:requestId,text:prompt},
+        task.driverId,900_000,{parent});
+    });
+  }
+  decideApproval(who:Principal,id:string,decision:ApprovalDecision){
+    let changed=false;
+    const result=this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task)return undefined;
+      const gate=task.approval;
+      if(!gate||gate.id!==decision.approvalId||gate.actionDigest!==decision.actionDigest||
+        !['approve','reject'].includes(decision.decision))throw error();
+      const target=decision.decision==='approve'?'approved':'rejected';
+      if(gate.state===target)return task;
+      if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
+      this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
+      if(target==='rejected'){
+        this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+        this.#cancelDescendants(who,id);
+      }
+      changed=target==='approved';
+      return this.get(who,id);
+    });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
+  }
+  expireApproval(who:Principal,id:string){
+    return this.#tx(()=>{
+      const row=this.get(who,id);
+      if(row?.state!=='queued'||row.approval?.state!=='pending'||row.approval.expiresAt>this.#now())return false;
+      this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
+      this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+      this.#cancelDescendants(who,id);
+      return true;
+    });
+  }
+  begin(who:Principal,id:string){
+    return this.#tx(()=>{
+      const now=this.#now(),task=this.get(who,id);
+      if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
+      const node=this.sessionNode(who,id);
+      if(node?.parentId&&!this.sessionNode(who,node.parentId)?.active)return false;
+      if(this.plan(who,id)?.state==='pending')return false;
+      // A recorded approval is not enough if it expires before the worker claims the task.
+      if(task.approval.expiresAt<=now){
+        this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
+        this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
+        this.#cancelDescendants(who,id);
+        return false;
+      }
+      return this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
+        AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}`)
+        .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
+    });
+  }
+  attach(who:Principal,id:string,externalId:string){
+    this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
+      state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
+      WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL`).run(externalId,...whoKey(who,id));
+  }
+  recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
+    if(!outputId.test(externalId)||!validRuntimeToolActivity(event))return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const count=Number(this.#db.prepare('SELECT COUNT(*) AS n FROM runtime_tool_activity WHERE task_id=?').get(id)?.n);
+      if(count>=64)return false;
+      return this.#db.prepare('INSERT OR IGNORE INTO runtime_tool_activity VALUES(?,?,?,?,?)')
+        .run(id,externalId,event.key,event.kind,event.status).changes===1;
+    });
+  }
+  toolSummary(who:Principal,id:string){
+    return this.#db.prepare(`SELECT a.kind,a.status,COUNT(*) AS count FROM runtime_tool_activity a
+      JOIN runtime_tasks t ON t.id=a.task_id AND t.external_id=a.external_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? GROUP BY a.kind,a.status ORDER BY a.kind,a.status`)
+      .all(...whoKey(who,id)) as unknown as RuntimeToolSummary[];
+  }
+  recordUsage(who:Principal,id:string,externalId:string,event:RuntimeUsage){
+    if(!outputId.test(externalId)||!validRuntimeUsage(event))return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      // Preserve bounded observations received before attach; only the attached handle is displayed.
+      const existing=this.#db.prepare('SELECT 1 FROM runtime_context_usage WHERE task_id=? AND external_id=?').get(id,externalId);
+      const n=Number(this.#db.prepare('SELECT COUNT(*) AS n FROM runtime_context_usage WHERE task_id=?').get(id)?.n);
+      if(!existing&&n>=4)return false;
+      this.#db.prepare(`INSERT INTO runtime_context_usage VALUES(?,?,?,?) ON CONFLICT(task_id,external_id)
+        DO UPDATE SET used=excluded.used,size=excluded.size`).run(id,externalId,event.used,event.size);
+      if(validReportedMicros(event.usdMicros)){
+        const amount=Number(this.#db.prepare(`SELECT COALESCE(SUM(usd_delta),0) AS amount FROM runtime_reported_spend
+          WHERE task_id=? AND external_id=?`).get(id,externalId)?.amount);
+        // Repeats and lower cumulative observations never inflate totals or erase prior reports.
+        if(validSpentSum(amount)&&event.usdMicros>=amount){
+          const day=Math.floor(this.#now()/utcDayMs);
+          this.#db.prepare(`INSERT INTO runtime_reported_spend VALUES(?,?,?,?) ON CONFLICT(task_id,external_id,day)
+            DO UPDATE SET usd_delta=usd_delta+excluded.usd_delta`).run(id,externalId,day,event.usdMicros-amount);
+        }
+      }
+      return true;
+    });
+  }
+  reportedSpend(who:Principal){
+    return this.#tx(()=>{
+      const day=Math.floor(this.#now()/utcDayMs);
+      const row=this.#db.prepare(`SELECT SUM(s.usd_delta) AS amount FROM runtime_reported_spend s
+        JOIN runtime_tasks t ON t.id=s.task_id AND t.external_id=s.external_id
+        WHERE t.tenant=? AND t.actor=? AND s.day=?`).get(who.tenant,who.actor,day);
+      return {dayUtc:new Date(day*utcDayMs).toISOString().slice(0,10),usdMicros:validSpentSum(row?.amount)?row.amount:null};
+    });
+  }
+  appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
+    if(!outputId.test(externalId)||!outputId.test(messageId)||typeof text!=='string')return false;
+    const size=Buffer.byteLength(text);
+    if(size===0||size>outputBytes)return false;
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      // A first chunk can beat the start receipt. It stays hidden until the exact run is attached.
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      const previous=this.#db.prepare(`SELECT COALESCE(MAX(seq),0) AS cursor,
+        COALESCE(SUM(size),0) AS bytes FROM runtime_output WHERE task_id=?`).get(id);
+      const seq=Number(previous?.cursor)+1;
+      if(!Number.isSafeInteger(seq)||seq>outputFrames||Number(previous?.bytes)+size>outputBytes)return false;
+      this.#db.prepare('INSERT INTO runtime_output VALUES(?,?,?,?,?,?)').run(id,seq,externalId,messageId,text,size);
+      return true;
+    });
+  }
+  readOutput(who:Principal,id:string,after:number){
+    if(!Number.isSafeInteger(after)||after<0||after>outputFrames)throw error();
+    return this.#db.prepare(`SELECT o.seq,o.message_id AS messageId,o.body AS text
+      FROM runtime_tasks t JOIN runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND o.seq>? ORDER BY o.seq LIMIT 32`)
+      .all(...whoKey(who,id),after) as unknown as Array<{seq:number;messageId:string;text:string}>;
+  }
+  recordFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
+    const parsed=RemoteStatus.safeParse(value);
+    if(!outputId.test(externalId)||!parsed.success||parsed.data.state==='running')return false;
+    const normalized=JSON.stringify(parsed.data);
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task||!((task.state==='submitting'&&task.externalId===null)||
+        (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId))||
+        (parsed.data.state==='cancelled'&&task.cancelPending!==1))return false;
+      const old=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,externalId);
+      if(old)return old.status===normalized;
+      this.#db.prepare('INSERT INTO runtime_final_receipts VALUES(?,?,?)').run(id,externalId,normalized);
+      return true;
+    });
+  }
+  applyFinal(who:Principal,id:string){
+    return this.#tx(()=>{
+      const task=this.get(who,id);
+      if(!task?.externalId||!['running','cancel_requested'].includes(task.state))return false;
+      // Never infer a result from channel idle, timeout or missing receipts after restart.
+      const row=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,task.externalId);
+      if(typeof row?.status!=='string')return false;
+      const status=RemoteStatus.parse(JSON.parse(row.status));
+      if(status.state==='running'||(status.state==='cancelled'&&task.cancelPending!==1))throw error();
+      this.#finish(who,id,task.externalId,status);
+      return true;
+    });
+  }
+  due(driverId:string,limit=16,acceptsNewRun=true){
+    if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();
+    const now=this.#now();
+    // Select only claimable work. Pending approvals stay out of the pump until their deadline.
+    return this.#db.prepare(`SELECT t.id,t.tenant,t.actor,
+        (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
+      JOIN runtime_approvals a ON a.task_id=t.id
+      WHERE t.driver_id=? AND (
+        (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}) OR a.expires_at<=?)) OR
+          (a.state='pending' AND a.expires_at<=?))) OR
+        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=?)
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+  }
+  claimRecoveryProbe(who:Principal,id:string){
+    const now=this.#now();
+    return this.#db.prepare(`UPDATE runtime_tasks SET retry_at=? WHERE ${ownerFilter} AND retry_at<=?
+      AND state IN ('submitting','running','cancel_requested')`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
+  }
+  deferRecovery(who:Principal,id:string){
+    this.#db.prepare('UPDATE runtime_tasks SET retry_at=? WHERE '+ownerFilter).run(this.#now()+recoverMs,...whoKey(who,id));
+  }
+  clearRecovery(who:Principal,id:string){
+    this.#db.prepare('UPDATE runtime_tasks SET retry_at=0 WHERE '+ownerFilter).run(...whoKey(who,id));
+  }
+  finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    this.#tx(()=>this.#finish(who,id,externalId,status));
+  }
+  #finish(who:Principal,id:string,externalId:string,status:Exclude<RemoteStatus,{state:'running'}>){
+    if(!['succeeded','failed','cancelled'].includes(status.state))throw error();
+    const changed=this.#db.prepare(`UPDATE runtime_tasks SET state=?,summary=?,retry_at=0 WHERE ${ownerFilter}
+      AND external_id=? AND state IN ('running','cancel_requested')`)
+      .run(status.state,status.state==='cancelled'?null:status.summary,...whoKey(who,id),externalId).changes===1;
+    if(changed)this.#cancelDescendants(who,id);
+  }
+  #cancelDescendants(who:Principal,id:string){
+    // Descendants lose permission at the same committed transition as their parent; active
+    // executions still require their own provider acknowledgement before becoming terminal.
+    const children=this.#db.prepare(`WITH RECURSIVE descendants(id,depth) AS (
+      SELECT n.task_id,1 FROM runtime_session_nodes n JOIN runtime_tasks t ON t.id=n.task_id
+        WHERE n.parent_id=? AND t.tenant=? AND t.actor=?
+      UNION ALL
+      SELECT n.task_id,d.depth+1 FROM descendants d JOIN runtime_session_nodes n ON n.parent_id=d.id
+        JOIN runtime_tasks t ON t.id=n.task_id WHERE d.depth<2 AND t.tenant=? AND t.actor=?
+    ) SELECT id FROM descendants`).all(id,who.tenant,who.actor,who.tenant,who.actor);
+    for(const child of children){
+      const childId=String(child.id);
+      this.#db.prepare(`UPDATE runtime_tasks SET cancel_pending=1,
+        state=CASE state WHEN 'queued' THEN 'cancelled' WHEN 'running' THEN 'cancel_requested' ELSE state END
+        WHERE ${ownerFilter} AND state IN ('queued','submitting','running')`).run(...whoKey(who,childId));
+      this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(childId);
+    }
+  }
+  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
+    let changed=false;
+    const result=this.#tx(()=>{
+      const task=this.get(who,id);
+      // Check immutable source inside the same transaction that applies the stop intent.
+      if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
+      if(!task||!['queued','submitting','running'].includes(task.state))return task;
+      const next:RunState=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
+      this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));
+      if(next==='cancelled')this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(id);
+      this.#cancelDescendants(who,id);
+      changed=task.state==='running'||task.state==='submitting';
+      return this.get(who,id);
+    });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
+  }
+}

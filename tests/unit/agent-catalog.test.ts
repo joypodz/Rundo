@@ -3,8 +3,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
 import {builtInPlan,builtinCatalog} from '../../apps/cli/src/commands/agent-plan.ts';
-import {AgentManifest} from '../../packages/protocol/src/agent.ts';
-import {builtinAgent} from '../../packages/protocol/src/agent-catalog.ts';
+import {AgentManifest} from '../../packages/protocol/src/agent/manifest.ts';
+import {builtinAgent} from '../../packages/protocol/src/agent/catalog.ts';
 
 it('reports fixed installer plans and detects executable names without launching anything',async()=>{
   const home=await mkdtemp(join(tmpdir(),'rundo-agent-plan-'));

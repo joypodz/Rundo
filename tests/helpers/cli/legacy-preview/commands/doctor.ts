@@ -1,4 +1,4 @@
-import {PreviewCapabilities} from '../../../../../packages/protocol/src/preview.ts';
+import {PreviewCapabilities} from '../../../protocol/preview.ts';
 import {readLoopbackJson} from '../loopback-json.ts';
 import {constants} from 'node:fs';
 import {access,stat} from 'node:fs/promises';

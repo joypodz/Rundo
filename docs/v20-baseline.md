@@ -10,7 +10,7 @@
 
 SSE／POST 目前有只含模拟节点忙闲状态的同机回放验收：同一操作者、节点、租约内顺序去重，游标超窗要求重新同步，过期租约不可续读。该测试不注册 Server 路由、不携带真实任务或凭据、不代表已完成端云迁移；现有 WSS 不改。当前云机一般隔离预检未通过，检测到 Codex 命令不代表可安全启动或认证；已有空凭据 App Server 握手证据，不重复跑相同探针或降级隔离。
 
-可单独运行 `node --test test/synthetic-tunnel-stream-proof.test.ts`。它创建仅回环可见的临时 HTTP 监听器，用临时合成令牌维持 SSE 连接，核对实时 POST 下行、断开后 `Last-Event-ID` 续读、订阅与报文限额、租约到期和清理。没有注册产品路由；此证据也不等于企业代理或实际端云隧道已验收。
+可单独运行 `node --test tests/unit/contract/synthetic-tunnel-stream-proof.test.ts`。它创建仅回环可见的临时 HTTP 监听器，用临时合成令牌维持 SSE 连接，核对实时 POST 下行、断开后 `Last-Event-ID` 续读、订阅与报文限额、租约到期和清理。没有注册产品路由；此证据也不等于企业代理或实际端云隧道已验收。
 
 官方 [Codex App Server v0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0) 的 Linux x64 固定归档已用发布方 SHA-256 核验。新的 `scripts/codex-sealed-handshake-proof.ts --isolated-runner --preflight` 只核验 namespace、封闭根目录和能力剥离；满足条件再用 `--archive /绝对/固定包.tar.gz` 验证真实 App Server 初始化。此证明只在独立 PID／mount／user／net namespace、无宿主文件挂载、无网络、空配置且无能力的临时环境发送初始化。不会登录、开线程、调用模型、读取用户凭据。反向 RPC 或非预期通知拒绝继续，输出只保留固定结果分类。认证与真实任务仍待单独验收。
 

@@ -89,8 +89,8 @@ const defaults:DaemonPort={
 export async function daemonCommand(args:readonly string[],env:NodeJS.ProcessEnv=process.env,
   port:DaemonPort=defaults,platform=process.platform,
 ){
-  const mode=args[0];
-  if((mode==='tunnel'?args.length!==2||!isAbsolute(args[1]):((mode==='task-status'||mode==='task-cancel'||mode==='task-submit')?(args.length!==2||!localTaskId(args[1])):(args.length!==1||!['init','serve','status'].includes(mode)))))
+  const [mode,target]=args;
+  if((mode==='tunnel'?args.length!==2||!target||!isAbsolute(target):((mode==='task-status'||mode==='task-cancel'||mode==='task-submit')?(args.length!==2||!localTaskId(target)):(args.length!==1||!mode||!['init','serve','status'].includes(mode)))))
     throw Error('用法：daemon init | serve | status | task-status <任务 ID> | task-cancel <任务 ID> | task-submit <请求 ID> | tunnel <私有配置文件>');
   if(platform==='win32')throw Error('Windows Daemon 还需要经过权限验证的 Named Pipe 后端');
   const directory=env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo');
@@ -98,7 +98,7 @@ export async function daemonCommand(args:readonly string[],env:NodeJS.ProcessEnv
   if(mode==='init')return {ready:true,created:(await port.prepare(directory)).created};
   const token=await port.token(directory);
   if(!/^[a-f0-9]{64}$/.test(token))throw unconfigured();
-  if(mode==='tunnel'){if(!port.tunnel)throw unconfigured();return port.tunnel(args[1],token);}
+  if(mode==='tunnel'){if(!port.tunnel||!target)throw unconfigured();return port.tunnel(target,token);}
   const taskStatus=mode==='serve'?daemonRuntimeStatus(env.RUNDO_DAEMON_RUNTIME_PORT,token):undefined;
   const binding=Object.freeze(taskStatus?{directory,token,taskStatus}:{directory,token});
   if(mode==='status'){
@@ -106,12 +106,12 @@ export async function daemonCommand(args:readonly string[],env:NodeJS.ProcessEnv
     return {ready:true,transport:'unix'};
   }
   if(mode==='task-status'||mode==='task-cancel'||mode==='task-submit'){
-    if(!port.lookup)throw unconfigured();
+    if(!port.lookup||!target)throw unconfigured();
     // A request reports the server's current state and never treats a cancel intent as completed.
     const operation=mode==='task-submit'?'submit':mode==='task-cancel'?'cancel':'status';
     const text=operation==='submit'?await port.stdin?.():undefined;
     if(operation==='submit'&&!localTaskPrompt(text))throw Error('任务输入无效，请使用同一请求 ID 重试');
-    return {task:await port.lookup(binding,args[1],operation,text)};
+    return {task:await port.lookup(binding,target,operation,text)};
   }
   const handle=await port.listen(binding);
   try{await port.stopped();}

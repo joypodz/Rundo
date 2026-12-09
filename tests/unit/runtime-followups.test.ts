@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
-import {SqliteRuntimeFollowups} from '../../packages/db/src/runtime-followups.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+import {SqliteRuntimeFollowups} from '../../packages/db/src/runtime/followups.ts';
 
 const who={tenant:'fixture',actor:'owner'},other={...who,actor:'other'};
 function opened(db:DatabaseSync,clock:()=>number){

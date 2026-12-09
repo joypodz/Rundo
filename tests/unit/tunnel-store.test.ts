@@ -3,7 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {SqliteTunnelStore} from '../../packages/db/src/tunnel-store.ts';
+import {SqliteTunnelStore} from '../../packages/db/src/tunnel/sqlite.ts';
 
 const scope={nodeId:'fixture-node',leaseId:'lease-current'};
 const other={nodeId:'fixture-other',leaseId:'lease-current'};
@@ -48,7 +48,7 @@ it('holds exact bounded receipts across restart, never reads another lease, and 
 });
 
 it('feeds the authenticated tunnel client from SQLite and returns a stable replay receipt',async()=>{
-  const {makeSqliteTunnelRoutes}=await import('../../apps/server/src/tunnel-sqlite.ts');
+  const {makeSqliteTunnelRoutes}=await import('../../apps/server/src/gateway/tunnel-sqlite.ts');
   const {tunnelClient}=await import('../../apps/cli/src/daemon/sse-post-client.ts');
   const db=new DatabaseSync(':memory:'),store=new SqliteTunnelStore(db,()=>1000);
   try{

@@ -15,25 +15,25 @@
 
 | 场景 | 可重复核对的结果 | 自动化证据 |
 |---|---|---|
-| 接单、审批、取消、续读 | 丢失回执后保持原请求 ID；取消请求不等于远端已确认停止；恢复待核对不重新派发。 | [Web 控制器](../test/web-channel.test.ts)、[控制平面](../test/control-plane.test.ts) |
-| 跟随时继续接单 | 跟随 A 时能提交 B；只脱离 A 的页面订阅，不取消原任务。B 有独立回执，详情加载失败也不要求重复提交。 | [Web 控制器](../test/web-channel.test.ts) |
-| 注意力收件箱 | 构建版和源码版共享审批、计划、模拟接管、恢复及巡检数据校验和操作；锁定时清空卡片，旧请求晚到不会恢复旧视图。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
-| 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../test/channel-result.test.ts)、[分批状态](../test/channel-progress.test.ts)、[Web 原线程](../test/web-thread-preview.test.ts) |
-| 工作台顶部预算入口 | SQLite Mock 托管开启且本人配置额度后，才显示当日 UTC 模拟已用／上限。点击重新核对可用能力，直达审批与安全设置；锁定、隐藏或令牌变更清空显示。没有真实收费。 | [状态条](../test/web-pulse.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
-| 本机授权目录 | 默认关闭；明确启用后，设备设置只读核对本机 CLI 已授权的别名和可用状态。撤销立即影响下次核对。 | [跨身份、撤销与迟到响应](../test/local-workspace-aliases.test.ts) |
-| 统一引用选择 | 输入 @ 或按 Alt+↓ 打开，Agent 声明和项目私有产物分组。Escape 关闭并恢复焦点；输入法组合、切换项目和迟到响应不会打开或恢复旧引用。 | [Web 控制器](../test/web-channel.test.ts) |
-| 人类转向复核 | 对端回执不明时不会越过或重发；仅本人可放弃一个已进入复核的原指令，放弃并不取消远端动作。后续队列或新的模拟完成申请可继续。 | [转向回归](../test/mock-steering.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
-| 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
-| 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../test/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
-| XLSX 私有单元格批注 | SQLite 和可选 PostgreSQL 的 Mock 任务所有者可批注首个可见表的可见非公式单元格。只存工作簿哈希、坐标和批注；以同一原文件重新预览可读取旧批注。不会存文件或计算公式。 | [XLSX 隔离验证](../test/mock-workbook.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
-| 模拟托管额度 | 设置可按所有者限制预约日（UTC）的虚构点数；未启动的释放或到期归还占用，已记入启动意图的保留为模拟已用。重试不重复占用，不产生真实计费。 | [Mock 预约预算](../test/mock-hosted-leases.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
+| 接单、审批、取消、续读 | 丢失回执后保持原请求 ID；取消请求不等于远端已确认停止；恢复待核对不重新派发。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[控制平面](../tests/unit/contract/control-plane.test.ts) |
+| 跟随时继续接单 | 跟随 A 时能提交 B；只脱离 A 的页面订阅，不取消原任务。B 有独立回执，详情加载失败也不要求重复提交。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 注意力收件箱 | 构建版和源码版共享审批、计划、模拟接管、恢复及巡检数据校验和操作；锁定时清空卡片，旧请求晚到不会恢复旧视图。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| 原线程卡片和附件 | 已结束的 Slack／飞书模拟任务结果超过 4,000 字符时改为私有附件。仅原所有者和原线程可读取，Web 可明确下载。状态流分批间隔 400 毫秒，不向真实渠道发送。 | [渠道结果](../tests/unit/contract/channel-result.test.ts)、[分批状态](../tests/unit/contract/channel-progress.test.ts)、[Web 原线程](../tests/unit/contract/web-thread-preview.test.ts) |
+| 工作台顶部预算入口 | SQLite Mock 托管开启且本人配置额度后，才显示当日 UTC 模拟已用／上限。点击重新核对可用能力，直达审批与安全设置；锁定、隐藏或令牌变更清空显示。没有真实收费。 | [状态条](../tests/unit/contract/web-pulse.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 本机授权目录 | 默认关闭；明确启用后，设备设置只读核对本机 CLI 已授权的别名和可用状态。撤销立即影响下次核对。 | [跨身份、撤销与迟到响应](../tests/unit/contract/local-workspace-aliases.test.ts) |
+| 统一引用选择 | 输入 @ 或按 Alt+↓ 打开，Agent 声明和项目私有产物分组。Escape 关闭并恢复焦点；输入法组合、切换项目和迟到响应不会打开或恢复旧引用。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 人类转向复核 | 对端回执不明时不会越过或重发；仅本人可放弃一个已进入复核的原指令，放弃并不取消远端动作。后续队列或新的模拟完成申请可继续。 | [转向回归](../tests/unit/contract/mock-steering.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 模拟计划步骤 | 构建版可通过 React 控件改节点和勾选状态；未保存的编辑会阻止确认，旧计划的编辑回调不能改当前计划。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| 画布和设置导航 | 任务树只显示已校验的拓扑、审批和模拟耗时；私有产物的预览、完整读取、子任务授权与差异审查分开；设置按实例能力显示。切换任务、锁定或关闭后，旧画布或设置动作不生效。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[React 视图](../apps/web/test/inbox-view.test.ts) |
+| XLSX 私有单元格批注 | SQLite 和可选 PostgreSQL 的 Mock 任务所有者可批注首个可见表的可见非公式单元格。只存工作簿哈希、坐标和批注；以同一原文件重新预览可读取旧批注。不会存文件或计算公式。 | [XLSX 隔离验证](../tests/unit/contract/mock-workbook.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 模拟托管额度 | 设置可按所有者限制预约日（UTC）的虚构点数；未启动的释放或到期归还占用，已记入启动意图的保留为模拟已用。重试不重复占用，不产生真实计费。 | [Mock 预约预算](../tests/unit/contract/mock-hosted-leases.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
 | 工作台样式 | 构建版同源加载 Tailwind 编译的局部 CSS，保留按钮语义、选中态和键盘焦点样式；源码版仍走原样式。不加载 CDN 或全局重置。 | [构建验证](../scripts/verify-web-build.ts)、[回环冒烟](../scripts/smoke.ts) |
-| Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../test/web-agent-declarations.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
-| 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../test/mock-web-plan.test.ts) |
-| 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../test/web-channel.test.ts)、[本机独立示例](../test/web-demo.test.ts) |
-| 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。所选 Mock 节点可以复用状态流跟随最近 20 条固定标签记录，按原序号续接并去重；停止跟随不取消任务，切换节点或锁定时隔离记录。不显示真实终端、命令、提示词或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../test/web-channel.test.ts)、[CSV](../tests/unit/web-csv-preview.test.ts)、[Markdown](../tests/unit/web-markdown-preview.test.ts)、[XLSX](../test/mock-workbook.test.ts) |
-| 私有差异与批注 | 选中差异片段后生成独立的私有预览；认可后只能在内存预演，不写文件。报告批注绑定原文；可明确复制一条到空白 Mock 草稿，既有草稿不覆盖，不自动提交或转发。单独的 XLSX 预览不保存工作簿，不支持批注、公式计算、宏、外链或格式化。 | [差异计划](../test/mock-diff-plan.test.ts)、[报告批注](../test/mock-report-annotations.test.ts) |
-| 本机短文本 | 显式计数或清除行尾空格；没有任务、沙盒或模型，不会把待确认的提交自动换道。 | [短文本接口](../test/mock-fast-text.test.ts)、[Web 控制器](../test/web-channel.test.ts) |
+| Web Agent 模拟声明 | SQLite Mock 设置可粘贴本机 ACP 清单，先预览再明确保存。只保存按所有者隔离的展示字段，不保存命令、环境变量名或认证字段名，不加入 Composer 可引用列表。 | [Web 声明](../tests/unit/contract/web-agent-declarations.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
+| 普通、直连、智能分派 | 直连禁止子任务；智能分派先生成草案，审批绑定当前版本；主任务开始后才产生对应 Worker。默认方式只影响尚未编辑的草稿，新树深度和新草案模板限制不追溯旧任务。 | [计划与设置](../tests/unit/contract/mock-web-plan.test.ts) |
+| 项目与引用 | 只能引用同一操作者、同一项目的授权产物；Agent 名称是声明引用，不启动真实 Agent；小文本文件只在显式保存后上传到本机预览。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[本机独立示例](../tests/unit/contract/web-demo.test.ts) |
+| 任务画布 | 显示实际记录的父子关系、状态和 SQLite Mock 已观察执行耗时；可精确选择在线空闲 Mock 节点，节点不可用就不自动改派；旧任务缺少可信记录时不补造。所选 Mock 节点可以复用状态流跟随最近 20 条固定标签记录，按原序号续接并去重；停止跟随不取消任务，切换节点或锁定时隔离记录。不显示真实终端、命令、提示词或 Token。CSV 只展示文本，Markdown 不加载 HTML、图片或链接；小型 XLSX 可单独预览首个可见表，仅显示有限文本与单元格位置。 | [Web 控制器](../tests/unit/contract/web-channel.test.ts)、[CSV](../tests/unit/web-csv-preview.test.ts)、[Markdown](../tests/unit/web-markdown-preview.test.ts)、[XLSX](../tests/unit/contract/mock-workbook.test.ts) |
+| 私有差异与批注 | 选中差异片段后生成独立的私有预览；认可后只能在内存预演，不写文件。报告批注绑定原文；可明确复制一条到空白 Mock 草稿，既有草稿不覆盖，不自动提交或转发。单独的 XLSX 预览不保存工作簿，不支持批注、公式计算、宏、外链或格式化。 | [差异计划](../tests/unit/contract/mock-diff-plan.test.ts)、[报告批注](../tests/unit/contract/mock-report-annotations.test.ts) |
+| 本机短文本 | 显式计数或清除行尾空格；没有任务、沙盒或模型，不会把待确认的提交自动换道。 | [短文本接口](../tests/unit/contract/mock-fast-text.test.ts)、[Web 控制器](../tests/unit/contract/web-channel.test.ts) |
 
 ### XLSX 预览边界
 

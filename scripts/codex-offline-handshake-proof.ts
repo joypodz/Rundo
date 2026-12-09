@@ -3,8 +3,8 @@ import {access,mkdir,mkdtemp,realpath,rm} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
-import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
-import {inspectCodexHandshake,inspectCodexModelCatalog} from '../packages/agent-drivers/src/codex-probe.ts';
+import {JsonLineRpc} from '../packages/agent-drivers/src/transport/json-line-rpc.ts';
+import {inspectCodexHandshake,inspectCodexModelCatalog} from '../packages/agent-drivers/src/codex/probe.ts';
 
 const [arg,mode,...rest]=process.argv.slice(2);
 if(process.platform!=='linux'||!arg||!isAbsolute(arg)||(mode!==undefined&&mode!=='--models')||rest.length)

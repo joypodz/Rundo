@@ -5,8 +5,8 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {listenRuntimeLoopback} from '../../apps/server/src/runtime-loopback.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
 
 it.each(['steer','queue'] as const)('approves and delivers %s on the attached production run only once',async mode=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-runtime-followup-')));

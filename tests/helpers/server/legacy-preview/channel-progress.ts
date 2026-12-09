@@ -1,6 +1,6 @@
-import type {Principal,PreviewReceiptScope} from '../../../../apps/server/test-dependencies.ts';
-import type {Task} from '../../../../apps/server/test-dependencies.ts';
-import {makeTaskEvents,type EventClock} from '../../../../apps/server/src/task-events.ts';
+import type {Principal,PreviewReceiptScope} from '../dependencies.ts';
+import type {Task} from '../dependencies.ts';
+import {makeTaskEvents,type EventClock} from '../../../../apps/server/src/session/task-events.ts';
 
 type Maybe<T>=T|Promise<T>;
 export type ChannelProgressStore={

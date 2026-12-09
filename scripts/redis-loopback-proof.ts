@@ -9,14 +9,14 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {WebChannelSource} from '../packages/protocol/src/preview.ts';
+import {WebChannelSource} from '../tests/helpers/protocol/preview.ts';
 import {MockDriver} from '../tests/helpers/agent-drivers/in-memory-driver.ts';
-import {Ledger} from '../packages/db/src/index.ts';
+import {Ledger} from '../tests/helpers/server/data/index.ts';
 import {ControlPlane} from '../tests/helpers/server/legacy-preview/control-plane.ts';
 import {makeApp} from '../tests/helpers/server/legacy-preview/app.ts';
 import {makeProtocolFixture} from '../tests/helpers/server/legacy-preview/protocol-fixture.ts';
-import {createRedisIngress} from '../apps/server/src/redis-ingress.ts';
-import {createRedisTaskWake} from '../apps/server/src/redis-task-wake.ts';
+import {createRedisIngress} from '../apps/server/src/bus/redis-ingress.ts';
+import {createRedisTaskWake} from '../apps/server/src/bus/redis-task-wake.ts';
 
 const usage='用法：node scripts/redis-loopback-proof.ts --isolated-synthetic --redis /绝对/redis-server [--library-root /绝对/已验证依赖目录]';
 const safe=(s:string|undefined):s is string=>Boolean(s&&isAbsolute(s)&&!/[\x00-\x20\x7f:]/.test(s));

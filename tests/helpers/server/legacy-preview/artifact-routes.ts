@@ -1,8 +1,8 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict} from '../../../../apps/server/test-dependencies.ts';
-import {MockArtifact,type Principal} from '../../../../apps/server/test-dependencies.ts';
-import {previewArtifact} from '../../../../apps/server/src/artifact-preview.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {Conflict} from '../dependencies.ts';
+import {MockArtifact,type Principal} from '../dependencies.ts';
+import {previewArtifact} from '../../../../apps/server/src/runtime/artifact-preview.ts';
 import {inspectMockDiff,planMockDiff} from './mock-diff-plan.ts';
 
 type Result<T>=T|Promise<T>;

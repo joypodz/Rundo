@@ -1,0 +1,152 @@
+import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
+import type {Driver} from '@rundo/agent-drivers';
+import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
+import type {RundoPluginRegistry} from '@rundo/sdk';
+import {createHash,timingSafeEqual} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
+import {Hono} from 'hono';
+import {mountRuntimeAssets} from '../gateway/assets-routes.ts';
+import type {Principal} from '@rundo/protocol';
+import {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
+import type {RuntimeReadArtifact} from './artifact-reader.ts';
+import {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
+import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
+import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
+import {deviceOwnerRoutes} from '../gateway/device-owner.ts';
+import {devicePairingRoutes} from '../gateway/device-pairing.ts';
+import {createLocalAcpWorker} from './local-acp-worker.ts';
+import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {sqliteIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
+import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
+import {sqliteOperatorControls,OperatorChannel} from './operator-controls.ts';
+import {channelStatusSender} from '../gateway/channel-status.ts';
+import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
+import {makeRuntimeTaskRoutes,type AgentReadinessProbe} from '../gateway/task-routes.ts';
+import {makeSqliteTunnelRoutes} from '../gateway/tunnel-sqlite.ts';
+import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
+import {createRuntimeSessionMcp} from '../session/mcp.ts';
+
+type Hooks=Parameters<typeof createLocalAcpWorker>[2];
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+  memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
+const ownerHeaderPrefix='Bearer rundo-owner-';
+const hex=/^[a-f0-9]{64}$/;
+const digest=(value:string)=>createHash('sha256').update(value).digest();
+
+/** Production composition root; the host owns the DB, listener and wake schedule. */
+export function createRuntimeApp(options:Options){
+  const {ownerToken,driverId,db,clock}=options;
+  if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
+    (options.hostedPlugin&&(options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+      options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+  if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
+    (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
+  const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
+  const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
+  const expected=digest(ownerToken);
+  const ledger=new SqliteRuntimeLedger(db,clock,options.onCommittedWork);
+  const followups=new SqliteRuntimeFollowups(db,ledger,clock);
+  const artifacts=options.readArtifact?{store:new SqliteRuntimeArtifacts(db,ledger),read:options.readArtifact}:undefined;
+  const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
+  const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups):undefined;
+  const app=new Hono();
+  let localOrigin:string|undefined;
+  let closed=false;
+  let pumping:Promise<number>|undefined;
+  app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
+  app.use('*',async(c,next)=>{
+    if(closed)return c.json({error:'Rundo 运行端已关闭'},503);
+    return next();
+  });
+  app.get('/healthz',c=>c.json({ok:true}));
+  mountRuntimeAssets(app);
+  async function authenticate(request:Request){
+    // Owner requests and device leases use distinct credential formats and cannot be confused.
+    const header=request.headers.get('authorization')??'';
+    const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
+    if(!hex.test(present)||!timingSafeEqual(expected,digest(present)))return undefined;
+    return owner;
+  }
+  const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
+  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
+  const intake=runtimeChannelIntake(options,owner,async(who,event,stopId)=>{
+    const provider=OperatorChannel.safeParse(event.channel);
+    if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
+    if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
+    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default',
+      intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
+  },
+    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
+  app.route('/',intake.app);
+  const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
+    (await controls?.read(owner))?.pausedChannels,clock);
+  const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
+  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  if(tunnel){
+    app.route('/',makeSqliteTunnelRoutes(tunnel));
+    app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
+    app.route('/',devicePairingRoutes(tunnel,authenticate,clock));
+  }
+  if(sessions)app.route('/',sessions.app);
+  const backend=options.hostedPlugin?
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+  const {worker,acceptsNewRun,close:closeWorker}=backend;
+  function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{...hooks,
+    async bind(who,task){
+      if(!acceptedRuntimeSource(task,intake.sources))return undefined;
+      return hooks.bind(who,task);
+    },
+    followups:(run,externalId,actor)=>actor?{
+      claim:()=>followups.claim(actor,run.runId,externalId),
+      settle:(id,insertedId)=>{
+        if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
+      },
+    }:undefined,
+    bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
+    reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
+    onText(event){
+    ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
+    hooks.onText(event);
+  },onTool(event){
+    if(ledger.recordTool(owner,event.runId,event.externalId,event))hooks.onTool?.(event);
+  },onUsage(event){
+    if(ledger.recordUsage(owner,event.runId,event.externalId,event))hooks.onUsage?.(event);
+  },finalReceipt(run,externalId,status,actor){
+    if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
+    return hooks.finalReceipt?.(run,externalId,status,actor);
+  }});}
+  function pump(){
+    if(closed)return Promise.resolve(0);
+    notices.kick();
+    pumping??=(async()=>{
+      let processed=0;
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
+        if(closed)break;
+        // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
+        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts||
+          !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;
+        const scope={tenant,actor};
+        if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
+        ++processed;
+      }
+      return processed;
+    })().finally(()=>{pumping=undefined;});
+    return pumping;
+  }
+  let cleanup:Promise<void>|undefined;
+  function close(){
+    if(cleanup)return cleanup;
+    // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
+    closed=true;
+    readApprovals?.close();sessions?.close();
+    return cleanup=(async()=>{
+      const noticeClose=notices.close();
+      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await noticeClose;}
+    })();
+  }
+  function bindLoopback(origin:string){
+    if(localOrigin||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))throw Error('运行端地址无效');
+    localOrigin=origin;
+  }
+  return Object.freeze({app,pump,close,bindLoopback});
+}

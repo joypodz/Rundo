@@ -33,7 +33,7 @@ it('rejects a foreign stream and never retries a bad POST acknowledgement',async
 });
 
 it('authenticates the server and client wire, validates scope, and refuses revoked leases',async()=>{
-  const {makeTunnelRoutes}=await import('../../apps/server/src/tunnel-routes.ts');
+  const {makeTunnelRoutes}=await import('../../apps/server/src/gateway/tunnel-routes.ts');
   let valid=true;
   const lease={...scope,valid:()=>valid};
   const post=vi.fn(async(_lease,events)=>events.at(-1)?.seq);
@@ -61,7 +61,7 @@ it('authenticates the server and client wire, validates scope, and refuses revok
 });
 
 it('stops a held server stream when its consumer aborts',async()=>{
-  const {makeTunnelRoutes}=await import('../../apps/server/src/tunnel-routes.ts');
+  const {makeTunnelRoutes}=await import('../../apps/server/src/gateway/tunnel-routes.ts');
   const controller=new AbortController();
   const next=vi.fn(()=>new Promise<IteratorResult<never>>(()=>{}));
   const stop=vi.fn(async()=>({done:true as const,value:undefined}));
@@ -83,7 +83,7 @@ it('stops a held server stream when its consumer aborts',async()=>{
 });
 
 it('rechecks an async lease while streaming and closes when it is revoked',async()=>{
-  const {makeTunnelRoutes}=await import('../../apps/server/src/tunnel-routes.ts');
+  const {makeTunnelRoutes}=await import('../../apps/server/src/gateway/tunnel-routes.ts');
   let granted=true;
   const revoke=vi.fn(async()=>{granted=false;return {done:false as const,value:{seq:1,kind:'TASK_CANCEL' as const,taskId:'task-1'}};});
   const stop=vi.fn(async()=>({done:true as const,value:undefined}));

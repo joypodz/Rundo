@@ -1,7 +1,7 @@
 {
   "name": "rundo-local-preview",
-  "displayName": "Rundo Local Preview",
-  "description": "Local Rundo Mock task submission, session trees and traces.",
+  "displayName": "Rundo",
+  "description": "Open your local Rundo chat from VS Code.",
   "version": "0.1.0",
   "publisher": "rundo-dev",
   "private": true,
@@ -13,44 +13,8 @@
     "untrustedWorkspaces": { "supported": false }
   },
   "contributes": {
-    "views": { "explorer": [{ "id": "rundo.sessions", "name": "Rundo Sessions" }, { "id": "rundo.mockChat", "name": "Rundo Mock Chat", "type": "webview" }] },
-    "menus": {
-      "view/item/context": [{
-        "command": "rundo.preview.trace",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      },{
-        "command": "rundo.preview.follow",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      },{
-        "command": "rundo.preview.reviewMock",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      },{
-        "command": "rundo.preview.cancelMock",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      },{
-        "command": "rundo.preview.reviewDiff",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      },{
-        "command": "rundo.preview.diff",
-        "when": "view == rundo.sessions && viewItem == rundoPreviewTask"
-      }]
-    },
     "commands": [
-      { "command": "rundo.preview.importToken", "title": "Import Local Preview Token", "category": "Rundo" },
-      { "command": "rundo.preview.configure", "title": "Set Local Preview Token", "category": "Rundo" },
-      { "command": "rundo.preview.open", "title": "Open Task Tree", "category": "Rundo" },
-      { "command": "rundo.preview.selection", "title": "Preview Local Editor Selection", "category": "Rundo" },
-      { "command": "rundo.preview.diff", "title": "Review Local Diff Artifact", "category": "Rundo" },
-      { "command": "rundo.preview.trace", "title": "Show Local Task Trace", "category": "Rundo" },
-      { "command": "rundo.preview.follow", "title": "Follow Local Task State", "category": "Rundo" },
-      { "command": "rundo.preview.stopFollow", "title": "Stop Following Local Task", "category": "Rundo" },
-      { "command": "rundo.preview.submitMock", "title": "Submit Local Mock Task", "category": "Rundo" },
-      { "command": "rundo.preview.submitSelection", "title": "Submit Local Mock Task with Selection", "category": "Rundo" },
-      { "command": "rundo.preview.reviewMock", "title": "Review Local Mock Start Approval", "category": "Rundo" },
-      { "command": "rundo.preview.cancelMock", "title": "Request Local Mock Task Cancellation", "category": "Rundo" },
-      { "command": "rundo.preview.reviewDiff", "title": "Record Local Mock Diff Review", "category": "Rundo" },
-      { "command": "rundo.preview.refresh", "title": "Refresh Task Tree", "category": "Rundo" },
-      { "command": "rundo.preview.forget", "title": "Forget Local Preview Token", "category": "Rundo" }
+      { "command": "rundo.openChat", "title": "Open Local Chat", "category": "Rundo" }
     ]
   }
 }

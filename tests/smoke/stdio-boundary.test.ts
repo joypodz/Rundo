@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
-import {JsonLineRpc} from '../../packages/agent-drivers/src/json-line-rpc.ts';
+import {JsonLineRpc} from '../../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 it('exchanges real NDJSON bytes with a synthetic ACP stdio process',async()=>{
   const entry=fileURLToPath(new URL('../helpers/fake-acp-agent.mjs',import.meta.url));

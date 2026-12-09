@@ -1,13 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 import {tunnelClient} from '../../apps/cli/src/daemon/sse-post-client.ts';
 import {tunnelRelay} from '../../apps/cli/src/daemon/tunnel-relay.ts';
 import {parseRelayConfig,scopedDeviceAction,scopedDeviceObservation} from '../../apps/cli/src/daemon/device-relay-command.ts';
-import {deviceOwnerRoutes} from '../../apps/server/src/runtime-device-owner.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
-import {SqliteTunnelStore} from '../../packages/db/src/tunnel-store.ts';
+import {deviceOwnerRoutes} from '../../apps/server/src/gateway/device-owner.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+import {SqliteTunnelStore} from '../../packages/db/src/tunnel/sqlite.ts';
 
 const owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'};
 const endpoint='/v1/runtime/devices/leases';
@@ -114,7 +114,7 @@ it('carries a bound device command through production SSE and POST, reconciling 
 
 it.each(['within lease','after lease expiry'])('runs only the pinned local approval through ACP (%s)',async scenario=>{
   const {daemonRuntimeLaunch,daemonRuntimeStatus}=await import('../../apps/cli/src/daemon/runtime-bridge.ts');
-  const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime-loopback.ts');
+  const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime/loopback.ts');
   const {mkdtemp,realpath,rm}=await import('node:fs/promises');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');

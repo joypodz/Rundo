@@ -1,6 +1,6 @@
 import {once} from 'node:events';
 import {createServer,type Server} from 'node:https';
-import {mockDeviceTlsPort,readMockTlsPem} from '../../../../apps/server/test-dependencies.ts';
+import {mockDeviceTlsPort,readMockTlsPem} from '../dependencies.ts';
 
 export async function mockDeviceTlsServer(env:NodeJS.ProcessEnv,httpPort:number,sqlite:boolean){
   const port=env.RUNDO_MOCK_DEVICE_TLS_PORT;

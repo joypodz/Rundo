@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {lstat,opendir,readFile,realpath} from 'node:fs/promises';
 import {dirname,isAbsolute,join,parse,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 import {invalidPlugin,isPluginName,registerRundoPlugins,type PluginModule} from './index.ts';
 
 export type PluginEnvironment=Readonly<Record<string,string|undefined>>;
@@ -32,7 +33,9 @@ const same=(a:Identity,b:Identity)=>a.dev===b.dev&&a.ino===b.ino&&a.mode===b.mod
 /** Trusted administrator code only. Dynamic import is not a sandbox or signature verification. */
 export type PluginEntryPin=Readonly<{pluginId:string;sha256:string}>;
 export async function loadRundoPlugins(env:PluginEnvironment=process.env,pin?:PluginEntryPin){
-  const root=env.RUNDO_PLUGINS_DIR;
+  let root:string|undefined;
+  try{root=parseRuntimeEnvironment({RUNDO_PLUGINS_DIR:env.RUNDO_PLUGINS_DIR}).pluginsDir;}
+  catch{throw invalidPlugin();}
   if(pin&&(!isPluginName(pin.pluginId)||!/^[0-9a-f]{64}$/.test(pin.sha256)))throw invalidPlugin();
   if(root===undefined){
     if(pin)throw invalidPlugin();

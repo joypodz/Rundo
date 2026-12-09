@@ -1,4 +1,4 @@
-import {JsonLineRpcRemoteError,type JsonLineRpc} from '../../../packages/agent-drivers/src/json-line-rpc.ts';
+import {JsonLineRpcRemoteError,type JsonLineRpc} from '../../../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 const allowed=new Set(['account','requiresOpenaiAuth','userId','workspaceRouting']);
 class SealedAccountError extends Error{

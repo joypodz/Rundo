@@ -1,4 +1,4 @@
-import {JsonLineRpcRemoteError} from '../../packages/agent-drivers/src/json-line-rpc.ts';
+import {JsonLineRpcRemoteError} from '../../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 // Fixed evidence buckets; callers must not report raw subprocess data or messages.
 export type QoderInitializeFailure='remote-rejected'|'subprocess-ended'|'no-stdout-before-deadline'|'stdout-without-reply'|'protocol-mismatch'|'protocol-unconfirmed';

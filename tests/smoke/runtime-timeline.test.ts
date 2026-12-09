@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('journals observed private transitions in order without storing output or mistaking a request for cancellation',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},token='bd'.repeat(32);

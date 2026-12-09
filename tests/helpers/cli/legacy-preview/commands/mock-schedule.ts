@@ -1,4 +1,4 @@
-import {MockScheduleReply,MockScheduleRequest} from '../../../../../packages/protocol/src/preview.ts';
+import {MockScheduleReply,MockScheduleRequest} from '../../../protocol/preview.ts';
 import {readLoopbackJson} from '../loopback-json.ts';
 
 const usage='用法：schedule mock list | schedule mock stop <id> | schedule mock add <request-id> <间隔秒> <次数> -- <任务>';

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {PostgresRuntimeRepository,postgresRuntimeMigration} from '../src/postgres-runtime.ts';
+import {PostgresRuntimeRepository,postgresRuntimeMigration} from '../src/runtime/postgres.ts';
 
 const owner={tenant:'fixture',actor:'owner'},other={tenant:'fixture',actor:'other'};
 const first={channel:'web',installation:'runtime',thread:'direct',messageId:'one',text:'synthetic local input'} as const;
@@ -100,8 +100,8 @@ test('the optional production PostgreSQL app runs the direct task API against a 
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const {fileURLToPath}=await import('node:url');
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
-  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime-loopback.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime/loopback.ts');
   const pg=new PGlite();
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-postgres-runtime-')));
   const executable=await realpath(process.execPath);
@@ -202,8 +202,8 @@ test('PostgreSQL wake hints are empty and delivered only after an approval or ca
 });
 
 test('optional PostgreSQL runtime scopes immutable artifacts, notes, capsules and accepted text changes',async t=>{
-  const {PostgresRuntimeArtifacts,postgresArtifactsMigration}=await import('../src/postgres-runtime-artifacts.ts');
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {PostgresRuntimeArtifacts,postgresArtifactsMigration}=await import('../src/runtime/postgres-artifacts.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
   const pg=new PGlite();
   t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
@@ -277,8 +277,8 @@ test('optional PostgreSQL runtime presents and consumes a live, exact local read
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const {fileURLToPath}=await import('node:url');
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
-  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime-loopback.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const {listenRuntimeLoopback}=await import('../../../apps/server/src/runtime/loopback.ts');
   const pg=new PGlite(),root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-read-review-')));
   let close:()=>Promise<void>=async()=>{};
   t.after(async()=>{try{await close();}finally{await pg.close();await rm(root,{recursive:true,force:true});}});
@@ -322,7 +322,7 @@ test('optional PostgreSQL runtime presents and consumes a live, exact local read
 });
 
 test('registered channel ingress uses the same approval gate and private projection in PostgreSQL',async t=>{
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
   const pg=new PGlite();t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
   const token='bb'.repeat(32),driverId='local-acp',webhookSecret='synthetic_no_real_telegram_credential';
@@ -350,7 +350,7 @@ test('registered channel ingress uses the same approval gate and private project
 });
 
 test('PostgreSQL terminal reply reservations survive repeated owners and uncertain provider responses',async t=>{
-  const {pgStatusDelivery,postgresStatusDeliveryMigration}=await import('../src/runtime-status-delivery.ts');
+  const {pgStatusDelivery,postgresStatusDeliveryMigration}=await import('../src/runtime/status-delivery.ts');
   const pg=new PGlite();t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
   await pg.exec(postgresStatusDeliveryMigration);
@@ -385,7 +385,7 @@ test('PostgreSQL terminal reply reservations survive repeated owners and uncerta
 });
 
 test('PostgreSQL hosted plugin worker waits for owner approval and records only an attached receipt',async t=>{
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
   const pg=new PGlite();
   t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
@@ -452,7 +452,7 @@ test('PostgreSQL snapshots one owner workspace and replays the original task aft
 });
 
 test('PostgreSQL operator controls use an owner-scoped revision fence',async t=>{
-  const {postgresOperatorControls}=await import('../../../apps/server/src/runtime-operator-controls.ts');
+  const {postgresOperatorControls}=await import('../../../apps/server/src/runtime/operator-controls.ts');
   const db=new PGlite();t.after(()=>db.close());
   const controls=postgresOperatorControls(db);
   const input={revision:0,pauseStarts:true,pausedChannels:['slack'] as const};
@@ -464,7 +464,7 @@ test('PostgreSQL operator controls use an owner-scoped revision fence',async t=>
 });
 
 test('PostgreSQL device tunnel fences lease scope and survives competing retries, revocation and clock rollback',async t=>{
-  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/tunnel/postgres.ts');
   const pg=new PGlite();t.after(()=>pg.close());
   await pg.exec(postgresTunnelMigration);await pg.exec(postgresTunnelMigration);
   let now=1000;
@@ -527,8 +527,8 @@ test('PostgreSQL device tunnel fences lease scope and survives competing retries
 });
 
 test('PostgreSQL production app forwards an owner-bound SSE command and acknowledges matching POST once',async t=>{
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
-  const {postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const {postgresTunnelMigration}=await import('../src/tunnel/postgres.ts');
   const pg=new PGlite();
   await pg.exec(postgresRuntimeMigration);await pg.exec(postgresTunnelMigration);
   const ownerToken='17'.repeat(32),driverId='local-acp';
@@ -595,7 +595,7 @@ test('PostgreSQL stop intent checks authenticated Feishu scope before changing a
 
 
 test('optional PostgreSQL runtime acknowledges missing execution and parks an approved task',async t=>{
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
   const pg=new PGlite();
   t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
@@ -626,14 +626,14 @@ test('optional PostgreSQL runtime acknowledges missing execution and parks an ap
 
 
 test('missed post-commit wake recovers from PostgreSQL and a rolled-back approval sends no hint',async t=>{
-  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
   const pg=new PGlite(),root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-wake-recovery-')));
   await pg.exec(postgresRuntimeMigration);
   const ownerToken='de'.repeat(32),executable=await realpath(process.execPath),
     peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
   let rollBack=false,hints=0,launches=0,launchSide:string|undefined;
   const reconciliation=Promise.withResolvers<void>(),persisted=Promise.withResolvers<void>();
-  const writerStore:import('../src/postgres-runtime.ts').RuntimePostgres={
+  const writerStore:import('../src/runtime/postgres.ts').RuntimePostgres={
     query:pg.query.bind(pg),
     transaction:body=>pg.transaction(async tx=>{
       const result=await body(tx);
@@ -736,7 +736,7 @@ test('local terminal receipts are immutable, scoped, and require the matching st
 });
 
 test('PostgreSQL IM intake persists one scoped receipt on intake and never reclaims a reserved send',async t=>{
-  const {postgresIntakeReceipts}=await import('../src/runtime-intake-receipts.ts');
+  const {postgresIntakeReceipts}=await import('../src/runtime/intake-receipts.ts');
   const pg=new PGlite();t.after(()=>pg.close());
   await pg.exec(postgresRuntimeMigration);
   const store=new PostgresRuntimeRepository(pg,()=>1000);
@@ -761,7 +761,7 @@ test('PostgreSQL IM intake persists one scoped receipt on intake and never recla
 });
 
 test('PostgreSQL relay readiness is one-use, scoped and expires across replicas independently from connection activity',async()=>{
-  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/tunnel/postgres.ts');
   const pg=new PGlite();let now=1000;
   try{
     await pg.exec(postgresTunnelMigration);

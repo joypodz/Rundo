@@ -5,9 +5,9 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it,vi} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
-import {createLocalAcpWorker} from '../../apps/server/src/local-acp-worker.ts';
-import {makeRuntimeTaskRoutes} from '../../apps/server/src/runtime-task-routes.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+import {createLocalAcpWorker} from '../../apps/server/src/runtime/local-acp-worker.ts';
+import {makeRuntimeTaskRoutes} from '../../apps/server/src/gateway/task-routes.ts';
 
 it('admits actual app requests and executes only the owning approval via synthetic ACP',async()=>{
   const connection=new DatabaseSync(':memory:'),db=new SqliteRuntimeLedger(connection),who={tenant:'fixture',actor:'owner'},driverId='local-acp';

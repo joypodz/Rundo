@@ -127,7 +127,7 @@ async function main(){
     }
     if(stopping)return;
     console.log('聊天演练：'+origin+'/chat');
-    console.log('Web 演练：'+origin+'/web');
+    console.log('Web 演练：'+origin+'/__test/workspace');
     console.log('本次预览令牌文件：'+tokenFile);
     console.log('可查的 Slack 合成线程：'+thread);
     if(projectSample){

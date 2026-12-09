@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {Ledger} from '../../helpers/server/data/index.ts';
+
+test('unsupported version and unrelated SQLite file are refused without marking them',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-ledger-version-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const unrelated=join(dir,'unrelated.sqlite');
+  let raw=new DatabaseSync(unrelated);
+  raw.exec("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES ('kept');");
+  raw.close();
+  assert.throws(()=>new Ledger(unrelated),/其他应用/);
+  raw=new DatabaseSync(unrelated);
+  assert.equal(raw.prepare('PRAGMA journal_mode').get()?.journal_mode,'delete');
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version,0);
+  assert.equal(raw.prepare('SELECT body FROM notes').get()?.body,'kept');
+  raw.close();
+
+  const future=join(dir,'future.sqlite');
+  const ledger=new Ledger(future);ledger.close();
+  raw=new DatabaseSync(future);
+  assert.equal(raw.prepare('PRAGMA application_id').get()?.application_id,0x52554e44);
+  raw.exec('PRAGMA user_version=99');
+  raw.close();
+  assert.throws(()=>new Ledger(future),/不是受支持/);
+  raw=new DatabaseSync(future);
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version,99);
+  raw.close();
+});
+
+test('an unmarked legacy ledger migrates and is not re-backfilled on later opens',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-ledger-upgrade-')),path=join(dir,'db.sqlite');
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const who={tenant:'t',actor:'owner'};
+  let db=new Ledger(path);
+  const {task}=db.receive(who,{channel:'cli',installation:'test',thread:'a',messageId:'a',text:'keep me'},'mock');
+  db.close();
+  const raw=new DatabaseSync(path);
+  raw.exec('PRAGMA application_id=0; PRAGMA user_version=0;');
+  raw.close();
+  db=new Ledger(path);
+  assert.equal(db.get(who,task.id)?.text,'keep me');
+  assert.equal(db.trace(who,task.id,0).length,1);
+  db.close();
+  db=new Ledger(path);
+  assert.equal(db.trace(who,task.id,0).length,1);
+  db.close();
+});
+
+test('Mock durations come from recorded acknowledgements, stay private and survive restart without backfill',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'rundo-observed-duration-')),path=join(dir,'db.sqlite');
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const who={tenant:'t',actor:'owner'};
+  const input=(messageId:string)=>({channel:'web' as const,installation:'preview',thread:'web-console',messageId,text:'synthetic only'});
+  let now=1000;
+  let db=new Ledger(path,()=>now);
+  const prior=db.receive(who,input('pre-upgrade'),'preview-mock').task.id;
+  assert.equal(db.begin(who,prior),true);
+  db.attach(who,prior,'pre-upgrade');
+  db.close();
+  const raw=new DatabaseSync(path);
+  raw.exec('DROP TABLE mock_execution_timings; PRAGMA user_version=8;');
+  raw.close();
+  db=new Ledger(path,()=>now);
+  t.after(()=>db.close());
+  assert.equal(JSON.stringify(db.taskTree(who,prior,true)),JSON.stringify(db.taskTree(who,prior)));
+
+  const current=db.receive(who,input('post-upgrade'),'preview-mock').task.id;
+  assert.equal(JSON.stringify(db.taskTree(who,current,true)),JSON.stringify(db.taskTree(who,current)));
+  assert.equal(db.begin(who,current),true);
+  now=1400;
+  db.attach(who,current,'known-execution');
+  now=1900;
+  assert.equal(db.taskTree(who,current,true)[0]?.mockObservedMs,500);
+  assert.deepEqual(db.taskTree({...who,actor:'different'},current,true),[]);
+  assert.doesNotMatch(JSON.stringify(db.taskTree(who,current,true)),/startedAt|settledAt|known-execution|synthetic/);
+  assert.equal(db.flagCancel(who,current)?.state,'cancel_requested');
+  now=2200;
+  assert.equal(db.taskTree(who,current,true)[0]?.mockObservedMs,800);
+  db.finish(who,current,'known-execution',{state:'cancelled'});
+  now=2900;
+  db.finish(who,current,'known-execution',{state:'cancelled'});
+  db.close();
+  db=new Ledger(path,()=>now);
+  assert.equal(db.taskTree(who,current,true)[0]?.mockObservedMs,800);
+  assert.doesNotMatch(JSON.stringify(db.taskTree(who,current)),/mockObservedMs/);
+});

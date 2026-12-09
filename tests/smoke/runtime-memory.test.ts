@@ -2,9 +2,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {expect,it} from 'vitest';
 import {initialPromptWithRules,ownerGlobalRuleScope} from '../../packages/core/src/index.ts';
-import {makeRuntimeTaskRoutes} from '../../apps/server/src/runtime-task-routes.ts';
-import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime-artifacts.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {makeRuntimeTaskRoutes} from '../../apps/server/src/gateway/task-routes.ts';
+import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('freezes only scoped and hand-saved memories into a Web approval and keeps receipt idempotent',async()=>{
   const database=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'};

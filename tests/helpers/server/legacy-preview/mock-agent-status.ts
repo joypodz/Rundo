@@ -1,8 +1,8 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict,type Ledger} from '../../../../apps/server/test-dependencies.ts';
-import {MockCompletionIntent,MockTransportEvent,type Principal} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {Conflict,type Ledger} from '../dependencies.ts';
+import {MockCompletionIntent,MockTransportEvent,type Principal} from '../dependencies.ts';
 
 const window=300_000;
 type AcceptStatus=Ledger['acceptMockAgentStatus'];

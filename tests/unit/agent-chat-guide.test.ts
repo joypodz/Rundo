@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {answerRundoQuestion} from '../../apps/web/src/agent-chat-guide.ts';
+import {answerRundoQuestion} from '../../apps/web/src/chat/guide.ts';
 
 const counts={total:4,pending:1,running:2,succeeded:1,other:0};
 

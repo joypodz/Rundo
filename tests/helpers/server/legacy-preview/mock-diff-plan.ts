@@ -1,6 +1,6 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {MockArtifact} from '../../../../apps/server/test-dependencies.ts';
+import {z} from '../dependencies.ts';
+import {MockArtifact} from '../dependencies.ts';
 
 const boundedText=z.string().max(4096).refine(v=>v.isWellFormed()&&!/[\x00-\x08\x0b-\x1f\x7f]/.test(v));
 const hex=z.string().regex(/^[a-f0-9]{64}$/);

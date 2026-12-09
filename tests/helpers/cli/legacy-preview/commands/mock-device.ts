@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {mockDeviceTlsPort,readMockTlsPem} from '../../../protocol/local-preview.ts';
-import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '../../../../../packages/protocol/src/preview.ts';
+import {MockDeviceBatchMax,MockDeviceReply,MockDeviceRequest} from '../../../protocol/preview.ts';
 import {watchMockDevice} from './mock-device-worker.ts';
 
 type Link={exchange:(message:MockDeviceRequest)=>Promise<unknown>;close:()=>void};

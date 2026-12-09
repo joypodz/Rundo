@@ -1,6 +1,6 @@
-import {productionRedisWakeConfig} from './production-wake-config.ts';
+import {productionRedisWakeConfig} from './bus/wake-config.ts';
 import type {WorkerWakeBus} from '@rundo/core';
-import {enrollHostedPluginRuntime} from './runtime-hosted-plugin-enrollment.ts';
+import {enrollHostedPluginRuntime} from './runtime/hosted-plugin-enrollment.ts';
 import {loadRundoPlugins} from '@rundo/sdk/node';
 import {z} from 'zod';
 import type {Queryable} from '@rundo/db/postgres-outbox';
@@ -8,15 +8,17 @@ import {postgresStatusDeliveryMigration} from '@rundo/db/runtime-status-delivery
 import {postgresTunnelMigration} from '@rundo/db/postgres-tunnel-store';
 import {postgresArtifactsMigration} from '@rundo/db/postgres-runtime-artifacts';
 import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
-import {enrollLocalRuntime} from './runtime-local-enrollment.ts';
-import {readConfig} from './runtime-config-file.ts';
-import {startPostgresWake} from './runtime-postgres-wake.ts';
-import {openPostgresPool} from './postgres-pool.ts';
-import {createPostgresRuntimeApp} from './runtime-postgres-app.ts';
-import {listenRuntimeLoopback} from './runtime-loopback.ts';
+import {enrollLocalRuntime} from './runtime/local-enrollment.ts';
+import {readConfig} from './runtime/config-file.ts';
+import {startPostgresWake} from './bus/postgres-wake.ts';
+import {openPostgresPool} from './storage/postgres-pool.ts';
+import {createPostgresRuntimeApp} from './runtime/postgres-app.ts';
+import {listenRuntimeLoopback} from './runtime/loopback.ts';
+import {parseRuntimeEnvironment,PostgresConnectionUrl} from '@rundo/protocol/runtime-environment';
+import {applyRuntimeEnvironment} from './runtime/environment-overlay.ts';
 
 const config=z.strictObject({local:z.unknown(),postgres:z.strictObject({
-  schema:z.string().regex(/^rundo_[a-z0-9_]{1,39}$/),url:z.string().max(2048),
+  schema:z.string().regex(/^rundo_[a-z0-9_]{1,39}$/),url:z.string().max(2048).optional(),
 })});
 
 const port=(connection:Queryable)=>({
@@ -28,19 +30,18 @@ const port=(connection:Queryable)=>({
 
 async function run(path:string,hosted:boolean){
   const redis=productionRedisWakeConfig(process.env);
+  const environment=parseRuntimeEnvironment(process.env);
   const {local,postgres}=config.parse(await readConfig(path));
-  const address=new URL(postgres.url);
-  if(!['postgres:','postgresql:'].includes(address.protocol)||!address.hostname||
-    (address.hostname!=='127.0.0.1'&&address.hostname!=='localhost'&&address.searchParams.get('sslmode')!=='verify-full'))
-    throw Error('PostgreSQL 地址必须为本机，或使用经过验证的 TLS');
+  const url=PostgresConnectionUrl.parse(environment.dbUrl??postgres.url);
+  const localConfig=applyRuntimeEnvironment(local,environment);
   const selection=hosted?
-    {type:'hosted' as const,runtime:await enrollHostedPluginRuntime(local)}:
-    {type:'local' as const,runtime:await enrollLocalRuntime(local),plugins:await loadRundoPlugins()};
+    {type:'hosted' as const,runtime:await enrollHostedPluginRuntime(localConfig)}:
+    {type:'local' as const,runtime:await enrollLocalRuntime(localConfig),plugins:await loadRundoPlugins()};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
   if(enrolled?.orchestration)
     throw Error('此 PostgreSQL 入口不支持会话编排');
-  const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
+  const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url});
   let bus:WorkerWakeBus|undefined;
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -70,7 +71,7 @@ async function run(path:string,hosted:boolean){
         }finally{connection.release(!healthy);}
       },
     };
-    if(redis)bus=(await import('./production-redis-worker-wake.ts')).createProductionRedisWorkerWake(redis);
+    if(redis)bus=(await import('./bus/redis-worker-wake.ts')).createProductionRedisWorkerWake(redis);
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime,onCommittedWork:bus?.publish}):
       createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,

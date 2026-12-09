@@ -2,8 +2,8 @@ import { z } from 'zod';
 import {RemoteStatus} from './execution.ts';
 export {RemoteStatus} from './execution.ts';
 
-import {Identity as Id,InboundText as Text,Principal} from './ingress-contract.ts';
-export {Principal,Inbound,ExternalScope} from './ingress-contract.ts';
+import {Identity as Id,InboundText as Text,Principal} from './channel/ingress.ts';
+export {Principal,Inbound,ExternalScope} from './channel/ingress.ts';
 
 export const ApprovalDecision=z.strictObject({
   approvalId:Id,actionDigest:z.string().regex(/^[0-9a-f]{64}$/),decision:z.enum(['approve','reject'])
@@ -37,11 +37,13 @@ export const SessionOperation=z.discriminatedUnion('op',[
 
 export {TerminalRunState} from './execution.ts';
 
-export { AgentManifest, AgentName } from './agent.ts';
-export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel-view.ts';
-export {protectedWorkspaceSegment} from './protected-workspace.ts';
+export { AgentManifest, AgentName } from './agent/manifest.ts';
+export {ChannelApprovalCard,ChannelApprovalCardInput,ChannelCardAction} from './channel/view.ts';
+export {protectedWorkspaceSegment} from './workspace/protected.ts';
 
 /** Device reports are observations, never authoritative task transitions. */
 export const deviceTaskPhases=['running','succeeded','failed','cancelled'] as const;
 export const deviceTunnelCommandKinds=['TASK_DISPATCH','TASK_STEER','TASK_CANCEL','TASK_OBSERVE'] as const;
 export const deviceEventKinds=['accepted','refused','finished',...deviceTaskPhases] as const;
+
+export {RuntimeEnvironmentSchema,parseRuntimeEnvironment,type RuntimeEnvironment} from './config/environment.ts';

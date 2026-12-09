@@ -1,5 +1,5 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
-import {z} from '../../../../apps/server/test-dependencies.ts';
+import {z} from '../dependencies.ts';
 
 const safeText=(v:string)=>v.isWellFormed()&&!/[\x00-\x08\x0b-\x1f\x7f]/.test(v);
 export const MockDiffApply=z.strictObject({

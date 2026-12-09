@@ -1,8 +1,8 @@
 import {createHmac,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('accepts only the verified registered Slack sender, then keeps the exact original request pending for the owner',async()=>{
   const owner={tenant:'fixture',actor:'owner'},token='da'.repeat(32),db=new DatabaseSync(':memory:');

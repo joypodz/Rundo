@@ -3,8 +3,8 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
-import {startLocalRuntime} from '../../apps/server/src/runtime-local.ts';
-import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
+import {startLocalRuntime} from '../../apps/server/src/runtime/local.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 const testCases=[
   ['no_status','confirmed','unknown',['initialize']],

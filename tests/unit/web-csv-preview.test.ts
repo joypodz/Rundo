@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'vitest';
 import vm from 'node:vm';
-import {webCsvPreviewScript} from '../../apps/web/src/web-csv-preview.ts';
+import {webCsvPreviewScript} from '../helpers/web/artifacts/csv-preview.ts';
 
 test('CSV renders bounded quoted and multiline cells as inert text without executing formulas',()=>{
   type Node={tag:string;hidden:boolean;children:Node[];textContent:string;append(node:Node):void;setAttribute(name:string,value:string):void};

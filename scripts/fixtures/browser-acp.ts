@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import {AcpMockDriver} from '../../tests/helpers/agent-drivers/acp-mock-driver.ts';
-import {JsonLineRpc} from '../../packages/agent-drivers/src/json-line-rpc.ts';
-import {Ledger} from '../../packages/db/src/index.ts';
-import {WebChannelSource} from '../../packages/protocol/src/preview.ts';
+import {JsonLineRpc} from '../../packages/agent-drivers/src/transport/json-line-rpc.ts';
+import {Ledger} from '../../tests/helpers/server/data/index.ts';
+import {WebChannelSource} from '../../tests/helpers/protocol/preview.ts';
 import {ControlPlane} from '../../tests/helpers/server/legacy-preview/control-plane.ts';
-import {listenFixtureWeb} from '../../test/fixtures/loopback-web.ts';
+import {listenFixtureWeb} from '../../tests/helpers/contract/loopback-web.ts';
 
 const owner={tenant:'browser-proof',actor:'owner'};
 export async function startSyntheticAcpBrowserFixture(allowChoice=false){

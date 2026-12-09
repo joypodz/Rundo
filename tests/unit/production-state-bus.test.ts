@@ -1,6 +1,6 @@
 import {expect,it,vi} from 'vitest';
 import {createStateBus,memoryStateBus,memoryWorkerWakeBus,stateBusWorkerWake} from '../../packages/core/src/index.ts';
-import {redisExpiringState} from '../../apps/server/src/production-redis-state.ts';
+import {redisExpiringState} from '../../apps/server/src/storage/redis-state.ts';
 
 it('keeps task/node hints isolated, bounds memory values, and does not release a replacement lease',async()=>{
   let now=1000;

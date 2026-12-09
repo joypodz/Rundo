@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
-import {Hono,type Context,type Env} from '../../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../../apps/server/test-dependencies.ts';
-import type {Task} from '../../../../../apps/server/test-dependencies.ts';
-import {MockScheduleInstallation,type Principal} from '../../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../../dependencies.ts';
+import {z} from '../../dependencies.ts';
+import type {Task} from '../../dependencies.ts';
+import {MockScheduleInstallation,type Principal} from '../../dependencies.ts';
 import {proposeHostedPlan} from '../../../../../apps/server/src/cloud-runner/policy.ts';
 import {maxMockDailyCredits,MockBudgetConflict,type MockHostedLeases} from './mock-leases.ts';
 import type {MockCredentialRehearsal} from './mock-credential-rehearsal.ts';

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
-import {postgresExecutionMigration,PostgresExecutionRepository} from '../packages/db/src/postgres-execution.ts';
-import {PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {postgresExecutionMigration,PostgresExecutionRepository} from '../tests/helpers/server/data/postgres-execution.ts';
+import {PostgresOutbox,type Queryable} from '../tests/helpers/server/data/postgres-outbox.ts';
 
 const dir=process.argv[2];
 if(!dir)throw Error('用法：node scripts/postgres-execution-proof.ts <测试依赖安装目录>');

@@ -1,9 +1,9 @@
 import {createHmac} from 'node:crypto';
-import {mockGitHubIngress} from '../../../../apps/server/test-dependencies.ts';
-import {slackIngress} from '../../../../apps/server/test-dependencies.ts';
-import {telegramIngress} from '../../../../apps/server/test-dependencies.ts';
-import {feishuIngress} from '../../../../apps/server/test-dependencies.ts';
-import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} from '../../../../apps/server/test-dependencies.ts';
+import {mockGitHubIngress} from '../../protocol/github-fixture-ingress.ts';
+import {slackIngress} from '../dependencies.ts';
+import {telegramIngress} from '../dependencies.ts';
+import {feishuIngress} from '../dependencies.ts';
+import {ProtocolFixtureSources,type ExternalScope,type Inbound,type Principal} from '../dependencies.ts';
 
 
 type Admission={task:{id:string};duplicate:boolean}|

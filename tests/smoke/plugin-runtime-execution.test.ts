@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {expect,it,vi} from 'vitest';
-import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 const cli=fileURLToPath(new URL('../../apps/server/src/production-local-cli.ts',import.meta.url));
 const run=promisify(execFile);

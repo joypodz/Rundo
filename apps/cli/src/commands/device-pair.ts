@@ -63,7 +63,8 @@ async function privateParent(path:string,uid:number){
 
 export async function devicePairCommand(args:readonly string[]){
   const [sub,origin,nodeId,template,output]=args,uid=process.getuid?.();
-  if(args.length!==5||sub!=='pair'||uid===undefined||!stdin.isTTY||!stdout.isTTY||template===output)throw fail();
+  if(args.length!==5||sub!=='pair'||origin===undefined||nodeId===undefined||template===undefined||
+    output===undefined||uid===undefined||!stdin.isTTY||!stdout.isTTY||template===output)throw fail();
   await privateParent(template,uid);
   await privateParent(output,uid);
   try{await lstat(output);throw fail();}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}

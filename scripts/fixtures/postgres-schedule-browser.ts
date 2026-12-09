@@ -55,7 +55,7 @@ export async function provePostgresScheduleBrowser(origin:string,token:string,bi
     const page=await context.newPage();
     page.setDefaultTimeout(5500);
     stage('读取 PostgreSQL 构建版 Web');
-    assert.equal((await page.goto(origin+'/web'))?.ok(),true);
+    assert.equal((await page.goto(origin+'/__test/workspace'))?.ok(),true);
     await page.waitForFunction(()=>Boolean(document.querySelector('main.rundo-web-built')));
     stage('填写预览令牌');
     await page.locator('#web-token').fill(token);

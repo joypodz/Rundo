@@ -1,6 +1,6 @@
 import {createCipheriv,createDecipheriv,createSecretKey,randomBytes,type KeyObject} from 'node:crypto';
-import {z} from '../../../../../apps/server/test-dependencies.ts';
-import {Principal} from '../../../../../apps/server/test-dependencies.ts';
+import {z} from '../../dependencies.ts';
+import {Principal} from '../../dependencies.ts';
 
 const time=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const ref=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/);

@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
-import {CodexReadOnlyRun} from '../../../packages/agent-drivers/src/codex-readonly-contract.ts';
+import {CodexReadOnlyRun} from '../../../packages/agent-drivers/src/codex/readonly-contract.ts';
 import type {Driver,DriverCapabilities,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 
 type MockWire={

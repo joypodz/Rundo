@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {Principal} from '../../../../../apps/server/test-dependencies.ts';
-import type {SandboxProvider} from '../../../../../apps/server/test-dependencies.ts';
+import {Principal} from '../../dependencies.ts';
+import type {SandboxProvider} from '../../dependencies.ts';
 import {checkMockSandbox} from './mock-sandbox-preflight.ts';
 import {approveHostedPlan} from '../../../../../apps/server/src/cloud-runner/policy.ts';
 import {ensureMockHostedProvisionSchema,MockHostedProvision} from './mock-provision.ts';

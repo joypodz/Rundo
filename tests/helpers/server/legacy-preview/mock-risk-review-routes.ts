@@ -1,7 +1,7 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {MockWorkspaceRiskRequest,type Principal} from '../../../../apps/server/test-dependencies.ts';
-import type {Ledger} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {MockWorkspaceRiskRequest,type Principal} from '../dependencies.ts';
+import type {Ledger} from '../dependencies.ts';
 
 const Open=z.strictObject({requestId:z.uuid(),action:MockWorkspaceRiskRequest});
 const Decide=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['acknowledged','rejected'])});

@@ -7,13 +7,13 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
+import {JsonLineRpc} from '../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 if(process.platform!=='linux')throw Error('此固定夹具仅验收支持用户与网络命名空间的 Linux');
 const unshare='/usr/bin/unshare';
 await access(unshare,constants.X_OK);
 const node=await realpath(process.execPath);
-const fixture=await realpath(fileURLToPath(new URL('../test/fixtures/guarded-node-plugin.cjs',import.meta.url)));
+const fixture=await realpath(fileURLToPath(new URL('../tests/helpers/contract/guarded-node-plugin.cjs',import.meta.url)));
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-isolation-proof-')));
 let connections=0;
 const server=createServer(socket=>{connections++;socket.end();});

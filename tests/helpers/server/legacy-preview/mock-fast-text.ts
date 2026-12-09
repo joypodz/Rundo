@@ -1,5 +1,5 @@
-import {Hono} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
+import {Hono} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
 
 const request=z.strictObject({
   v:z.literal(1),operation:z.enum(['count','trim-lines']),

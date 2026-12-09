@@ -18,10 +18,12 @@ export function tunnelOutbox(from=0,clock=()=>performance.now(),saved?:OutboxChe
       !Array.isArray(items)||items.length>maxSlots||!Number.isInteger(sealedCount)||sealedCount<0||
       sealedCount>Math.min(maxBatch,items.length)||saved.cursor-items.length<from)throw invalid();
     cursor=saved.cursor;observed=saved.observed;
+    let previousBorn=0;
     for(const [i,slot] of items.entries()){
       if(!slot||!Number.isFinite(slot.born)||slot.born<0||slot.born>observed||
-        (i>0&&slot.born<items[i-1].born)||!slot.event||slot.event.seq!==cursor-items.length+i+1||
+        slot.born<previousBorn||!slot.event||slot.event.seq!==cursor-items.length+i+1||
         !deviceEventKinds.includes(slot.event.kind)||typeof slot.event.taskId!=='string'||!taskKey.test(slot.event.taskId))throw invalid();
+      previousBorn=slot.born;
       waiting.push({born:slot.born,event:Object.freeze({seq:slot.event.seq,kind:slot.event.kind,taskId:slot.event.taskId})});
     }
     if(sealedCount)sealed=Object.freeze(waiting.slice(0,sealedCount).map(slot=>slot.event));
@@ -31,7 +33,8 @@ export function tunnelOutbox(from=0,clock=()=>performance.now(),saved?:OutboxChe
     if(!Number.isFinite(seen)||seen<0)throw invalid();
     observed=Math.max(observed,seen);
     // Expiry invalidates the lease's local replay window; sequence numbers are not reused.
-    if(waiting.length&&observed-waiting[0].born>=maxOfflineMs){
+    const [first]=waiting;
+    if(first&&observed-first.born>=maxOfflineMs){
       waiting.length=0;sealed=undefined;expired=true;
     }
     return observed;
@@ -54,13 +57,15 @@ export function tunnelOutbox(from=0,clock=()=>performance.now(),saved?:OutboxChe
       const at=now();
       if(expired)throw invalid();
       if(sealed||waiting.length>=maxBatch)return 0;
-      return waiting.length?Math.max(0,Math.ceil(waiting[0].born+delayMs-at)):undefined;
+      const [first]=waiting;
+      return first?Math.max(0,Math.ceil(first.born+delayMs-at)):undefined;
     },
     ready(){
       const at=now();
       if(expired)throw invalid();
       if(sealed)return sealed;
-      if(!waiting.length||(waiting.length<maxBatch&&at-waiting[0].born<delayMs))return undefined;
+      const [first]=waiting;
+      if(!first||(waiting.length<maxBatch&&at-first.born<delayMs))return undefined;
       // Previously attempted POSTs must be replayed byte-for-byte, even as later events arrive.
       return sealed=Object.freeze(waiting.slice(0,maxBatch).map(slot=>slot.event));
     },

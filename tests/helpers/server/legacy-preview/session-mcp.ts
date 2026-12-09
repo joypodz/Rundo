@@ -1,10 +1,10 @@
 import {randomBytes} from 'node:crypto';
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {Conflict} from '../dependencies.ts';
 import type {ControlPlane} from './control-plane.ts';
-import {ArtifactReferences,type Principal} from '../../../../apps/server/test-dependencies.ts';
-import {makeSessionWait,WaitLimit,WaitRequest,type SessionTreeStore} from '../../../../apps/server/src/session-wait.ts';
+import {ArtifactReferences,type Principal} from '../dependencies.ts';
+import {makeSessionWait,WaitLimit,WaitRequest,type SessionTreeStore} from '../../../../apps/server/src/session/wait.ts';
 
 const version='2025-06-18',leaseMs=300_000;
 const rpc=z.strictObject({

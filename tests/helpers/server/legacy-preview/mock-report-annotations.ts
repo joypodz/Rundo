@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict,type Ledger} from '../../../../apps/server/test-dependencies.ts';
-import type {Principal} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {previewArtifact} from '../../../../apps/server/src/artifact-preview.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {Conflict,type Ledger} from '../dependencies.ts';
+import type {Principal} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {previewArtifact} from '../../../../apps/server/src/runtime/artifact-preview.ts';
 
 const path='/v1/tasks/:id/artifacts/:artifact/annotations';
 const params=z.object({id:z.uuid(),artifact:z.uuid()});

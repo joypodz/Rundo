@@ -1,9 +1,9 @@
 import {previewSteeringDriver} from './mock-steering-capability.ts';
-import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '../../../../apps/server/test-dependencies.ts';
-import { Conflict, type Ledger, type Task } from '../../../../apps/server/test-dependencies.ts';
-import type { Driver } from '../../../../apps/server/test-dependencies.ts';
+import { ApprovalDecision,ExternalScope,Inbound,ProtocolFixtureSources,MockChildRequest,MockFragmentPrefix,MockScheduleInstallation,MockWebDirectPrefix,MockWebPlanPrefix,MockWebProjectPrefix,MockWebReferencedPrefix,Principal } from '../dependencies.ts';
+import { Conflict, type Ledger, type Task } from '../dependencies.ts';
+import type { Driver } from '../dependencies.ts';
 
-import {ExecutionWorker,type RunningWorkHook} from '../../../../apps/server/src/execution-worker.ts';
+import {ExecutionWorker,type RunningWorkHook} from '../../../../apps/server/src/runtime/execution-worker.ts';
 
 export class ControlPlane {
   readonly ledger:Ledger;

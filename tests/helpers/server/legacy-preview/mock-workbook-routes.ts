@@ -1,4 +1,4 @@
-import {Hono} from '../../../../apps/server/test-dependencies.ts';
+import {Hono} from '../dependencies.ts';
 import {previewWorkbook,workbookMaxBytes} from './mock-workbook.ts';
 
 /** Mount behind local preview authentication on either storage backend; no ledger access. */

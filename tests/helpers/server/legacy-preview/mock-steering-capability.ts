@@ -1,4 +1,4 @@
-import type {Driver,DriverCapabilities} from '../../../../apps/server/test-dependencies.ts';
+import type {Driver,DriverCapabilities} from '../dependencies.ts';
 
 export type PreviewDriverCapabilities=DriverCapabilities&Readonly<{mockSteering?:true}>;
 type PreviewSteeringDriver=Driver&Readonly<{capabilities:PreviewDriverCapabilities;

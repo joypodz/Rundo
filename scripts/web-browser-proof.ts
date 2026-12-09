@@ -77,7 +77,7 @@ async function proveSyntheticAcp(playwright:Playwright,binary:string,env:Record<
         (writable?Boolean(box.querySelector('button')):!box.querySelector('button'));
     },[...expected,allowChoice] as const);
     step='构建版 Web 授权';
-    const web=origin+'/web';
+    const web=origin+'/__test/workspace';
     if(!(await page.goto(web))?.ok()||page.url()!==web)throw Error('回环页面不可用');
     await until(()=>Boolean(document.querySelector('main.rundo-web-built')),null);
     await loc('#web-token').fill(token);
@@ -143,7 +143,7 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
           !document.querySelector<HTMLButtonElement>(s)!.disabled,selector);
         const contains=(selector:string,text:string)=>until(p=>
           (document.querySelector(p.selector)?.textContent??'').includes(p.text),{selector,text});
-        if(!(await page.goto(origin+'/web'))?.ok()||page.url()!==origin+'/web')throw Error('未打开构建版 Mock');
+        if(!(await page.goto(origin+'/__test/workspace'))?.ok()||page.url()!==origin+'/__test/workspace')throw Error('未打开构建版 Mock');
         await loc('#web-token').fill(token);await loc('#unlock-form button:not(#lock)').click();
         await loc('#web-id').fill(first);await loc('#find').click();
         await contains('#web-output',first);
@@ -208,9 +208,9 @@ async function proveSyntheticOverlap(playwright:Playwright,binary:string,env:Rec
 }
 
 async function proveProductionRuntime(playwright:Playwright,binary:string,env:Record<string,string>,root:string,followup=false,planMode=false,artifactMode=false,annotationMode=false,chatMode=false){
-  const {createRuntimeApp}=await import('../apps/server/src/runtime-app.ts');
-  const {listenRuntimeLoopback}=await import('../apps/server/src/runtime-loopback.ts');
-  const {runtimeArtifactReader}=await import('../apps/server/src/runtime-artifact-reader.ts');
+  const {createRuntimeApp}=await import('../apps/server/src/runtime/app.ts');
+  const {listenRuntimeLoopback}=await import('../apps/server/src/runtime/loopback.ts');
+  const {runtimeArtifactReader}=await import('../apps/server/src/runtime/artifact-reader.ts');
   const owner={tenant:'proof',actor:'owner'},ownerToken=randomBytes(32).toString('hex');
   const db=new DatabaseSync(':memory:');
   let runtime:ReturnType<typeof createRuntimeApp>|undefined,server:Awaited<ReturnType<typeof listenRuntimeLoopback>>|undefined;
@@ -259,7 +259,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     const loc=(selector:string)=>page.locator(selector);
     if(chatMode){
       step='生产聊天连接和审批快照';
-      if(!(await page.goto(origin+'/runtime/chat'))?.ok())throw Error();
+      if(!(await page.goto(origin+'/chat'))?.ok())throw Error();
       await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
       step='底栏权限只展示真实策略；执行体只检查已登记接入';
       await loc('#chat-permission-pill summary').press('Enter');
@@ -306,7 +306,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       return;
     }
     step='生产页面连接';
-    if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
+    if(!(await page.goto(origin+'/'))?.ok())throw Error();
     await loc('#token').fill(ownerToken);
     await loc('#connect button').click();
     if(!followup&&!planMode&&!artifactMode){
@@ -327,7 +327,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#preferences-pane').press('End');
       await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
       await loc('#preferences-dialog form[method="dialog"] button').click();
-      if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
+      if(!(await page.goto(origin+'/'))?.ok())throw Error();
       await loc('#token').fill(ownerToken);await loc('#connect button').click();
       await loc('#preferences-open').click();
       await page.waitForFunction(()=>document.querySelector<HTMLSelectElement>('#preferences-pane')?.value==='browser',null);
@@ -630,7 +630,7 @@ async function proof(){
     await Promise.race([ready.promise,finished.then(()=>{throw Error('服务退出');}),
       new Promise<never>((_,reject)=>controller.signal.addEventListener('abort',()=>reject(Error('未启动')),{once:true}))]);
     clearTimeout(startup);
-    if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/web$/.test(web)||!safePath(tokenFile)||
+    if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/__test\/workspace$/.test(web)||!safePath(tokenFile)||
       !within(root,await realpath(tokenFile))||(await lstat(tokenFile)).size!==65)throw Error('不是隔离回环演练');
     const token=(await readFile(tokenFile,'utf8')).trim(),origin=new URL(web).origin;
     if(!/^[a-f0-9]{64}$/.test(token))throw Error('无效模拟令牌');
@@ -676,7 +676,7 @@ async function proof(){
     if(agentChat){
       step='默认聊天入口、键盘发送和审批';
       if(!(await page.goto(origin+'/'))?.ok()||page.url()!==origin+'/chat')throw Error();
-      await until(()=>!document.querySelector('.workspace-grid')&&document.querySelector('a.workspace-link')?.getAttribute('href')==='/web',null);
+      await until(()=>!document.querySelector('.workspace-grid')&&document.querySelector('a.workspace-link')?.getAttribute('href')==='/__test/workspace',null);
       await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
       await loc('#chat-message').fill('为什么需要审批？');await loc('#chat-message').press('Enter');
       await contains('#chat-thread','普通问答不会创建任务');

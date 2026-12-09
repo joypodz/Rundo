@@ -1,11 +1,11 @@
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
-import {initLocalToken,readLocalToken} from '../../../packages/protocol/src/local-token.ts';
+import {initLocalToken,readLocalToken} from '../../../packages/protocol/src/local/token.ts';
 
 const unsafe=(stat:{mode:number;uid:number})=>(stat.mode&0o077)!==0||
   (process.getuid!==undefined&&stat.uid!==process.getuid());
 
-import {agentRegistryDirectory as previewDataDir} from '../../../packages/protocol/src/local-agent-registry.ts';
+import {agentRegistryDirectory as previewDataDir} from '../../../packages/protocol/src/local/agent-registry.ts';
 export {previewDataDir};
 
 export async function previewToken(env:NodeJS.ProcessEnv=process.env){
@@ -49,4 +49,4 @@ export function mockDeviceTlsPort(raw:string|undefined,httpPort:number){
   return Number(raw);
 }
 
-export { listRegisteredAgents, readManifest, checkHome, publicFields, errorCode, maxBytes } from '../../../packages/protocol/src/local-agent-registry.ts';
+export { listRegisteredAgents, readManifest, checkHome, publicFields, errorCode, maxBytes } from '../../../packages/protocol/src/local/agent-registry.ts';

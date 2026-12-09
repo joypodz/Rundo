@@ -3,11 +3,11 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {sqliteSandboxCreateFence} from '../../packages/db/src/sandbox-create-fence.ts';
+import {sqliteSandboxCreateFence} from '../../packages/db/src/runtime/sandbox-create-fence.ts';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
 import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
-import {makeE2bLeaseClient} from '../../packages/agent-drivers/src/e2b-lease.ts';
+import {makeE2bLeaseClient} from '../../packages/agent-drivers/src/sandbox/e2b-lease.ts';
 
 const server=setupServer();
 beforeAll(()=>server.listen({onUnhandledFrame:'error'}));

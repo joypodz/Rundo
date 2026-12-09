@@ -1,7 +1,7 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebReferencedTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {MockWebDirectRequest,MockWebProjectId,MockWebProjectTask,MockWebReferencedTask,MockWebPlanCreate,MockWebPlanEdit,MockWebPlanConfirm,type Principal} from '../dependencies.ts';
+import {Conflict} from '../dependencies.ts';
 import type {ControlPlane} from './control-plane.ts';
 
 export function mockWebPlanRoutes<E extends Env>(who:(c:Context<E>)=>Principal,api:ControlPlane,readAgents?:()=>Promise<unknown[]>){

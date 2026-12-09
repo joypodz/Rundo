@@ -4,8 +4,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it,vi} from 'vitest';
-import {Ledger} from '../../packages/db/src/index.ts';
-import {createLocalAcpWorker} from '../../apps/server/src/local-acp-worker.ts';
+import {Ledger} from '../helpers/server/data/index.ts';
+import {createLocalAcpWorker} from '../../apps/server/src/runtime/local-acp-worker.ts';
 
 it('an approved SQLite task reaches the real SDK worker without granting execution to another owner',async()=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-acp-worker-ledger-')));

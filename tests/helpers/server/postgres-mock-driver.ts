@@ -2,7 +2,7 @@ import type {PreviewDriverCapabilities} from './legacy-preview/mock-steering-cap
 import {createHash,randomUUID} from 'node:crypto';
 import type {Driver,StartRequest} from '../../../packages/agent-drivers/src/index.ts';
 import {mockExecutionFingerprint,mockExecutionTiming} from '../agent-drivers/durable-mock.ts';
-import type {Queryable} from '../../../packages/db/src/postgres-outbox.ts';
+import type {Queryable} from '../../../packages/db/src/postgres/queryable.ts';
 import type {RemoteStatus} from '../../../packages/protocol/src/index.ts';
 
 export const postgresMockExecutionMigration=`

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
-import {postgresOutboxMigration,PostgresOutbox,type Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {postgresOutboxMigration,PostgresOutbox,type Queryable} from '../tests/helpers/server/data/postgres-outbox.ts';
 
 // Only this explicitly invoked verification script loads the caller's disposable test dependency.
 const dir=process.argv[2];

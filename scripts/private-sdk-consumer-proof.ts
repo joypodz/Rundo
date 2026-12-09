@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {startHostedPluginRuntime} from '../apps/server/src/runtime-hosted-plugin.ts';
-import {initLocalToken,readLocalToken} from '../packages/protocol/src/local-token.ts';
+import {startHostedPluginRuntime} from '../apps/server/src/runtime/hosted-plugin.ts';
+import {initLocalToken,readLocalToken} from '../packages/protocol/src/local/token.ts';
 import {installedZod,npmEnv,stagePrivateSdk} from './stage-private-sdk.ts';
 
 assert.equal(process.argv.length,2);

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {Conflict} from '../src/index.ts';
-import {PostgresExecutionRepository} from '../src/postgres-execution.ts';
-import {PostgresIntake,postgresIntakeMigration} from '../src/postgres-intake.ts';
+import {Conflict} from '../../../tests/helpers/server/data/index.ts';
+import {PostgresExecutionRepository} from '../../../tests/helpers/server/data/postgres-execution.ts';
+import {PostgresIntake,postgresIntakeMigration} from '../../../tests/helpers/server/data/postgres-intake.ts';
 
 test('PostgreSQL Mock stop binds the original thread, replays once, and rolls back with its receipt',async t=>{
   const pg=new PGlite();

@@ -42,7 +42,7 @@ pnpm verify:cli-build
 
 `searchPath` 可省略；它只接受显式登记、非组或全员可写的规范目录，不继承登录凭证或用户全局环境。配置和已安装适配器由本机操作者审核，不是操作系统沙盒。
 
-3. 用 `node apps/server/src/production-local-cli.ts --config /absolute/private/config.json` 启动。打开它输出的回环地址下的 `/runtime/`，输入本机令牌，不要转发令牌或开放公网端口。
+3. 用 `node apps/server/src/production-local-cli.ts --config /absolute/private/config.json` 启动。打开它输出的回环地址下的 `/`，输入本机令牌，不要转发令牌或开放公网端口。
 4. 验证任务提交后停在启动审批；批准后检查流式输出、实际耗时与 Agent 报告的上下文用量。只有已归属的结束、无后台工作以及输出证据同时具备，才应确认成功。拒绝读取、请求取消、同会话追加都要分别核对，不能把请求发出当成完成。
 5. 用临时报告或无关源码验证只读导入、划词批注、按块接受变更和 `@` 文件引用。批注需要送进后续审批才能回传；接受 Diff 只保存新快照，不改工作区。
 

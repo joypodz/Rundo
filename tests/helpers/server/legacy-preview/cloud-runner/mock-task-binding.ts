@@ -1,5 +1,5 @@
 import type {DatabaseSync} from 'node:sqlite';
-import type {Principal} from '../../../../../apps/server/test-dependencies.ts';
+import type {Principal} from '../../dependencies.ts';
 
 export const mockActiveTask=`t.driver_id='preview-mock' AND t.cancel_pending=0
   AND t.state IN ('queued','submitting','running') AND t.channel IN ('cli','web','vscode')`;

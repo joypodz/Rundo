@@ -85,9 +85,10 @@ export function tunnelClient(origin:string,scope:Scope,token:string,request:type
             const pos=ending.index;
             if(pos>maxFrame||++count>maxFrames||!Number.isSafeInteger(cursor+1))throw fail();
             const lines=buffer.slice(0,pos).split(/\r?\n/);buffer=buffer.slice(pos+ending[0].length);
-            if(lines.length===1&&lines[0].startsWith(':'))continue;
-            if(lines.length!==3||lines[0]!=='id: '+(cursor+1)||lines[1]!=='event: command'||!lines[2].startsWith('data: '))throw fail();
-            const event=command(JSON.parse(lines[2].slice(6)),cursor+1,bound);
+            const [idLine,eventLine,dataLine]=lines;
+            if(lines.length===1&&idLine?.startsWith(':'))continue;
+            if(lines.length!==3||idLine!=='id: '+(cursor+1)||eventLine!=='event: command'||!dataLine?.startsWith('data: '))throw fail();
+            const event=command(JSON.parse(dataLine.slice(6)),cursor+1,bound);
             cursor=event.seq;yield event;
           }
           if(buffer.length>maxFrame)throw fail();

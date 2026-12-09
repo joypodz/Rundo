@@ -1,14 +1,14 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict,type Task} from '../../../../apps/server/test-dependencies.ts';
-import {formatMockApprovalCard} from '../../../../apps/server/test-dependencies.ts';
-import {parseTelegramThread} from '../../../../apps/server/test-dependencies.ts';
-import {mockResultCard} from '../../../../apps/server/test-dependencies.ts';
-import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {Conflict,type Task} from '../dependencies.ts';
+import {formatMockApprovalCard} from '../dependencies.ts';
+import {parseTelegramThread} from '../dependencies.ts';
+import {mockResultCard} from '../dependencies.ts';
+import {ChannelCardAction,ProtocolFixtureSources,TerminalRunState,type ApprovalDecision,type Principal,type PreviewReceiptScope} from '../dependencies.ts';
 import type {makeProtocolFixture} from './protocol-fixture.ts';
 import {scopedChannelProgress,type ChannelProgressStore} from './channel-progress.ts';
-import {parseEventCursor} from '../../../../apps/server/src/task-events.ts';
-import {RedisIngressUnavailable} from '../../../../apps/server/src/redis-ingress.ts';
+import {parseEventCursor} from '../../../../apps/server/src/session/task-events.ts';
+import {RedisIngressUnavailable} from '../../../../apps/server/src/bus/redis-ingress.ts';
 
 type Maybe<T>=T|Promise<T>;
 type Receipts={

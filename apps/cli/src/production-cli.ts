@@ -1,6 +1,7 @@
 import {agentCommand} from './commands/agent.ts';
 import {pluginCommand} from './commands/plugin.ts';
 import {daemonCommand} from './daemon/command.ts';
+import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 
 const usage=[
   'rundo init [--interactive]',
@@ -13,6 +14,16 @@ const usage=[
   'rundo agent install <name> <manager> | list',
 ].join('\n');
 
+function daemonEnvironment(env:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv{
+  const current=parseRuntimeEnvironment(env);
+  if(current.home&&env.RUNDO_DAEMON_DIR&&current.home!==env.RUNDO_DAEMON_DIR)
+    throw Error('运行配置冲突：RUNDO_HOME 与 RUNDO_DAEMON_DIR');
+  if(current.port!==undefined&&env.RUNDO_DAEMON_RUNTIME_PORT&&String(current.port)!==env.RUNDO_DAEMON_RUNTIME_PORT)
+    throw Error('运行配置冲突：RUNDO_PORT 与 RUNDO_DAEMON_RUNTIME_PORT');
+  return {...env,RUNDO_DAEMON_DIR:current.home??env.RUNDO_DAEMON_DIR,
+    RUNDO_DAEMON_RUNTIME_PORT:current.port===undefined?env.RUNDO_DAEMON_RUNTIME_PORT:String(current.port)};
+}
+
 try{
   const [command,...args]=process.argv.slice(2);
   if(command===undefined||['help','--help','-h'].includes(command))console.log(usage);
@@ -23,15 +34,15 @@ try{
     try{console.log(JSON.stringify(await devicePairCommand(args)));}
     catch{throw Error('设备配对或配置保存未确认。先在 Web 核对是否已有租约，再重新配对。');}
   }
-  else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args)));
+  else if(command==='daemon')console.log(JSON.stringify(await daemonCommand(args,daemonEnvironment())));
   else if(command==='init'&&(args.length===0||args.length===1&&args[0]==='--interactive')){
     if(args.length||process.stdin.isTTY&&process.stdout.isTTY){
       const {interactiveInit}=await import('./commands/guided-init.ts');
-      console.log(JSON.stringify(await interactiveInit()));
-    }else console.log(JSON.stringify(await daemonCommand(['init'])));
+      console.log(JSON.stringify(await interactiveInit(daemonEnvironment())));
+    }else console.log(JSON.stringify(await daemonCommand(['init'],daemonEnvironment())));
   }
   else if(command==='up'&&args.length===1&&args[0]==='--local')
-    console.log(JSON.stringify(await daemonCommand(['serve'])));
+    console.log(JSON.stringify(await daemonCommand(['serve'],daemonEnvironment())));
   else{
     console.error(usage);
     process.exitCode=1;

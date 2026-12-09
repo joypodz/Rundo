@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {Conflict} from '../src/index.ts';
-import {postgresIntakeMigration} from '../src/postgres-intake.ts';
-import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../src/postgres-workbook-notes.ts';
+import {Conflict} from '../../../tests/helpers/server/data/index.ts';
+import {postgresIntakeMigration} from '../../../tests/helpers/server/data/postgres-intake.ts';
+import {PostgresWorkbookNotes,postgresWorkbookNoteMigration} from '../../../tests/helpers/server/data/postgres-workbook-notes.ts';
 
 test('optional PostgreSQL Mock notes retain exact private scope and rollback failed slot reservations',async t=>{
   const pg=new PGlite();

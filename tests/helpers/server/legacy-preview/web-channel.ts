@@ -1,13 +1,13 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
 import {readFile} from 'node:fs/promises';
-import {WebChannelSource,type Principal} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
+import {WebChannelSource,type Principal} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
 import type {MockHandoffAttention} from './cloud-runner/mock-leases.ts';
 const webAssetsMode=process.env.RUNDO_WEB_ASSETS??'source';
 if(webAssetsMode!=='source'&&webAssetsMode!=='built')throw Error('RUNDO_WEB_ASSETS 必须为 source 或 built');
 // The explicit build mode never falls back to serving a different asset set.
 const builtMode=webAssetsMode==='built';
-const registry=await import('../../../../apps/server/test-web-assets.ts');
+const registry=await import('../../web/assets.ts');
 const built=builtMode?registry.builtPreviewAssets():undefined;
 const {makeWebScript,webPage,webCss}=built?await built.assets:registry;
 const webScript=makeWebScript(WebChannelSource,builtMode);
@@ -19,10 +19,10 @@ const jsType='text/javascript; charset=utf-8';
 export function webChannel(){
   const app=new Hono();
   const files:[string,string,string][]=[
-    ['/chat','text/html; charset=utf-8',registry.agentChatHtml(false)],
+    ['/chat','text/html; charset=utf-8',registry.agentChatHtml()],
     ['/chat.css','text/css; charset=utf-8',registry.agentChatCss],
-    ['/chat.js',jsType,registry.agentChatScript(false)],
-    ['/web','text/html; charset=utf-8',webPage(builtMode)],
+    ['/chat.js',jsType,registry.agentChatScript()],
+    ['/__test/workspace','text/html; charset=utf-8',webPage(builtMode)],
     ['/web.css','text/css; charset=utf-8',webCss],
     ['/web.js',jsType,webScript],
   ];

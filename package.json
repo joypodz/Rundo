@@ -7,24 +7,33 @@
     "node": ">=24"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run --project contract --project unit",
     "check": "pnpm typecheck && pnpm test && pnpm --filter @rundo/db test:core",
     "build:web": "pnpm --filter @rundo/web build",
     "verify:cli-build": "pnpm --filter @rundo/cli build && node scripts/proof-production-cli.ts",
-    "verify:web-build": "pnpm build:web && node scripts/verify-web-build.ts && pnpm --filter @rundo/web test",
+    "verify:web-build": "pnpm build:web && pnpm build:web:fixtures && node scripts/verify-web-build.ts && vitest run --project unit tests/unit/web-inbox-view.test.ts",
     "dev": "node tests/helpers/server/preview-entry.ts",
     "smoke": "node scripts/smoke.ts && vitest run --project smoke",
     "demo:web": "node scripts/web-demo.ts",
-    "rundo": "node scripts/rundo.ts"
+    "rundo": "node scripts/rundo.ts",
+    "build:web:fixtures": "node tests/helpers/web/build.ts"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@types/ws": "8.18.2",
     "msw": "3.0.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
     "turbo": "^2.6.0",
     "typescript": "~5.9.3",
+    "vite": "^8.4.1",
     "vitest": "5.1.2",
-    "ws": "8.23.1"
+    "ws": "8.23.1",
+    "zod": "^4.1.13"
   }
 }

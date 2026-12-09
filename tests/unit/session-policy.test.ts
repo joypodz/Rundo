@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {permitsSessionTool,sessionTools,type SessionNode} from '../../packages/core/src/session-policy.ts';
+import {permitsSessionTool,sessionTools,type SessionNode} from '../../packages/core/src/session/policy.ts';
 
 const root:SessionNode={id:'root',rootId:'root',parentId:null,tenant:'tenant',owner:'owner',workspace:'work',
   mode:'orchestrate',depth:0,active:true};

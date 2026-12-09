@@ -7,10 +7,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
 import {afterAll,beforeAll,expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {channelStatusSender} from '../../apps/server/src/runtime-channel-status.ts';
-import {RuntimeStatusCardUrl} from '../../apps/server/src/runtime-status-card-url.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {channelStatusSender} from '../../apps/server/src/gateway/channel-status.ts';
+import {RuntimeStatusCardUrl} from '../../apps/server/src/gateway/status-card-url.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 const server=setupServer();
 beforeAll(()=>server.listen({onUnhandledFrame:'error'}));

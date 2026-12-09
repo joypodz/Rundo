@@ -5,10 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./json-line-rpc": "./src/json-line-rpc.ts",
-    "./acp-probe": "./src/acp-probe.ts",
-    "./codex-probe": "./src/codex-probe.ts",
-    "./codex-readonly-contract": "./src/codex-readonly-contract.ts",
+    "./json-line-rpc": "./src/transport/json-line-rpc.ts",
+    "./acp-probe": "./src/acp/probe.ts",
+    "./codex-probe": "./src/codex/probe.ts",
+    "./codex-readonly-contract": "./src/codex/readonly-contract.ts",
     "./node": "./src/node/index.ts",
     "./node/local-plugin": "./src/node/local-plugin.ts",
     "./node/docker-sandbox": "./src/node/docker-sandbox.ts"

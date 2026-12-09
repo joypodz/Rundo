@@ -1,6 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
-import {z} from '../../../../../apps/server/test-dependencies.ts';
-import {Principal} from '../../../../../apps/server/test-dependencies.ts';
+import {z} from '../../dependencies.ts';
+import {Principal} from '../../dependencies.ts';
 import {approveHostedPlan,matchesHostedIsolation} from '../../../../../apps/server/src/cloud-runner/policy.ts';
 import {mockProvisionLeaseTask,mockTaskCanHoldLease} from './mock-task-binding.ts';
 

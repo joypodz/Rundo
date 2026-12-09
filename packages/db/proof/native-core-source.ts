@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import type {PgDatabase,PgQueryResultHKT} from 'drizzle-orm/pg-core';
-import {approvals} from '../src/core-schema.ts';
-import {Conflict} from '../src/index.ts';
-import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../src/core-mock-import.ts';
-import {postgresArtifactMigration} from '../src/postgres-artifacts.ts';
-import {PostgresChildren} from '../src/postgres-children.ts';
-import {PostgresMockCoreSource} from '../src/postgres-core-mock-source.ts';
-import {PostgresExecutionRepository} from '../src/postgres-execution.ts';
-import {PostgresIntake,postgresIntakeMigration} from '../src/postgres-intake.ts';
-import type {Queryable} from '../src/postgres-outbox.ts';
+import {approvals} from '../src/schema/core.ts';
+import {Conflict} from '../../../tests/helpers/server/data/index.ts';
+import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../../../tests/helpers/server/data/core-mock-import.ts';
+import {postgresArtifactMigration} from '../../../tests/helpers/server/data/postgres-artifacts.ts';
+import {PostgresChildren} from '../../../tests/helpers/server/data/postgres-children.ts';
+import {PostgresMockCoreSource} from '../../../tests/helpers/server/data/postgres-core-mock-source.ts';
+import {PostgresExecutionRepository} from '../../../tests/helpers/server/data/postgres-execution.ts';
+import {PostgresIntake,postgresIntakeMigration} from '../../../tests/helpers/server/data/postgres-intake.ts';
+import type {Queryable} from '../src/postgres/queryable.ts';
 
 export async function proveNativeMockCoreSource<T extends PgQueryResultHKT>(
   writer:Queryable,reader:Queryable,destination:PgDatabase<T>,

@@ -94,9 +94,10 @@ export async function runApprovedAcpFollowUp(
     try{
       const previous=await run(session,original,later.mode==='steer');
       const effect=gate?.take();
-      if(effect?.kind!=='next-prompt'||effect.items.length!==1||
-        effect.receiptKey!==later.key||effect.items[0].text!==later.text)throw deny();
-      await run(session,{key:effect.receiptKey,text:effect.items[0].text},false,previous);
+      if(effect?.kind!=='next-prompt'||effect.items.length!==1||effect.receiptKey!==later.key)throw deny();
+      const item=effect.items[0];
+      if(!item||item.text!==later.text)throw deny();
+      await run(session,{key:effect.receiptKey,text:item.text},false,previous);
       return {foregroundEnded:true as const,followUpMode:later.mode};
     }finally{session.dispose();}
   },undefined,verifyAll);

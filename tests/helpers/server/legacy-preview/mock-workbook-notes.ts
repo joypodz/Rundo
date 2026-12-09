@@ -1,8 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {Conflict,type Ledger} from '../../../../apps/server/test-dependencies.ts';
-import type {Principal} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import {Conflict,type Ledger} from '../dependencies.ts';
+import type {Principal} from '../dependencies.ts';
 import {previewWorkbook,workbookMaxBytes} from './mock-workbook.ts';
 
 const read=z.strictObject({previewId:z.uuid()});

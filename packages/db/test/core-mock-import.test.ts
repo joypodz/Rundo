@@ -6,9 +6,9 @@ import {PGlite} from '@electric-sql/pglite';
 import {eq} from 'drizzle-orm';
 import {drizzle} from 'drizzle-orm/pglite';
 import {migrate} from 'drizzle-orm/pglite/migrator';
-import {Conflict,Ledger} from '../src/index.ts';
-import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../src/core-mock-import.ts';
-import {approvals,sessionEvents,sessions,users} from '../src/core-schema.ts';
+import {Conflict,Ledger} from '../../../tests/helpers/server/data/index.ts';
+import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../../../tests/helpers/server/data/core-mock-import.ts';
+import {approvals,sessionEvents,sessions,users} from '../src/schema/core.ts';
 
 test('explicit Mock proof maps parent and child traces without moving real data or runtime approvals',async t=>{
   const source=new Ledger(':memory:'),engine=new PGlite();

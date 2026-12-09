@@ -27,10 +27,10 @@ export async function guidedInit(port:Ports){
   return {daemon,agents:plans,...(picked?{installation:await port.install(picked.name,picked.manager)}:{})};
 }
 
-export async function interactiveInit(){
+export async function interactiveInit(env:NodeJS.ProcessEnv=process.env){
   if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('交互初始化需要终端；无交互环境请直接运行 rundo init');
   return guidedInit({
-    initialize:()=>daemonCommand(['init']),
+    initialize:()=>daemonCommand(['init'],env),
     async discover(name){
       const plan=await builtInPlan(name);
       return {...plan,nativeAuthStatus:await nativeAuthStatus(name)};

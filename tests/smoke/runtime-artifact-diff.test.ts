@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {parseArtifactDiff,previewArtifactDiff} from '../../apps/server/src/runtime-artifact-diff.ts';
+import {parseArtifactDiff,previewArtifactDiff} from '../../apps/server/src/runtime/artifact-diff.ts';
 
 const patch='--- a/src/config.ts\n+++ b/src/config.ts\n@@ -1 +1 @@\n-old\n+new\n@@ -3 +3 @@\n-before\n+after\n';
 it('pins exact base, ordered hunks and resulting bytes only for the selected edits',()=>{

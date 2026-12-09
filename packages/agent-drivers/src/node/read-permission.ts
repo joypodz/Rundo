@@ -47,8 +47,9 @@ export function readPermissionGate(config:Readonly<{
       options.some(value=>typeof value.optionId!=='string'||!key.test(value.optionId))||
       new Set(options.map(value=>value.optionId)).size!==options.length)return deny();
     const once=options.filter(value=>value.kind==='allow_once');
-    if(once.length!==1)return deny();
-    const sessionId=request.sessionId,toolCallId=call.toolCallId,optionId=once[0].optionId;
+    const [allowOnce,extra]=once;
+    if(!allowOnce||extra)return deny();
+    const sessionId=request.sessionId,toolCallId=call.toolCallId,optionId=allowOnce.optionId;
     const permission=Object.freeze({owner,workspace,taskId,sessionId,toolCallId,path});
     seen.add(toolCallId);
     pending=true;

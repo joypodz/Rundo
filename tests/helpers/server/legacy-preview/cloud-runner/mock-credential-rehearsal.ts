@@ -1,6 +1,6 @@
 import {randomBytes,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {Principal} from '../../../../../apps/server/test-dependencies.ts';
+import type {Principal} from '../../dependencies.ts';
 import {MockCredentialEnvelope} from './mock-secret.ts';
 import type {HostedPlan} from '../../../../../apps/server/src/cloud-runner/policy.ts';
 import {mockTaskCanHoldLease} from './mock-task-binding.ts';

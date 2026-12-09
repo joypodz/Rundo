@@ -10,8 +10,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {runDeviceRelay} from '../apps/cli/src/daemon/device-relay-command.ts';
-import {serveHttp} from '../apps/server/src/listen-http.ts';
-import {createRuntimeApp} from '../apps/server/src/runtime-app.ts';
+import {serveHttp} from '../apps/server/src/gateway/listen-http.ts';
+import {createRuntimeApp} from '../apps/server/src/runtime/app.ts';
 
 if(process.argv[2]==='--fixture-relay'){
   const config=process.argv[3],ownerToken=process.env.RUNDO_PROOF_LOCAL_OWNER;

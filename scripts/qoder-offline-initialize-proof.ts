@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {inspectAcpV1} from '../packages/agent-drivers/src/acp-probe.ts';
-import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
+import {inspectAcpV1} from '../packages/agent-drivers/src/acp/probe.ts';
+import {JsonLineRpc} from '../packages/agent-drivers/src/transport/json-line-rpc.ts';
 import {classifyQoderInitializeFailure} from './fixtures/qoder-initialize-outcome.ts';
 
 const version='1.1.107';

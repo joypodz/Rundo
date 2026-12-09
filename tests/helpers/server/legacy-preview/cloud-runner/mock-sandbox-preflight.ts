@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import type {Principal} from '../../../../../apps/server/test-dependencies.ts';
-import type {SandboxProvider} from '../../../../../apps/server/test-dependencies.ts';
+import type {Principal} from '../../dependencies.ts';
+import type {SandboxProvider} from '../../dependencies.ts';
 
 const deadlineError=()=>Error('模拟沙盒预检已失效');
 // The database's identity grammar is wider than the portable sandbox label grammar.

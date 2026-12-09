@@ -1,8 +1,10 @@
-import {productionRedisWakeConfig} from './production-wake-config.ts';
-import {startHostedPluginRuntime} from './runtime-hosted-plugin.ts';
+import {productionRedisWakeConfig} from './bus/wake-config.ts';
+import {startHostedPluginRuntime} from './runtime/hosted-plugin.ts';
 import {loadRundoPlugins} from '@rundo/sdk/node';
-import {startLocalRuntime} from './runtime-local.ts';
-import {readConfig} from './runtime-config-file.ts';
+import {startLocalRuntime} from './runtime/local.ts';
+import {readConfig} from './runtime/config-file.ts';
+import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
+import {applyRuntimeEnvironment} from './runtime/environment-overlay.ts';
 
 function termination(){
   let stop!:()=>void;
@@ -25,9 +27,10 @@ if((option!=='--config'&&option!=='--plugin-config')||!path||rest.length){
   const stop=termination();
   try{
     if(productionRedisWakeConfig(process.env))throw Error('共享 Redis 唤醒应使用 PostgreSQL 生产入口');
-    const config=await readConfig(path);
-    const handle=option==='--plugin-config'?await startHostedPluginRuntime(config):
-      await startLocalRuntime(config,await loadRundoPlugins());
+    const environment=parseRuntimeEnvironment(process.env);
+    const config=applyRuntimeEnvironment(await readConfig(path),environment);
+    const handle=option==='--plugin-config'?await startHostedPluginRuntime(config,environment.dbUrl):
+      await startLocalRuntime(config,await loadRundoPlugins(),environment.dbUrl);
     try{
       // The address locates the service; the credential and registered paths never leave the host.
       console.log(JSON.stringify({ready:true,url:handle.url}));

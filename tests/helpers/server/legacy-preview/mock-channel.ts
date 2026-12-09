@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import {MockChannelSource,type Principal} from '../../../../apps/server/test-dependencies.ts';
+import {z} from '../dependencies.ts';
+import {MockChannelSource,type Principal} from '../dependencies.ts';
 import type {ControlPlane} from './control-plane.ts';
 
 const windowMs=300_000,limit=16_384;

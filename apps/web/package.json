@@ -4,25 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --ssr src/workspace.ts && vite build --config vite.inbox.config.ts",
-    "test": "node --test test/inbox-view.test.ts"
+    "build": "vite build --ssr src/workspace/assets.ts"
   },
   "exports": {
-    "./assets": "./src/workspace.ts",
-    "./runtime-assets": "./src/runtime-assets.ts",
-    "./built-assets": "./dist/workspace.js",
-    "./built-inbox": "./dist/web-inbox.js",
-    "./built-theme": "./dist/web-theme.css"
-  },
-  "dependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
-  "devDependencies": {
-    "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "tailwindcss": "^4.3.5",
-    "vite": "^8.4.1"
+    "./runtime-assets": "./src/workspace/assets.ts"
   }
 }

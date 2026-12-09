@@ -124,8 +124,8 @@ async function main(){
     await writeFile(fixture,JSON.stringify({v:1,port,tokenFile,taskId:task.id,proofFile:evidence}),{flag:'wx',mode:0o600});
     const display=Object.fromEntries(['DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR'].flatMap(k=>process.env[k]?[[k,process.env[k]]]:[]));
     editor=launch(binary,[
-      '--extensionDevelopmentPath='+fromRepo('apps/vscode-extension'),
-      '--extensionTestsPath='+fromRepo('apps/vscode-extension/host-test/index.cjs'),
+      '--extensionDevelopmentPath='+fromRepo('tests/helpers/vscode-preview'),
+      '--extensionTestsPath='+fromRepo('tests/helpers/vscode-preview/host-test/index.cjs'),
       '--user-data-dir='+editorData,'--extensions-dir='+join(root,'extensions'),'--disable-extensions','--new-window',
     ],workspace,{...env,...display,RUNDO_EDITOR_FIXTURE:fixture});
     const timed=AbortSignal.timeout(90_000);

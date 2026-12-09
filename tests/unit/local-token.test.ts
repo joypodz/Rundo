@@ -2,7 +2,7 @@ import {chmod,lstat,mkdtemp,realpath,rename,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 it.skipIf(process.platform==='win32')('uses an atomic private token and refuses a directory or leaf symlink',async()=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-local-token-')));

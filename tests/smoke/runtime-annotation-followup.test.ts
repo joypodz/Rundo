@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {SqliteRuntimeFollowups} from '../../packages/db/src/runtime-followups.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {SqliteRuntimeFollowups} from '../../packages/db/src/runtime/followups.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('returns an immutable owner-scoped quote to the same run only after explicit follow-up approval',async()=>{
   const owner={tenant:'fixture',actor:'owner'},token='ba'.repeat(32),db=new DatabaseSync(':memory:');

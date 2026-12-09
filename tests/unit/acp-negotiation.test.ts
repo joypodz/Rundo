@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {test} from 'vitest';
-import {probeAcpNegotiation} from '../../packages/agent-drivers/src/acp-negotiation.ts';
-import {JsonLineRpc} from '../../packages/agent-drivers/src/json-line-rpc.ts';
+import {probeAcpNegotiation} from '../../packages/agent-drivers/src/acp/negotiation.ts';
+import {JsonLineRpc} from '../../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 function wire(reply:unknown){
   const incoming=new PassThrough(),outgoing=new PassThrough();

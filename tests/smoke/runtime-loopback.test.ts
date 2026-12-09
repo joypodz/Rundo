@@ -1,8 +1,8 @@
 import {DatabaseSync} from 'node:sqlite';
 import {request} from 'node:http';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {listenRuntimeLoopback} from '../../apps/server/src/runtime-loopback.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
 
 it('binds the production listener to IPv4 loopback and refuses mismatched Host',async()=>{
   const db=new DatabaseSync(':memory:');

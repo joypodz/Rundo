@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('streams owner-scoped attached output, resumes by exact sequence and cleans disconnected subscriptions',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},token='ef'.repeat(32);

@@ -1,5 +1,5 @@
-import {Hono} from '../../../../apps/server/test-dependencies.ts';
-import {assessMockWorkspaceRisk} from '../../../../apps/server/test-dependencies.ts';
+import {Hono} from '../dependencies.ts';
+import {assessMockWorkspaceRisk} from '../dependencies.ts';
 
 export function mockWorkspaceRisk(){
   const routes=new Hono();

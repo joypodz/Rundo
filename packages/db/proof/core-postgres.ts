@@ -10,9 +10,9 @@ import {promisify} from 'node:util';
 import {eq} from 'drizzle-orm';
 import {drizzle} from 'drizzle-orm/node-postgres';
 import {migrate} from 'drizzle-orm/node-postgres/migrator';
-import {Conflict,Ledger} from '../src/index.ts';
-import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../src/core-mock-import.ts';
-import {approvals,sessionEvents,sessions,users} from '../src/core-schema.ts';
+import {Conflict,Ledger} from '../../../tests/helpers/server/data/index.ts';
+import {importMockCoreTree,readMockCoreEvents,verifyMockCoreTree} from '../../../tests/helpers/server/data/core-mock-import.ts';
+import {approvals,sessionEvents,sessions,users} from '../src/schema/core.ts';
 import {proveNativeMockCoreSource} from './native-core-source.ts';
 
 const usage='用法：node packages/db/proof/core-postgres.ts --isolated-synthetic [--backup-restore] [--postgres-source]（固定回环测试角色）';

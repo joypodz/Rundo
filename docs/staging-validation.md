@@ -51,13 +51,13 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 
 ## Codex 只读契约的独立 Mock 联调
 
-`node --test test/codex-mock-driver.test.ts` 用合成 JSON Lines 传输、独立内存 SQLite 和回环 Web API 验证审批、接单、轮询和取消。已确认的回包可在同一个 Mock Driver 的本地交接丢失后补挂原执行；若 RPC 起跑回包未获确认，则保持未知，不能重发。取消只有匹配原回合的终态才会落账，对不明中断不盲目重传，不向 Web 返回模拟供应商正文或回合标识。
+`node --test tests/unit/contract/codex-mock-driver.test.ts` 用合成 JSON Lines 传输、独立内存 SQLite 和回环 Web API 验证审批、接单、轮询和取消。已确认的回包可在同一个 Mock Driver 的本地交接丢失后补挂原执行；若 RPC 起跑回包未获确认，则保持未知，不能重发。取消只有匹配原回合的终态才会落账，对不明中断不盲目重传，不向 Web 返回模拟供应商正文或回合标识。
 
 此 Driver 仅在验收入口注入，不切换正常预览默认驱动。不会启动 Codex、读取登录态、访问外网或执行工作区操作。回合关联只在当前实例内有效，整个进程重启不假定能找回临时回合，不代表真实 Agent 已验收。
 
 ## ACP 只读契约的独立 Mock 联调
 
-`node --test test/acp-mock-driver.test.ts` 用合成 ACP v2 传输接入同一个回环 Web 任务生命周期。公布需认证时在建 Session 前停止；未确认的提示不重发；已确认的提示只恢复原 Session，且须收到匹配的当前状态才能接受恢复。取消通知与 Session 的空闲／停止原因都不能独立证明原任务终止，因此演练保留「取消待确认」。不会启动 Qoder 或验证真实 ACP 供应商兼容性。
+`node --test tests/unit/contract/acp-mock-driver.test.ts` 用合成 ACP v2 传输接入同一个回环 Web 任务生命周期。公布需认证时在建 Session 前停止；未确认的提示不重发；已确认的提示只恢复原 Session，且须收到匹配的当前状态才能接受恢复。取消通知与 Session 的空闲／停止原因都不能独立证明原任务终止，因此演练保留「取消待确认」。不会启动 Qoder 或验证真实 ACP 供应商兼容性。
 
 ## 本机授权目录的只读 Web 核对
 
@@ -69,6 +69,7 @@ node scripts/vscode-host-proof.ts --editor-executable /absolute/canonical/path/t
 
 ```sh
 pnpm build:web
+pnpm build:web:fixtures
 node scripts/web-browser-proof.ts --isolated-runner --playwright-root /absolute/approved-tools --browser /absolute/chromium
 ```
 

@@ -7,8 +7,8 @@ import {isAbsolute,join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {inspectCodexHandshake} from '../packages/agent-drivers/src/codex-probe.ts';
-import {JsonLineRpc} from '../packages/agent-drivers/src/json-line-rpc.ts';
+import {inspectCodexHandshake} from '../packages/agent-drivers/src/codex/probe.ts';
+import {JsonLineRpc} from '../packages/agent-drivers/src/transport/json-line-rpc.ts';
 
 const version='0.174.0';
 const archivedName='codex-app-server-x86_64-unknown-linux-musl';

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
-import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 it.skipIf(process.platform==='win32')('the production SQLite CLI loads an opt-in plugin without letting it control owner auth',async()=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-plugin-runtime-')));

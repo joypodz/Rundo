@@ -17,4 +17,4 @@ export interface Driver {
   requestCancel?(externalId:string,idempotencyKey:string):Promise<void>;
 }
 
-export {HttpsAgentDriver} from './https-agent-driver.ts';
+export {HttpsAgentDriver} from './transport/https-agent-driver.ts';

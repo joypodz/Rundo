@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {z} from '../../../../../apps/server/test-dependencies.ts';
-import {Principal} from '../../../../../apps/server/test-dependencies.ts';
+import {z} from '../../dependencies.ts';
+import {Principal} from '../../dependencies.ts';
 
 const ref=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
 const digest=z.string().regex(/^[a-f0-9]{64}$/);

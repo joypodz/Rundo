@@ -5,15 +5,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./local-agent-registry": "./src/local-agent-registry.ts",
-    "./local-token": "./src/local-token.ts",
-    "./local-workspaces": "./src/local-workspaces.ts",
+    "./local-agent-registry": "./src/local/agent-registry.ts",
+    "./local-token": "./src/local/token.ts",
+    "./local-workspaces": "./src/local/workspaces.ts",
     "./sandbox": "./src/sandbox.ts",
-    "./agent-catalog": "./src/agent-catalog.ts",
-    "./agent": "./src/agent.ts",
-    "./ingress-contract": "./src/ingress-contract.ts",
+    "./agent-catalog": "./src/agent/catalog.ts",
+    "./agent": "./src/agent/manifest.ts",
+    "./ingress-contract": "./src/channel/ingress.ts",
     "./execution": "./src/execution.ts",
-    "./preview": "./src/preview.ts"
+    "./runtime-environment": "./src/config/environment.ts"
   },
   "dependencies": {
     "zod": "^4.1.13"

@@ -1,7 +1,7 @@
 import {createCipheriv,createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 
 it('keeps verified encrypted Feishu and secret-scoped Telegram ingress in the owner approval lane',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},token='ac'.repeat(32);

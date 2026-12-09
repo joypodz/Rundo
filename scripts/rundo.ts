@@ -1,6 +1,6 @@
 // The repository entry point composes independent apps; they never import each other.
 import {initLocalPreview} from '../tests/helpers/protocol/local-preview.ts';
-import {readPostgresSteeringFlag,readStorageConfig} from '../apps/server/src/storage.ts';
+import {readPostgresSteeringFlag,readStorageConfig} from '../tests/helpers/server/postgres-preview-config.ts';
 
 try{
   const [, ,command,scope,...extra]=process.argv;

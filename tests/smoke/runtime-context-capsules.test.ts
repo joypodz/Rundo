@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
-import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime-artifacts.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
+import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts';
 
 it('allows only explicit exact owner-scoped artifact capsules and pins them in the pending prompt',async()=>{
   const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},other={...owner,actor:'other'},token='da'.repeat(32);

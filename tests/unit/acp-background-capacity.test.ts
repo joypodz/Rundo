@@ -2,9 +2,9 @@ import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {setImmediate as settle} from 'node:timers/promises';
 import {beforeEach,expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 import {AcpLocalAgentDriver} from '../../packages/agent-drivers/src/node/index.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 const {turn}=vi.hoisted(()=>({turn:vi.fn()}));
 vi.mock('../../packages/agent-drivers/src/node/acp-session.ts',async importOriginal=>({

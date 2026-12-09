@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {AgentManifest} from '../../packages/protocol/src/agent.ts';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {AgentManifest} from '../../packages/protocol/src/agent/manifest.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 it('validates A2A metadata without accepting unscoped or embedded credentials',()=>{
   const manifest={name:'external',displayName:'External',version:'1.0.0',driver:'a2a',runtime:'cloud',

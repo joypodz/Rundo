@@ -3,7 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {SqliteRuntimeLedger} from '../../packages/db/src/runtime-ledger.ts';
+import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
 const who={tenant:'fixture',actor:'owner'};
 const input={channel:'web' as const,installation:'runtime',thread:'direct',messageId:'one',text:'fixture task'};

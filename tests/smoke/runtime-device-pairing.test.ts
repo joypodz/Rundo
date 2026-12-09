@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
-import {devicePairingRoutes} from '../../apps/server/src/runtime-device-pairing.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {devicePairingRoutes} from '../../apps/server/src/gateway/device-pairing.ts';
 
 const device='/api/device-pairing',browser='/v1/runtime/devices/pairing',leases='/v1/runtime/devices/leases';
 const owner={tenant:'fixture',actor:'owner'},ownerToken='cc'.repeat(32),auth='Bearer rundo-owner-'+ownerToken;

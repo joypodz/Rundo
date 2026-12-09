@@ -1,6 +1,6 @@
-import {Hono,type Context,type Env} from '../../../../apps/server/test-dependencies.ts';
-import {z} from '../../../../apps/server/test-dependencies.ts';
-import type {Principal} from '../../../../apps/server/test-dependencies.ts';
+import {Hono,type Context,type Env} from '../dependencies.ts';
+import {z} from '../dependencies.ts';
+import type {Principal} from '../dependencies.ts';
 
 type Result<T>=T|Promise<T>;
 type TraceRow={seq:number;kind:string;state:string};

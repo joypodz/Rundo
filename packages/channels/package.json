@@ -5,15 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./slack-ingress": "./src/slack-ingress.ts",
-    "./feishu-ingress": "./src/feishu-ingress.ts",
-    "./github-ingress": "./src/github-ingress.ts",
-    "./telegram-ingress": "./src/telegram-ingress.ts",
-    "./reply-format": "./src/reply-format.ts",
-    "./result-card": "./src/result-card.ts",
-    "./approval-card": "./src/approval-card.ts",
-    "./feishu-reply": "./src/feishu-reply.ts",
-    "./thread-reply": "./src/thread-reply.ts"
+    "./slack-ingress": "./src/ingress/slack.ts",
+    "./feishu-ingress": "./src/ingress/feishu.ts",
+    "./telegram-ingress": "./src/ingress/telegram.ts",
+    "./reply-format": "./src/delivery/reply-format.ts",
+    "./feishu-reply": "./src/delivery/feishu.ts"
   },
   "dependencies": {
     "@rundo/protocol": "workspace:*",

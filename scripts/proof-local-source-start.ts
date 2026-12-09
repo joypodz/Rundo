@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 
 // Exercises the README's built-CLI init and separate source-based Web entry, without using a vendor account.
@@ -21,12 +21,13 @@ const guard=file('./guard-production-imports.mjs'), run=promisify(execFile);
 try{
   const directory=join(root,'owner'),workspace=join(root,'test-workspace');
   await mkdir(workspace,{mode:0o700});
-  const env={HOME:root,PATH:'',LANG:'C.UTF-8',RUNDO_DAEMON_DIR:directory,RUNDO_WEB_ASSETS:'built'};
+  const database=join(directory,'canonical.sqlite');
+  const env={HOME:root,PATH:'',LANG:'C.UTF-8',RUNDO_HOME:directory,RUNDO_DB_URL:pathToFileURL(database).href};
   // Prove the preload actually rejects a known preview module, including when application code catches it.
   await assert.rejects(run(executable,['--import',guard,'--input-type=module','--eval',
     'try { await import(process.argv[1]); } catch (error) { console.error(error.message); }',
-    new URL('../packages/protocol/src/preview.ts',import.meta.url).href],{env,cwd:root,timeout:5000}),
-    error=>error instanceof Error&&'stderr' in error&&String(error.stderr).includes('RUNDO_PRODUCTION_IMPORT_GUARD: packages/protocol/src/preview.ts'));
+    new URL('../tests/helpers/protocol/preview.ts',import.meta.url).href],{env,cwd:root,timeout:5000}),
+    error=>error instanceof Error&&'stderr' in error&&String(error.stderr).includes('RUNDO_PRODUCTION_IMPORT_GUARD: tests/helpers/protocol/preview.ts'));
   const init=await run(executable,[file('../apps/cli/dist/rundo.mjs'),'daemon','init'],{env,cwd:root,timeout:5000});
   assert.deepEqual(JSON.parse(init.stdout),{ready:true,created:true});
   const tokenFile=join(directory,'local.token');
@@ -34,7 +35,7 @@ try{
   await assert.rejects(lstat(join(directory,'daemon.sock')),{code:'ENOENT'});
   const token=(await readFile(tokenFile,'utf8')).trim();
   const configuration=join(directory,'server.json');
-  await writeFile(configuration,JSON.stringify({directory,owner:'local-owner',tenant:'local',port:0,agent:{
+  await writeFile(configuration,JSON.stringify({owner:'local-owner',tenant:'local',port:0,agent:{
     workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':'proved-terminal'],
     searchPath:[workspace],
   }}),{mode:0o600,flag:'wx'});
@@ -62,7 +63,10 @@ try{
       headers:{...(authorized?{authorization:'Bearer rundo-owner-'+token}:{}),'content-type':'application/json'},
       body:body?JSON.stringify(body):undefined,
     });
-    assert.equal((await send('/runtime/',undefined,false)).status,200);
+    assert.equal((await send('/',undefined,false)).status,200);
+    assert.equal((await send('/chat',undefined,false)).status,200);
+    for(const removed of ['/web','/console','/runtime/','/runtime/chat'])
+      assert.equal((await send(removed,undefined,false)).status,404);
     assert.equal((await send('/v1/runtime/tasks',undefined,false)).status,401);
     assert.equal((await send('/v1/tasks',undefined,false)).status,404);
     const response=await send('/v1/runtime/tasks',{text:'synthetic approved text',messageId:randomUUID()});
@@ -84,7 +88,8 @@ try{
     if(longTurn)assert.ok(sawRunningPastOldDeadline,'Must complete, not merely retain a stale running state past the former limit');
     const {chunks}=await (await send(path+'/output')).json() as {chunks:{text:string}[]};
     assert.equal(chunks[0]?.text,'fixture output');
-    assert.equal((await lstat(join(directory,'runtime.sqlite'))).mode&0o777,0o600);
+    assert.equal((await lstat(database)).mode&0o777,0o600);
+    await assert.rejects(lstat(join(directory,'runtime.sqlite')),{code:'ENOENT'});
     child.kill('SIGTERM');
     assert.doesNotMatch(blocked,/RUNDO_PRODUCTION_IMPORT_GUARD/);
     assert.deepEqual(await closed,[0,null]);

@@ -1,10 +1,10 @@
-import type {ServerType} from '../../../../apps/server/test-dependencies.ts';
+import type {ServerType} from '../dependencies.ts';
 import type {IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
 import {performance} from 'node:perf_hooks';
 import {WebSocket,WebSocketServer} from 'ws';
-import {MockDeviceError,type MockDevices} from '../../../../apps/server/test-dependencies.ts';
-import {MockDeviceRequest,type Principal} from '../../../../apps/server/test-dependencies.ts';
+import {MockDeviceError,type MockDevices} from '../dependencies.ts';
+import {MockDeviceRequest,type Principal} from '../dependencies.ts';
 
 const path='/v1/mock/devices/ws',maxFrame=16*1024,maxConnections=16,maxMessagesPerSecond=96;
 const statusText={400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',503:'Service Unavailable'} as const;

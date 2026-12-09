@@ -3,9 +3,9 @@ import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {isAbsolute,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {createRuntimeApp} from '../apps/server/src/runtime-app.ts';
-import {listenRuntimeLoopback} from '../apps/server/src/runtime-loopback.ts';
-import {SqliteTunnelStore} from '../packages/db/src/tunnel-store.ts';
+import {createRuntimeApp} from '../apps/server/src/runtime/app.ts';
+import {listenRuntimeLoopback} from '../apps/server/src/runtime/loopback.ts';
+import {SqliteTunnelStore} from '../packages/db/src/tunnel/sqlite.ts';
 
 // The browser and its automation dependency are deliberately provisioned outside the product.
 const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
@@ -29,7 +29,7 @@ try{
     new URL(route.request().url()).origin===server.url?route.continue():route.abort());
   const page=await context.newPage();
   page.setDefaultTimeout(7000);
-  await page.goto(server.url+'/runtime/');
+  await page.goto(server.url+'/');
   await page.locator('#token').fill(ownerToken);
   await page.locator('#connect button').click();
   await page.locator('#prompt').fill('synthetic private input');

@@ -6,7 +6,7 @@ Redis 键只含命名空间和消息范围的哈希。使用带过期时间的 `
 
 Redis 地址仅支持加密连接，或无外部网络路径的本机回环明文。令牌、输入正文和数据库内容不写入 Redis。Web、CLI 和 VS Code 不经过这个门禁。
 
-[回归测试](../test/redis-ingress.test.ts)使用模拟 Redis 命令、合成签名和内存 SQLite。真实本机 Redis 停止和恢复已另行验收；跨主机故障切换、跨进程调度和接单时延仍未验收。
+[回归测试](../tests/unit/contract/redis-ingress.test.ts)使用模拟 Redis 命令、合成签名和内存 SQLite。真实本机 Redis 停止和恢复已另行验收；跨主机故障切换、跨进程调度和接单时延仍未验收。
 
 ## 可选状态提示
 

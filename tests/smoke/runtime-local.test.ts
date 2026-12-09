@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {createRuntimeApp} from '../../apps/server/src/runtime-app.ts';
+import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
@@ -8,8 +8,8 @@ import {lstat,mkdir,mkdtemp,realpath,rename,rm,symlink,writeFile} from 'node:fs/
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it,vi} from 'vitest';
-import {startLocalRuntime} from '../../apps/server/src/runtime-local.ts';
-import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local-token.ts';
+import {startLocalRuntime} from '../../apps/server/src/runtime/local.ts';
+import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 it.skipIf(process.platform==='win32')('serves an explicitly enrolled local workspace without opening a linked DB',async()=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-runtime-local-')));
@@ -29,12 +29,12 @@ it.skipIf(process.platform==='win32')('serves an explicitly enrolled local works
     const handle=await startLocalRuntime(config);close=handle.close;
     expect((await lstat(db)).mode&0o777).toBe(0o600);
     expect(await (await fetch(handle.url+'/healthz')).json()).toEqual({ok:true});
-    const console=await fetch(handle.url+'/runtime/');
+    const console=await fetch(handle.url+'/');
     expect(console.status).toBe(200);
     expect(console.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(console.headers.get('cache-control')).toBe('no-store');
     expect(await console.text()).toContain('本机任务');
-    const script=await (await fetch(handle.url+'/runtime/runtime.js')).text();
+    const script=await (await fetch(handle.url+'/assets/workspace.js')).text();
     expect(script).toContain('output.textContent');
     expect(script).not.toMatch(/(?:localStorage|sessionStorage|innerHTML)/);
     const token=await readLocalToken(directory);
@@ -141,7 +141,7 @@ it.skipIf(process.platform==='win32')('enrols explicit tool paths and revokes an
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-physical-entry-')));
   const directory=join(root,'owner'),bin=join(root,'bin'),executable=join(root,'agent');
   const {chmod,mkdir,lstat}=await import('node:fs/promises');
-  const {enrollLocalRuntime}=await import('../../apps/server/src/runtime-local-enrollment.ts');
+  const {enrollLocalRuntime}=await import('../../apps/server/src/runtime/local-enrollment.ts');
   try{
     await initLocalToken(directory);
     await mkdir(bin,{mode:0o700});await writeFile(executable,'fixture v1',{mode:0o700});

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
-import {postgresIntakeMigration,PostgresIntake} from '../packages/db/src/postgres-intake.ts';
-import type {Queryable} from '../packages/db/src/postgres-outbox.ts';
+import {postgresIntakeMigration,PostgresIntake} from '../tests/helpers/server/data/postgres-intake.ts';
+import type {Queryable} from '../packages/db/src/postgres/queryable.ts';
 
 const dir=process.argv[2];
 if(!dir)throw Error('用法：node scripts/postgres-intake-proof.ts <测试依赖安装目录>');

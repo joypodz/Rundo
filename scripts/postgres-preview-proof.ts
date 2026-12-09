@@ -129,7 +129,7 @@ try{
   }
   assert.equal(observerReady,true);
   assert.equal((await observe('/v1/tasks','POST')).status,405);
-  assert.equal((await observe('/web')).status,404);
+  assert.equal((await observe('/__test/workspace')).status,404);
   assert.match(await (await observe('/observer')).text(),/只读观察/);
   const diagnostic=await exec(process.execPath,[entry,'doctor','--capabilities'],{env,timeout:5000});
   const viewCaps=JSON.parse(diagnostic.stdout) as {storage:string;driver:{steering:boolean};local:{devices:boolean;channelFixture:boolean;githubFixture?:boolean;workbookNotes?:boolean;mockCompletionIntent?:boolean;agentCallbacks:boolean;scheduleSnapshots?:boolean;schedules:boolean};realProviders:boolean};
@@ -509,7 +509,7 @@ try{
   assert.deepEqual(JSON.parse(grants.result!.content[0].text),{inputs:[{ref:grant,name:'grant.txt',bytes:5}]});
   assert.equal((await tool('session_inputs',{id:task.id})).error?.code,-32004);
   assert.equal((await tool('session_spawn',{parentId:task.id,requestId:randomUUID(),prompt:'must not run'})).error?.code,-32602);
-  const view=await call('/console');
+  const view=await call('/__test/console');
   assert.equal(view.status,200);
   assert.match(view.headers.get('Content-Security-Policy')??'',/frame-ancestors 'none'/);
   assert.doesNotMatch(await view.text(),/synthetic preview/);
