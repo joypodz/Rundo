@@ -30,7 +30,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{agentReadiness?:AgentReadinessProbe;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -183,7 +183,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       // Namespace and identity come from the authenticated endpoint, never from caller fields.
       const receipt=await ledger.receive(who,{channel:'web',installation:'runtime',thread:'direct',
         messageId:parsed.data.messageId,text},driverId,900_000,
-        {workspace:orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories)});
+        {workspace:config.executionWorkspace??orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories)});
       return c.json({task:detail(receipt.task),duplicate:receipt.duplicate,...execution(who)},receipt.duplicate?200:201);
     }catch{return c.json({error:'任务提交未确认'},409);}
   });

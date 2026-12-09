@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
-import {runApprovedAcpTurn,type AcpContextUsage,type AcpToolActivity,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
+import {runApprovedAcpTurn,type AcpContextUsage,type AcpExitEvidence,type AcpToolActivity,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
 import {beginGitRollback} from './git-rollback.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
@@ -11,6 +11,9 @@ import type {ReviewAcpReadPermission} from './read-permission.ts';
 type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
+export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
+  receiptId:string;runId:string;externalId:string;owner:string;workspace:string;
+}>;
 type Hooks=Readonly<{
   exclusiveWorkspaceReady?():boolean;
   resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
@@ -21,6 +24,8 @@ type Hooks=Readonly<{
   usage?(event:AcpContextUsage & Readonly<{runId:string;externalId:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
+  // Only configured POSIX ACP runs collect this optional witness. Not inferred from idle.
+  retirementReceipt?(receipt:AcpRetirementReceipt,principal?:Readonly<Principal>):void|Promise<void>;
   // Providing this hook declares a durable receipt and a launch grant that rejects terminal task IDs.
   finalReceipt?(run:Readonly<StartRequest>,externalId:string,status:FinalResult,principal?:Readonly<Principal>):void|Promise<void>;
 }>;
@@ -108,7 +113,7 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.tool?.({...event,runId:entry.request.runId,externalId:id}),
           binding.agent.gitRollback==='exclusive-worktree'?()=>{
             rollback=beginGitRollback(entry.request.runId,binding.grant.root);
-          }:undefined);
+          }:undefined,Boolean(this.#hooks.retirementReceipt));
         const reconcile=this.#hooks.reconcileResult;
         const final=RemoteStatus.safeParse(reconcile?await within(controller.signal,()=>reconcile(entry.request,outcome,entry.principal)):undefined);
         if(final.success&&final.data.state!=='running'&&(final.data.state!=='cancelled'||
@@ -119,6 +124,13 @@ export class AcpLocalAgentDriver implements Driver {
           if(rollback&&outcome.evidence?.backgroundClear){
             // Unsupported changes must not turn a verified execution result into an ambiguous one.
             try{rollback.finish();}catch{/* Unsealed snapshots fail closed at preview. */}
+          }
+          if(this.#hooks.retirementReceipt&&this.#hooks.finalReceipt&&'exit' in outcome&&outcome.exit&&
+            !controller.signal.aborted){
+            const receipt=Object.freeze({...outcome.exit,receiptId:randomUUID(),runId:entry.request.runId,
+              externalId:id,owner:binding.grant.owner,workspace:binding.grant.workspace});
+            // Failed receipt persistence must not be converted to a positive handoff witness.
+            try{await within(controller.signal,async()=>this.#hooks.retirementReceipt?.(receipt,entry.principal));}catch{/* No retry. */}
           }
           entry.result=final.data;
           if(this.#hooks.finalReceipt)this.#retainConfirmed(entry.request.idempotencyKey);

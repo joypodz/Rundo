@@ -1,12 +1,12 @@
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
-import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan} from '@rundo/core';
+import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -89,6 +89,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     ) WITHOUT ROWID;
     ${intakeReceiptsMigration('runtime_')}
     ${sqliteHandoffMigration}
+    ${acpRetirementMigration('runtime_')}
     CREATE TABLE IF NOT EXISTS runtime_memory_submission(
       task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
@@ -226,6 +227,31 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       ORDER BY e.seq LIMIT 64`)
       .all(...whoKey(who,id)) as unknown as TimelineItem[];
   }
+  recordAcpRetirement(who:Principal,proof:LocalAcpExitRecord){
+    if(!validLocalAcpExit(who,proof))return false;
+    return this.#tx(()=>{
+      const source=this.get(who,proof.runId);
+      if(!source||!(source.externalId===proof.externalId||source.state==='submitting'&&source.externalId===null)||
+        this.sessionNode(who,source.id)?.workspace!==proof.workspace||
+        !this.#db.prepare('SELECT 1 FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(source.id,proof.externalId))
+        return false;
+      this.#db.prepare(`INSERT OR IGNORE INTO runtime_acp_retirements VALUES(?,?,?,?,?)`)
+        .run(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId);
+      return Boolean(this.#db.prepare(`SELECT 1 FROM runtime_acp_retirements
+        WHERE task_id=? AND external_id=? AND workspace=? AND session_id=? AND receipt_id=?`)
+        .get(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId));
+    });
+  }
+  acpRetirement(who:Principal,id:string):HandoffRetirement|undefined{
+    const task=this.get(who,id);
+    if(!task?.externalId||!['succeeded','failed','cancelled'].includes(task.state))return;
+    const row=this.#db.prepare(`SELECT workspace,receipt_id FROM runtime_acp_retirements WHERE task_id=? AND external_id=?`)
+      .get(id,task.externalId);
+    if(typeof row?.workspace!=='string'||typeof row.receipt_id!=='string'||this.sessionNode(who,id)?.workspace!==row.workspace)return;
+    return {scope:{tenant:who.tenant,owner:who.actor,threadId:task.thread,workspace:row.workspace},sessionId:id,
+      attemptId:task.externalId,receiptId:row.receipt_id,state:'confirmed-stopped',backgroundClear:true};
+  }
+
   handoffRevision(who:Principal,id:string){
     if(!this.get(who,id))return undefined;
     return Number(this.#db.prepare('SELECT COALESCE(MAX(seq),0) AS revision FROM runtime_timeline WHERE task_id=?')
@@ -270,7 +296,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(!permitted||!prior||prior.plan_digest!==plan.digest||prior.source_attempt!==plan.fromAttemptId||
           prior.fence!==fence||prior.target_driver!==permitted.binding.targetDriverId||prior.successor_id!==null||
           !['succeeded','failed','cancelled'].includes(permitted.source.state)||
-          !validHandoffRetirement(who,plan,proof))return;
+          !validHandoffRetirement(who,plan,proof)||this.acpRetirement(who,plan.fromSessionId)?.receiptId!==proof.receiptId)return;
         const terminal=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
           .get(plan.fromSessionId,plan.fromAttemptId);
         if(typeof terminal?.status!=='string')return;

@@ -3,6 +3,7 @@ import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {once} from 'node:events';
+import {DatabaseSync} from 'node:sqlite';
 import {lstat,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,8 +16,9 @@ import {promisify} from 'node:util';
 if(process.platform==='win32')throw Error('This source-start proof requires a Unix-like host');
 const args=process.argv.slice(2),longTurn=args.length===1&&args[0]==='--long-turn';
 const webRollback=args.length===1&&args[0]==='--rollback-web';
+const retirement=args.length===1&&args[0]==='--retirement';
 const rollback=webRollback||args.length===1&&args[0]==='--rollback';
-if(args.length&&!longTurn&&!rollback)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback|--rollback-web]');
+if(args.length&&!longTurn&&!rollback&&!retirement)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback|--rollback-web|--retirement]');
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
@@ -54,7 +56,7 @@ try{
   }
   await writeFile(configuration,JSON.stringify({owner:'local-owner',tenant:'local',port:0,agent:{
     workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':rollback?'rollback-clear':'proved-terminal'],
-    searchPath:[workspace],...(rollback?{gitRollback:'exclusive-worktree'}:{}),
+    searchPath:[workspace],...(retirement?{handoffExitProof:true}:{}),...(rollback?{gitRollback:'exclusive-worktree'}:{}),
   }}),{mode:0o600,flag:'wx'});
   const child=spawn(executable,['--import',guard,file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
     {env,cwd:root,stdio:['ignore','pipe','pipe']});
@@ -168,6 +170,24 @@ try{
       await run(executable,[bundle,'rollback','apply',task.id,'--confirm',confirmation],{env,cwd:workspace,timeout:5000});
       assert.equal(await readFile(tracked,'utf8'),'operator draft\n');
       console.log('生产登记配置、HTTP 授权任务、ACP 自动快照与构建后 CLI 回滚已联通。');
+    }
+    if(retirement){
+      const db=new DatabaseSync(database,{readOnly:true});
+      try{
+        while(true){
+          const saved=db.prepare(`SELECT r.workspace,r.session_id AS sessionId,r.receipt_id AS receiptId
+            FROM runtime_acp_retirements r JOIN runtime_tasks t ON t.id=r.task_id AND t.external_id=r.external_id
+            WHERE t.id=? AND t.state='succeeded'`).get(task.id);
+          if(saved){
+            assert.equal(saved.workspace,'disposable');
+            assert.equal(saved.sessionId,'fixture-session');
+            assert.match(String(saved.receiptId),/^[a-f0-9-]{36}$/);
+            break;
+          }
+          await delay(50,undefined,{signal});
+        }
+      }finally{db.close();}
+      console.log('生产 ACP 终态与进程退出证据已写入同一任务，并保留实际登记工作区。');
     }
     assert.equal((await lstat(database)).mode&0o777,0o600);
     await assert.rejects(lstat(join(directory,'runtime.sqlite')),{code:'ENOENT'});

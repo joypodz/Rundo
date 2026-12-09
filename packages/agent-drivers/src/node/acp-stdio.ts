@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {setTimeout as pause} from 'node:timers/promises';
 import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {delimiter,isAbsolute} from 'node:path';
@@ -12,9 +13,15 @@ export const acpAdmissionMs=30_000;
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
 
+function processGroupGone(pid:number|undefined){
+  if(!Number.isSafeInteger(pid)||pid===undefined||pid<=1)return false;
+  try{process.kill(-pid,0);return false;}
+  catch(error){return error instanceof Error&&'code' in error&&error.code==='ESRCH';}
+}
+
 /** All stdio calls share the same pinned executable, environment, bound and cleanup. */
 async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
-  op:(stream:ReturnType<typeof ndJsonStream>,stop:AbortSignal)=>Promise<T>,launchAuthorized?:()=>boolean,beforeLaunch?:()=>void){
+  op:(stream:ReturnType<typeof ndJsonStream>,stop:AbortSignal)=>Promise<T>,launchAuthorized?:()=>boolean,beforeLaunch?:()=>void,onWorkerExit?:()=>void){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>localAcpRunMinutes.max*60_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
@@ -43,7 +50,8 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
   // The Git snapshot can take time; never rely on the earlier authorization after it.
   if(launchAuthorized&&!allowed())throw invalid();
   stop.throwIfAborted();
-  const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,
+  const isolateForProof=onWorkerExit!==undefined&&(process.platform==='linux'||process.platform==='darwin');
+  const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,detached:isolateForProof,
     stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8'}});
   const closed=once(child,'close').catch(()=>[]);
   const terminate=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
@@ -60,14 +68,24 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
     clearInterval(lease);stop.removeEventListener('abort',terminate);
     terminate();
     const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},500);
-    try{await closed;}finally{clearTimeout(kill);}
+    try{
+      if(!isolateForProof)await closed;
+      else{
+        // A descendant can inherit stdio after the main PID exits. Don't mistake a timeout
+        // for close, and don't send a kill signal to the group to manufacture a drain proof.
+        const observed=await Promise.race([closed,pause(750,undefined,{ref:false})]);
+        if(observed&&(typeof observed[0]==='number'||typeof observed[1]==='string')&&processGroupGone(child.pid))
+          onWorkerExit?.();
+        child.stdin.destroy();child.stdout.destroy();
+      }
+    }finally{clearTimeout(kill);}
   }
 }
 
 export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
   op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal,admission:AbortSignal)=>Promise<T>,
   permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
-  launchAuthorized?:()=>boolean,beforeLaunch?:()=>void){
+  launchAuthorized?:()=>boolean,beforeLaunch?:()=>void,onWorkerExit?:()=>void){
   return withLocalAcpTransport(option,timeoutMs,signal,(stream,stop)=>{
     const protocol=client({name:'rundo'});
     // Bound initialization and insertion without imposing this short deadline on the accepted turn.
@@ -81,7 +99,7 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
       return op(ctx,response,stop,admission);
     });
-  },launchAuthorized,beforeLaunch);
+  },launchAuthorized,beforeLaunch,onWorkerExit);
 }
 
 export type AcpReadiness=Readonly<{

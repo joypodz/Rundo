@@ -23,6 +23,7 @@ export type LiveFollowUpPort=Readonly<{
 type Intent=Readonly<{taskId:string;key:string;prompt:string}>;
 export type AcpToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
 const activityKinds=['read','edit','search','execute','fetch'] as const;
+export type AcpExitEvidence=Readonly<{sessionId:string;processGroupGone:true;backgroundClear:true}>;
 export type AcpContextUsage=Readonly<{used:number;size:number;usdMicros?:number}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
 export type Authorization=(admission:Admission)=>boolean;
@@ -42,6 +43,7 @@ export async function runApprovedAcpTurn(
   onUsage?:(event:AcpContextUsage)=>void,
   onTool?:(event:AcpToolActivity)=>void,
   beforeLaunch?:()=>void,
+  proveWorkerExit=false,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
   const minutes=agent.maxRunMinutes??localAcpRunMinutes.default;
@@ -54,10 +56,10 @@ export async function runApprovedAcpTurn(
   const tools=mcpServers(sessionMcp);
   const guard=await workspaceSafetyFuse({owner,workspace,root},active);
   await guard.assertRoot();
-  let scope:string|undefined,foregroundLive=false;
+  let scope:string|undefined,foregroundLive=false,groupGone=false,foregroundDrained=false;
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
-  return withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
+  const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
     // Authentication is a separate workflow; never try methods, credentials, or fallback here.
     if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
     const options={stopWaitingOnCancel:true};
@@ -71,7 +73,7 @@ export async function runApprovedAcpTurn(
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
-      let echoed=false,running=false,streamed=0,assistantTextSeen=false,operatorCancel=false,steerSignalled=false,turns=0;
+      let echoed=false,running=false,streamed=0,assistantTextSeen=false,operatorCancel=false,steerSignalled=false,retirementActivityIncomplete=false,turns=0;
       const activity=new Map<string,{kind?:AcpToolActivity['kind'];closed:boolean}>();
       let pending:ApprovedLiveFollowUp|undefined;
       let waiting:ReturnType<typeof session.nextUpdate>|undefined;
@@ -141,18 +143,23 @@ export async function runApprovedAcpTurn(
               const scopeKnown=reason!=='cancelled'||(Array.isArray(update.background)&&update.background.length===0);
               const stopReason=consistent&&scopeKnown?reason:'unknown';
               // A lone idle message is not final evidence, especially while a tool can still write in the background.
-              const terminal=stopReason!=='cancelled'&&stopReason!=='unknown'&&
-                Array.isArray(update.background)&&update.background.length===0&&
+              const drained=stopReason!=='unknown'&&Array.isArray(update.background)&&update.background.length===0&&
                 [...activity.values()].every(item=>item.closed);
+              // Only an attributed ordinary finish or this operator's own cancel can support handoff.
+              foregroundDrained=drained&&!retirementActivityIncomplete&&(stopReason!=='cancelled'||operatorCancel);
+              const terminal=drained&&stopReason!=='cancelled';
               return {foregroundEnded:true as const,stopReason,...(terminal?{evidence:{
                 backgroundClear:true as const,assistantTextSeen,
               }}:{})};
             }
-          }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&onTool){
+          }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&(onTool||proveWorkerExit)){
             const {toolCallId,kind,status}=update;
-            if(typeof toolCallId!=='string'||!keyPattern.test(toolCallId))continue;
+            if(typeof toolCallId!=='string'||!keyPattern.test(toolCallId)){
+              retirementActivityIncomplete=true;continue;
+            }
             const prior=activity.get(toolCallId);
-            if(prior?.closed||(!prior&&activity.size>=32))continue;
+            if(prior?.closed)continue;
+            if(!prior&&activity.size>=32){retirementActivityIncomplete=true;continue;}
             const row=prior??{closed:false};
             if(kind===null)row.kind=undefined;
             else if(kind!==undefined)row.kind=activityKinds.find(value=>value===kind);
@@ -160,7 +167,7 @@ export async function runApprovedAcpTurn(
             if(status==='completed'||status==='failed'||status==='cancelled'){
               row.closed=true;
               // Never persist the provider's tool name, title, arguments, paths or raw response.
-              if(row.kind&&status!=='cancelled')onTool({key:createHash('sha256').update(toolCallId).digest('hex'),kind:row.kind,status});
+              if(row.kind&&status!=='cancelled')onTool?.({key:createHash('sha256').update(toolCallId).digest('hex'),kind:row.kind,status});
             }
           }else if(update.sessionUpdate==='usage_update'&&echoed&&running&&foregroundLive){
             const {used,size,cost}=update;
@@ -186,5 +193,8 @@ export async function runApprovedAcpTurn(
       }
       throw Error('ACP 前台状态未确认');
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
-  },gate,active,beforeLaunch);
+  },gate,active,beforeLaunch,proveWorkerExit?()=>{groupGone=true;}:undefined);
+  if(!groupGone||!foregroundDrained||!scope||!keyPattern.test(scope)||!active())return turn;
+  const exit:AcpExitEvidence=Object.freeze({sessionId:scope,processGroupGone:true,backgroundClear:true});
+  return {...turn,exit};
 }

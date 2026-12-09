@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -825,7 +825,14 @@ async function pgHandoffSource(repo:PostgresRuntimeRepository):Promise<HandoffRe
 async function pgHandoffExit(repo:PostgresRuntimeRepository,input:HandoffRequest){
   const {sessionId,attemptId}=input.source;
   assert.equal(await repo.recordLocalFinal(owner,sessionId,attemptId,{state:'succeeded',summary:'terminal'}),true);
-  return {scope:handoffScope,sessionId,attemptId,state:'confirmed-stopped' as const,backgroundClear:true as const,receiptId:'exit-proof'};
+  const saved={owner:owner.actor,workspace:handoffScope.workspace,runId:sessionId,externalId:attemptId,sessionId:'acp-proof-session',
+    receiptId:randomUUID(),processGroupGone:true as const,backgroundClear:true as const};
+  assert.equal(await repo.recordAcpRetirement(other,saved),false);
+  assert.equal(await repo.recordAcpRetirement(owner,{...saved,externalId:'wrong-attempt'}),false);
+  assert.equal(await repo.recordAcpRetirement(owner,saved),true);
+  assert.equal(await repo.recordAcpRetirement(owner,{...saved,receiptId:randomUUID()}),false);
+  assert.equal(await repo.acpRetirement(other,sessionId),undefined);
+  return (await repo.acpRetirement(owner,sessionId))!;
 }
 const allowPgHandoff=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
 

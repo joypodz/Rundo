@@ -28,7 +28,13 @@ function finalize(ledger:SqliteRuntimeLedger,request:HandoffRequest){
   const {sessionId,attemptId}=request.source;
   expect(ledger.recordFinal(owner,sessionId,attemptId,{state:'succeeded',summary:'finished'})).toBe(true);
   expect(ledger.applyFinal(owner,sessionId)).toBe(true);
-  return {scope,sessionId,attemptId,state:'confirmed-stopped' as const,backgroundClear:true as const,receiptId:'worker-exit'};
+  const saved={owner:owner.actor,workspace:scope.workspace,runId:sessionId,externalId:attemptId,sessionId:'acp-wire-session',
+    receiptId:randomUUID(),processGroupGone:true as const,backgroundClear:true as const};
+  expect(ledger.recordAcpRetirement(owner,{...saved,workspace:'different-workspace'})).toBe(false);
+  expect(ledger.recordAcpRetirement(owner,saved)).toBe(true);
+  expect(ledger.recordAcpRetirement(owner,{...saved,receiptId:randomUUID()})).toBe(false);
+  expect(ledger.acpRetirement({tenant:owner.tenant,actor:'other'},sessionId)).toBeUndefined();
+  return ledger.acpRetirement(owner,sessionId)!;
 }
 const authorize=()=>({sourceDriverId:'agent-a',targetDriverId:'agent-b'});
 const rejected=async()=>undefined;

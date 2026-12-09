@@ -67,6 +67,7 @@ if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGW
   pinned_pnpm exec node scripts/proof-local-source-start.ts
   pinned_pnpm exec node scripts/proof-local-source-start.ts --rollback
   pinned_pnpm exec node scripts/proof-local-source-start.ts --rollback-web
+  pinned_pnpm exec node scripts/proof-local-source-start.ts --retirement
 fi
 pinned_pnpm smoke
 pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts

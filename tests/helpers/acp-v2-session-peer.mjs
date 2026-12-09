@@ -1,3 +1,4 @@
+import {spawn} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 
@@ -57,6 +58,13 @@ for await(const line of lines){
         subject:{type:'tool_call',toolCall:{toolCallId:'fixture-read',kind:'read',locations:[{path}],rawInput:{path}}},
         options:[{optionId:'once',name:'Once',kind:'allow_once'},{optionId:'always',name:'Always',kind:'allow_always'}],
       }}),25);
+    }else if(mode==='retirement-clear'||mode==='retirement-live-group'||mode==='retirement-open-tool'){
+      if(mode==='retirement-live-group'){
+        // Keep a short-lived process in the worker's group, but leave its stdio unconnected.
+        const child=spawn(process.execPath,['-e','setTimeout(()=>{},900)'],{stdio:'ignore'});child.unref();
+      }
+      if(mode==='retirement-open-tool')update({sessionUpdate:'tool_call_update',toolCallId:'still-running',kind:'edit',status:'in_progress'});
+      update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     }else if(mode==='proved-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
     else if(mode==='chat-lane')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),4000);

@@ -18,6 +18,7 @@ type Hooks=Readonly<{
   reviewReadPermission?:NodeDriverOptions['reviewReadPermission'];
   reconcileResult?:NodeDriverOptions['reconcileResult'];
   finalReceipt?:NodeDriverOptions['finalReceipt'];
+  retirementReceipt?:NodeDriverOptions['retirementReceipt'];
   exclusiveWorkspaceReady?:NodeDriverOptions['exclusiveWorkspaceReady'];
 }>;
 
@@ -51,7 +52,7 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
     followups:hooks.followups,
     reviewReadPermission:hooks.reviewReadPermission,
     reconcileResult:hooks.reconcileResult,
-    finalReceipt:hooks.finalReceipt,
+    finalReceipt:hooks.finalReceipt,retirementReceipt:hooks.retirementReceipt,
   });
   const worker=new ExecutionWorker(store,driver,driverId);
   return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,localHandles:()=>driver.localHandles(),close:()=>driver.close()});

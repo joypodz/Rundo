@@ -18,7 +18,7 @@ const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:z.strictObject({label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),workspace:identifier,root:localPath,executable:localPath,
-    gitRollback:z.literal('exclusive-worktree').optional(),
+    gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),
     args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
     maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
     searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
@@ -28,6 +28,7 @@ export type LocalRuntimeConfig=z.input<typeof definitions>;
 export async function enrollLocalRuntime(config:unknown){
   const parsed=definitions.safeParse(config);
   if(!parsed.success||process.getuid===undefined)throw invalid();
+  if(parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))throw invalid();
   const {directory,owner,tenant,port,agent:entry}=parsed.data;
   if(await realpath(entry.root)!==entry.root||await realpath(entry.executable)!==entry.executable)throw invalid();
   const [rootIdentity,agentIdentity]=await Promise.all([
@@ -92,7 +93,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffExitProof:entry.handoffExitProof===true,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});
