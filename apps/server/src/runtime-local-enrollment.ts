@@ -3,7 +3,7 @@ import {lstat,realpath} from 'node:fs/promises';
 import {delimiter,isAbsolute,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
-import {inspectEnrolledAcpReadiness,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from './runtime-channel-intake.ts';
 import {RuntimeSlackRegistration} from './runtime-slack.ts';
@@ -18,6 +18,7 @@ const definitions=z.strictObject({
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:z.strictObject({label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),workspace:identifier,root:localPath,executable:localPath,
     args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
+    maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
     searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional()}),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
@@ -40,7 +41,8 @@ export async function enrollLocalRuntime(config:unknown){
     return {path,stat};
   }));
   const identity=Object.freeze({tenant,actor:owner});
-  const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,searchPath:Object.freeze([...paths])});
+  const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,
+    searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes});
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const ownerToken=await readLocalToken(directory);
   let active=true;

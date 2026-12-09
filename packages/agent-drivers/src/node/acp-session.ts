@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {methods,type McpServer} from '@agentclientprotocol/sdk/experimental/v2';
-import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {acpAdmissionMs,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
 
@@ -43,6 +43,8 @@ export async function runApprovedAcpTurn(
   onTool?:(event:AcpToolActivity)=>void,
 ){
   const {owner,workspace,root}=grant,{taskId,key,prompt}=intent;
+  const minutes=agent.maxRunMinutes??localAcpRunMinutes.default;
+  if(!Number.isInteger(minutes)||minutes<localAcpRunMinutes.min||minutes>localAcpRunMinutes.max)throw stopUnsafe();
   if(agent.cwd!==root||!keyPattern.test(taskId)||!keyPattern.test(key)||
     typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>12_000)throw stopUnsafe();
   const admission=Object.freeze({owner,workspace,taskId,key,digest:createHash('sha256').update(prompt).digest('hex')});
@@ -54,16 +56,17 @@ export async function runApprovedAcpTurn(
   let scope:string|undefined,foregroundLive=false;
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
-  return withLocalAcpV2(agent,30_000,signal,async(ctx,init,stop)=>{
+  return withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
     // Authentication is a separate workflow; never try methods, credentials, or fallback here.
     if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
-    const options={cancellationSignal:stop,stopWaitingOnCancel:true};
+    const options={stopWaitingOnCancel:true};
     await guard.assertRoot();
-    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start(options);
+    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start({...options,cancellationSignal:admissionSignal});
     scope=session.sessionId;
     try{
       await guard.assertRoot();
-      let {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key});
+      let {messageId}=await session.prompt(prompt,{...options,idempotencyKey:key,cancellationSignal:admissionSignal});
+      admissionSignal.throwIfAborted();
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
@@ -124,7 +127,9 @@ export async function runApprovedAcpTurn(
                 const expected=steerSignalled?'cancelled':'end_turn';
                 if(reason!==expected||!Array.isArray(update.background)||update.background.length!==0)throw stopUnsafe();
                 await guard.assertRoot();
-                const receipt=await session.prompt(pending.text,{...options,idempotencyKey:pending.id});
+                const latestAdmission=AbortSignal.any([stop,AbortSignal.timeout(acpAdmissionMs)]);
+                const receipt=await session.prompt(pending.text,{...options,idempotencyKey:pending.id,cancellationSignal:latestAdmission});
+                latestAdmission.throwIfAborted();
                 if(!keyPattern.test(receipt.messageId)||receipt.messageId===messageId||!active())throw stopUnsafe();
                 followups!.settle(pending.id,receipt.messageId);
                 pending=undefined;messageId=receipt.messageId;

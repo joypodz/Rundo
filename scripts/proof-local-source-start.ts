@@ -12,6 +12,8 @@ import {promisify} from 'node:util';
 
 // Exercises the README's built-CLI init and separate source-based Web entry, without using a vendor account.
 if(process.platform==='win32')throw Error('This source-start proof requires a Unix-like host');
+const args=process.argv.slice(2),longTurn=args.length===1&&args[0]==='--long-turn';
+if(args.length&&!longTurn)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn]');
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
@@ -33,7 +35,7 @@ try{
   const token=(await readFile(tokenFile,'utf8')).trim();
   const configuration=join(directory,'server.json');
   await writeFile(configuration,JSON.stringify({directory,owner:'local-owner',tenant:'local',port:0,agent:{
-    workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),'proved-terminal'],
+    workspace:'disposable',root:workspace,executable,args:[file('../tests/helpers/acp-v2-session-peer.mjs'),longTurn?'long-terminal':'proved-terminal'],
     searchPath:[workspace],
   }}),{mode:0o600,flag:'wx'});
   const child=spawn(executable,['--import',guard,file('../apps/server/src/production-local-cli.ts'),'--config',configuration],
@@ -46,7 +48,7 @@ try{
     // Keep only bounded diagnostics from the synthetic process, never its config.
     if(blocked.length<2048)blocked+=String(chunk).slice(0,2048-blocked.length);
   });
-  const signal=AbortSignal.timeout(12_000);
+  const signal=AbortSignal.timeout(longTurn?45_000:12_000);
   try{
     const [line]=await Promise.race([once(lines,'line',{signal}),closed.then(()=>{
       const rejected=blocked.match(/RUNDO_PRODUCTION_IMPORT_GUARD:[^\r\n]{0,200}/)?.[0];
@@ -69,13 +71,17 @@ try{
     assert.equal(task.state,'queued');
     assert.equal(task.approval.state,'pending');
     const path='/v1/runtime/tasks/'+task.id;
+    const approvedAt=performance.now();
     assert.equal((await send(path+'/approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'})).status,200);
+    let sawRunningPastOldDeadline=false;
     while(true){
       const {task:{state}}=await (await send(path)).json() as {task:{state:string}};
       if(state==='succeeded')break;
+      if(state==='running'&&performance.now()-approvedAt>30_000)sawRunningPastOldDeadline=true;
       assert.ok(['queued','submitting','running'].includes(state));
-      await delay(50,undefined,{signal});
+      await delay(longTurn?200:50,undefined,{signal});
     }
+    if(longTurn)assert.ok(sawRunningPastOldDeadline,'Must complete, not merely retain a stale running state past the former limit');
     const {chunks}=await (await send(path+'/output')).json() as {chunks:{text:string}[]};
     assert.equal(chunks[0]?.text,'fixture output');
     assert.equal((await lstat(join(directory,'runtime.sqlite'))).mode&0o777,0o600);
@@ -83,6 +89,7 @@ try{
     assert.doesNotMatch(blocked,/RUNDO_PRODUCTION_IMPORT_GUARD/);
     assert.deepEqual(await closed,[0,null]);
     console.log('源码启动验收通过：生产 CLI 初始化、独立回环 Web、SQLite 启动审批与合成 ACP 终态；生产进程未加载验收替身模块。');
+    if(longTurn)console.log('已验证生产 ACP 任务跨过原 30 秒上限后继续运行，并保存真实终态回执。');
   }finally{
     lines.close();
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');

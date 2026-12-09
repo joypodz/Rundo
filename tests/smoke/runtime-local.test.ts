@@ -19,6 +19,7 @@ it.skipIf(process.platform==='win32')('serves an explicitly enrolled local works
     await initLocalToken(directory);
     const executable=await realpath(process.execPath),agent={workspace:'fixture',root,executable,args:[]};
     const config={directory,owner:'owner',tenant:'fixture',port:0,agent};
+    for(const maxRunMinutes of [0,481,1.5])await expect(startLocalRuntime({...config,agent:{...agent,maxRunMinutes}})).rejects.toThrow();
     const other=join(root,'untouched'),db=join(directory,'runtime.sqlite');
     await writeFile(other,'not a database',{mode:0o600});
     await symlink(other,db);

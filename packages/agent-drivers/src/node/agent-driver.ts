@@ -19,12 +19,14 @@ type Hooks=Readonly<{
   usage?(event:AcpContextUsage & Readonly<{runId:string;externalId:string}>):void;
   // Foreground idle is not a task result. A separate durable policy must confirm it.
   reconcileResult?(run:Readonly<StartRequest>,evidence:TerminalEvidence,principal?:Readonly<Principal>):Promise<FinalResult|undefined>;
+  // Providing this hook declares a durable receipt and a launch grant that rejects terminal task IDs.
   finalReceipt?(run:Readonly<StartRequest>,externalId:string,status:FinalResult,principal?:Readonly<Principal>):void|Promise<void>;
 }>;
 type Entry={request:Readonly<StartRequest>;principal?:Readonly<Principal>;id:string;controller:AbortController;
   receipt:Promise<{externalId:string}>;observed:boolean;result?:FinalResult;ambiguous:boolean;
   cancelForeground?:()=>Promise<void>;cancelDelivery?:Promise<void>};
 const denied=()=>Error('ACP 执行尚未确认；不自动重试');
+const maxUnresolved=256,maxRecentlyConfirmed=32,maxConcurrent=8;
 const valid=(key:string)=>typeof key==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key);
 async function within<T>(signal:AbortSignal,op:()=>Promise<T>){
   const bound=AbortSignal.any([signal,AbortSignal.timeout(3000)]);
@@ -43,14 +45,29 @@ export class AcpLocalAgentDriver implements Driver {
   #stopped=false;
   readonly #attempts=new Map<string,Entry>();
   readonly #handles=new Map<string,Entry>();
+  readonly #confirmed=new Set<string>();
   readonly #running=new Set<Promise<void>>();
   readonly #hooks:Hooks;
   constructor(hooks:Hooks){this.#hooks=Object.freeze({...hooks});}
 
-  get acceptsNewRun(){return !this.#stopped&&this.#attempts.size<256&&this.#running.size<8;}
+  get acceptsNewRun(){
+    return !this.#stopped&&this.#attempts.size-this.#confirmed.size<maxUnresolved&&this.#running.size<maxConcurrent;
+  }
 
   localHandles(){
-    return this.#stopped?[]:[...this.#handles].filter(([,entry])=>!entry.ambiguous).map(([id])=>id);
+    return this.#stopped?[]:[...this.#handles].filter(([,entry])=>
+      !entry.ambiguous&&!this.#confirmed.has(entry.request.idempotencyKey)).map(([id])=>id);
+  }
+
+  #retainConfirmed(key:string){
+    // The ledger now owns replay fencing and result recovery. A small tail still answers recent duplicate observations.
+    this.#confirmed.add(key);
+    if(this.#confirmed.size<=maxRecentlyConfirmed)return;
+    const oldest=this.#confirmed.values().next().value;
+    if(oldest===undefined)return;
+    const entry=this.#attempts.get(oldest);
+    this.#confirmed.delete(oldest);this.#attempts.delete(oldest);
+    if(entry)this.#handles.delete(entry.id);
   }
 
   async start(request:StartRequest,principal?:Principal){
@@ -90,6 +107,7 @@ export class AcpLocalAgentDriver implements Driver {
           // Publish only after terminal evidence and any requested cancellation have been confirmed.
           await this.#hooks.finalReceipt?.(entry.request,id,final.data,entry.principal);
           entry.result=final.data;
+          if(this.#hooks.finalReceipt)this.#retainConfirmed(entry.request.idempotencyKey);
         }
         else entry.ambiguous=true;
       }catch{
@@ -125,6 +143,6 @@ export class AcpLocalAgentDriver implements Driver {
     this.#stopped=true;
     for(const entry of this.#attempts.values())entry.controller.abort();
     await Promise.allSettled([...this.#running]);
-    this.#handles.clear();this.#attempts.clear();
+    this.#handles.clear();this.#attempts.clear();this.#confirmed.clear();
   }
 }

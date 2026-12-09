@@ -11,7 +11,7 @@ for await(const line of lines){
   const request=JSON.parse(line),{method,params,id}=request;
   if(request.jsonrpc!=='2.0'){process.exitCode=1;break;}
   if(stage===0&&method==='initialize'&&params.protocolVersion===2){
-    if(['proved-terminal','busy-terminal'].includes(mode)&&process.env.PATH!==process.cwd()){process.exitCode=1;break;}
+    if(['proved-terminal','busy-terminal','long-terminal'].includes(mode)&&process.env.PATH!==process.cwd()){process.exitCode=1;break;}
     send({id,result:{protocolVersion:2,info:{name:'local-fixture',version:'0.0.1'},capabilities:{session:{}}}});
   }else if(stage===1&&method==='session/new'&&params.cwd===process.cwd()&&
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
@@ -19,7 +19,7 @@ for await(const line of lines){
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
     params.prompt?.[0]?.text==='synthetic approved text'&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
-      (['proved-terminal','busy-terminal'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
+      (['proved-terminal','busy-terminal','long-terminal'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){
@@ -51,6 +51,7 @@ for await(const line of lines){
         options:[{optionId:'once',name:'Once',kind:'allow_once'},{optionId:'always',name:'Always',kind:'allow_always'}],
       }}),25);
     }else if(mode==='proved-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+    else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
     else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});
     else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&mode==='permission'&&id==='read-permission'){
