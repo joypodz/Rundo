@@ -4,7 +4,7 @@ import {delimiter,isAbsolute,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
-import {gitRollbackAvailability} from '@rundo/agent-drivers/node/git-rollback';
+import {gitRollbackAvailability,reviewAutomaticGitRollback} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from '../gateway/channel-intake.ts';
 import {RuntimeSlackRegistration} from '../gateway/slack.ts';
@@ -88,7 +88,11 @@ export async function enrollLocalRuntime(config:unknown){
     if(['error','refusal','max_tokens','max_turn_requests'].includes(evidence.stopReason))
       return {state:'failed',summary:'已登记 Agent 确认未能完成本轮任务。'};
   }
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,
+  const rollback=exclusiveWorkspaceReady?(who:Principal,id:string,confirmation?:string)=>{
+    if(!localExecutionAvailable(who))throw invalid();
+    return reviewAutomaticGitRollback(grant.root,id,confirmation);
+  }:undefined;
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

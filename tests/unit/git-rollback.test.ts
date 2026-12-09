@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync,symlinkSync} from 'node:fs
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
-import {gitRollbackCommand} from '../../packages/agent-drivers/src/node/git-rollback.ts';
+import {gitRollbackCommand,reviewAutomaticGitRollback} from '../../packages/agent-drivers/src/node/git-rollback.ts';
 
 describe.skipIf(process.platform==='win32')('Git task rollback with a real disposable repository',()=>{
   let dir:string;
@@ -28,6 +28,7 @@ describe.skipIf(process.platform==='win32')('Git task rollback with a real dispo
     const head=git('rev-parse','HEAD');
     cli('snapshot','job1');write('main.txt','user edit\nworker change\n');cli('seal','job1');
     expect(cli('preview','job1').files).toEqual(['main.txt']);
+    expect(()=>reviewAutomaticGitRollback(dir,'job1')).toThrow('没有自动快照');
     const code=preview();
     expect(()=>cli('apply','job1','--confirm','0'.repeat(64))).toThrow('不匹配');
     cli('apply','job1','--confirm',code);

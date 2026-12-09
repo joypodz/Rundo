@@ -111,7 +111,7 @@ export function beginGitRollback(task:string,root:string){
   if(process.platform==='win32'||!taskId.test(task)||worktreeRoot(root)!==root)
     throw Error('自动快照要求受信任的 Git 工作树根目录。');
   const release=acquire(root);
-  try{perform('snapshot',task,root,undefined,true);}
+  try{perform('snapshot',task,root,undefined,'automatic');}
   catch(error){release();throw error;}
   let settled=false;
   return Object.freeze({
@@ -119,7 +119,7 @@ export function beginGitRollback(task:string,root:string){
       if(settled)throw Error('快照已经结算。');
       settled=true;
       // A seal failure must not expose a partial rollback as usable. The worker has stopped.
-      try{perform('seal',task,root,undefined,true);}finally{release();}
+      try{perform('seal',task,root,undefined,'automatic');}finally{release();}
     },
   });
 }
@@ -136,23 +136,32 @@ export function gitRollbackCommand(args:readonly string[],workingDirectory=proce
   finally{release();}
 }
 
-function perform(action:string,id:string,cwd:string,confirmation?:string,automatic=false){
+/** Only the original automatically sealed task may be rolled back by the Web owner. */
+export function reviewAutomaticGitRollback(root:string,task:string,confirmation?:string){
+  if(!taskId.test(task)||worktreeRoot(root)!==root)throw Error('回滚工作区无效。');
+  const release=acquire(root);
+  try{return perform(confirmation===undefined?'preview':'apply',task,root,confirmation,'owner');}
+  finally{release();}
+}
+
+function perform(action:string,id:string,cwd:string,confirmation?:string,source:'cli'|'automatic'|'owner'='cli'){
   const root=`refs/worktree/rundo/rollback/${id}`;
   const headRef=`${root}/head`,beforeRef=`${root}/before`,afterRef=`${root}/after`,usedRef=`${root}/applied`,automaticRef=`${root}/automatic`;
   const read=(ref:string)=>line(git(cwd,['rev-parse','--verify','--quiet',ref],undefined,true));
+  if(source==='owner'&&!read(automaticRef))throw Error('没有自动快照。');
   const live=capture(cwd);
   if(action==='snapshot'){
     paths(cwd,object(line(run(cwd,['rev-parse','HEAD^{tree}']))),live.tree,true);
     // Keep the trees reachable without touching the user's stash stack.
     run(cwd,['update-ref','--stdin'],Buffer.from(
-      `create ${headRef} ${live.head}\ncreate ${beforeRef} ${live.tree}\n`+(automatic?`create ${automaticRef} ${live.head}\n`:'')));
+      `create ${headRef} ${live.head}\ncreate ${beforeRef} ${live.tree}\n`+(source==='automatic'?`create ${automaticRef} ${live.head}\n`:'')));
     return {taskId:id,status:'snapshot_created'};
   }
   const head=object(read(headRef)),before=object(read(beforeRef));
   if(live.head!==head)throw Error('Git HEAD 与任务开始时不同，禁止回滚。');
   if(read(usedRef))throw Error('该任务的回滚已执行，不能重复应用。');
   if(action==='seal'){
-    if(!automatic&&read(automaticRef))throw Error('自动快照只能由原执行任务封存。');
+    if(source!=='automatic'&&read(automaticRef))throw Error('自动快照只能由原执行任务封存。');
     paths(cwd,before,live.tree,true);
     run(cwd,['update-ref','--stdin'],Buffer.from(`create ${afterRef} ${live.tree}\n`));
     return {taskId:id,status:'snapshot_sealed'};
@@ -160,9 +169,12 @@ function perform(action:string,id:string,cwd:string,confirmation?:string,automat
   const after=object(read(afterRef));
   if(live.tree!==after)throw Error('任务结束后工作区已改变，禁止回滚。');
   const files=paths(cwd,before,after,true);
+  if(source==='owner'&&(files.length>100||files.some(file=>Buffer.byteLength(file)>512)))
+    throw Error('此回滚范围不适合 Web 确认，请使用本机 CLI。');
   const patch=run(cwd,['diff','--no-ext-diff','--no-textconv','--no-renames','--binary','--full-index','--src-prefix=a/','--dst-prefix=b/',after,before,'--']);
   const approval=createHash('sha256').update(JSON.stringify([cwd,id,head,before,after])).update(patch).digest('hex');
   if(action==='preview')return {taskId:id,status:'preview',files,confirmation:approval};
+  if(source==='owner'&&!files.length)throw Error('没有要回滚的文件。');
   if(confirmation!==approval)throw Error('预览校验码不匹配，请重新预览。');
   if(patch.length){
     // Target only the sealed paths. Git checks the entire patch before writing, and does

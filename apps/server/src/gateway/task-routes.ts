@@ -26,7 +26,10 @@ type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args
   (...args:Args)=>Output|Promise<Output>:never};
 export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Readonly<{label:string;
   handshake:'confirmed'|'unconfirmed';authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown'}>|undefined>;
-type Config=Readonly<{agentReadiness?:AgentReadinessProbe;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
+  taskId:string;status:string;files?:readonly string[];confirmation?:string;
+}>;
+type Config=Readonly<{agentReadiness?:AgentReadinessProbe;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -73,6 +76,30 @@ export function makeRuntimeTaskRoutes(config:Config){
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
     return task?.driverId===driverId&&validSource?task:undefined;
   };
+  const canOfferRollback=(task:Task)=>Boolean(config.rollback&&task.channel==='web'&&task.externalId&&
+    task.approval?.state==='approved'&&['succeeded','failed'].includes(task.state)&&!task.cancelPending);
+  // Rollback never accepts a filesystem path, patch text, workspace ID, or Agent instruction.
+  if(config.rollback){
+    const rollback=config.rollback;
+    app.post('/v1/runtime/tasks/:id/rollback/:step',async c=>{
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task||!canOfferRollback(task))return c.json({error:'无可确认的任务回滚'},404);
+      const step=c.req.param('step');
+      if(step!=='preview'&&step!=='apply')return c.json({error:'无可确认的任务回滚'},404);
+      const origin=c.req.header('origin');
+      if(c.req.header('sec-fetch-site')==='cross-site'||origin!==undefined&&origin!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);
+      const body=await c.req.json().catch(()=>null);
+      const parsed=(step==='preview'?z.strictObject({}):z.strictObject({confirmation:hash})).safeParse(body);
+      if(!parsed.success)return c.json({error:'回滚请求无效'},400);
+      if(c.req.raw.signal.aborted)return c.json({error:'回滚请求已经结束'},409);
+      try{
+        const key=step==='apply'&&'confirmation' in parsed.data?parsed.data.confirmation:undefined;
+        if(step==='apply'&&typeof key!=='string')return c.json({error:'回滚请求无效'},400);
+        const result=rollback(who,task.id,key);
+        return step==='preview'?c.json({files:result.files??[],confirmation:result.confirmation}):c.json({applied:true});
+      }catch{return c.json({error:'没有可用快照、工作区已改变，或已有任务运行；未确认回滚'},409);}
+    });
+  }
   if(controls){
     const endpoint='/v1/runtime/tasks/operator-controls';
     app.get(endpoint,async c=>c.json({controls:await controls.read(c.get('actor'))}));
@@ -230,7 +257,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
-    return c.json({task:{...detail(task),...review,...receiptSummary},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
+    return c.json({task:{...detail(task),...review,...receiptSummary,...(canOfferRollback(task)?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

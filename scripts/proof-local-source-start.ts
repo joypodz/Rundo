@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {once} from 'node:events';
 import {lstat,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -13,8 +14,9 @@ import {promisify} from 'node:util';
 // Exercises the README's built-CLI init and separate source-based Web entry, without using a vendor account.
 if(process.platform==='win32')throw Error('This source-start proof requires a Unix-like host');
 const args=process.argv.slice(2),longTurn=args.length===1&&args[0]==='--long-turn';
-const rollback=args.length===1&&args[0]==='--rollback';
-if(args.length&&!longTurn&&!rollback)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback]');
+const webRollback=args.length===1&&args[0]==='--rollback-web';
+const rollback=webRollback||args.length===1&&args[0]==='--rollback';
+if(args.length&&!longTurn&&!rollback)throw Error('Usage: node scripts/proof-local-source-start.ts [--long-turn|--rollback|--rollback-web]');
 const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-source-start-')));
 const file=(path:string)=>fileURLToPath(new URL(path,import.meta.url));
 const executable=await realpath(process.execPath);
@@ -64,7 +66,7 @@ try{
     // Keep only bounded diagnostics from the synthetic process, never its config.
     if(blocked.length<2048)blocked+=String(chunk).slice(0,2048-blocked.length);
   });
-  const signal=AbortSignal.timeout(longTurn?45_000:12_000);
+  const signal=AbortSignal.timeout(longTurn||webRollback?45_000:12_000);
   try{
     const [line]=await Promise.race([once(lines,'line',{signal}),closed.then(()=>{
       const rejected=blocked.match(/RUNDO_PRODUCTION_IMPORT_GUARD:[^\r\n]{0,200}/)?.[0];
@@ -103,7 +105,62 @@ try{
     if(longTurn)assert.ok(sawRunningPastOldDeadline,'Must complete, not merely retain a stale running state past the former limit');
     const {chunks}=await (await send(path+'/output')).json() as {chunks:{text:string}[]};
     assert.equal(chunks[0]?.text,'fixture output');
-    if(rollback){
+    if(webRollback){
+      assert.equal(await readFile(tracked,'utf8'),'operator draft\nworker edit\n');
+      const detail=await (await send(path)).json() as {task:{rollbackReview?:boolean}};
+      assert.equal(detail.task.rollbackReview,true);
+      assert.equal((await send(path+'/rollback/preview',{},false)).status,401);
+      assert.equal((await send('/v1/runtime/tasks/'+randomUUID()+'/rollback/preview',{})).status,404);
+      assert.equal((await send(path+'/rollback/preview',{cwd:workspace})).status,400);
+      assert.equal((await send(path+'/rollback/apply',{confirmation:'0'.repeat(64)})).status,409);
+      assert.equal((await fetch(url+path+'/rollback/preview',{method:'POST',headers:{
+        origin:'https://other.example',authorization:'Bearer rundo-owner-'+token,'content-type':'application/json'},body:'{}'})).status,403);
+      assert.equal(await readFile(tracked,'utf8'),'operator draft\nworker edit\n');
+      const preview=await send(path+'/rollback/preview',{});
+      assert.equal(preview.status,200);
+      const {files,confirmation}=await preview.json() as {files:string[];confirmation:string};
+      assert.deepEqual(files,['tracked.txt']);
+      await writeFile(tracked,'later user edit\n');
+      assert.equal((await send(path+'/rollback/apply',{confirmation})).status,409);
+      assert.equal(await readFile(tracked,'utf8'),'later user edit\n');
+      await writeFile(tracked,'operator draft\nworker edit\n');
+      if(process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
+        const {chromium}=createRequire(join(process.env.RUNDO_BROWSER_TOOL,'proof.cjs'))('playwright-core');
+        const browser=await chromium.launch({executablePath:process.env.RUNDO_BROWSER_EXECUTABLE,
+          chromiumSandbox:true,headless:true,timeout:12000,args:['--no-proxy-server','--disable-background-networking']});
+        try{
+          const context=await browser.newContext({serviceWorkers:'block'});
+          await context.route('**/*',(route:{request():{url():string};continue():Promise<void>;abort():Promise<void>})=>
+            new URL(route.request().url()).origin===url?route.continue():route.abort());
+          const page=await context.newPage();
+          page.setDefaultTimeout(7000);
+          await page.goto(url+'/chat');
+          await page.locator('#chat-token').fill(token);
+          await page.locator('#chat-connect button').click();
+          await page.locator('#chat-recent button').first().click();
+          await page.getByRole('button',{name:'预览回滚'}).click();
+          await page.getByText('tracked.txt',{exact:true}).waitFor();
+          await page.getByRole('button',{name:'收起预览'}).click();
+          assert.equal(await readFile(tracked,'utf8'),'operator draft\nworker edit\n');
+          await page.goto(url+'/');
+          await page.locator('#token').fill(token);
+          await page.locator('#connect button').click();
+          await page.locator('#inbox button').first().click();
+          await page.getByRole('button',{name:'预览回滚'}).click();
+          await page.getByText('tracked.txt',{exact:true}).waitFor();
+          await page.getByRole('button',{name:'确认回滚这些文件'}).click();
+          await page.getByText('已回滚本次任务的文件修改。',{exact:true}).waitFor();
+          console.log('Chromium: chat preview dismissal and Workspace confirmation used the same production rollback.');
+        }finally{await browser.close();}
+      }else{
+        const apply=await send(path+'/rollback/apply',{confirmation});
+        assert.equal(apply.status,200);
+        assert.deepEqual(await apply.json(),{applied:true});
+      }
+      assert.equal((await send(path+'/rollback/apply',{confirmation})).status,409);
+      assert.equal(await readFile(tracked,'utf8'),'operator draft\n');
+      console.log('生产 Web 回滚验收：所有者鉴权、预览明确范围、拒绝陈旧快照、确认后仅执行一次。');
+    }else if(rollback){
       assert.equal(await readFile(tracked,'utf8'),'operator draft\nworker edit\n');
       const preview=await run(executable,[bundle,'rollback','preview',task.id],{env,cwd:workspace,timeout:5000});
       const {files,confirmation}=JSON.parse(preview.stdout) as {files:string[];confirmation:string};

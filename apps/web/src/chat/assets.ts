@@ -1,3 +1,4 @@
+import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 import {answerRundoQuestion} from './guide.ts';
 
 /** The chat shell is shared by the demo and the production owner UI. Only the server chooses the adapter. */
@@ -73,7 +74,7 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 `;
 
 export function agentChatScript(config:ChatSurface){
-  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst localReply=(${answerRundoQuestion.toString()});\n`+String.raw`
+  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst localReply=(${answerRundoQuestion.toString()});\nconst mountRollbackReview=(${mountRollbackReviewJs});\n`+String.raw`
 const $=id=>document.getElementById('chat-'+id);
 const tasks=surface.taskPath,listPath=surface.listPath;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -218,7 +219,7 @@ function paint(){
   const hasMessages=Boolean(row||talks.length);
   $('welcome').hidden=hasMessages;$('thread').hidden=!hasMessages;
   const prior=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
-  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded]);
+  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded,row?.rollbackReview]);
   if(signature===viewSignature)return;
   viewSignature=signature;$('thread').replaceChildren();
   let next=0;
@@ -266,6 +267,11 @@ function paint(){
       action(reply,'收起回复',()=>{row.revealed=false;row.after=0;row.output='';paint();});
     }
   }
+  if(production&&row.rollbackReview&&who){
+    const session=who,container=add(reply,'div',undefined,'rollback-review');
+    mountRollbackReview(container,(step,body)=>request(session,tasks+'/'+row.id+'/rollback/'+step,body),
+      ()=>same(session)&&selected===row.id);
+  }
   exchange.setAttribute('aria-label','任务 '+row.id.slice(0,8));
   renderTalks(Infinity);
 }
@@ -273,7 +279,7 @@ async function inspect(session,row,ticket=focusTicket){
   const value=await request(session,tasks+'/'+row.id);
   if(!same(session)||rows.get(row.id)!==row||selected!==row.id||ticket!==focusTicket)return;
   const task=record(value,row.id),a=task.approval,p=task.promptReview;
-  row.state=task.state;row.loaded=true;
+  row.state=task.state;row.loaded=true;row.rollbackReview=task.rollbackReview===true;
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
   row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
   row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';

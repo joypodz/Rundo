@@ -1,3 +1,4 @@
+import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 export {agentChatHtml,agentChatCss,agentChatScript,runtimeChatSurface,type ChatSurface} from '../chat/assets.ts';
 
 export const runtimeHtml=`<!doctype html>
@@ -78,7 +79,7 @@ export const runtimeHtml=`<!doctype html>
 <button type="button" id="send-approval-notice" hidden>通知原渠道到工作台查看审批</button><p id="approval-notice-receipt" hidden></p>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
-<p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
+<div id="rollback-review" hidden></div><p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
 <section id="plan" hidden><h3>计划确认卡</h3><p id="plan-state"></p>
 <div id="plan-steps"></div><div id="plan-actions" class="actions">
@@ -146,7 +147,7 @@ button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;mar
 #prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=String.raw`
+export const runtimeJs=`const mountRollbackReview=(${mountRollbackReviewJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -157,6 +158,7 @@ let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
 let inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
+let rollbackTask='';
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
 let notes=[],noteSelection=null,noteDraft=null,notePending=false,notesKey='';
 function clearNotes(){
@@ -187,6 +189,7 @@ async function call(path,body,method='POST'){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
+  rollbackTask='';find('rollback-review').replaceChildren();
   resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
@@ -580,6 +583,14 @@ function render(){
   const receiptSummary=find('execution-summary');
   receiptSummary.textContent=task?.executionSummary??'';
   receiptSummary.hidden=!receiptSummary.textContent;
+  const rollback=find('rollback-review');
+  rollback.hidden=task?.rollbackReview!==true;
+  if(!rollback.hidden&&rollbackTask!==taskId){
+    rollbackTask=taskId;
+    const own=taskId,key=token;
+    mountRollbackReview(rollback,(step,body)=>call('/v1/runtime/tasks/'+own+'/rollback/'+step,body),
+      ()=>taskId===own&&token===key&&task?.rollbackReview===true);
+  }
   if(!task)return;
   phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':
