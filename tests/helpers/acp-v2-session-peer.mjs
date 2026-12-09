@@ -40,6 +40,8 @@ for await(const line of lines){
     update({sessionUpdate:'tool_call_update',toolCallId:'safe-search',status:'completed'});
     update({sessionUpdate:'tool_call_update',toolCallId:'failed-read',kind:'read',status:'failed'});
     update({sessionUpdate:'tool_call_update',toolCallId:'extension',kind:'unknown',status:'completed'});
+    if(mode==='main-worker-boundary')update({sessionUpdate:'agent_thought_chunk',messageId:'fixture-thought',
+      content:{type:'text',text:'synthetic private thought marker'}});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
     if(mode==='permission'){
       const path=process.cwd()+'/approval.txt';

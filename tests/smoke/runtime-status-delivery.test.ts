@@ -1,4 +1,8 @@
 import {createCipheriv,createHash,randomUUID} from 'node:crypto';
+import {mkdtemp,realpath,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {http,HttpResponse} from 'msw';
 import {setupServer} from 'msw/node';
@@ -266,3 +270,77 @@ it('requires the verified Feishu card message ID and operator for native approva
     expect((await detail()).approval.state).toBe('approved');
   }finally{await runtime.close();db.close();}
 });
+
+
+it('acknowledges another intake while an ACP Worker is running and sends only explicit original-thread status',async()=>{
+  const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},ownerToken='ad'.repeat(32);
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-main-worker-proof-')));
+  const peer=fileURLToPath(new URL('../helpers/acp-v2-session-peer.mjs',import.meta.url));
+  const executable=await realpath(process.execPath),release=Promise.withResolvers<void>();
+  const telegram={installation:'split-fixture',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',
+    webhookSecret:'synthetic_received_token_only',statusToken:'12345678:synthetic_bearer_never_live'};
+  const outbound=vi.fn();
+  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+    outbound(await request.json());
+    return HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},message_thread_id:40,
+      reply_to_message:{message_id:327}}});
+  }));
+  const bind=vi.fn(async(_actor:typeof owner,task:{id:string})=>({agent:{executable,cwd:root,args:[peer,'main-worker-boundary',task.id+':start']},
+    grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true}));
+  const runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',telegram,hooks:{bind,onText(){},
+    async reconcileResult(_task,result){
+      if(result.stopReason==='end_turn'){await release.promise;return {state:'succeeded',summary:'confirmed fixture outcome'};}
+    }}});
+  const ledger=new SqliteRuntimeLedger(db),base='/v1/runtime/tasks';
+  const headers={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
+  const post=(path:string,body:object)=>runtime.app.request(path,{method:'POST',headers,body:JSON.stringify(body)});
+  const get=(path:string)=>runtime.app.request(path,{headers});
+  let running:Promise<number>|undefined;
+  try{
+    const text='/rundo@samplebot synthetic approved text';
+    const signal=await runtime.app.request('/v1/runtime/channels/telegram/events',{
+      method:'POST',headers:{'x-telegram-bot-api-secret-token':telegram.webhookSecret},body:JSON.stringify({
+        update_id:1234,message:{message_id:327,chat:{id:-200022,type:'supergroup'},from:{id:1855,is_bot:false},
+          message_thread_id:40,text,entities:[{offset:0,length:'/rundo@samplebot'.length,type:'bot_command'}]},
+      })});
+    expect(signal.status).toBe(200);
+    const {items}=await (await get(base)).json() as {items:{id:string}[]};
+    expect(items).toHaveLength(1);
+    const id=items[0].id,approval=ledger.get(owner,id)?.approval;
+    if(!approval)throw Error('expected signed intake approval');
+    expect((await post(base+'/'+id+'/approval',{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'})).ok).toBe(true);
+    await vi.waitFor(async()=>{
+      running=runtime.pump();void running.catch(()=>{});
+      expect(ledger.get(owner,id)?.state).toBe('running');
+      expect(await (await get(base+'/'+id+'/output?after=0')).text()).toContain('fixture output');
+    },{timeout:3500,interval:40});
+    const messageId=randomUUID();
+    const separate=await post(base,{messageId,text:'second independently approved Web task'});
+    expect(separate.status).toBe(201);
+    const {task:second}=await separate.json() as {task:{id:string;state:string}};
+    expect(second.id).not.toBe(id);
+    expect(second.state).toBe('queued');
+    expect(ledger.get(owner,id)?.state).toBe('running');
+    expect(await (await get(base+'/'+second.id+'/output?after=0')).json()).toEqual({chunks:[],nextAfter:0});
+    const [main,worker]=await Promise.all([(await get(base+'/'+id)).text(),(await get(base+'/'+id+'/output?after=0')).text()]);
+    expect(main).not.toMatch(/fixture output|synthetic private thought marker|fixture sensitive text/);
+    expect(worker).toContain('fixture output');
+    expect(worker).not.toMatch(/synthetic private thought marker|fixture sensitive text/);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(outbound).not.toHaveBeenCalled();
+    release.resolve();
+    await vi.waitFor(async()=>{
+      running=runtime.pump();void running.catch(()=>{});
+      expect(ledger.get(owner,id)?.state).toBe('succeeded');
+    },{timeout:3500,interval:40});
+    expect(outbound).not.toHaveBeenCalled();
+    expect((await post(base+'/'+id+'/send-status',{state:'succeeded'})).status).toBe(200);
+    expect(outbound).toHaveBeenCalledExactlyOnceWith({
+      chat_id:-200022,message_thread_id:40,reply_parameters:{message_id:327,allow_sending_without_reply:false},
+      text:'Rundo 任务 '+id+'：已完成。',
+    });
+    expect((await post(base+'/'+id+'/send-status',{state:'succeeded'})).status).toBe(409);
+  }finally{
+    release.resolve();try{await running;}finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
+  }
+},12000);

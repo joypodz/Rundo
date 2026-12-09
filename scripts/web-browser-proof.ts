@@ -241,11 +241,12 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     browser=await playwright.chromium.launch({executablePath:binary,headless:true,chromiumSandbox:true,timeout:12000,env,
       args:['--no-proxy-server','--disable-background-networking','--disable-sync','--no-first-run']});
     const context=await browser.newContext({viewport:{width:1240,height:800},serviceWorkers:'block',acceptDownloads:false});
-    let blocked=false,outputStreamObserved=false;
+    let blocked=false,outputStreamObserved=false,outputDetailObserved=false;
     await context.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.origin===origin){
         if(url.pathname.endsWith('/output-stream'))outputStreamObserved=true;
+        if(url.pathname.endsWith('/output'))outputDetailObserved=true;
         return route.continue();
       }
       blocked=true;return route.abort();
@@ -274,14 +275,14 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#preferences-open').click();
       await loc('#preferences-pane').press('End');
       await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
-      await loc('#preferences-dialog form button').click();
+      await loc('#preferences-dialog form[method="dialog"] button').click();
       if(!(await page.goto(origin+'/runtime/'))?.ok())throw Error();
       await loc('#token').fill(ownerToken);await loc('#connect button').click();
       await loc('#preferences-open').click();
       await page.waitForFunction(()=>document.querySelector<HTMLSelectElement>('#preferences-pane')?.value==='browser',null);
       await loc('#preferences-pane').press('Home');
       await page.waitForFunction(()=>document.querySelector('#preferences-status')?.textContent==='已保存。',null);
-      await loc('#preferences-dialog form button').click();
+      await loc('#preferences-dialog form[method="dialog"] button').click();
     }
     await loc('#prompt').fill(followup?'first':'synthetic approved text');
     if(planMode)await loc('#task-mode').press('ArrowDown');
@@ -449,6 +450,15 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       step='脉搏条显示暂停';
       await page.waitForFunction(()=>document.querySelector('#pulse')?.textContent?.includes('暂停启动新任务')===true,null);
     }
+    step='主动打开 Worker 前不请求或显示执行内容';
+    const preview=await page.evaluate(()=>{
+      const evidence=document.querySelector<HTMLDetailsElement>('#worker-evidence');
+      return evidence?.open===false&&document.querySelector('#output')?.textContent===''&&
+        !document.querySelector('.task-main #tool-summary')&&document.querySelector('#tool-summary li')===null;
+    });
+    if(!preview||outputStreamObserved||outputDetailObserved)throw Error();
+    await loc('#worker-details-open').click();
+    await page.waitForFunction(()=>['fixture output','firstsecond'].includes(document.querySelector('#output')?.textContent??''),null);
     if(!followup){
       step='展开工具操作摘要';
       await loc('#tool-summary summary').click();
@@ -467,6 +477,10 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         localStorage.length===0&&sessionStorage.length===0;
     });
     if(!isolated||blocked||!outputStreamObserved)throw Error();
+    step='关闭 Worker 详情后清除执行内容';
+    await loc('#worker-evidence > summary').click();
+    await page.waitForFunction(()=>document.querySelector('#output')?.textContent===''&&
+      document.querySelector('#tool-summary li')===null,null);
     if(!followup){
       step='达到阈值时保留审批但不启动新任务';
       await loc('#task-mode').press('Home');
@@ -488,7 +502,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#spend-dialog form[method=dialog] button').click();
     }
     console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'production-sqlite-synthetic-acp-loopback',
-      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,reportedSpendLimit:!followup,queuedUnderSpendLimit:!followup,preferencesReloaded:!followup,realAgent:false}));
+      productionWeb:true,attentionInbox:true,taskApproval:true,readApproval:!followup,liveFollowup:followup,annotationFollowup:annotationMode,output:true,liveOutput:true,terminal:true,collapsedTimeline:true,explicitWorkerEvidence:true,toolActivity:!followup,contextUsage:!followup,reportedSpend:!followup,reportedSpendLimit:!followup,queuedUnderSpendLimit:!followup,preferencesReloaded:!followup,realAgent:false}));
   }catch{throw Error('生产浏览器验收未通过：'+step+'。未输出令牌、地址或浏览器日志。');}
   finally{
     await browser?.close().catch(()=>{});

@@ -81,7 +81,8 @@ export const runtimeHtml=`<!doctype html>
 <button id="plan-save" type="button">保存计划</button>
 <button id="plan-confirm" type="button">确认选中步骤</button>
 </div></section>
-<section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div><details id="tool-summary" hidden><summary>Agent 报告的操作</summary><ul></ul></details></section>
+<button type="button" id="worker-details-open">查看 Worker 详情</button>
+<section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div></section>
 </div><section id="canvas" aria-label="工作台">
 <h3>工作台</h3><div id="canvas-tabs" role="tablist" aria-label="工作台视图">
 <button type="button" id="canvas-tab-session" role="tab" aria-controls="canvas-session">会话与终端</button>
@@ -93,7 +94,9 @@ export const runtimeHtml=`<!doctype html>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
 <button id="followup-submit">提交后续审批</button></form>
 <h3>后续审批</h3><div id="followup-list"></div>
-<h4>当前会话输出</h4><pre id="output" aria-live="polite"></pre></div>
+<details id="worker-evidence"><summary>Worker 详情</summary>
+<h4>当前会话输出</h4><pre id="output" aria-live="polite"></pre>
+<details id="tool-summary" hidden><summary>Agent 报告的操作</summary><ul></ul></details></details></div>
 <div id="canvas-artifacts" role="tabpanel" aria-labelledby="canvas-tab-artifacts" hidden>
 <section id="artifacts" hidden><h4>产物预览</h4>
 <form id="artifact-import"><label>已登记工作区内的文本文件<input id="artifact-path" maxlength="512" placeholder="reports/summary.md" required></label>
@@ -179,7 +182,7 @@ async function call(path,body,method='POST'){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
-  clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
@@ -449,6 +452,7 @@ const canvasPanes=['session','artifacts','browser'];
 function selectCanvas(target,focus=false){
   if(target==='artifacts'&&!features.artifacts)target='session';
   canvasPane=target;
+  if(target!=='session'&&find('worker-evidence').open)resetWorkerEvidence();
   for(const pane of canvasPanes){
     const tab=find('canvas-tab-'+pane),current=pane===target;
     tab.setAttribute('aria-selected',String(current));tab.tabIndex=current?0:-1;
@@ -464,6 +468,28 @@ find('canvas-tabs').addEventListener('keydown',event=>{
   const next=event.key==='Home'?0:event.key==='End'?last:
     (current+(event.key==='ArrowRight'?1:last)+enabled.length)%enabled.length;
   event.preventDefault();selectCanvas(enabled[next],true);
+});
+function workerVisible(){return canvasPane==='session'&&find('worker-evidence').open;}
+function resetWorkerEvidence(){
+  find('worker-evidence').open=false;
+  clearWorkerOutput();
+}
+function clearWorkerOutput(){
+  liveOutputController?.abort();liveOutputController=undefined;
+  output.textContent='';cursor=0;
+  const details=find('tool-summary');details.hidden=true;details.open=false;
+  details.querySelector('ul').replaceChildren();
+}
+function openWorkerEvidence(focus=false){
+  if(!taskId)return;
+  selectCanvas('session');
+  const evidence=find('worker-evidence');evidence.open=true;
+  if(focus)evidence.querySelector('summary').focus();
+}
+find('worker-details-open').addEventListener('click',()=>openWorkerEvidence(true));
+find('worker-evidence').addEventListener('toggle',()=>{
+  if(!workerVisible())clearWorkerOutput();
+  if(taskId){renderTimeline();watch();}
 });
 function renderBranch(){
   const current=nodes.find(node=>node.id===taskId);
@@ -490,13 +516,14 @@ function renderBranch(){
 function renderTimeline(){
   const panel=find('timeline-panel'),list=find('timeline-list');panel.hidden=!features.timeline;
   if(panel.hidden)return;
-  const key=JSON.stringify([taskId,timelineItems,toolSummary]);
+  const detailsVisible=workerVisible();
+  const key=JSON.stringify([taskId,timelineItems,detailsVisible,detailsVisible?toolSummary:[]]);
   if(key===timelineKey)return;
   const report=find('tool-summary'),stats=report.querySelector('ul'),same=timelineTask===taskId;
   if(!same)report.open=false;
-  report.hidden=!toolSummary.length;stats.replaceChildren();
+  report.hidden=!detailsVisible||!toolSummary.length;stats.replaceChildren();
   const labels={read:'读取',edit:'编辑',search:'检索',execute:'执行',fetch:'获取资源'};
-  for(const item of toolSummary){
+  for(const item of detailsVisible?toolSummary:[]){
     if(!labels[item.kind]||!['completed','failed'].includes(item.status))continue;
     const row=document.createElement('li');
     row.textContent=labels[item.kind]+' · '+(item.status==='completed'?'完成':'失败')+' '+item.count+' 次';
@@ -514,7 +541,7 @@ function renderTimeline(){
     const observed=new Date(item.at);when.dateTime=observed.toISOString();when.textContent=observed.toLocaleString();
     card.append(title,when);
     if(item.kind==='output'){
-      const link=document.createElement('a');link.href='#output';link.textContent='查看终端输出';link.addEventListener('click',()=>selectCanvas('session'));
+      const link=document.createElement('a');link.href='#output';link.textContent='查看终端输出';link.addEventListener('click',event=>{event.preventDefault();openWorkerEvidence(true);});
       card.append(document.createTextNode(' · '),link);
     }
     list.append(card);
@@ -606,6 +633,7 @@ find('send-status').addEventListener('click',async()=>{
 });
 let liveOutputController;
 function addChunks(chunks){
+  if(!workerVisible())return;
   for(const chunk of chunks){
     if(!Number.isSafeInteger(chunk.seq)||chunk.seq<=cursor||chunk.seq>128||typeof chunk.text!=='string')continue;
     output.textContent+=chunk.text;cursor=chunk.seq;
@@ -639,7 +667,7 @@ async function liveOutput(route,ownCycle,signal){
 function watch(){
   const ownCycle=++cycle;
   clearTimeout(timer);liveOutputController?.abort();liveOutputController=undefined;
-  if(taskId&&features.liveOutput){
+  if(taskId&&workerVisible()&&features.liveOutput){
     liveOutputController=new AbortController();
     const signal=liveOutputController.signal,route='/v1/runtime/tasks/'+taskId;
     void (async()=>{
@@ -656,7 +684,7 @@ function watch(){
   async function tick(){
     const route='/v1/runtime/tasks/'+taskId;
     try{
-      const [next,chunks,read,treeResult,updates,planResult,artifactResult,timelineResult]=await Promise.all([call(route),call(route+'/output?after='+cursor),
+      const [next,chunks,read,treeResult,updates,planResult,artifactResult,timelineResult]=await Promise.all([call(route),workerVisible()?call(route+'/output?after='+cursor):{chunks:[]},
         call(route+'/read-approval').catch(error=>{if(error.message==='404')return undefined;throw error;}),
         call(route+'/tree'),features.followups?call(route+'/followups'):undefined,
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
@@ -1112,7 +1140,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    task=added.task;remoteReceipt=approvalNotice=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
+    resetWorkerEvidence();task=added.task;remoteReceipt=approvalNotice=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
     status.textContent='已连接';render();watch();
   }catch{if(cycle===ownCycle)status.textContent='无法提交，请核对令牌与任务内容。';}
   finally{submitting=false;button.disabled=false;}
