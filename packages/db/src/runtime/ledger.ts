@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,confirmHandoffLaunch,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -350,6 +350,23 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const row=this.#db.prepare(launchPinSql('runtime_')).get(...whoKey(who,id)) as LaunchRow|undefined;
     return approvedLaunchPin(row,this.#clock());
   }
+  dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number){
+    if(!Number.isSafeInteger(limit)||limit<1||limit>16||after.length>36)throw error();
+    return this.#db.prepare(dueHandoffStartsSql('runtime_')).all(who.tenant,who.actor,driverId,after,this.#now(),limit)
+      .map(row=>String(row.id));
+  }
+  handoffLink(who:Principal,id:string,targetDriver:string,direction:'next'|'previous'){
+    return this.#db.prepare(handoffLinkSql('runtime_',direction)).get(...whoKey(who,id),targetDriver) as
+      {id:string;state:RunState}|undefined;
+  }
+  handoffReview(who:Principal,id:string){
+    const row=this.#db.prepare(launchPinSql('runtime_','review')).get(...whoKey(who,id)) as LaunchRow|undefined;
+    return approvedLaunchInput(row,this.#clock());
+  }
+  handoffLaunchInput(who:Principal,id:string){
+    const row=this.#db.prepare(launchPinSql('runtime_','claim')).get(...whoKey(who,id)) as LaunchRow|undefined;
+    return approvedLaunchInput(row,this.#clock());
+  }
   /** Dedicated one-shot claim. No Web or generic queue caller can start this task. */
   beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch){
     return this.#tx(()=>{
@@ -468,12 +485,13 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
   }
-  inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+  inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={},handoffOnly=false){
     return this.#db.prepare(`SELECT t.id,t.state,t.channel,t.cancel_pending AS cancelPending,a.state AS approvalState
       FROM runtime_tasks t JOIN runtime_approvals a ON t.id=a.task_id
       WHERE t.tenant=? AND t.actor=? AND t.driver_id=? AND
         ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=?) OR
           (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?))
+      ${handoffOnly?`AND ${handoffInboxFilter('runtime_')}`:''}
       ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
         WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
         a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null) as unknown as Array<{

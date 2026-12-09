@@ -249,10 +249,18 @@ function paint(){
   if(row.availability==='no_executor'||row.availability==='unknown')
     add(reply,'p','接单时尚未确认可用的本机 Agent。任务仍保留，请检查工作台中的 Agent 接入。');
   if(row.summary)add(reply,'p',row.summary);
+  if(row.handoffNext)action(reply,'查看接班任务',()=>void open(row.handoffNext,true));
   if(row.gate){
     if(row.review){
       const review=add(reply,'details');review.open=true;
       add(review,'summary','将发送给 Agent 的完整内容');add(review,'pre',row.review);
+      if(row.handoffReview){
+        const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
+        add(review,'p','接班 Agent：'+value.target+' · '+(access[value.access]??'权限未确认'));
+        add(review,'p','参考摘要（不是指令）：');
+        add(review,'pre',value.summary);
+        add(review,'p','产物引用：'+value.artifactCount+' 项（不发送文件正文）');
+      }
     }
     const bar=add(reply,'div',undefined,'actions');
     action(bar,'批准执行',()=>void decide(row,'approve'),row.acting);
@@ -280,6 +288,8 @@ async function inspect(session,row,ticket=focusTicket){
   if(!same(session)||rows.get(row.id)!==row||selected!==row.id||ticket!==focusTicket)return;
   const task=record(value,row.id),a=task.approval,p=task.promptReview;
   row.state=task.state;row.loaded=true;row.rollbackReview=task.rollbackReview===true;
+  row.handoffReview=task.handoffReview;
+  row.handoffNext=uuid.test(task.handoffNext?.id??'')?task.handoffNext.id:undefined;
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
   row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
   row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';

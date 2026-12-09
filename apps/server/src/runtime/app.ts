@@ -15,6 +15,7 @@ import {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import {SqliteTunnelStore} from '@rundo/db/tunnel-store';
 import {deviceOwnerRoutes} from '../gateway/device-owner.ts';
 import {devicePairingRoutes} from '../gateway/device-pairing.ts';
+import {createHandoffAcpWorker,validHandoffRuntimeRegistration,type HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
 import {sqliteIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
@@ -29,7 +30,7 @@ import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {createRuntimeSessionMcp} from '../session/mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;agentReadiness?:AgentReadinessProbe;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -39,7 +40,8 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||
-    (options.hostedPlugin&&(options.acceptanceRedeem||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
+    !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
+    (options.hostedPlugin&&(options.handoffTarget||options.acceptanceRedeem||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
       options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
     (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
@@ -94,7 +96,7 @@ export function createRuntimeApp(options:Options){
   const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
-  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -104,6 +106,15 @@ export function createRuntimeApp(options:Options){
   const backend=options.hostedPlugin?
     createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
   const {worker,acceptsNewRun,close:closeWorker}=backend;
+  const dispatchApprovedHandoffs=options.handoffTarget?.dispatchApproved===true;
+  const handoff=options.handoffTarget?createHandoffAcpWorker(ledger,options.handoffTarget.driverId,
+    options.handoffTarget.lookupTarget,(who,id,externalId,status)=>ledger.recordFinal(who,id,externalId,status)&&
+      (ledger.applyFinal(who,id)||ledger.get(who,id)?.state===status.state),clock,async(who,id)=>{
+      const task=ledger.get(who,id);
+      return !closed&&!!task&&acceptedRuntimeSource(task,intake.sources)&&!(await controls?.read(who))?.pauseStarts;
+    }):undefined;
+  // Private composition hook. There is deliberately no HTTP endpoint to enroll or directly start a Runner.
+  const startHandoff=(id:string)=>handoff?.start(owner,id)??Promise.resolve('not-started' as const);
   function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{...hooks,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
@@ -136,6 +147,8 @@ export function createRuntimeApp(options:Options){
     if(closed)return Promise.resolve(0);
     notices.kick();
     pumping??=(async()=>{
+      await handoff?.poll();
+      if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let processed=0;
       for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
         if(closed)break;
@@ -158,12 +171,12 @@ export function createRuntimeApp(options:Options){
     readApprovals?.close();sessions?.close();
     return cleanup=(async()=>{
       const noticeClose=notices.close();
-      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await noticeClose;}
+      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await noticeClose;}
     })();
   }
   function bindLoopback(origin:string){
     if(localOrigin||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))throw Error('运行端地址无效');
     localOrigin=origin;
   }
-  return Object.freeze({app,pump,close,bindLoopback});
+  return Object.freeze({app,pump,close,bindLoopback,startHandoff});
 }

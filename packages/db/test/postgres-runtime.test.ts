@@ -971,3 +971,71 @@ test('PostgreSQL handoff refuses a source receipt pinned to a different enrollme
   assert.deepEqual(await port.reserve(plan),{kind:'blocked'});
   assert.deepEqual((await pg.query('SELECT COUNT(*)::int AS total FROM rundo_runtime_handoffs')).rows,[{total:0}]);
 });
+
+test('PostgreSQL opt-in handoff runner launches the pinned ACP target, preserving its original task thread',async t=>{
+  if(!['linux','darwin'].includes(process.platform))return t.skip('Native process-group proof unavailable');
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const {readFile}=await import('node:fs/promises');
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-handoff-exec-'))),db=new PGlite();
+  const closes:Array<()=>Promise<void>>=[];
+  t.after(async()=>{try{await Promise.all(closes.map(close=>close()));}finally{await db.close();await rm(root,{recursive:true,force:true});}});
+  await db.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(db),scope={...handoffScope,threadId:'direct'};
+  const {task}=await store.receive(owner,{...first,thread:scope.threadId},'agent-a',900_000,{workspace:scope.workspace,mode:'direct'});
+  await store.decideApproval(owner,task.id,{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'});
+  assert.equal(await store.begin(owner,task.id),true);
+  await store.attach(owner,task.id,'attempt-a');
+  const targetRevision='b2'.repeat(32);
+  const request:HandoffRequest={requestId:randomUUID(),reason:'manual',source:{scope,sessionId:task.id,
+    agentId:'agent-a',attemptId:'attempt-a',revision:(await store.handoffRevision(owner,task.id))!,configurationRevision:handoffConfigRevision,
+    access:'read',publicSummary:'confirmed PostgreSQL context',artifacts:[]},
+  target:{scope,agentId:'agent-b',configurationRevision:targetRevision,access:'read'},nextInstruction:'synthetic approved text'};
+  const result=await handoffSession(request,store.handoffPort(owner,{
+    admission:plan=>{
+      const facts=allowPgHandoff(plan);
+      return {...facts,source:{...facts.source,scope},target:{...facts.target,scope,configurationRevision:targetRevision}};
+    },
+    retire:async()=>{
+      assert.equal(await store.recordLocalFinal(owner,task.id,'attempt-a',{state:'succeeded',summary:'source finished'}),true);
+      assert.equal(await store.recordAcpRetirement(owner,{owner:owner.actor,workspace:scope.workspace,runId:task.id,
+        externalId:'attempt-a',sessionId:'old-wire-session',receiptId:randomUUID(),processGroupGone:true,backgroundClear:true,
+        sourceConfigurationRevision:handoffConfigRevision}),true);
+      return store.acpRetirement(owner,task.id);
+    },
+  }));
+  if(result.state!=='queued')throw Error('Fixture missing queued handoff');
+  const id=result.receipt.successorId,gate=(await store.get(owner,id))!.approval;
+  const log=join(root,'calls.jsonl');
+  const target={driverId:'agent-b',agentId:'agent-b',revision:targetRevision,enforcedAccess:'read' as const,
+    grant:{owner:owner.actor,workspace:scope.workspace,root},current:()=>true,
+    agent:{executable:await realpath(process.execPath),cwd:root,args:[fileURLToPath(new URL(
+      '../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url)),'handoff-proof',id+':start',log]}};
+  const app=createPostgresRuntimeApp({store:db,owner,ownerToken:'ab'.repeat(32),driverId:'agent-a',
+    hooks:{async bind(){return undefined;},onText(){}},handoffTarget:{driverId:'agent-b',dispatchApproved:true,lookupTarget:()=>target}});
+  closes.push(app.close);
+  assert.equal(await app.startHandoff(id),'not-started');
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+'ab'.repeat(32),'content-type':'application/json'};
+  const {task:shown}=await (await app.app.request(base+'/'+id,{headers})).json();
+  assert.equal(shown.handoffReview.summary,request.source.publicSummary);
+  const response=await app.app.request(base+'/'+id+'/approval',{method:'POST',headers,
+    body:JSON.stringify({approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'})});
+  assert.equal(response.status,200);
+  await app.pump();
+  assert.ok((await store.get(owner,id))?.externalId);
+  const end=AbortSignal.timeout(5000);
+  let summary;
+  while(!summary){
+    await app.pump();
+    summary=await store.acpRetirement(owner,id);
+    if(!summary)await wait(30,undefined,{signal:end});
+  }
+  assert.equal(summary.sourceConfigurationRevision,targetRevision);
+  assert.equal((await store.get(owner,id))?.thread,scope.threadId);
+  assert.equal((await store.get(owner,id))?.state,'succeeded');
+  assert.equal((await store.readOutput(owner,id,0))[0]?.text,'fixture output');
+  const calls=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(calls.map(row=>row.event),['spawn','prompt']);
+  assert.equal(calls[1].prompt[0].text,request.nextInstruction);
+  assert.equal(JSON.parse(calls[1].prompt[1].text.split('\n')[1]).summary,request.source.publicSummary);
+  assert.equal(await app.startHandoff(id),'not-started');
+});

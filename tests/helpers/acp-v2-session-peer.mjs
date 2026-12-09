@@ -4,6 +4,9 @@ import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
 const mode=process.argv[2], approvedKey=process.argv[3],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
+const handoff=['handoff-proof','handoff-cancel','handoff-lose-ack'].includes(mode);
+const handoffLog=process.argv[4];
+if(handoff)appendFileSync(handoffLog,JSON.stringify({event:'spawn'})+'\n');
 const sessionId='fixture-session',messageId='fixture-user';
 const send=frame=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...frame})+'\n');
 const update=(update,id=sessionId)=>send({method:'session/update',params:{sessionId:id,update}});
@@ -22,6 +25,10 @@ for await(const line of lines){
     params.prompt?.[0]?.text==='synthetic approved text'&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
       (['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
+    if(handoff){
+      appendFileSync(handoffLog,JSON.stringify({event:'prompt',prompt:params.prompt})+'\n');
+      if(mode==='handoff-lose-ack')process.exit(0);
+    }
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
     if(mode==='unowned'){
@@ -65,17 +72,17 @@ for await(const line of lines){
       }
       if(mode==='retirement-open-tool')update({sessionUpdate:'tool_call_update',toolCallId:'still-running',kind:'edit',status:'in_progress'});
       update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
-    }else if(mode==='proved-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+    }else if(mode==='proved-terminal'||mode==='handoff-proof')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
     else if(mode==='chat-lane')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),4000);
     else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});
-    else if(!['cancel','foreign-cancel','background-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
+    else if(!['cancel','foreign-cancel','background-cancel','handoff-cancel'].includes(mode))update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&mode==='permission'&&id==='read-permission'){
     const outcome=request.result?.outcome;
     if(outcome?.outcome!=='selected'||outcome.optionId!=='once'){process.exitCode=1;break;}
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
   }else if(stage===3&&method==='session/cancel'&&id===undefined&&params.sessionId===sessionId&&
-    ['cancel','foreign-cancel','background-cancel'].includes(mode)){
+    ['cancel','foreign-cancel','background-cancel','handoff-cancel'].includes(mode)){
     update({sessionUpdate:'state_update',state:'idle',stopReason:'cancelled'},'other-session');
     if(mode==='foreign-cancel')setTimeout(()=>{lines.close();process.stdin.destroy();},150);
     else setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'cancelled',

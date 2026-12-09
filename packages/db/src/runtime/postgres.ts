@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,confirmHandoffLaunch,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -337,6 +337,27 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_'),key(who,id));
     return approvedLaunchPin(rows[0],this.#clock());
   }
+  dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number){
+    if(!Number.isSafeInteger(limit)||limit<1||limit>16||after.length>36)throw invalid();
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx);
+      return (await tx.query<{id:string}>(dueHandoffStartsSql('rundo_runtime_'),[who.tenant,who.actor,driverId,after,now,limit]))
+        .rows.map(row=>row.id);
+    });
+  }
+  async handoffLink(who:Principal,id:string,targetDriver:string,direction:'next'|'previous'){
+    const {rows}=await this.#db.query<{id:string;state:RunState}>(
+      handoffLinkSql('rundo_runtime_',direction),[...key(who,id),targetDriver]);
+    return rows[0];
+  }
+  async handoffReview(who:Principal,id:string){
+    const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_','review'),key(who,id));
+    return approvedLaunchInput(rows[0],this.#clock());
+  }
+  async handoffLaunchInput(who:Principal,id:string){
+    const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_','claim'),key(who,id));
+    return approvedLaunchInput(rows[0],this.#clock());
+  }
   /** Serialize against ordinary starts using the same ledger clock transaction. */
   beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch){
     const revoked=Symbol('handoff launch revoked');
@@ -621,13 +642,14 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       JOIN rundo_runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND o.seq>$4 ORDER BY o.seq LIMIT 32`,[...key(who,id),after])).rows;
   }
-  async inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={}){
+  async inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={},handoffOnly=false){
     return (await this.#db.query<{id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state']}>(`
       SELECT t.id,t.state,t.channel,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
       FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON t.id=a.task_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.driver_id=$3 AND
         ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=$4) OR
           (t.channel='feishu' AND t.installation=$5) OR (t.channel='telegram' AND t.installation=$6))
+      ${handoffOnly?`AND ${handoffInboxFilter('rundo_runtime_')}`:''}
       ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
         WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
         a.expires_at DESC,t.id LIMIT 64`,[who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null])).rows;

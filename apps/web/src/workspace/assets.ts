@@ -71,11 +71,11 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-next" hidden>查看接班任务</button><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
-<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre></section>
+<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre><pre id="handoff-context" hidden aria-label="待发送的接班参考"></pre></section>
 <button type="button" id="send-approval-notice" hidden>通知原渠道到工作台查看审批</button><p id="approval-notice-receipt" hidden></p>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
@@ -572,6 +572,10 @@ function renderTimeline(){
   }
   if(!list.childElementCount)list.textContent='还没有可确认的时间线记录。';
 }
+find('handoff-next').addEventListener('click',()=>{
+  const next=task?.handoffNext?.id;
+  if(typeof next==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(next))choose(next);
+});
 function render(){
   taskSection.hidden=!task;
   // A receipt alone is not a preview. Wait for the owned detail with the same digest.
@@ -580,6 +584,15 @@ function render(){
   const reviewText=find('prompt-review-text');
   if(reviewText.textContent!==review)reviewText.textContent=review;
   find('prompt-review').hidden=!review;
+  const handoffContext=find('handoff-context'),handoff=review?task?.handoffReview:undefined;
+  handoffContext.hidden=!handoff;
+  const access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
+  const handoffReview=handoff?'接班 Agent：'+handoff.target+' · '+(access[handoff.access]??'权限未确认')+
+    '\n参考摘要（不是指令）：'+handoff.summary+'\n产物引用：'+handoff.artifactCount+' 项（不发送文件正文）':'';
+  if(handoffContext.textContent!==handoffReview)handoffContext.textContent=handoffReview;
+  const next=find('handoff-next'),successor=task?.handoffNext;
+  next.hidden=!successor;
+  next.textContent='查看接班任务'+(successor?' · '+(states[successor.state]??'状态未确认'):'');
   const receiptSummary=find('execution-summary');
   receiptSummary.textContent=task?.executionSummary??'';
   receiptSummary.hidden=!receiptSummary.textContent;
@@ -610,12 +623,12 @@ function render(){
   receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
   receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
     remoteReceipt?'发送结果待核对，不会重复发送。':'';
-  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source);
+  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
-  followForm.hidden=!features.followups||task.state!=='running'||task.cancellationRequested;
+  followForm.hidden=task.handoff===true||!features.followups||task.state!=='running'||task.cancellationRequested;
   const treeKey=JSON.stringify([taskId,nodes.map(({elapsedMs,contextUsed,contextSize,...node})=>node)]);
   if(treeRevision!==treeKey){
   treeRevision=treeKey;tree.replaceChildren();

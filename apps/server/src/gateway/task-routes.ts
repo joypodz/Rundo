@@ -30,7 +30,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -70,15 +70,18 @@ export function makeRuntimeTaskRoutes(config:Config){
     const executionAvailability=localExecutionStatus(config.localExecutionAvailable,who);
     return executionAvailability?{executionAvailability}:{};
   }
-  const owned=async(who:Principal,value:string)=>{
+  const owned=async(who:Principal,value:string,allowHandoff=false)=>{
     const parsed=id.safeParse(value);
     if(!parsed.success)return;
     const task=await ledger.get(who,parsed.data);
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
-    return task?.driverId===driverId&&validSource?task:undefined;
+    if(!task||!validSource)return;
+    if(task.driverId===driverId)return task;
+    if(allowHandoff&&config.handoff&&task.driverId===config.handoff.driverId&&
+      await config.handoff.store.handoffLink(who,task.id,task.driverId,'previous'))return task;
   };
   async function canOfferRollback(who:Principal,task:Task){
-    if(!config.rollback||!rollbackTaskEnded(task))return false;
+    if(task.driverId!==driverId||!config.rollback||!rollbackTaskEnded(task))return false;
     if(task.channel==='web')return true;
     // Following a public card link is not authentication or consent. The owner must still
     // authenticate here and separately elect to apply the normal worktree-bound preview.
@@ -189,6 +192,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   app.get('/v1/runtime/tasks',async c=>{
     const who=c.get('actor'),tasks=await ledger.inbox(who,driverId,externalSources);
+    if(config.handoff)tasks.push(...await ledger.inbox(who,config.handoff.driverId,externalSources,true));
     // Prioritize permissions on the live run, without exposing prompts, paths, or approval tokens.
     const items=tasks.map(task=>{
       const attention=task.state==='queued'&&task.approvalState==='pending'?'task':
@@ -250,25 +254,32 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
   }
   app.get('/v1/runtime/tasks/:id/tree',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     return c.json({nodes:await ledger.sessionTree(who,task.id)??[]});
   });
   app.get('/v1/runtime/tasks/:id',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
-    const eligible=statusDelivery?.sender.available(task.channel)&&statusDelivery.sender.stillBound(task)&&['succeeded','failed','cancelled'].includes(task.state);
+    const isHandoff=task.driverId!==driverId;
+    const handoffPreview=isHandoff?await config.handoff?.store.handoffReview(who,task.id):undefined;
+    const handoffReview=handoffPreview?.pin.actionDigest===task.approval?.actionDigest&&handoffPreview?
+      {target:handoffPreview.pin.targetAgentId,access:handoffPreview.pin.effectiveAccess,
+        summary:handoffPreview.context.summary,artifactCount:handoffPreview.context.artifacts.length}:undefined;
+    const successor=config.handoff?await config.handoff.store.handoffLink(who,task.id,config.handoff.driverId,'next'):undefined;
+    const eligible=!isHandoff&&statusDelivery?.sender.available(task.channel)&&statusDelivery.sender.stillBound(task)&&['succeeded','failed','cancelled'].includes(task.state);
     const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;
-    const noticeEligible=statusDelivery?.sender.reviewAvailable(task.channel)&&statusDelivery.sender.stillBound(task)&&task.state==='queued'&&
+    const noticeEligible=!isHandoff&&statusDelivery?.sender.reviewAvailable(task.channel)&&statusDelivery.sender.stillBound(task)&&task.state==='queued'&&
       task.approval?.state==='pending'&&task.approval.expiresAt>clock();
     const approvalNotice=noticeEligible?await statusDelivery?.store.view(who,task.id,'approval')??null:undefined;
     // Only this authenticated, no-store detail response exposes the immutable Web prompt.
     // It includes the exact snapshot bytes incorporated into the existing action digest.
-    const review=task.channel==='web'&&task.state==='queued'&&task.approval?.state==='pending'?
+    const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
-    return c.json({task:{...detail(task),...review,...receiptSummary,...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
+    return c.json({task:{...detail(task),...review,...receiptSummary,
+      ...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
@@ -308,13 +319,13 @@ export function makeRuntimeTaskRoutes(config:Config){
     }
   });
   if(timeline)app.get('/v1/runtime/tasks/:id/timeline',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const [items,toolSummary]=await Promise.all([timeline.timeline(who,task.id),timeline.toolSummary(who,task.id)]);
     return c.json({items,toolSummary});
   });
   app.get('/v1/runtime/tasks/:id/output',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const cursor=c.req.query('after')??'0';
     if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>128)return c.json({error:'输出游标无效'},400);
@@ -323,14 +334,14 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   let subscribers=0;
   app.get('/v1/runtime/tasks/:id/output-stream',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const after=c.req.query('after')??c.req.header('Last-Event-ID')??'0';
     if(!/^(0|[1-9][0-9]{0,2})$/.test(after)||Number(after)>128)return c.json({error:'输出游标无效'},400);
     if(subscribers>=4)return c.json({error:'输出订阅已达上限'},429);
     subscribers++;
     const stream=streamRuntimeOutput(Number(after),c.req.raw.signal,async cursor=>{
-      const live=await owned(who,task.id);
+      const live=await owned(who,task.id,true);
       if(!live)return undefined;
       return {state:live.state,chunks:await ledger.readOutput(who,task.id,cursor)};
     },()=>{subscribers--;});
@@ -339,7 +350,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   if(artifacts){
     const importFile=z.strictObject({relativePath:z.string().min(1).max(512)});
     app.get('/v1/runtime/tasks/:id/artifacts',async c=>{
-      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
       return task?c.json({items:await artifacts.store.list(who,task.id)}):c.json({error:'任务不存在'},404);
     });
     app.post('/v1/runtime/tasks/:id/artifacts',async c=>{
@@ -541,7 +552,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       }catch{return c.json({error:'批注的后续审批未确认'},409);}
     });
     app.get('/v1/runtime/tasks/:id/followups',async c=>{
-      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
       if(!task)return c.json({error:'任务不存在'},404);
       return c.json({items:followups.list(who,task.id)?.map(show)??[]});
     });
@@ -585,17 +596,22 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
   }
   app.post('/v1/runtime/tasks/:id/approval',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const action=approval.safeParse(await c.req.json().catch(()=>null));
     if(!action.success)return c.json({error:'审批格式无效'},400);
+    if(task.driverId!==driverId&&action.data.decision==='approve'){
+      const preview=await config.handoff?.store.handoffReview(who,task.id);
+      if(!preview||preview.pin.approvalId!==action.data.approvalId||preview.pin.actionDigest!==action.data.actionDigest)
+        return c.json({error:'接班内容已变更或过期'},409);
+    }
     try{
       const updated=await ledger.decideApproval(who,task.id,action.data);
       return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
     }catch{return c.json({error:'审批状态未确认'},409);}
   });
   app.post('/v1/runtime/tasks/:id/cancel',async c=>{
-    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     try{
       const updated=await ledger.flagCancel(who,task.id);

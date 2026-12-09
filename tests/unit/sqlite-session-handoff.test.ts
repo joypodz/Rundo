@@ -71,7 +71,11 @@ it('persists one pending successor and timeline atomically; retries across ledge
     expect(String(context)).not.toContain('private artifact bytes');
     const gate=next.approval!;
     expect(ledger.handoffLaunchPin(owner,id)).toBeUndefined();
+    expect(ledger.dueHandoffStarts(owner,'agent-b','',8)).toEqual([]);
     ledger.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.dueHandoffStarts(owner,'agent-b','',8)).toEqual([id]);
+    expect(ledger.dueHandoffStarts(owner,'agent-b',id,8)).toEqual([]);
+    expect(ledger.dueHandoffStarts({...owner,actor:'another'},'agent-b','',8)).toEqual([]);
     const pin=ledger.handoffLaunchPin(owner,id)!;
     expect(pin).toMatchObject({scope,taskId:id,targetAgentId:'agent-b',targetConfigurationRevision:'settings-b',
       effectiveAccess:'read',approvalId:gate.id,actionDigest:gate.actionDigest});

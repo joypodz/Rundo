@@ -4,3 +4,4 @@ export {SqliteRuntimeFollowups} from './followups.ts';
 export {SqliteRuntimeArtifacts} from './artifacts.ts';
 export type {ExecutionRepository} from './execution-port.ts';
 export type {Approval,RuntimeExternalSources,Task} from './types.ts';
+export type {HandoffLaunchInput,ObserveHandoffLaunch,LocalAcpExitRecord} from './handoff.ts';

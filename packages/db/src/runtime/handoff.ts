@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {checkHandoffAdmission,matchesHandoffLaunch,type HandoffAccess,type HandoffLaunchPin,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
+import {checkHandoffAdmission,matchesHandoffLaunch,maxHandoffSummaryBytes,type HandoffArtifact,type HandoffAccess,type HandoffLaunchPin,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 
 export type HandoffAuthority=Readonly<{
@@ -109,12 +109,12 @@ export function handoffStartDigest(data:HandoffSeal){
 }
 
 /** Query all fields in one snapshot; callers must not stitch an approval onto a later task read. */
-export function launchPinSql(prefix:'runtime_'|'rundo_runtime_',intent:'inspect'|'claim'|'verify'='inspect'){
+export function launchPinSql(prefix:'runtime_'|'rundo_runtime_',intent:'inspect'|'claim'|'verify'|'review'='inspect'){
   const postgres=prefix==='rundo_runtime_',parameters=postgres?['$1','$2','$3']:['?','?','?'];
   const workspaces=postgres?'task_workspaces':'session_nodes';
   const claim=intent==='verify'? `JOIN ${prefix}handoff_launch_claims claim ON claim.successor_id=t.id
     AND claim.action_digest=a.action_digest AND claim.admitted=0`:'';
-  const state=intent==='claim'?"t.state='queued'":intent==='verify'?"t.state='submitting'":"t.state IN ('queued','submitting')";
+  const state=intent==='claim'||intent==='review'?"t.state='queued'":intent==='verify'?"t.state='submitting'":"t.state IN ('queued','submitting')";
   return `SELECT t.tenant,t.actor,t.thread,t.channel,t.installation,t.id,t.driver_id AS "driverId",
     t.text AS instruction,w.workspace,h.target_driver AS "targetDriver",h.source_id AS "sourceId",
     h.source_attempt AS "sourceAttempt",h.retirement_receipt AS "retirementReceipt",h.plan_digest AS "planDigest",
@@ -132,7 +132,7 @@ export function launchPinSql(prefix:'runtime_'|'rundo_runtime_',intent:'inspect'
     WHERE t.tenant=${parameters[0]} AND t.actor=${parameters[1]} AND t.id=${parameters[2]}
       ${intent==='verify'? `AND claim.claim_id=${postgres?'$4':'?'}`:''}
       AND ${state} AND t.cancel_pending=${postgres?'false':'0'} AND t.external_id IS NULL
-      AND old.state IN ('succeeded','failed','cancelled') AND a.state='approved'`;
+      AND old.state IN ('succeeded','failed','cancelled') AND a.state=${intent==='review'?"'pending'":"'approved'"}`;
 }
 
 export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLaunchPin|undefined{
@@ -153,6 +153,26 @@ export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLau
       approvalId:row.approvalId,actionDigest:row.actionDigest,expiresAt,
       instructionDigest:createHash('sha256').update(row.instruction).digest('hex')});
   }catch{return;}
+}
+
+export type HandoffLaunchInput=Readonly<{
+  pin:HandoffLaunchPin;instruction:string;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
+}>;
+
+/** Worker-only read of the sealed payload. Artifact content and paths never enter this envelope. */
+export function approvedLaunchInput(row:LaunchRow|undefined,now:number):HandoffLaunchInput|undefined{
+  const pin=approvedLaunchPin(row,now);
+  if(!pin||!row)return;
+  const {priorSummary:summary,artifacts}=JSON.parse(row.context) as {priorSummary?:unknown;artifacts?:unknown};
+  if(typeof summary!=='string'||Buffer.byteLength(summary)>maxHandoffSummaryBytes||
+    /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(summary)||!Array.isArray(artifacts)||artifacts.length>12)return;
+  const refs:HandoffArtifact[]=[];
+  for(const ref of artifacts){
+    if(!ref||typeof ref.id!=='string'||!objectId.test(ref.id)||typeof ref.sha256!=='string'||
+      !/^[a-f0-9]{64}$/.test(ref.sha256)||refs.some(item=>item.id===ref.id))return;
+    refs.push(Object.freeze({id:ref.id,sha256:ref.sha256}));
+  }
+  return Object.freeze({pin,instruction:row.instruction,context:Object.freeze({summary,artifacts:Object.freeze(refs)})});
 }
 
 export type {LaunchRow};
@@ -183,4 +203,39 @@ export function handoffWorkspaceFreeSql(prefix:'runtime_'|'rundo_runtime_',onlyH
 export function notUnattachedHandoffSql(prefix:'runtime_'|'rundo_runtime_',task:string){
   return `(${task}.external_id IS NOT NULL OR NOT EXISTS(
     SELECT 1 FROM ${prefix}handoff_launch_claims h WHERE h.successor_id=${task}.id))`;
+}
+
+
+/** Candidate IDs for an enrolled runner, not a permission to start. Advance by ID so an
+ * unavailable enrollment cannot permanently head-of-line block unrelated approved tasks. */
+export function dueHandoffStartsSql(prefix:'runtime_'|'rundo_runtime_'){
+  const p=prefix==='rundo_runtime_'?['$1','$2','$3','$4','$5','$6']:['?','?','?','?','?','?'];
+  return `SELECT t.id FROM ${prefix}tasks t
+    JOIN ${prefix}handoffs h ON h.successor_id=t.id AND h.target_driver=t.driver_id
+    JOIN ${prefix}approvals a ON a.task_id=t.id
+    WHERE t.tenant=${p[0]} AND t.actor=${p[1]} AND t.driver_id=${p[2]}
+      AND t.id>${p[3]} AND t.state='queued' AND t.external_id IS NULL
+      AND t.cancel_pending=${prefix==='rundo_runtime_'?'false':'0'} AND a.state='approved' AND a.expires_at>${p[4]}
+      AND ${handoffWorkspaceFreeSql(prefix,false,'t')}
+    ORDER BY t.id LIMIT ${p[5]}`;
+}
+
+
+function handoffLineage(prefix:'runtime_'|'rundo_runtime_'){
+  return `FROM ${prefix}handoffs h
+    JOIN ${prefix}tasks previous ON previous.id=h.source_id AND previous.external_id=h.source_attempt
+    JOIN ${prefix}tasks successor ON successor.id=h.successor_id AND successor.driver_id=h.target_driver
+      AND previous.tenant=successor.tenant AND previous.actor=successor.actor AND previous.thread=successor.thread
+      AND previous.channel=successor.channel AND previous.installation=successor.installation
+    JOIN ${prefix}acp_retirements proof ON proof.task_id=previous.id AND proof.external_id=h.source_attempt
+      AND proof.receipt_id=h.retirement_receipt`;
+}
+export function handoffLinkSql(prefix:'runtime_'|'rundo_runtime_',direction:'next'|'previous'){
+  const p=prefix==='rundo_runtime_'?['$1','$2','$3','$4']:['?','?','?','?'];
+  const from=direction==='next'?'previous':'successor',to=direction==='next'?'successor':'previous';
+  return `SELECT ${to}.id,${to}.state ${handoffLineage(prefix)}
+    WHERE ${from}.tenant=${p[0]} AND ${from}.actor=${p[1]} AND ${from}.id=${p[2]} AND successor.driver_id=${p[3]}`;
+}
+export function handoffInboxFilter(prefix:'runtime_'|'rundo_runtime_'){
+  return `EXISTS(SELECT 1 ${handoffLineage(prefix)} WHERE successor.id=t.id)`;
 }

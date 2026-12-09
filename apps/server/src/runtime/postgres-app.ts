@@ -9,6 +9,7 @@ import type {Principal} from '@rundo/protocol';
 import {PostgresRuntimeArtifacts} from '@rundo/db/postgres-runtime-artifacts';
 import type {RuntimeReadArtifact} from './artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {createHandoffAcpWorker,validHandoffRuntimeRegistration,type HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
 import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
@@ -31,11 +32,12 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
-    (options.hostedPlugin&&(options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+    !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
+    (options.hostedPlugin&&(options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');
   const handoffSource=options.handoffSource?Object.freeze({...options.handoffSource}):undefined;
@@ -82,7 +84,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
-  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -91,6 +93,13 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const backend=options.hostedPlugin?
     createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
   const {worker,acceptsNewRun,close:closeWorker}=backend;
+  const dispatchApprovedHandoffs=options.handoffTarget?.dispatchApproved===true;
+  const handoff=options.handoffTarget?createHandoffAcpWorker(ledger,options.handoffTarget.driverId,
+    options.handoffTarget.lookupTarget,(who,id,externalId,status)=>ledger.recordLocalFinal(who,id,externalId,status),clock,async(who,id)=>{
+      const task=await ledger.get(who,id);
+      return !ending&&!writeFailed&&!!task&&acceptedRuntimeSource(task,intake.sources)&&!(await controls?.read(who))?.pauseStarts;
+    }):undefined;
+  const startHandoff=(id:string)=>handoff?.start(owner,id)??Promise.resolve('not-started' as const);
   function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
@@ -136,6 +145,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
     notices.kick();
     pumping??=(async()=>{
       await writes;
+      await handoff?.poll();
+      if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let count=0;
       const canStart=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts;
       // Local stdio handles never belong to a sibling. Hosted drivers retain their recovery lookup.
@@ -156,8 +167,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
     ending=true;readApprovals?.close();
     return closing??=(async()=>{
       const noticeClose=notices.close();
-      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}
+      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}
     })();
   }
-  return Object.freeze({app,pump,close});
+  return Object.freeze({app,pump,close,startHandoff});
 }

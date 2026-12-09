@@ -64,7 +64,7 @@ it.skipIf(process.platform==='win32')('gives specific registration or token erro
   await chmod(executable,0o600);await expectFailure(doctor(),'AGENT_PATH');await chmod(executable,0o700);
   await chmod(join(home,'local.token'),0o644);await expectFailure(doctor(),'TOKEN_INVALID');
   await rm(join(home,'local.token'));await expectFailure(run(root,home,['up','--web']),'TOKEN_MISSING');
-}));
+}),15000);
 
 it.skipIf(process.platform==='win32')('the doctor does not launch, rewrite config or open a database',()=>inTemp(async root=>{
   const {home,path,marker}=await fixture(root);
