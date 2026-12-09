@@ -1,3 +1,4 @@
+import type {WorkerWakeBus} from '@rundo/core';
 import {getRequestListener} from '@hono/node-server';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
@@ -8,7 +9,7 @@ const loopback='127.0.0.1';
 const pollMs=250;
 
 /** The local listener is explicit and never binds wildcard or non-loopback addresses. */
-export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(code:'runtime-tick')=>void){
+export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(code:'runtime-tick')=>void,bus?:WorkerWakeBus){
   if(!Number.isSafeInteger(port)||port<0||port>65535)throw Error('无效的本地端口');
   const listener=getRequestListener(runtime.app.fetch);
   let authority='';
@@ -52,8 +53,10 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
     requested=true;
     if(!pumping){clearTimeout(timer);timer=setTimeout(tick,25);}
   }
+  let unsubscribe:(()=>void)|undefined;
   function close(){
     if(ending)return ending;
+    unsubscribe?.();
     clearTimeout(timer);
     // Stop accepting requests before closing every open stream; clients must explicitly reconnect.
     ending=new Promise<void>((resolve,reject)=>{
@@ -62,6 +65,8 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
     }).finally(()=>runtime.close());
     return ending;
   }
+  try{unsubscribe=bus?.subscribe(wake);}
+  catch(error){await close();throw error;}
   timer=setTimeout(tick,0);
   return Object.freeze({url:'http://'+authority,close,wake});
 }

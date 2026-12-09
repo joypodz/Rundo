@@ -74,8 +74,9 @@ const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 export class SqliteRuntimeLedger implements ExecutionRepository{
   readonly #db:DatabaseSync;
   readonly #clock:()=>number;
-  constructor(db:DatabaseSync,clock=Date.now){
-    this.#db=db;this.#clock=clock;
+  readonly #wake?:()=>void;
+  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void){
+    this.#db=db;this.#clock=clock;this.#wake=wake;
     db.exec(`${sqliteRuntimeMemoryMigration}
     CREATE TABLE IF NOT EXISTS runtime_tasks(
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,
@@ -399,7 +400,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     });
   }
   decideApproval(who:Principal,id:string,decision:ApprovalDecision){
-    return this.#tx(()=>{
+    let changed=false;
+    const result=this.#tx(()=>{
       const task=this.get(who,id);
       if(!task)return undefined;
       const gate=task.approval;
@@ -413,8 +415,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
         this.#cancelDescendants(who,id);
       }
+      changed=target==='approved';
       return this.get(who,id);
     });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
   }
   expireApproval(who:Principal,id:string){
     return this.#tx(()=>{
@@ -607,7 +612,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     }
   }
   flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
-    return this.#tx(()=>{
+    let changed=false;
+    const result=this.#tx(()=>{
       const task=this.get(who,id);
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
@@ -616,7 +622,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       this.#db.prepare('UPDATE runtime_tasks SET cancel_pending=1,state=? WHERE '+ownerFilter).run(next,...whoKey(who,id));
       if(next==='cancelled')this.#db.prepare("UPDATE runtime_approvals SET state='withdrawn' WHERE task_id=? AND state='pending'").run(id);
       this.#cancelDescendants(who,id);
+      changed=task.state==='running'||task.state==='submitting';
       return this.get(who,id);
     });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
   }
 }

@@ -25,7 +25,7 @@ import {createRuntimeReadApprovals} from './runtime-read-approvals.ts';
 import {createRuntimeSessionMcp} from './runtime-session-mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;localExecutionAvailable?:LocalExecutionAvailable;plugins?:RundoPluginRegistry;
+type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -42,7 +42,7 @@ export function createRuntimeApp(options:Options){
   const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
-  const ledger=new SqliteRuntimeLedger(db,clock);
+  const ledger=new SqliteRuntimeLedger(db,clock,options.onCommittedWork);
   const followups=new SqliteRuntimeFollowups(db,ledger,clock);
   const artifacts=options.readArtifact?{store:new SqliteRuntimeArtifacts(db,ledger),read:options.readArtifact}:undefined;
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;

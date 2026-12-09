@@ -142,7 +142,8 @@ CREATE TRIGGER rundo_runtime_output_timeline AFTER INSERT ON rundo_runtime_outpu
 export class PostgresRuntimeRepository implements ExecutionRepository{
   readonly #db:RuntimePostgres;
   readonly #clock:()=>number;
-  constructor(db:RuntimePostgres,clock=Date.now){this.#db=db;this.#clock=clock;}
+  readonly #wake?:()=>void;
+  constructor(db:RuntimePostgres,clock=Date.now,wake?:()=>void){this.#db=db;this.#clock=clock;this.#wake=wake;}
   async spendLimit(who:Principal,db:Query=this.#db):Promise<RuntimeSpendLimit>{
     const {rows}=await db.query<RuntimeSpendLimit>(`SELECT revision,limit_cents AS "limitCents"
       FROM rundo_runtime_spend_limits WHERE tenant=$1 AND actor=$2`,[who.tenant,who.actor]);
@@ -285,8 +286,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       return {task,duplicate:false};
     });
   }
-  decideApproval(who:Principal,id:string,input:ApprovalDecision){
-    return this.#db.transaction(async tx=>{
+  async decideApproval(who:Principal,id:string,input:ApprovalDecision){
+    let changed=false;
+    const result=await this.#db.transaction(async tx=>{
       const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
       if(!task)return undefined;
       const gate=task.approval;
@@ -296,8 +298,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       if(task.state!=='queued'||gate.state!=='pending'||gate.expiresAt<=now)throw invalid();
       await tx.query('UPDATE rundo_runtime_approvals SET state=$2 WHERE task_id=$1',[id,desired]);
       if(desired==='rejected')await tx.query("UPDATE rundo_runtime_tasks SET state='cancelled' WHERE "+scope,key(who,id));
+      changed=desired==='approved';
       return this.#get(tx,who,id);
     });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
   }
   async #expire(tx:Query,who:Principal,id:string){
     await tx.query("UPDATE rundo_runtime_approvals SET state='expired' WHERE task_id=$1",[id]);
@@ -467,8 +472,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       AND external_id=$4 AND state IN ('running','cancel_requested')`,
     [...key(who,id),externalId,result.state,result.state==='cancelled'?null:result.summary]);
   }
-  flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
-    return this.#db.transaction(async tx=>{
+  async flagCancel(who:Principal,id:string,feishu?:Readonly<{installation:string;thread:string}>){
+    let changed=false;
+    const result=await this.#db.transaction(async tx=>{
       const task=await this.#get(tx,who,id,true);
       // Check immutable source inside the same transaction that applies the stop intent.
       if(feishu&&(task?.channel!=='feishu'||task.installation!==feishu.installation||task.thread!==feishu.thread))return undefined;
@@ -476,7 +482,10 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const state=task.state==='queued'?'cancelled':task.state==='running'?'cancel_requested':'submitting';
       await tx.query('UPDATE rundo_runtime_tasks SET cancel_pending=true,state=$4 WHERE '+scope,[...key(who,id),state]);
       if(state==='cancelled')await tx.query("UPDATE rundo_runtime_approvals SET state='withdrawn' WHERE task_id=$1 AND state='pending'",[id]);
+      changed=task.state==='running'||task.state==='submitting';
       return this.#get(tx,who,id);
     });
+    if(changed)try{this.#wake?.();}catch{/* Same SQL ledger is still scanned. */}
+    return result;
   }
 }

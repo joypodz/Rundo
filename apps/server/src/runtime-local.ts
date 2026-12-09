@@ -1,3 +1,4 @@
+import {memoryWorkerWakeBus} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {lstat,open} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -23,16 +24,16 @@ export async function openPrivateRuntimeDb(dir:string){
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
 export async function startLocalRuntime(config:LocalRuntimeConfig,plugins?:RundoPluginRegistry){
   const enrolled=await enrollLocalRuntime(config);
-  const db=await openPrivateRuntimeDb(enrolled.directory);
+  const db=await openPrivateRuntimeDb(enrolled.directory),wake=memoryWorkerWakeBus();
   try{
-    const runtime=createRuntimeApp({db,plugins,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
+    const runtime=createRuntimeApp({db,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{bind:enrolled.bind,onText(){},reconcileResult:enrolled.reconcileResult}});
-    const listener=await listenRuntimeLoopback(runtime,enrolled.port);
+    const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake);
     let closing:Promise<void>|undefined;
     return Object.freeze({url:listener.url,close(){
-      enrolled.close();
+      enrolled.close();wake.close();
       return closing??=listener.close().finally(()=>db.close());
     }});
-  }catch(error){enrolled.close();db.close();throw error;}
+  }catch(error){enrolled.close();wake.close();db.close();throw error;}
 }

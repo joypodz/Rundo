@@ -1,3 +1,8 @@
+import {mkdtemp,realpath,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as wait} from 'node:timers/promises';
 import {initialPromptWithRules,ownerGlobalRuleScope} from '@rundo/core';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -617,4 +622,70 @@ test('optional PostgreSQL runtime acknowledges missing execution and parks an ap
   assert.equal(current.task.state,'queued');
   assert.equal(current.task.approval.state,'approved');
   assert.equal(current.task.approval.id,task.approval.id);
+});
+
+
+test('missed post-commit wake recovers from PostgreSQL and a rolled-back approval sends no hint',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime-postgres-app.ts');
+  const pg=new PGlite(),root=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-wake-recovery-')));
+  await pg.exec(postgresRuntimeMigration);
+  const ownerToken='de'.repeat(32),executable=await realpath(process.execPath),
+    peer=fileURLToPath(new URL('../../../tests/helpers/acp-v2-session-peer.mjs',import.meta.url));
+  let rollBack=false,hints=0,launches=0;
+  const writerStore:import('../src/postgres-runtime.ts').RuntimePostgres={
+    query:pg.query.bind(pg),
+    transaction:body=>pg.transaction(async tx=>{
+      const result=await body(tx);
+      if(rollBack)throw Error('fixture forced rollback before commit');
+      return result;
+    }),
+  };
+  const agentHooks={
+    async bind(_owner:typeof owner,row:{id:string}){
+      launches++;
+      return {agent:{executable,cwd:root,args:[peer,'ready',row.id+':start']},grant:{owner:owner.actor,workspace:'fixture',root},current:()=>true};
+    },onText(){},
+    async reconcileResult(_row:unknown,result:{stopReason:string}){
+      if(result.stopReason==='end_turn')return {state:'succeeded' as const,summary:'fixture confirmed'};
+    },
+  };
+  // The wake subscriber may be absent; production always has an independent scan of this same ledger.
+  const writer=createPostgresRuntimeApp({store:writerStore,owner,ownerToken,driverId:'local-acp',onCommittedWork(){hints++;},hooks:agentHooks});
+  const reader=createPostgresRuntimeApp({store:pg,owner,ownerToken,driverId:'local-acp',hooks:agentHooks});
+  t.after(async()=>{await writer.close();await reader.close();await pg.close();await rm(root,{recursive:true,force:true});});
+  const base='/v1/runtime/tasks',headers={authorization:'Bearer rundo-owner-'+ownerToken,'content-type':'application/json'};
+  const call=(path:string,body:object)=>writer.app.request(base+path,{method:'POST',headers,body:JSON.stringify(body)});
+  const task=async()=>{
+    const response=await call('',{messageId:randomUUID(),text:'synthetic approved text'});
+    assert.equal(response.status,201);
+    return (await response.json() as {task:{id:string;approval:{id:string;actionDigest:string}}}).task;
+  };
+  const approval=(row:Awaited<ReturnType<typeof task>>)=>call('/'+row.id+'/approval',{
+    approvalId:row.approval.id,actionDigest:row.approval.actionDigest,decision:'approve',
+  });
+  const rolled=await task();
+  rollBack=true;assert.notEqual((await approval(rolled)).status,200);rollBack=false;
+  assert.equal(hints,0);
+  assert.equal(await reader.pump(),0);assert.equal(launches,0);
+  const committed=await task();
+  assert.equal((await approval(committed)).status,200);
+  assert.equal(hints,1);assert.equal(launches,0);
+  assert.equal((await approval(committed)).status,200);
+  assert.equal(hints,1);
+  const inspect=new PostgresRuntimeRepository(pg);
+  for(let attempt=0;attempt<20;attempt++){
+    // Duplicate stale wakes can call both pumps. The transaction, not the hint, chooses one claimant.
+    await Promise.all([writer.pump(),reader.pump()]);
+    if((await inspect.get(owner,committed.id))?.externalId)break;
+    await wait(30);
+  }
+  // This proves durable admission and exactly one launch. Ownership of a live terminal
+  // receipt across distributed processes is a different feature.
+  const started=await inspect.get(owner,committed.id);
+  assert.ok(started?.externalId);
+  assert.ok(['running','succeeded'].includes(started.state));
+  for(let n=0;n<4;n++)await Promise.all([writer.pump(),reader.pump()]);
+  assert.equal((await inspect.get(owner,committed.id))?.externalId,started.externalId);
+  assert.equal(launches,1);
+  assert.equal((await inspect.get(owner,rolled.id))?.approval.state,'pending');
 });

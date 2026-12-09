@@ -1,3 +1,5 @@
+import {productionRedisWakeConfig} from './production-wake-config.ts';
+import type {WorkerWakeBus} from '@rundo/core';
 import {enrollHostedPluginRuntime} from './runtime-hosted-plugin-enrollment.ts';
 import {loadRundoPlugins} from '@rundo/sdk/node';
 import {z} from 'zod';
@@ -25,6 +27,7 @@ const port=(connection:Queryable)=>({
 });
 
 async function run(path:string,hosted:boolean){
+  const redis=productionRedisWakeConfig(process.env);
   const {local,postgres}=config.parse(await readConfig(path));
   const address=new URL(postgres.url);
   if(!['postgres:','postgresql:'].includes(address.protocol)||!address.hostname||
@@ -38,6 +41,7 @@ async function run(path:string,hosted:boolean){
   if(enrolled?.orchestration)
     throw Error('此 PostgreSQL 入口不支持会话编排');
   const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url:postgres.url});
+  let bus:WorkerWakeBus|undefined;
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
   let finish:()=>void=()=>{};
@@ -66,20 +70,21 @@ async function run(path:string,hosted:boolean){
         }finally{connection.release(!healthy);}
       },
     };
-    const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime}):
-      createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
+    if(redis)bus=(await import('./production-redis-worker-wake.ts')).createProductionRedisWorkerWake(redis);
+    const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime,onCommittedWork:bus?.publish}):
+      createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;
-    const listener=await listenRuntimeLoopback(runtime,selection.runtime.port);
+    const listener=await listenRuntimeLoopback(runtime,selection.runtime.port,undefined,bus);
     closeRuntime=listener.close;
-    closeWake=startPostgresWake(pool,postgres.schema,listener.wake);
+    if(!bus)closeWake=startPostgresWake(pool,postgres.schema,listener.wake);
     console.log(JSON.stringify({ready:true,url:listener.url,storage:'postgres'}));
     await stopped;
   }finally{
     process.off('SIGTERM',finish);process.off('SIGINT',finish);
-    enrolled?.close();
+    enrolled?.close();bus?.close();
     try{await closeWake?.();}finally{
       try{await closeRuntime?.();}finally{await pool.end();}
     }
