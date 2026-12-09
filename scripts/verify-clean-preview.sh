@@ -55,14 +55,13 @@ set -- install --frozen-lockfile
 [[ -z "$cache" ]] || set -- "$@" --cache-dir "$cache"
 ((offline==0)) || set -- "$@" --offline
 pinned_pnpm "$@"
-pinned_pnpm check
+# Reuse the developer gate, including both builds and the source smoke pass.
+pinned_pnpm run verify
 # In a dedicated process, require the production PostgreSQL app to exercise a clean graph.
 # The SQL boundary is PGlite; this never opens a real PostgreSQL connection.
 pinned_pnpm exec env RUNDO_PROOF_POSTGRES_IMPORTS=1 node --test \
   --test-name-pattern='the optional production PostgreSQL app runs the direct task API' \
   packages/db/test/postgres-runtime.test.ts
-pinned_pnpm verify:web-build
-pinned_pnpm verify:cli-build
 if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGWIN* ]]; then
   pinned_pnpm exec node scripts/proof-local-source-start.ts
   pinned_pnpm exec node scripts/proof-local-source-start.ts --rollback
@@ -72,7 +71,6 @@ if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGW
   pinned_pnpm exec node scripts/proof-local-acceptance.ts
   pinned_pnpm exec node scripts/proof-local-watch.ts
 fi
-pinned_pnpm smoke
 pinned_pnpm exec env RUNDO_WEB_ASSETS=built node scripts/smoke.ts
 if ((mock_transports)); then
   # OpenSSL creates a temporary local CA/fixture cert; no external endpoint or user token is used.
