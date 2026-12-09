@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -201,33 +201,46 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   recordAcpRetirement(who:Principal,proof:LocalAcpExitRecord){
     if(!validLocalAcpExit(who,proof))return Promise.resolve(false);
     return this.#db.transaction(async tx=>{
+      const observedAt=proof.issue?await this.#now(tx):undefined;
       const source=await this.#get(tx,who,proof.runId,true);
       if(!source||!(source.externalId===proof.externalId||source.state==='submitting'&&source.externalId===null))return false;
-      const valid=await tx.query(`SELECT 1 FROM rundo_runtime_final_receipts f JOIN rundo_runtime_task_workspaces w ON w.task_id=f.task_id
+      const valid=await tx.query<{status:string}>(`SELECT f.status FROM rundo_runtime_final_receipts f JOIN rundo_runtime_task_workspaces w ON w.task_id=f.task_id
         WHERE f.task_id=$1 AND f.external_id=$2 AND w.workspace=$3`,[source.id,proof.externalId,proof.workspace]);
-      if(!valid.rows.length)return false;
+      const receipt=valid.rows[0];
+      if(!receipt||proof.issue&&(source.cancelPending!==0||JSON.parse(receipt.status).state!=='failed'))return false;
       const keys=[source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId];
       const inserted=await tx.query(`INSERT INTO rundo_runtime_acp_retirements VALUES($1,$2,$3,$4,$5)
         ON CONFLICT DO NOTHING RETURNING task_id`,keys);
       if(inserted.rows.length===1&&proof.sourceConfigurationRevision)
         await tx.query('INSERT INTO rundo_runtime_acp_retirement_configs VALUES($1,$2)',[source.id,proof.sourceConfigurationRevision]);
-      const saved=(await tx.query<{revision:string|null}>(`SELECT c.revision FROM rundo_runtime_acp_retirements r
+      if(inserted.rows.length===1&&observedAt!==undefined)
+        await tx.query('INSERT INTO rundo_runtime_acp_rate_limits VALUES($1,$2)',[source.id,observedAt]);
+      const saved=(await tx.query<{revision:string|null;observedAt:number|string|null}>(`SELECT c.revision,v.observed_at AS "observedAt" FROM rundo_runtime_acp_retirements r
         LEFT JOIN rundo_runtime_acp_retirement_configs c ON c.task_id=r.task_id
+      LEFT JOIN rundo_runtime_acp_rate_limits v ON v.task_id=r.task_id
         WHERE r.task_id=$1 AND r.external_id=$2 AND r.workspace=$3 AND r.session_id=$4 AND r.receipt_id=$5`,keys)).rows[0];
-      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision;
+      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision&&
+        (saved.observedAt!==null)===(proof.issue==='rate-limited');
     });
   }
-  async acpRetirement(who:Principal,id:string,tx:Query=this.#db):Promise<(HandoffRetirement & {sourceConfigurationRevision?:string})|undefined>{
-    const {rows}=await tx.query<{workspace:string;receiptId:string;attemptId:string;threadId:string;revision:string|null}>(`
-      SELECT r.workspace,r.receipt_id AS "receiptId",r.external_id AS "attemptId",t.thread AS "threadId",c.revision
+  async acpRetirement(who:Principal,id:string,tx:Query=this.#db):Promise<RecordedAcpRetirement|undefined>{
+    const {rows}=await tx.query<{workspace:string;receiptId:string;attemptId:string;threadId:string;revision:string|null;observedAt:number|string|null}>(`
+      SELECT r.workspace,r.receipt_id AS "receiptId",r.external_id AS "attemptId",t.thread AS "threadId",c.revision,v.observed_at AS "observedAt"
       FROM rundo_runtime_acp_retirements r JOIN rundo_runtime_tasks t ON t.id=r.task_id AND t.external_id=r.external_id
       JOIN rundo_runtime_task_workspaces w ON w.task_id=t.id AND w.workspace=r.workspace
       LEFT JOIN rundo_runtime_acp_retirement_configs c ON c.task_id=r.task_id
+      LEFT JOIN rundo_runtime_acp_rate_limits v ON v.task_id=r.task_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.state IN ('succeeded','failed','cancelled')`,key(who,id));
     const row=rows[0];if(!row)return;
     return {scope:{tenant:who.tenant,owner:who.actor,threadId:row.threadId,workspace:row.workspace},sessionId:id,
       attemptId:row.attemptId,receiptId:row.receiptId,state:'confirmed-stopped',backgroundClear:true,
-      ...(row.revision?{sourceConfigurationRevision:row.revision}:{})};
+      ...(row.revision?{sourceConfigurationRevision:row.revision}:{}),
+      ...(row.observedAt===null?{}:{rateLimitedAt:Number(row.observedAt)})};
+  }
+
+  async recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
+    return (await this.#db.query<{id:string}>(recentRateLimitSql('rundo_runtime_',due),
+      [who.tenant,who.actor,driver,revision,since])).rows.map(row=>row.id);
   }
 
   async handoffRevision(who:Principal,id:string,tx:Query=this.#db){

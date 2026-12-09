@@ -131,7 +131,8 @@ export class AcpLocalAgentDriver implements Driver {
           }
           if(this.#hooks.retirementReceipt&&this.#hooks.finalReceipt&&'exit' in outcome&&outcome.exit&&
             !controller.signal.aborted){
-            const receipt=Object.freeze({...outcome.exit,receiptId:randomUUID(),runId:entry.request.runId,
+            const {issue,...exit}=outcome.exit;
+            const receipt=Object.freeze({...exit,...(final.data.state==='failed'&&issue?{issue}:{}),receiptId:randomUUID(),runId:entry.request.runId,
               externalId:id,owner:binding.grant.owner,workspace:binding.grant.workspace});
             // Failed receipt persistence must not be converted to a positive handoff witness.
             try{await within(controller.signal,async()=>this.#hooks.retirementReceipt?.(receipt,entry.principal));}catch{/* No retry. */}

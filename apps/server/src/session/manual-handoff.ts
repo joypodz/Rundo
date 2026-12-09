@@ -1,12 +1,14 @@
 import {randomUUID} from 'node:crypto';
-import {handoffSession,prepareSessionHandoff,type HandoffAccess,type HandoffRequest,type HandoffScope,type HandoffPlan} from '@rundo/core';
+import {handoffSession,prepareSessionHandoff,providerCooldownMs,type HandoffAccess,type HandoffRequest,type HandoffScope,type HandoffPlan} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
+import type {Task} from '@rundo/db';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from '../runtime/handoff-acp-worker.ts';
 
-type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'|'flagCancel'>;
+type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'|'flagCancel'|'recentAcpRateLimits'>;
 type Store={ [K in keyof Methods]:(...args:Parameters<Methods[K]>)=>ReturnType<Methods[K]>|Promise<ReturnType<Methods[K]>> };
 export type ManualHandoffRegistration=Readonly<{
+  rateLimitTarget?:string;
   targets:readonly Readonly<{id:string;label:string}>[];
   /** Current attested policy for the old configuration, never inferred from the user request. */
   source(scope:HandoffScope,revision:string):Readonly<{agentId:string;access:HandoffAccess}>|undefined;
@@ -20,6 +22,9 @@ const profileId=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const revision=/^[a-f0-9]{64}$/;
 const compareOwner=(a:Principal,b:Principal)=>a.tenant===b.tenant&&a.actor===b.actor;
 const ttl=180_000;
+const rateLimitReviewMs=15*60_000;
+const continueUnfinished='请根据已核对的交接摘要，继续原任务尚未完成的部分。不要重复已完成的操作；若无法确认目标或剩余步骤，先说明缺少什么。';
+type Selection={targetAgentId:string;nextInstruction:string;artifactIds?:readonly string[]};
 
 /** A short-lived private preview is inert; only submission can create a fresh approval task. */
 export function createManualHandoff(store:Store,registration:HandoffRuntimeRegistration,
@@ -34,6 +39,8 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       !profileId.test(t.id)||typeof t.label!=='string'||t.label.length<1||t.label.length>64||
       /[\x00-\x1f\x7f]/.test(t.label))||typeof manual.source!=='function')throw Error('接班登记配置无效');
   const targets=configured.map(t=>Object.freeze({id:t.id,label:t.label}));
+  const autoTarget=manual.rateLimitTarget;
+  if(autoTarget&&!targets.some(t=>t.id===autoTarget))throw Error('自动接班目标未登记');
   const drafts=new Map<string,Draft>();
   const sourcePolicy=manual.source;
   let closed=false;
@@ -99,9 +106,15 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
   function reaped(now:number){
     for(const [id,draft] of drafts)if(now>=draft.expiresAt)drafts.delete(id);
   }
-  async function preview(who:Principal,id:string,requested:{targetAgentId:string;nextInstruction:string;artifactIds?:readonly string[]}){
+  function hasFreshRateLimit(old:NonNullable<Awaited<ReturnType<typeof retired>>>){
+    const at=old.proof.rateLimitedAt,now=clock();
+    return old.task.state==='failed'&&old.task.cancelPending===0&&typeof at==='number'&&
+      at<=now&&at>now-rateLimitReviewMs;
+  }
+  async function draftFor(who:Principal,id:string,requested:Selection,automatic=false){
     const old=await retired(who,id);
     if(!old||await store.handoffLink(who,id,registration.driverId,'next')||requested.targetAgentId===old.source.agentId)return;
+    if(automatic&&(!hasFreshRateLimit(old)||requested.targetAgentId!==autoTarget))return;
     const selected=approvedTarget(old.proof.scope,requested.targetAgentId),sourceRevision=await store.handoffRevision(who,id);
     if(!selected||sourceRevision===undefined)return;
     const ids=requested.artifactIds??[];
@@ -113,51 +126,75 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
     // Only acknowledged user-visible output. Never import the old prompt, raw tools, or private files.
     const chunks=await store.readOutput(who,id,0);
     const publicSummary=chunks.length?chunks.map(chunk=>chunk.text).join('').slice(0,2400):old.task.summary??'';
-    const request:HandoffRequest={requestId:randomUUID(),reason:'manual',source:{scope:old.proof.scope,sessionId:id,
+    const request:HandoffRequest={requestId:randomUUID(),reason:automatic?'provider-unavailable':'manual',source:{scope:old.proof.scope,sessionId:id,
       agentId:old.source.agentId,configurationRevision:old.configurationRevision,attemptId:old.proof.attemptId,
       revision:sourceRevision,access:old.source.access,publicSummary,artifacts:references.map(({id,sha256})=>({id,sha256}))},target:{
       scope:old.proof.scope,agentId:selected.enrolled.agentId,configurationRevision:selected.enrolled.revision,
       access:selected.enrolled.enforcedAccess},nextInstruction:requested.nextInstruction};
     const plan=await prepareSessionHandoff(request).catch(()=>undefined);
     if(!plan||plan.effectiveAccess!==selected.enrolled.enforcedAccess||closed)return;
-    const now=clock();reaped(now);
+    const expiresAt=clock()+ttl;
+    const draft:Draft={who:Object.freeze({...who}),sourceId:id,receiptId:old.proof.receiptId,driverId:old.task.driverId,
+      request,plan,target:selected.enrolled,expiresAt};
+    return {draft,review:{id:plan.requestId,digest:plan.digest,expiresAt,target:selected.option.label,access:plan.effectiveAccess,
+      summary:plan.previousSummary,instruction:plan.nextInstruction,artifacts:references.map(({name})=>name)}};
+  }
+  async function preview(who:Principal,id:string,requested:Selection){
+    const prepared=await draftFor(who,id,requested);
+    if(!prepared||closed)return;
+    reaped(clock());
     if(drafts.size>=48)return;
-    const expiresAt=now+ttl;
-    drafts.set(plan.requestId,{who:Object.freeze({...who}),sourceId:id,receiptId:old.proof.receiptId,driverId:old.task.driverId,
-      request,plan,target:selected.enrolled,expiresAt});
-    return {id:plan.requestId,digest:plan.digest,expiresAt,target:selected.option.label,access:plan.effectiveAccess,
-      summary:plan.previousSummary,instruction:plan.nextInstruction,artifacts:references.map(({name})=>name)};
+    drafts.set(prepared.draft.plan.requestId,prepared.draft);
+    return prepared.review;
+  }
+  async function commitDraft(who:Principal,id:string,draft:Draft,admit?:(task:Task)=>Promise<boolean>){
+    const old=await retired(who,id);
+    if(!old||old.proof.receiptId!==draft.receiptId||admit&&!await admit(old.task))return;
+    if(draft.plan.reason==='provider-unavailable'&&!hasFreshRateLimit(old))return;
+    const result=await handoffSession(draft.request,await store.handoffPort(who,{
+      retiredOnly:true,
+      admission(plan){
+        if(closed||clock()>=draft.expiresAt||plan.digest!==draft.plan.digest||
+          plan.reason==='provider-unavailable'&&!hasFreshRateLimit(old))return;
+        const source=sourcePolicy(plan.scope,old.configurationRevision);
+        const selected=approvedTarget(plan.scope,plan.targetAgentId);
+        if(!source||source.agentId!==draft.plan.fromAgentId||source.access!==draft.request.source.access||
+          !selected||selected.enrolled!==draft.target||selected.enrolled.revision!==plan.targetConfigurationRevision||
+          selected.enrolled.enforcedAccess!==plan.effectiveAccess)return;
+        return {reviewedDigest:plan.digest,source:{scope:plan.scope,sessionId:id,attemptId:old.proof.attemptId,
+          agentId:source.agentId,driverId:draft.driverId,configurationRevision:old.configurationRevision,access:source.access},
+        target:{scope:plan.scope,agentId:selected.enrolled.agentId,driverId:selected.enrolled.driverId,
+          configurationRevision:selected.enrolled.revision,maximumAccess:selected.enrolled.enforcedAccess,
+          enforcedAccess:selected.enrolled.enforcedAccess}};
+      },
+      async retire(){
+        const proof=await store.acpRetirement(who,id);
+        return proof?.receiptId===draft.receiptId?proof:undefined;
+      },
+    }));
+    return result.state==='queued'?result.receipt.successorId:undefined;
+  }
+  async function coolingDown(who:Principal,sourceRevision:string){
+    return !!autoTarget&&(await store.recentAcpRateLimits(who,ordinaryDriver,sourceRevision,clock()-providerCooldownMs,false)).length>0;
+  }
+  async function proposeRateLimitHandoffs(who:Principal,sourceRevision:string,admit:(task:Task)=>Promise<boolean>){
+    if(closed||!autoTarget)return;
+    const candidates=await store.recentAcpRateLimits(who,ordinaryDriver,sourceRevision,clock()-rateLimitReviewMs,true);
+    for(const id of candidates){
+      if(closed)break;
+      const task=await store.get(who,id);
+      if(!task||!await admit(task))continue;
+      const prepared=await draftFor(who,id,{targetAgentId:autoTarget,nextInstruction:continueUnfinished},true);
+      // This is a proposal, not a dispatch. No generic claim or source approval can start it.
+      if(prepared)await commitDraft(who,id,prepared.draft,admit);
+    }
   }
   async function submit(who:Principal,id:string,selection:{id:string;digest:string}){
     reaped(clock());
     const draft=drafts.get(selection.id);
     if(closed||!draft||!compareOwner(draft.who,who)||draft.sourceId!==id||draft.plan.digest!==selection.digest)return;
     // Same draft clicks share the commit. Across restarts the durable source fence still prevents a second successor.
-    draft.submission??=(async()=>{
-      const old=await retired(who,id);
-      if(!old||old.proof.receiptId!==draft.receiptId)return;
-      const result=await handoffSession(draft.request,await store.handoffPort(who,{
-        retiredOnly:true,
-        admission(plan){
-          if(closed||clock()>=draft.expiresAt||plan.digest!==draft.plan.digest)return;
-          const source=sourcePolicy(plan.scope,old.configurationRevision);
-          const selected=approvedTarget(plan.scope,plan.targetAgentId);
-          if(!source||source.agentId!==draft.plan.fromAgentId||source.access!==draft.request.source.access||
-            !selected||selected.enrolled!==draft.target||selected.enrolled.revision!==plan.targetConfigurationRevision||
-            selected.enrolled.enforcedAccess!==plan.effectiveAccess)return;
-          return {reviewedDigest:plan.digest,source:{scope:plan.scope,sessionId:id,attemptId:old.proof.attemptId,
-            agentId:source.agentId,driverId:draft.driverId,configurationRevision:old.configurationRevision,access:source.access},
-          target:{scope:plan.scope,agentId:selected.enrolled.agentId,driverId:selected.enrolled.driverId,
-            configurationRevision:selected.enrolled.revision,maximumAccess:selected.enrolled.enforcedAccess,
-            enforcedAccess:selected.enrolled.enforcedAccess}};
-        },
-        async retire(){
-          const proof=await store.acpRetirement(who,id);
-          return proof?.receiptId===draft.receiptId?proof:undefined;
-        },
-      }));
-      return result.state==='queued'?result.receipt.successorId:undefined;
-    })();
+    draft.submission??=commitDraft(who,id,draft);
     const pending=draft.submission;
     try{
       const successor=await pending;
@@ -168,5 +205,5 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       return undefined;
     }
   }
-  return Object.freeze({phase,stop,catalog,preview,submit,close(){closed=true;drafts.clear();}});
+  return Object.freeze({phase,stop,catalog,preview,submit,coolingDown,proposeRateLimitHandoffs,close(){closed=true;drafts.clear();}});
 }

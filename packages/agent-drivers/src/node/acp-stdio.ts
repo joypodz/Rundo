@@ -7,7 +7,9 @@ import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
 import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 
-export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;gitRollback?:'exclusive-worktree'}>;
+import {codexFailureClientMeta} from './codex-failure.ts';
+
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:true}>;
 export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
 export const acpAdmissionMs=30_000;
 const invalid=()=>Error('ACP 启动配置无效');
@@ -99,7 +101,8 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
     protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
     return protocol.connectWith(stream,async ctx=>{
       const response=await ctx.request(methods.agent.initialize,{
-        protocolVersion:PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},capabilities:{},
+        protocolVersion:PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},
+        capabilities:option.codexFailureSignal?{_meta:codexFailureClientMeta()}:{},
       },{cancellationSignal:admission,stopWaitingOnCancel:true});
       admission.throwIfAborted();
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');

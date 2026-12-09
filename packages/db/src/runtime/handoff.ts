@@ -74,13 +74,15 @@ export const postgresHandoffMigration=`
 
 export type LocalAcpExitRecord=Readonly<{
   receiptId:string;runId:string;externalId:string;sessionId:string;owner:string;workspace:string;
-  processGroupGone:true;backgroundClear:true;sourceConfigurationRevision?:string;
+  processGroupGone:true;backgroundClear:true;sourceConfigurationRevision?:string;issue?:'rate-limited';
 }>;
+export type RecordedAcpRetirement=HandoffRetirement & {sourceConfigurationRevision?:string;rateLimitedAt?:number};
 export function validLocalAcpExit(who:Principal,proof:LocalAcpExitRecord){
   return proof.owner===who.actor&&uuid.test(proof.runId)&&uuid.test(proof.receiptId)&&
     objectId.test(proof.externalId)&&objectId.test(proof.sessionId)&&workspace.test(proof.workspace)&&
     proof.processGroupGone===true&&proof.backgroundClear===true&&
-    (proof.sourceConfigurationRevision===undefined||/^[a-f0-9]{64}$/.test(proof.sourceConfigurationRevision));
+    (proof.sourceConfigurationRevision===undefined||/^[a-f0-9]{64}$/.test(proof.sourceConfigurationRevision))&&
+    (proof.issue===undefined||proof.issue==='rate-limited'&&proof.sourceConfigurationRevision!==undefined);
 }
 export function acpRetirementMigration(prefix:'runtime_'|'rundo_runtime_'){
   return `CREATE TABLE IF NOT EXISTS ${prefix}acp_retirements (
@@ -93,7 +95,26 @@ export function acpRetirementMigration(prefix:'runtime_'|'rundo_runtime_'){
   CREATE TABLE IF NOT EXISTS ${prefix}acp_retirement_configs (
     task_id TEXT PRIMARY KEY REFERENCES ${prefix}acp_retirements(task_id) ON DELETE CASCADE,
     revision TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS ${prefix}acp_rate_limits (
+    task_id TEXT PRIMARY KEY REFERENCES ${prefix}acp_retirement_configs(task_id) ON DELETE CASCADE,
+    observed_at BIGINT NOT NULL CHECK(observed_at>=0)
   );`;
+}
+
+/** Filter on the exact owner, attempt and enrolled configuration before reading context. */
+export function recentRateLimitSql(prefix:'runtime_'|'rundo_runtime_',due:boolean){
+  const pg=prefix==='rundo_runtime_',param=(n:number)=>pg?'$'+n:'?';
+  return `SELECT t.id FROM ${prefix}acp_rate_limits v
+    JOIN ${prefix}acp_retirement_configs c ON c.task_id=v.task_id
+    JOIN ${prefix}acp_retirements r ON r.task_id=v.task_id
+    JOIN ${prefix}tasks t ON t.id=v.task_id AND t.external_id=r.external_id
+    WHERE t.tenant=${param(1)} AND t.actor=${param(2)} AND t.driver_id=${param(3)}
+      AND c.revision=${param(4)} AND v.observed_at>${param(5)}
+      AND t.cancel_pending=${pg?'false':'0'}
+      ${due?`AND t.channel='web' AND t.state='failed' AND NOT EXISTS
+        (SELECT 1 FROM ${prefix}handoffs h WHERE h.source_id=t.id)`:''}
+      ORDER BY v.observed_at,t.id LIMIT ${due?8:1}`;
 }
 
 type HandoffSeal=Readonly<{
@@ -158,14 +179,14 @@ export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLau
 }
 
 export type HandoffLaunchInput=Readonly<{
-  pin:HandoffLaunchPin;instruction:string;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
+  pin:HandoffLaunchPin;instruction:string;automaticProviderReview?:true;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
 }>;
 
 /** Worker-only read of the sealed payload. Artifact content and paths never enter this envelope. */
 export function approvedLaunchInput(row:LaunchRow|undefined,now:number):HandoffLaunchInput|undefined{
   const pin=approvedLaunchPin(row,now);
   if(!pin||!row)return;
-  const {priorSummary:summary,artifacts}=JSON.parse(row.context) as {priorSummary?:unknown;artifacts?:unknown};
+  const {priorSummary:summary,artifacts,reason}=JSON.parse(row.context) as {priorSummary?:unknown;artifacts?:unknown;reason?:unknown};
   if(typeof summary!=='string'||Buffer.byteLength(summary)>maxHandoffSummaryBytes||
     /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(summary)||!Array.isArray(artifacts)||artifacts.length>12)return;
   const refs:HandoffArtifact[]=[];
@@ -174,7 +195,8 @@ export function approvedLaunchInput(row:LaunchRow|undefined,now:number):HandoffL
       !/^[a-f0-9]{64}$/.test(ref.sha256)||refs.some(item=>item.id===ref.id))return;
     refs.push(Object.freeze({id:ref.id,sha256:ref.sha256}));
   }
-  return Object.freeze({pin,instruction:row.instruction,context:Object.freeze({summary,artifacts:Object.freeze(refs)})});
+  return Object.freeze({pin,instruction:row.instruction,
+    ...(reason==='provider-unavailable'?{automaticProviderReview:true as const}:{}),context:Object.freeze({summary,artifacts:Object.freeze(refs)})});
 }
 
 export type {LaunchRow};

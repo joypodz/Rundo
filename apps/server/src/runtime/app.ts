@@ -103,6 +103,13 @@ export function createRuntimeApp(options:Options){
     ownsHandle:(id:string)=>backend.localHandles().includes(id)}:undefined;
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
     artifacts?async(who,id)=>artifacts.store.list(who,id):undefined,liveSource):undefined;
+  const sourceRevision=handoffSource?.configurationRevision;
+  const queueRateLimitReviews=async()=>{
+    if(sourceRevision&&manualHandoff)await manualHandoff.proposeRateLimitHandoffs(owner,sourceRevision,
+      async task=>!(closed)&&task.channel==='web'&&acceptedRuntimeSource(task,intake.sources)&&
+        !(await controls?.read(owner))?.pauseStarts);
+  };
+  const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
   app.route('/',makeRuntimeTaskRoutes({manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
@@ -153,12 +160,13 @@ export function createRuntimeApp(options:Options){
     notices.kick();
     pumping??=(async()=>{
       await handoff?.poll(owner);
+      await queueRateLimitReviews();
       if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let processed=0;
-      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts)){
         if(closed)break;
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
-        if(starts&&(!acceptsNewRun()||(await controls?.read({tenant,actor}))?.pauseStarts||
+        if(starts&&(!acceptsNewRun()||await primaryCoolingDown()||(await controls?.read({tenant,actor}))?.pauseStarts||
           !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;
         const scope={tenant,actor};
         if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);

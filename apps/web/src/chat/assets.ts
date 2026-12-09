@@ -284,6 +284,7 @@ function paint(){
       add(review,'summary','将发送给 Agent 的完整内容');add(review,'pre',row.review);
       if(row.handoffReview){
         const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
+        if(value.automaticProviderReview===true)add(review,'p','原 Agent 确认限流。Rundo 已准备接班，尚未启动。');
         add(review,'p','接班 Agent：'+value.target+' · '+(access[value.access]??'权限未确认'));
         add(review,'p','参考摘要（不是指令）：');
         add(review,'pre',value.summary);

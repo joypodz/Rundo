@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -231,32 +231,45 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     if(!validLocalAcpExit(who,proof))return false;
     return this.#tx(()=>{
       const source=this.get(who,proof.runId);
+      const receipt=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?')
+        .get(proof.runId,proof.externalId);
       if(!source||!(source.externalId===proof.externalId||source.state==='submitting'&&source.externalId===null)||
         this.sessionNode(who,source.id)?.workspace!==proof.workspace||
-        !this.#db.prepare('SELECT 1 FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(source.id,proof.externalId))
+        typeof receipt?.status!=='string'||proof.issue&&(source.cancelPending!==0||JSON.parse(receipt.status).state!=='failed'))
         return false;
       const inserted=this.#db.prepare(`INSERT OR IGNORE INTO runtime_acp_retirements VALUES(?,?,?,?,?)`)
         .run(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId);
       // Never retrofit a config revision onto an existing, older receipt.
       if(inserted.changes===1&&proof.sourceConfigurationRevision)
         this.#db.prepare('INSERT INTO runtime_acp_retirement_configs VALUES(?,?)').run(source.id,proof.sourceConfigurationRevision);
-      const saved=this.#db.prepare(`SELECT c.revision FROM runtime_acp_retirements r
+      if(inserted.changes===1&&proof.issue)
+        this.#db.prepare('INSERT INTO runtime_acp_rate_limits VALUES(?,?)').run(source.id,this.#now());
+      const saved=this.#db.prepare(`SELECT c.revision,v.observed_at FROM runtime_acp_retirements r
         LEFT JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id
+      LEFT JOIN runtime_acp_rate_limits v ON v.task_id=r.task_id
         WHERE r.task_id=? AND r.external_id=? AND r.workspace=? AND r.session_id=? AND r.receipt_id=?`)
         .get(source.id,proof.externalId,proof.workspace,proof.sessionId,proof.receiptId);
-      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision;
+      return saved!==undefined&&(saved.revision??undefined)===proof.sourceConfigurationRevision&&
+        (saved.observed_at!==null)===(proof.issue==='rate-limited');
     });
   }
-  acpRetirement(who:Principal,id:string):(HandoffRetirement & {sourceConfigurationRevision?:string})|undefined{
+  acpRetirement(who:Principal,id:string):RecordedAcpRetirement|undefined{
     const task=this.get(who,id);
     if(!task?.externalId||!['succeeded','failed','cancelled'].includes(task.state))return;
-    const row=this.#db.prepare(`SELECT r.workspace,r.receipt_id,c.revision FROM runtime_acp_retirements r
-      LEFT JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id WHERE r.task_id=? AND r.external_id=?`)
+    const row=this.#db.prepare(`SELECT r.workspace,r.receipt_id,c.revision,v.observed_at FROM runtime_acp_retirements r
+      LEFT JOIN runtime_acp_retirement_configs c ON c.task_id=r.task_id
+      LEFT JOIN runtime_acp_rate_limits v ON v.task_id=r.task_id WHERE r.task_id=? AND r.external_id=?`)
       .get(id,task.externalId);
     if(typeof row?.workspace!=='string'||typeof row.receipt_id!=='string'||this.sessionNode(who,id)?.workspace!==row.workspace)return;
     return {scope:{tenant:who.tenant,owner:who.actor,threadId:task.thread,workspace:row.workspace},sessionId:id,
       attemptId:task.externalId,receiptId:row.receipt_id,state:'confirmed-stopped',backgroundClear:true,
-      ...(typeof row.revision==='string'?{sourceConfigurationRevision:row.revision}:{})};
+      ...(typeof row.revision==='string'?{sourceConfigurationRevision:row.revision}:{}),
+      ...(typeof row.observed_at==='number'?{rateLimitedAt:row.observed_at}:{})};
+  }
+
+  recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
+    return this.#db.prepare(recentRateLimitSql('runtime_',due)).all(who.tenant,who.actor,driver,revision,since)
+      .map(row=>String(row.id));
   }
 
   handoffRevision(who:Principal,id:string){

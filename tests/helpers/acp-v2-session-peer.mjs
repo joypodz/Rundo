@@ -4,7 +4,8 @@ import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
 const mode=process.argv[2], approvedKey=process.argv[3],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
-const handoff=['handoff-proof','handoff-cancel','handoff-background-cancel','handoff-lose-ack'].includes(mode);
+const rateMode=mode?.startsWith('rate-limit-');
+const handoff=['handoff-rate-target','handoff-proof','handoff-cancel','handoff-background-cancel','handoff-lose-ack'].includes(mode);
 const handoffLog=process.argv[4];
 if(handoff)appendFileSync(handoffLog,JSON.stringify({event:'spawn'})+'\n');
 const sessionId='fixture-session',messageId='fixture-user';
@@ -17,14 +18,16 @@ for await(const line of lines){
   if(request.jsonrpc!=='2.0'){process.exitCode=1;break;}
   if(stage===0&&method==='initialize'&&params.protocolVersion===2){
     if(['proved-terminal','busy-terminal','long-terminal'].includes(mode)&&process.env.PATH!==process.cwd()){process.exitCode=1;break;}
-    send({id,result:{protocolVersion:2,info:{name:'local-fixture',version:'0.0.1'},capabilities:{session:{}}}});
+    const negotiated=rateMode&&mode!=='rate-limit-unnegotiated'&&params.capabilities?._meta?.jetbrains?.air?.capabilities?.includes('sessionFailure');
+    send({id,result:{protocolVersion:2,info:{name:'local-fixture',version:'0.0.1'},capabilities:{session:{}},
+      ...(negotiated?{_meta:{jetbrains:{air:{version:1,capabilities:['sessionFailure']}}}}:{})}});
   }else if(stage===1&&method==='session/new'&&params.cwd===process.cwd()&&
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    params.prompt?.[0]?.text==='synthetic approved text'&&
+    (mode==='handoff-rate-target'?params.prompt?.[0]?.text?.startsWith('请根据已核对的交接摘要'):params.prompt?.[0]?.text==='synthetic approved text')&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
-      ((['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)||handoff&&approvedKey==='durable-fixture')&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
+      ((['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)||(handoff||rateMode)&&approvedKey==='durable-fixture')&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     if(handoff){
       appendFileSync(handoffLog,JSON.stringify({event:'prompt',prompt:params.prompt})+'\n');
       if(mode==='handoff-lose-ack')process.exit(0);
@@ -52,7 +55,14 @@ for await(const line of lines){
     if(mode==='main-worker-boundary')update({sessionUpdate:'agent_thought_chunk',messageId:'fixture-thought',
       content:{type:'text',text:'synthetic private thought marker'}});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
-    if(mode==='rollback-clear'||mode==='rollback-unknown'){
+    if(rateMode){
+      const failure={id:'turn-1:error',revision:1,severity:mode==='rate-limit-warning'?'warning':'error',category:'limit',
+        actions:['retry'],title:'Synthetic private vendor diagnostic'};
+      update({sessionUpdate:'state_update',state:'idle',stopReason:'error',
+        background:mode==='rate-limit-busy'?[{type:'terminal',terminalId:'fixture-bg'}]:[],
+        error:{code:-32603,message:'Synthetic private vendor diagnostic'},
+        _meta:{jetbrains:{air:{version:1,sessionFailure:failure}}}});
+    }else if(mode==='rollback-clear'||mode==='rollback-unknown'){
       appendFileSync('tracked.txt','worker edit\n');
       if(mode==='rollback-clear')
         update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
@@ -72,7 +82,7 @@ for await(const line of lines){
       }
       if(mode==='retirement-open-tool')update({sessionUpdate:'tool_call_update',toolCallId:'still-running',kind:'edit',status:'in_progress'});
       update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
-    }else if(mode==='proved-terminal'||mode==='handoff-proof')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+    }else if(mode==='proved-terminal'||mode==='handoff-proof'||mode==='handoff-rate-target')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
     else if(mode==='chat-lane')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),4000);
     else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});

@@ -297,7 +297,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     const handoffPreview=isHandoff?await config.handoff?.store.handoffReview(who,task.id):undefined;
     const handoffReview=handoffPreview?.pin.actionDigest===task.approval?.actionDigest&&handoffPreview?
       {target:handoffPreview.pin.targetAgentId,access:handoffPreview.pin.effectiveAccess,
-        summary:handoffPreview.context.summary,artifactCount:handoffPreview.context.artifacts.length}:undefined;
+        summary:handoffPreview.context.summary,artifactCount:handoffPreview.context.artifacts.length,
+        ...(handoffPreview.automaticProviderReview?{automaticProviderReview:true}:{})}:undefined;
     const successor=config.handoff?await config.handoff.store.handoffLink(who,task.id,config.handoff.driverId,'next'):undefined;
     const eligible=!isHandoff&&statusDelivery?.sender.available(task.channel)&&statusDelivery.sender.stillBound(task)&&['succeeded','failed','cancelled'].includes(task.state);
     const receipt=eligible?await statusDelivery?.store.view(who,task.id)??null:undefined;

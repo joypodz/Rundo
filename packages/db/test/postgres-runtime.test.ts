@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_acp_rate_limits','rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -1134,4 +1134,53 @@ test('PostgreSQL stop for handoff is fenced by the attached native attempt and s
   assert.equal((await ledger.get(owner,taskId))?.approval.state,'pending');
   assert.equal((await ledger.get(owner,taskId))?.thread,first.thread);
   assert.equal(await app.startHandoff(taskId),'not-started');
+});
+
+test('PostgreSQL restores rate-limit cooldown and one review from sealed, scoped ACP retirement evidence',async t=>{
+  const {createPostgresRuntimeApp}=await import('../../../apps/server/src/runtime/postgres-app.ts');
+  const pg=new PGlite();const closes:Array<()=>Promise<void>>=[];
+  t.after(async()=>{try{await Promise.all(closes.map(close=>close()));}finally{await pg.close();}});
+  await pg.exec(postgresRuntimeMigration);
+  let now=1_000_000;
+  const clock=()=>now,ledger=new PostgresRuntimeRepository(pg,clock);
+  const workspace=handoffScope.workspace,driverId='agent-a',revision=handoffConfigRevision;
+  const row=(await ledger.receive(owner,first,driverId,90_000,{workspace,mode:'direct'})).task;
+  await ledger.decideApproval(owner,row.id,{approvalId:row.approval.id,actionDigest:row.approval.actionDigest,decision:'approve'});
+  assert.equal(await ledger.begin(owner,row.id),true);
+  await ledger.attach(owner,row.id,'rate-limited-source');
+  const proof={owner:owner.actor,workspace,runId:row.id,externalId:'rate-limited-source',sessionId:'source-wire',
+    receiptId:randomUUID(),processGroupGone:true,backgroundClear:true,sourceConfigurationRevision:revision,issue:'rate-limited'} as const;
+  assert.equal(await ledger.recordAcpRetirement(owner,proof),false);
+  assert.equal(await ledger.recordLocalFinal(owner,row.id,proof.externalId,{state:'failed',summary:'confirmed failure'}),true);
+  assert.equal(await ledger.recordAcpRetirement(owner,proof),true);
+  assert.equal(await ledger.recordAcpRetirement(owner,proof),true); // Duplicate must not restart the clock.
+  assert.deepEqual(await ledger.recentAcpRateLimits(other,driverId,revision,now-60_000,false),[]);
+  assert.deepEqual(await ledger.recentAcpRateLimits(owner,driverId,'1'.repeat(64),now-60_000,true),[]);
+  assert.deepEqual(await ledger.recentAcpRateLimits(owner,driverId,revision,now-60_000,true),[row.id]);
+  const target={driverId:'agent-b',agentId:'alternate',revision:'b2'.repeat(32),enforcedAccess:'read' as const,
+    agent:{executable:'/fixture/never-started',cwd:'/fixture/workspace',args:[]},current:()=>true,
+    grant:{owner:owner.actor,workspace,root:'/fixture/workspace'}};
+  const make=()=>createPostgresRuntimeApp({store:pg,owner,clock,ownerToken:'ab'.repeat(32),driverId,
+    handoffSource:{workspace,configurationRevision:revision},hooks:{async bind(){return undefined;},onText(){}},
+    handoffTarget:{driverId:'agent-b',lookupTarget:()=>target,manual:{rateLimitTarget:'alternate',
+      targets:[{id:'alternate',label:'Alternate'}],source:(scope,version)=>scope.workspace===workspace&&version===revision?
+        {agentId:driverId,access:'read'}:undefined}}});
+  const a=make();closes.push(a.close);
+  now+=1_000;
+  await a.pump();
+  const review=await ledger.handoffLink(owner,row.id,target.driverId,'next');
+  assert.ok(review);
+  const pending=await ledger.get(owner,review.id);
+  assert.equal(pending?.approval.state,'pending');
+  assert.equal(pending?.externalId,null);
+  assert.equal(pending?.thread,first.thread);
+  assert.equal((await ledger.handoffReview(owner,review.id))?.automaticProviderReview,true);
+  assert.equal(await a.startHandoff(review.id),'not-started');
+  await a.close();
+  const restarted=make();closes.push(restarted.close);
+  now+=59_000;
+  assert.deepEqual(await ledger.recentAcpRateLimits(owner,driverId,revision,now-60_000,false),[]);
+  await restarted.pump();
+  assert.deepEqual(await ledger.handoffLink(owner,row.id,target.driverId,'next'),review);
+  assert.deepEqual(await ledger.recentAcpRateLimits(owner,driverId,revision,now-900_000,true),[]);
 });

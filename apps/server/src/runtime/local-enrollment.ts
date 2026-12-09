@@ -26,8 +26,8 @@ const localLaunch=z.strictObject({
 const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
-  agent:localLaunch.extend({workspace:identifier,root:localPath,gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional()}),
-  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted')}).optional(),
+  agent:localLaunch.extend({workspace:identifier,root:localPath,gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
+  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional()}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -52,11 +52,12 @@ export async function enrollLocalRuntime(config:unknown){
   const identity=Object.freeze({tenant,actor:owner});
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const targetEntry=parsed.data.handoff;
-  if(targetEntry&&(!entry.handoffExitProof||entry.gitRollback||targetEntry.agentId==='local-acp'||
+  if(Boolean(targetEntry?.onRateLimit)!==Boolean(entry.codexFailureSignal)||
+    targetEntry&&(!entry.handoffExitProof||entry.gitRollback||targetEntry.agentId==='local-acp'||
     targetEntry.executable===entry.executable&&JSON.stringify(targetEntry.args)===JSON.stringify(entry.args)))
     throw new LocalStartupFailure('CONFIG_FIELDS');
   let active=true;
-  async function pin(profile:z.output<typeof localLaunch>&{gitRollback?:'exclusive-worktree'}){
+  async function pin(profile:z.output<typeof localLaunch>&{gitRollback?:'exclusive-worktree';codexFailureSignal?:'air-v1'}){
     const agentIdentity=await startupStep('AGENT_PATH',async()=>{
       if(await realpath(profile.executable)!==profile.executable)throw invalid();
       const stat=await lstat(profile.executable,{bigint:true});
@@ -75,7 +76,8 @@ export async function enrollLocalRuntime(config:unknown){
       }));
     });
     const agent:LocalAgent=Object.freeze({executable:profile.executable,args:Object.freeze([...profile.args]),cwd:entry.root,
-      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,gitRollback:profile.gitRollback});
+      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,gitRollback:profile.gitRollback,
+      ...(profile.codexFailureSignal?{codexFailureSignal:true as const}:{})});
     // Keep the original source revision format for existing exit receipts.
     const configurationRevision=createHash('sha256').update(JSON.stringify([
       'rundo/local-acp-enrollment/v1',tenant,owner,entry.workspace,entry.root,
@@ -83,6 +85,7 @@ export async function enrollLocalRuntime(config:unknown){
       [agentIdentity.dev,agentIdentity.ino,agentIdentity.mode,agentIdentity.mtimeNs,agentIdentity.ctimeNs,agentIdentity.size].map(String),
       agent.args,agent.maxRunMinutes??localAcpRunMinutes.default,agent.gitRollback??null,
       approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
+      ...(profile.codexFailureSignal?[profile.codexFailureSignal]:[]),
     ])).digest('hex');
     function current(){
       if(!active)return false;
@@ -116,7 +119,7 @@ export async function enrollLocalRuntime(config:unknown){
       scope.owner===owner&&scope.workspace===grant.workspace;
     handoffTarget=Object.freeze<HandoffRuntimeRegistration>({driverId:target.driverId,dispatchApproved:true,
       lookupTarget:(scope,id)=>sameScope(scope)&&id===target.agentId&&pinned.current()?target:undefined,
-      manual:Object.freeze({targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
+      manual:Object.freeze({...(targetEntry.onRateLimit?{rateLimitTarget:target.agentId}:{}),targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
         source:(scope,version)=>sameScope(scope)&&version===configurationRevision&&current()?
           {agentId:'local-acp',access:'unrestricted' as const}:undefined})});
   }

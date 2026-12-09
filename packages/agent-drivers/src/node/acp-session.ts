@@ -4,6 +4,7 @@ import {methods} from '@agentclientprotocol/sdk/experimental/v2';
 import type {McpServer} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import {acpAdmissionMs,allowsAcpSession,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
+import {codexFailureWasNegotiated,isConfirmedCodexRateLimit} from './codex-failure.ts';
 import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
 
 export type AcpSessionMcp=Readonly<{url:string;bearer:string}>;
@@ -36,7 +37,7 @@ function firstPrompt(prompt:string,context:AcpHandoffContext|undefined){
 }
 export type AcpToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
 const activityKinds=['read','edit','search','execute','fetch'] as const;
-export type AcpExitEvidence=Readonly<{sessionId:string;processGroupGone:true;backgroundClear:true}>;
+export type AcpExitEvidence=Readonly<{sessionId:string;processGroupGone:true;backgroundClear:true;issue?:'rate-limited'}>;
 export type AcpContextUsage=Readonly<{used:number;size:number;usdMicros?:number}>;
 export type Admission=Readonly<{owner:string;workspace:string;taskId:string;key:string;digest:string}>;
 export type Authorization=(admission:Admission)=>boolean;
@@ -71,11 +72,12 @@ export async function runApprovedAcpTurn(
   const tools=mcpServers(sessionMcp);
   const guard=await workspaceSafetyFuse({owner,workspace,root},active);
   await guard.assertRoot();
-  let scope:string|undefined,foregroundLive=false,groupGone=false,foregroundDrained=false;
+  let scope:string|undefined,foregroundLive=false,groupGone=false,foregroundDrained=false,rateLimited=false;
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
   const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
     if(!await allowsAcpSession(ctx,init,admissionSignal))throw stopUnsafe();
+    const negotiatedFailure=agent.codexFailureSignal===true&&codexFailureWasNegotiated(init._meta);
     const options={stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start({...options,cancellationSignal:admissionSignal});
@@ -161,6 +163,8 @@ export async function runApprovedAcpTurn(
                 [...activity.values()].every(item=>item.closed);
               // Only an attributed ordinary finish or this operator's own cancel can support handoff.
               foregroundDrained=drained&&!retirementActivityIncomplete&&(stopReason!=='cancelled'||operatorCancel);
+              rateLimited=foregroundDrained&&!operatorCancel&&stopReason==='error'&&negotiatedFailure&&
+                isConfirmedCodexRateLimit(update._meta);
               const terminal=drained&&stopReason!=='cancelled';
               return {foregroundEnded:true as const,stopReason,...(terminal?{evidence:{
                 backgroundClear:true as const,assistantTextSeen,
@@ -209,6 +213,6 @@ export async function runApprovedAcpTurn(
     }finally{foregroundLive=false;onForeground?.(undefined);session.dispose();}
   },gate,active,beforeLaunch,proveWorkerExit?()=>{groupGone=true;}:undefined,commitLaunch);
   if(!groupGone||!foregroundDrained||!scope||!keyPattern.test(scope)||!active())return turn;
-  const exit:AcpExitEvidence=Object.freeze({sessionId:scope,processGroupGone:true,backgroundClear:true});
+  const exit:AcpExitEvidence=Object.freeze({sessionId:scope,processGroupGone:true,backgroundClear:true,...(rateLimited?{issue:'rate-limited' as const}:{})});
   return {...turn,exit};
 }

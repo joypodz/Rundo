@@ -17,9 +17,9 @@ const base='/v1/runtime/tasks';
 const instruction='synthetic approved text',artifactBytes='private body must not travel automatically';
 const skip=!['linux','darwin'].includes(process.platform);
 type Row={id:string;state:string;manualHandoff?:boolean;handoffPhase?:string;handoffNext?:{id:string;state:string};
-  handoffReview?:{artifactCount:number;access:string};approval:{id:string;actionDigest:string;state:string}};
+  handoffReview?:{artifactCount:number;access:string;automaticProviderReview?:boolean};approval:{id:string;actionDigest:string;state:string}};
 
-type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel';
+type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel'|'rate-limit-confirmed'|'rate-limit-unnegotiated'|'rate-limit-warning'|'rate-limit-busy';
 async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>,mode:SourceMode='proved-terminal'){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-manual-handoff-')));
   try{await test(await setup(root,mode));}finally{await rm(root,{recursive:true,force:true});}
@@ -30,10 +30,13 @@ async function setup(root:string,mode:SourceMode){
   await mkdir(project,{mode:0o700});await initLocalToken(directory);
   await writeFile(join(project,'evidence.txt'),artifactBytes,{mode:0o600});
   const token=await readLocalToken(directory);
+  const automatic=mode.startsWith('rate-limit-');
   const config={directory,tenant:'fixture',owner:'owner',port:0,artifacts:true,
-    agent:{workspace:'project',root:project,executable,args:[peer,mode,'durable-fixture',sourceLog],searchPath:[project],handoffExitProof:true},
+    agent:{workspace:'project',root:project,executable,args:[peer,mode,'durable-fixture',sourceLog],searchPath:[project],handoffExitProof:true,
+      ...(automatic?{codexFailureSignal:'air-v1' as const}:{})},
     handoff:{policy:'same-host-unrestricted' as const,agentId:'alternate',label:'Alternate ACP',executable,
-      args:[peer,'handoff-proof','durable-fixture',log]},
+      args:[peer,automatic?'handoff-rate-target':'handoff-proof','durable-fixture',log],
+      ...(automatic?{onRateLimit:'review' as const}:{})},
   };
   await writeFile(join(directory,'server.json'),JSON.stringify(config),{mode:0o600});
   return {root,config,log,token,sourceLog};
@@ -62,7 +65,10 @@ async function withServer(test:(arg:{url:string;log:string;sourceLog:string;toke
       expect((await approve(source)).status).toBe(200);
       for(;;){
         const row=await read(source.id);
-        if(row?.handoffPhase===(mode==='proved-terminal'?'ready':'stop-required'))break;
+        if(mode==='rate-limit-confirmed'?!!row?.handoffNext:
+          mode==='rate-limit-busy'?row?.state==='running':
+          mode.startsWith('rate-limit-')?row?.state==='failed':
+          row?.handoffPhase===(mode==='proved-terminal'?'ready':'stop-required'))break;
         await delay(50,undefined,{signal});
       }
       await test({url,source,token,log,sourceLog,send,read,approve,signal});
@@ -165,9 +171,39 @@ it.skipIf(skip)('foreground cancel with remaining background work cannot produce
   await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
 }, 'handoff-background-cancel'),20000);
 
+it.skipIf(skip)('automatically creates just one review for a negotiated rate limit and starts nothing before explicit approval',()=>withServer(async({source,log,send,read,approve,signal})=>{
+  const parent=await read(source.id),pending=await read(parent.handoffNext!.id);
+  expect(parent.state).toBe('failed');
+  expect(pending).toMatchObject({state:'queued',approval:{state:'pending'},
+    handoffReview:{automaticProviderReview:true,artifactCount:0,summary:'fixture output'}});
+  expect(JSON.stringify(pending)).not.toContain('Synthetic private vendor diagnostic');
+  await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+  const extra=await send('',{messageId:crypto.randomUUID(),text:instruction});
+  const {task:next}=await extra.json() as {task:Row};
+  expect((await approve(next)).status).toBe(200);
+  await delay(600,undefined,{signal});
+  expect((await read(next.id)).state).toBe('queued'); // Primary is in cooldown.
+  expect((await read(source.id)).handoffNext?.id).toBe(pending.id);
+  expect((await approve(pending)).status).toBe(200);
+  while((await read(pending.id)).state!=='succeeded')await delay(50,undefined,{signal});
+  const launch=await readFile(log,'utf8');
+  expect(launch.match(/"event":"spawn"/g)).toHaveLength(1);
+  expect(launch).not.toContain(instruction); // The source prompt is not replayed.
+},'rate-limit-confirmed'),20000);
+
+it.skipIf(skip).each(['rate-limit-unnegotiated','rate-limit-warning','rate-limit-busy'] as const)
+  ('does not queue a successor without an attributable, retired rate-limit failure (%s)',mode=>withServer(async({source,log,read,signal})=>{
+    await delay(600,undefined,{signal});
+    expect((await read(source.id)).handoffNext).toBeUndefined();
+    await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+  },mode),20000);
+
 if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
   const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
-  it.each(['/','/chat'])('Chromium stops, reviews and launches a manual handoff in %s',path=>withServer(async({url,source,token,log,read,signal})=>{
+  const browserScenarios=[
+    ['/','handoff-cancel'],['/chat','handoff-cancel'],['/','rate-limit-confirmed'],['/chat','rate-limit-confirmed'],
+  ] as const;
+  it.each(browserScenarios)('Chromium reviews and approves a source in %s (%s)',(path,mode)=>withServer(async({url,source,token,log,read,signal})=>{
     const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
     const browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
     try{
@@ -178,17 +214,22 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
       const prefix=path==='/chat'?'chat-':'';
       await page.goto(url+path);await page.locator('#'+prefix+'token').fill(token);await page.locator('#'+prefix+'connect button').click();
       await page.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
-      await page.getByRole('button',{name:'发起 Agent 接班'}).click();
-      const dialog=page.getByRole('dialog',{name:'发起 Agent 接班'});
-      await dialog.getByRole('button',{name:'确认停止原 Agent'}).waitFor();
-      await dialog.getByRole('button',{name:'关闭'}).click();
-      expect((await read(source.id)).state).toBe('running');
-      await page.getByRole('button',{name:'发起 Agent 接班'}).click();
-      await dialog.getByRole('button',{name:'确认停止原 Agent'}).click();
-      await dialog.getByRole('textbox',{name:'给新 Agent 的指令'}).fill(instruction);
-      await dialog.getByRole('button',{name:'预览接班'}).click();
-      await dialog.getByText('接班 Agent：Alternate ACP · 与原 Agent 相同的主机访问，不是沙盒',{exact:true}).waitFor();
-      await dialog.getByRole('button',{name:'创建待审批接班任务'}).click();
+      if(mode==='rate-limit-confirmed'){
+        await page.getByRole('button',{name:/查看接班任务/}).click();
+        await page.getByText('原 Agent 确认限流。Rundo 已准备接班，尚未启动。',{exact:false}).waitFor();
+      }else{
+        await page.getByRole('button',{name:'发起 Agent 接班'}).click();
+        const dialog=page.getByRole('dialog',{name:'发起 Agent 接班'});
+        await dialog.getByRole('button',{name:'确认停止原 Agent'}).waitFor();
+        await dialog.getByRole('button',{name:'关闭'}).click();
+        expect((await read(source.id)).state).toBe('running');
+        await page.getByRole('button',{name:'发起 Agent 接班'}).click();
+        await dialog.getByRole('button',{name:'确认停止原 Agent'}).click();
+        await dialog.getByRole('textbox',{name:'给新 Agent 的指令'}).fill(instruction);
+        await dialog.getByRole('button',{name:'预览接班'}).click();
+        await dialog.getByText('接班 Agent：Alternate ACP · 与原 Agent 相同的主机访问，不是沙盒',{exact:true}).waitFor();
+        await dialog.getByRole('button',{name:'创建待审批接班任务'}).click();
+      }
       await page.getByRole('button',{name:'批准执行'}).waitFor({state:'visible'});
       await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
       await page.getByRole('button',{name:'批准执行'}).click();
@@ -197,5 +238,5 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
         await delay(50,undefined,{signal});
       }
     }finally{await browser.close();}
-  },'handoff-cancel'),25000);
+  },mode),25000);
 }
