@@ -6,7 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -314,11 +314,15 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')`,
           [id,who.tenant,who.actor,source.channel,source.installation,source.thread,'handoff:'+fence,plan.nextInstruction,binding.targetDriverId]);
         await tx.query('INSERT INTO rundo_runtime_task_workspaces VALUES($1,$2)',[id,plan.scope.workspace]);
-        const digest=createHash('sha256').update(JSON.stringify(['handoff-start',who.tenant,who.actor,id,approval,plan.digest])).digest('hex');
-        await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approval,id,digest,now+900_000]);
+        const context=handoffContext(plan),expiresAt=now+900_000;
+        const digest=handoffStartDigest({tenant:who.tenant,actor:who.actor,workspace:plan.scope.workspace,
+          thread:source.thread,channel:source.channel,installation:source.installation,
+          id,driverId:binding.targetDriverId,instruction:plan.nextInstruction,approvalId:approval,expiresAt,
+          sourceId:source.id,sourceAttempt:plan.fromAttemptId,retirementReceipt:proof.receiptId,planDigest:plan.digest,context});
+        await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approval,id,digest,expiresAt]);
         const updated=await tx.query(`UPDATE rundo_runtime_handoffs SET successor_id=$3,retirement_receipt=$4,context_json=$5
           WHERE source_id=$1 AND fence=$2 AND successor_id IS NULL RETURNING source_id`,
-          [source.id,fence,id,proof.receiptId,handoffContext(plan)]);
+          [source.id,fence,id,proof.receiptId,context]);
         if(updated.rows.length!==1)throw invalid();
         await tx.query("SELECT rundo_runtime_note($1,'handoff','queued')",[source.id]);
         // I/O may have crossed revocation, including after the writes. Throw to roll back.
@@ -328,6 +332,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     });
   }
 
+  /** Worker-only projection; does not claim or start a successor. */
+  async handoffLaunchPin(who:Principal,id:string){
+    const {rows}=await this.#db.query<LaunchRow>(launchPinSql('rundo_runtime_'),key(who,id));
+    return approvedLaunchPin(rows[0],this.#clock());
+  }
   async #now(tx:Query){
     const requested=this.#clock();
     if(!Number.isSafeInteger(requested)||requested<0||requested>Number.MAX_SAFE_INTEGER-86_400_000)throw invalid();

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {checkHandoffAdmission,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
+import {checkHandoffAdmission,type HandoffAccess,type HandoffLaunchPin,type HandoffAdmission,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 
 export type HandoffAuthority=Readonly<{
@@ -87,3 +87,61 @@ export function acpRetirementMigration(prefix:'runtime_'|'rundo_runtime_'){
     revision TEXT NOT NULL
   );`;
 }
+
+type HandoffSeal=Readonly<{
+  tenant:string;actor:string;thread:string;workspace:string;channel:string;installation:string;
+  id:string;driverId:string;instruction:string;approvalId:string;expiresAt:number;
+  sourceId:string;sourceAttempt:string;retirementReceipt:string;planDigest:string;context:string;
+}>;
+type LaunchRow=Omit<HandoffSeal,'expiresAt'> & {expiresAt:number|string;
+  targetDriver:string;actionDigest:string;watermark:number|string};
+
+export function handoffStartDigest(data:HandoffSeal){
+  return createHash('sha256').update(JSON.stringify(['rundo/handoff-start/v2',data.tenant,data.actor,data.thread,
+    data.workspace,data.channel,data.installation,data.id,data.driverId,data.instruction,data.approvalId,data.expiresAt,
+    data.sourceId,data.sourceAttempt,data.retirementReceipt,data.planDigest,data.context])).digest('hex');
+}
+
+/** Query all fields in one snapshot; callers must not stitch an approval onto a later task read. */
+export function launchPinSql(prefix:'runtime_'|'rundo_runtime_'){
+  const postgres=prefix==='rundo_runtime_',parameters=postgres?['$1','$2','$3']:['?','?','?'];
+  const workspaces=postgres?'task_workspaces':'session_nodes';
+  return `SELECT t.tenant,t.actor,t.thread,t.channel,t.installation,t.id,t.driver_id AS "driverId",
+    t.text AS instruction,w.workspace,h.target_driver AS "targetDriver",h.source_id AS "sourceId",
+    h.source_attempt AS "sourceAttempt",h.retirement_receipt AS "retirementReceipt",h.plan_digest AS "planDigest",
+    h.context_json AS context,a.id AS "approvalId",a.expires_at AS "expiresAt",a.action_digest AS "actionDigest",c.watermark
+    FROM ${prefix}tasks t JOIN ${prefix}handoffs h ON h.successor_id=t.id
+    JOIN ${prefix}approvals a ON a.task_id=t.id
+    JOIN ${prefix}${workspaces} w ON w.task_id=t.id
+    JOIN ${prefix}tasks old ON old.id=h.source_id AND old.tenant=t.tenant AND old.actor=t.actor
+      AND old.thread=t.thread AND old.channel=t.channel AND old.installation=t.installation AND old.external_id=h.source_attempt
+    JOIN ${prefix}acp_retirements r ON r.task_id=old.id AND r.external_id=h.source_attempt
+      AND r.receipt_id=h.retirement_receipt AND r.workspace=w.workspace
+    JOIN ${prefix}acp_retirement_configs ec ON ec.task_id=old.id
+    JOIN ${prefix}clock c ON c.singleton=1
+    WHERE t.tenant=${parameters[0]} AND t.actor=${parameters[1]} AND t.id=${parameters[2]}
+      AND t.state IN ('queued','submitting') AND t.cancel_pending=${postgres?'false':'0'} AND t.external_id IS NULL
+      AND old.state IN ('succeeded','failed','cancelled') AND a.state='approved'`;
+}
+
+export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLaunchPin|undefined{
+  if(!row||row.driverId!==row.targetDriver||!workspace.test(row.workspace)||!uuid.test(row.id)||
+    !uuid.test(row.approvalId)||!Number.isSafeInteger(now)||now<0)return;
+  const expiresAt=Number(row.expiresAt),watermark=Number(row.watermark);
+  if(!Number.isSafeInteger(expiresAt)||!Number.isSafeInteger(watermark)||expiresAt<=Math.max(now,watermark)||
+    typeof row.context!=='string'||row.context.length>10_000||handoffStartDigest({...row,expiresAt})!==row.actionDigest)return;
+  try{
+    const value=JSON.parse(row.context) as {targetAgentId:string;targetConfigurationRevision:string;effectiveAccess:HandoffAccess};
+    if(typeof value?.targetAgentId!=='string'||!objectId.test(value.targetAgentId)||
+      typeof value.targetConfigurationRevision!=='string'||!objectId.test(value.targetConfigurationRevision)||
+      !['read','approved-writes','unrestricted'].includes(value.effectiveAccess))return;
+    // No task text, previous summary, credentials, or artifacts in this metadata.
+    return Object.freeze({scope:Object.freeze({tenant:row.tenant,owner:row.actor,threadId:row.thread,workspace:row.workspace}),
+      taskId:row.id,planDigest:row.planDigest,targetDriverId:row.driverId,targetAgentId:value.targetAgentId,
+      targetConfigurationRevision:value.targetConfigurationRevision,effectiveAccess:value.effectiveAccess,
+      approvalId:row.approvalId,actionDigest:row.actionDigest,expiresAt,
+      instructionDigest:createHash('sha256').update(row.instruction).digest('hex')});
+  }catch{return;}
+}
+
+export type {LaunchRow};

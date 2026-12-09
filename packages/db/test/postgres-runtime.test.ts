@@ -870,7 +870,16 @@ test('PostgreSQL handoff commits one pending successor and replays after the sto
       targetConfigurationRevision:'cfg-b',effectiveAccess:'read',reason:'manual',priorSummary:'approved public summary',artifacts:[{id:artifact.id,sha256:artifact.sha256}]});
     assert.equal((await repo.timeline(owner,input.source.sessionId)).filter(item=>item.kind==='handoff').length,1);
     const gate=next.approval;assert.equal(gate.state,'pending');
+    assert.equal(await repo.handoffLaunchPin(owner,id),undefined);
     await repo.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    const pin=await repo.handoffLaunchPin(owner,id);
+    assert.equal(pin?.actionDigest,gate.actionDigest);
+    assert.equal(pin?.targetConfigurationRevision,'cfg-b');
+    assert.equal(pin?.effectiveAccess,'read');
+    assert.equal(await repo.handoffLaunchPin(other,id),undefined);
+    await pg.query('UPDATE rundo_runtime_approvals SET expires_at=expires_at+1000 WHERE id=$1',[gate.id]);
+    assert.equal(await repo.handoffLaunchPin(owner,id),undefined);
+    await pg.query('UPDATE rundo_runtime_approvals SET expires_at=$1 WHERE id=$2',[gate.expiresAt,gate.id]);
     assert.equal(await repo.begin(owner,id),false);
     assert.equal((await repo.due('agent-b')).some(task=>task.id===id),false);
     await pg.close();pg=new PGlite(root);

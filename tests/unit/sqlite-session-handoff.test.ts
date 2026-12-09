@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
-import {handoffSession,prepareSessionHandoff,type HandoffPort,type HandoffRequest,type HandoffPlan,type HandoffAdmission} from '../../packages/core/src/index.ts';
+import {handoffSession,matchesHandoffLaunch,prepareSessionHandoff,type HandoffPort,type HandoffRequest,type HandoffPlan,type HandoffAdmission} from '../../packages/core/src/index.ts';
 import {SqliteRuntimeArtifacts} from '../../packages/db/src/runtime/artifacts.ts';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
 
@@ -70,7 +70,28 @@ it('persists one pending successor and timeline atomically; retries across ledge
       priorSummary:'reviewed context only',artifacts:[{id:artifact.id,sha256:artifact.sha256}]});
     expect(String(context)).not.toContain('private artifact bytes');
     const gate=next.approval!;
+    expect(ledger.handoffLaunchPin(owner,id)).toBeUndefined();
     ledger.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    const pin=ledger.handoffLaunchPin(owner,id)!;
+    expect(pin).toMatchObject({scope,taskId:id,targetAgentId:'agent-b',targetConfigurationRevision:'settings-b',
+      effectiveAccess:'read',approvalId:gate.id,actionDigest:gate.actionDigest});
+    expect(JSON.stringify(pin)).not.toMatch(/reviewed context|new approved task instruction|private artifact/);
+    const observation={scope,taskId:id,idempotencyKey:id+':start',planDigest:result.receipt.digest,driverId:'agent-b',agentId:'agent-b',
+      configurationRevision:'settings-b',enforcedAccess:'read' as const,approvalId:gate.id,actionDigest:gate.actionDigest,
+      instructionDigest:pin.instructionDigest};
+    expect(matchesHandoffLaunch(pin,observation,gate.expiresAt-1)).toBe(true);
+    expect(matchesHandoffLaunch(pin,observation,gate.expiresAt)).toBe(false);
+    expect(matchesHandoffLaunch(pin,{...observation,enforcedAccess:'unrestricted'},gate.expiresAt-1)).toBe(false);
+    expect(matchesHandoffLaunch(pin,{...observation,configurationRevision:'changed'},gate.expiresAt-1)).toBe(false);
+    expect(matchesHandoffLaunch(pin,{...observation,idempotencyKey:'other:start'},gate.expiresAt-1)).toBe(false);
+    expect(ledger.handoffLaunchPin({...owner,actor:'another'},id)).toBeUndefined();
+    db.prepare('UPDATE runtime_handoffs SET context_json=? WHERE successor_id=?').run(
+      JSON.stringify({...JSON.parse(String(context)),effectiveAccess:'unrestricted'}),id);
+    expect(ledger.handoffLaunchPin(owner,id)).toBeUndefined();
+    db.prepare('UPDATE runtime_handoffs SET context_json=? WHERE successor_id=?').run(String(context),id);
+    db.prepare('UPDATE runtime_tasks SET text=? WHERE id=?').run('changed after review',id);
+    expect(ledger.handoffLaunchPin(owner,id)).toBeUndefined();
+    db.prepare('UPDATE runtime_tasks SET text=? WHERE id=?').run(request.nextInstruction,id);
     expect(ledger.begin(owner,id)).toBe(false);
     expect(ledger.due('agent-b').some(job=>job.id===id)).toBe(false);
     db.close();db=new DatabaseSync(join(root,'runtime.sqlite'));ledger=new SqliteRuntimeLedger(db);

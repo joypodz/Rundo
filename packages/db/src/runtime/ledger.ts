@@ -6,7 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,type LocalAcpExitRecord,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -328,17 +328,27 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
           permitted.binding.targetDriverId,900_000,{mode:'direct',workspace:plan.scope.workspace});
         const gate=created.task.approval;
         if(created.duplicate||!gate)throw error();
-        const actionDigest=hash(['handoff-start',gate.actionDigest,plan.digest]);
+        const context=handoffContext(plan);
+        const actionDigest=handoffStartDigest({tenant:who.tenant,actor:who.actor,workspace:plan.scope.workspace,
+          thread:permitted.source.thread,channel:permitted.source.channel,installation:permitted.source.installation,
+          id:created.task.id,driverId:permitted.binding.targetDriverId,instruction:created.task.text,
+          approvalId:gate.id,expiresAt:gate.expiresAt,sourceId:plan.fromSessionId,sourceAttempt:plan.fromAttemptId,
+          retirementReceipt:proof.receiptId,planDigest:plan.digest,context});
         this.#db.prepare('UPDATE runtime_approvals SET action_digest=? WHERE id=?').run(actionDigest,gate.id);
         if(this.#db.prepare(`UPDATE runtime_handoffs SET successor_id=?,retirement_receipt=?,context_json=?
           WHERE source_id=? AND fence=? AND successor_id IS NULL`)
-          .run(created.task.id,proof.receiptId,handoffContext(plan),plan.fromSessionId,fence).changes!==1)throw error();
+          .run(created.task.id,proof.receiptId,context,plan.fromSessionId,fence).changes!==1)throw error();
         this.#db.prepare(`INSERT INTO runtime_timeline
           SELECT ?,1+COALESCE(MAX(seq),0),'handoff','queued',? FROM runtime_timeline WHERE task_id=?`)
           .run(plan.fromSessionId,this.#now(),plan.fromSessionId);
         return {digest:plan.digest,threadId:permitted.source.thread,successorId:created.task.id};
       }),
     });
+  }
+  /** Worker-only projection; does not claim or start a successor. */
+  handoffLaunchPin(who:Principal,id:string){
+    const row=this.#db.prepare(launchPinSql('runtime_')).get(...whoKey(who,id)) as LaunchRow|undefined;
+    return approvedLaunchPin(row,this.#clock());
   }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');

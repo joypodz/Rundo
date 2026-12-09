@@ -38,3 +38,4 @@ export {handoffSession,prepareSessionHandoff,maxHandoffSummaryBytes,
   type HandoffRetirement,type HandoffReceipt,type HandoffArtifact,type HandoffAccess} from './session/handoff.ts';
 export {checkHandoffAdmission,type HandoffAdmission} from './session/handoff-admission.ts';
 export {createProviderBreaker,providerCooldownMs,type ProviderFailure,type ProviderAvailability} from './routing/provider-breaker.ts';
+export {matchesHandoffLaunch,type HandoffLaunchPin} from './session/handoff-admission.ts';

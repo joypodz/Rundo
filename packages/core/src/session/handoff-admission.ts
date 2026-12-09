@@ -38,3 +38,22 @@ export function checkHandoffAdmission(plan:HandoffPlan,facts:HandoffAdmission|un
     target.enforcedAccess!==plan.effectiveAccess)return;
   return Object.freeze({sourceDriverId:source.driverId,targetDriverId:target.driverId});
 }
+
+export type HandoffLaunchPin=Readonly<{
+  scope:HandoffScope;taskId:string;planDigest:string;targetDriverId:string;targetAgentId:string;
+  targetConfigurationRevision:string;effectiveAccess:HandoffAccess;
+  approvalId:string;actionDigest:string;expiresAt:number;instructionDigest:string;
+}>;
+
+/** Compare a fresh ledger projection with facts from an independently enforcing runner.
+ * This does not issue a reservation, grant authority to spawn, or trust Client input. */
+export function matchesHandoffLaunch(pin:HandoffLaunchPin,observation:Readonly<{
+  scope:HandoffScope;taskId:string;idempotencyKey:string;planDigest:string;driverId:string;agentId:string;
+  configurationRevision:string;enforcedAccess:HandoffAccess;approvalId:string;actionDigest:string;instructionDigest:string;
+}>,now:number){
+  return Number.isSafeInteger(now)&&now>=0&&now<pin.expiresAt&&sameScope(pin.scope,observation.scope)&&
+    pin.taskId===observation.taskId&&observation.idempotencyKey===pin.taskId+':start'&&
+    pin.planDigest===observation.planDigest&&pin.targetDriverId===observation.driverId&&pin.targetAgentId===observation.agentId&&
+    pin.targetConfigurationRevision===observation.configurationRevision&&pin.effectiveAccess===observation.enforcedAccess&&
+    pin.approvalId===observation.approvalId&&pin.actionDigest===observation.actionDigest&&pin.instructionDigest===observation.instructionDigest;
+}
