@@ -4,7 +4,7 @@ import {TunnelAuthorizationError,type tunnelClient,type TunnelCommand} from './s
 import type {RelayJournal,WatchCheckpoint} from './tunnel-journal.ts';
 import {tunnelBatchSender,tunnelOutbox} from './tunnel-outbox.ts';
 
-type Transport=ReturnType<typeof tunnelClient>;
+type Transport=Pick<ReturnType<typeof tunnelClient>,'stream'|'post'>;
 type Decision='refused'|'accepted';
 type Observation='running'|'succeeded'|'failed'|'cancelled';
 type ReadObservation=()=>Promise<Observation|undefined>;

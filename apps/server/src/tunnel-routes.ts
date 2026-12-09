@@ -1,4 +1,5 @@
 import {deviceEventKinds,deviceTunnelCommandKinds} from '@rundo/protocol';
+import {randomBytes} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
@@ -29,7 +30,7 @@ async function bounded<T>(signal:AbortSignal,work:()=>Promise<T>){
 }
 
 export function makeStoredTunnelRoutes(store:TunnelStore,interval=100){
-  return makeTunnelRoutes({
+  const app=makeTunnelRoutes({
     async authenticate(header){return store.authenticate(header);},
     async subscribe(lease,after,signal){
       const initial=await store.after(lease,after);
@@ -50,6 +51,35 @@ export function makeStoredTunnelRoutes(store:TunnelStore,interval=100){
     },
     async post(lease,events){return store.accept(lease,events);},
   });
+  const readiness='/api/tunnel/readiness';
+  const ticket=z.string().regex(/^[a-f0-9]{32}$/);
+  const report=z.strictObject({v:z.literal(1),nodeId:key,leaseId:key,challenge:ticket,
+    taskIds:z.array(z.uuid().refine(id=>id===id.toLowerCase())).max(32).refine(ids=>new Set(ids).size===ids.length)});
+  app.use(readiness+'*',async(c,next)=>{
+    c.header('Cache-Control','no-store');c.header('X-Content-Type-Options','nosniff');return next();
+  });
+  app.use(readiness+'*',bodyLimit({maxSize:2048,onError:c=>c.json({error:'设备就绪报告过大'},413)}));
+  app.post(readiness+'/challenge',async c=>{
+    try{
+      const caller=await store.authenticate(c.req.header('Authorization')??'');
+      if(!caller)return c.json({error:'设备未获授权'},401);
+      const challenge=randomBytes(16).toString('hex');
+      if(!await store.issueReadiness(caller,challenge))return c.json({error:'设备租约不可用'},409);
+      return c.json({v:1,nodeId:caller.nodeId,leaseId:caller.leaseId,challenge});
+    }catch{return c.json({error:'设备就绪请求未确认'},503);}
+  });
+  app.post(readiness,async c=>{
+    try{
+      const caller=await store.authenticate(c.req.header('Authorization')??'');
+      if(!caller)return c.json({error:'设备未获授权'},401);
+      const value=report.safeParse(await c.req.json().catch(()=>null));
+      if(!value.success)return c.json({error:'设备就绪报告格式无效'},400);
+      if(value.data.nodeId!==caller.nodeId||value.data.leaseId!==caller.leaseId)return c.json({error:'设备未获授权'},403);
+      if(!await store.attestReadiness(caller,value.data.challenge,value.data.taskIds))return c.json({error:'设备就绪报告未确认'},409);
+      return c.json({v:1,accepted:true});
+    }catch{return c.json({error:'设备就绪报告未确认'},503);}
+  });
+  return app;
 }
 
 const valid=(lease:Lease,signal:AbortSignal)=>bounded(signal,async()=>lease.valid()).catch(()=>false);

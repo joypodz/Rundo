@@ -12,6 +12,8 @@ const assertAuthorized=(response:Response)=>{
   if(response.status===401||response.status===403)throw new TunnelAuthorizationError();
 };
 const bytesLimit=256*1024,maxFrame=8192,maxFrames=128;
+const ticket=/^[a-f0-9]{32}$/;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 function command(value:unknown,seq:number,scope:Scope):TunnelCommand{
   if(!value||typeof value!=='object'||Array.isArray(value))throw fail();
@@ -28,7 +30,36 @@ export function tunnelClient(origin:string,scope:Scope,token:string,request:type
     typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))throw fail();
   const destination=host.origin;const bound={nodeId:scope.nodeId,leaseId:scope.leaseId};
   const authorization='Bearer '+token;
+  async function readinessReply(path:'/challenge'|'',body:object,signal:AbortSignal){
+    const reply=await request(destination+'/api/tunnel/readiness'+path,{method:'POST',redirect:'error',cache:'no-store',
+      headers:{authorization,'content-type':'application/json'},signal:AbortSignal.any([signal,AbortSignal.timeout(2000)]),body:JSON.stringify(body)});
+    const reader=reply.body?.getReader();
+    try{
+      assertAuthorized(reply);
+      if(!reply.ok||!reader)throw fail();
+      const decoder=new TextDecoder('utf-8',{fatal:true});let text='',size=0;
+      for(;;){
+        const {done,value}=await reader.read();if(done)break;
+        size+=value.byteLength;if(size>512)throw fail();
+        text+=decoder.decode(value,{stream:true});
+      }
+      const value=JSON.parse(text+decoder.decode()) as Record<string,unknown>;
+      if(!value||typeof value!=='object'||Array.isArray(value)||value.v!==1)throw fail();
+      return value;
+    }finally{void reader?.cancel().catch(()=>{});}
+  }
   return {
+    async readinessChallenge(signal:AbortSignal){
+      const value=await readinessReply('/challenge',{},signal);
+      if(Object.keys(value).length!==4||value.nodeId!==bound.nodeId||value.leaseId!==bound.leaseId||
+        typeof value.challenge!=='string'||!ticket.test(value.challenge))throw fail();
+      return value.challenge;
+    },
+    async reportReadiness(challenge:string,taskIds:readonly string[],signal:AbortSignal){
+      if(!ticket.test(challenge)||!Array.isArray(taskIds)||taskIds.length>32||new Set(taskIds).size!==taskIds.length||!taskIds.every(id=>uuid.test(id)))throw fail();
+      const result=await readinessReply('',{v:1,...bound,challenge,taskIds},signal);
+      if(Object.keys(result).length!==2||result.accepted!==true)throw fail();
+    },
     async *stream(after:number,stop?:AbortSignal){
       if(!number(after))throw fail();
       const attempt=new AbortController();

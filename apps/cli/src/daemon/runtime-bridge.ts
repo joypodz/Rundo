@@ -99,3 +99,20 @@ export function daemonRuntimeLaunch(port:string,token:string){
     return status.cancellationRequested||status.state==='cancelled'?'refused':'accepted';
   };
 }
+
+/** Test exact local launch bindings without resolving prompts or consuming approvals. */
+export function daemonRuntimePreflight(port:string,token:string){
+  const target=runtimeTarget(port,token);
+  return async(bindings:readonly (LocalLaunchGrant&{taskId:string})[]):Promise<string[]>=>{
+    if(!Array.isArray(bindings)||bindings.length>32||bindings.some(binding=>!localTaskId(binding.taskId)||
+      !localLaunchGrant({approvalId:binding.approvalId,actionDigest:binding.actionDigest})))return [];
+    const requested=new Set(bindings.map(binding=>binding.taskId));
+    if(requested.size!==bindings.length)return [];
+    const safe=bindings.map(({taskId,approvalId,actionDigest})=>({taskId,approvalId,actionDigest}));
+    const result=await localRequest(target,'/v1/runtime/tasks/device-preflight',{bindings:safe});
+    const ready=result?.body?.readyTaskIds;
+    if(result?.status!==200||!Array.isArray(ready)||ready.length>requested.size||new Set(ready).size!==ready.length||
+      !ready.every(id=>typeof id==='string'&&requested.has(id)))return [];
+    return ready as string[];
+  };
+}

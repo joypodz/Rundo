@@ -1,6 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from '@rundo/protocol';
-import {summarizeTunnelTask,tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,tunnelLeaseWindowMs as windowMs,
+import {deviceReadiness,taskReadiness,readinessMigration,readinessTasks,readinessTicket,readinessTicketMs,type ReadinessRow,summarizeTunnelTask,tunnelCommands as commands,tunnelDigest as digest,tunnelEvents as events,tunnelFailure as failure,tunnelLeaseWindowMs as windowMs,
   tunnelSecret as secret,tunnelSlug as slug,tunnelValidSequence as validSeq,type TunnelScope,type TunnelCommand,type TunnelEvent,type TunnelStore,type TunnelTaskMetadata} from './tunnel-contract.ts';
 export type {TunnelScope,TunnelCommand,TunnelEvent,TunnelLease,TunnelStore} from './tunnel-contract.ts';
 
@@ -35,7 +35,8 @@ export class SqliteTunnelStore implements TunnelStore{
       CREATE TABLE IF NOT EXISTS tunnel_events(
         node TEXT NOT NULL,lease TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,task TEXT NOT NULL,
         PRIMARY KEY(node,lease,seq)
-      ) WITHOUT ROWID;`);
+      ) WITHOUT ROWID;
+      ${readinessMigration}`);
   }
   #tx<T>(operation:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
@@ -58,6 +59,7 @@ export class SqliteTunnelStore implements TunnelStore{
       const args=[String(row.node),String(row.lease)] as const;
       this.#db.prepare('DELETE FROM tunnel_events WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_observations WHERE node=? AND lease=?').run(...args);
+      this.#db.prepare('DELETE FROM tunnel_readiness WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_commands WHERE node=? AND lease=?').run(...args);
       this.#db.prepare('DELETE FROM tunnel_command_receipts WHERE node=? AND lease=?').run(...args);
       // Keep token hashes as tombstones so a stale token or lease cannot be reissued.
@@ -100,12 +102,43 @@ export class SqliteTunnelStore implements TunnelStore{
     return this.#tx(()=>{
       const now=this.#clock();
       this.#purgeExpired(now);
-      const rows=this.#db.prepare(`SELECT l.node AS nodeId,l.lease AS leaseId,l.expires AS expiresAt,o.last_seen AS lastSeen
+      const rows=this.#db.prepare(`SELECT l.node AS nodeId,l.lease AS leaseId,l.expires AS expiresAt,o.last_seen AS lastSeen,r.observed_at,r.task_ids
         FROM tunnel_leases l JOIN tunnel_owner_bindings a ON a.node=l.node AND a.lease=l.lease
         LEFT JOIN tunnel_observations o ON o.node=l.node AND o.lease=l.lease
+        LEFT JOIN tunnel_readiness r ON r.node=l.node AND r.lease=l.lease
         WHERE a.tenant=? AND a.actor=? AND l.revoked=0 AND l.expires>? ORDER BY l.node,l.lease LIMIT 64`)
-        .all(owner.tenant,owner.actor,now) as unknown as Array<{nodeId:string;leaseId:string;expiresAt:number;lastSeen:number|null}>;
-      return rows.map(row=>({...row,observedAgeMs:row.lastSeen===null?null:now-row.lastSeen}));
+        .all(owner.tenant,owner.actor,now) as unknown as Array<{nodeId:string;leaseId:string;expiresAt:number;lastSeen:number|null}&ReadinessRow>;
+      return rows.map(row=>({nodeId:row.nodeId,leaseId:row.leaseId,expiresAt:row.expiresAt,lastSeen:row.lastSeen,
+        observedAgeMs:row.lastSeen===null?null:now-row.lastSeen,...deviceReadiness(row,now)}));
+    });
+  }
+  issueReadiness(scope:TunnelScope,challenge:string){
+    if(!readinessTicket(challenge))throw failure();
+    return this.#tx(()=>{
+      const now=this.#clock(),key=this.#scope(scope);
+      if(!this.#valid(scope,now)||!this.#db.prepare('SELECT 1 FROM tunnel_owner_bindings WHERE node=? AND lease=?').get(...key))return false;
+      this.#db.prepare(`INSERT INTO tunnel_readiness(node,lease,ticket_hash,ticket_until) VALUES (?,?,?,?)
+        ON CONFLICT(node,lease) DO UPDATE SET ticket_hash=excluded.ticket_hash,ticket_until=excluded.ticket_until`)
+        .run(...key,digest(challenge),now+readinessTicketMs);
+      return true;
+    });
+  }
+  attestReadiness(scope:TunnelScope,challenge:string,taskIds:readonly string[]){
+    if(!readinessTicket(challenge)||!readinessTasks(taskIds))throw failure();
+    return this.#tx(()=>{
+      const now=this.#clock();
+      if(!this.#valid(scope,now))return false;
+      return this.#db.prepare(`UPDATE tunnel_readiness SET ticket_hash=NULL,ticket_until=NULL,observed_at=?,task_ids=?
+        WHERE node=? AND lease=? AND ticket_hash=? AND ticket_until>?`)
+        .run(now,JSON.stringify(taskIds),...this.#scope(scope),digest(challenge),now).changes===1;
+    });
+  }
+  ownerReadiness(owner:Principal,scope:TunnelScope,taskId:string){
+    return this.#tx(()=>{
+      const now=this.#clock();
+      if(!readinessTasks([taskId])||!this.#valid(scope,now)||!this.#owned(owner,scope))return;
+      const row=this.#db.prepare('SELECT observed_at,task_ids FROM tunnel_readiness WHERE node=? AND lease=?').get(...this.#scope(scope)) as ReadinessRow|undefined;
+      return taskReadiness(row,now,taskId);
     });
   }
   ownerTaskStatus(owner:Principal,scope:TunnelScope,taskId:string):TunnelTaskMetadata|undefined{

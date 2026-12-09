@@ -25,6 +25,13 @@ export function deviceOwnerRoutes(store:TunnelStore,ledger:Readonly<{get(who:Pri
   });
   app.use(endpoint+'*',bodyLimit({maxSize:4096,onError:c=>c.json({error:'请求过大'},413)}));
   app.get(endpoint,async c=>c.json({devices:await store.ownerStatus(c.get('owner'))}));
+  app.get(endpoint+'/:nodeId/:leaseId/tasks/:taskId/readiness',async c=>{
+    const scope=scoped.safeParse({nodeId:c.req.param('nodeId'),leaseId:c.req.param('leaseId')});
+    const id=z.uuid().safeParse(c.req.param('taskId')),owner=c.get('owner');
+    if(!scope.success||!id.success||!await ledger.get(owner,id.data))return c.json({error:'设备任务不可用'},404);
+    const readiness=await store.ownerReadiness(owner,scope.data,id.data);
+    return readiness?c.json({readiness}):c.json({error:'设备任务不可用'},404);
+  });
   app.get(endpoint+'/:nodeId/:leaseId/tasks/:taskId',async c=>{
     const scope=scoped.safeParse({nodeId:c.req.param('nodeId'),leaseId:c.req.param('leaseId')});
     const id=z.uuid().safeParse(c.req.param('taskId'));

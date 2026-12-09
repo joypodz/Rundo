@@ -43,7 +43,15 @@ try{
   const details=page.locator('#settings-connections');
   if(await details.getAttribute('open')===null)await details.locator('summary').click();
   const read=page.getByRole('button',{name:'查看 synthetic-device 的当前任务状态'});
+  const ready=page.getByRole('button',{name:'核对 synthetic-device 的任务绑定'});
   const report=page.locator('#device-task-feedback');
+  await ready.click();
+  await report.getByText('曾连接不等于可执行',{exact:false}).waitFor();
+  const challenge='c9'.repeat(16);
+  assert.equal(tunnel.issueReadiness(scope,challenge),true);
+  assert.equal(tunnel.attestReadiness(scope,challenge,[task.id]),true);
+  await ready.click();
+  await report.getByText('本机绑定就绪；没有发送执行命令',{exact:false}).waitFor();
   await read.click();
   await report.getByText('命令回执 已接单；最后报告 未知',{exact:false}).waitFor();
   assert.equal(tunnel.accept(scope,[{seq:2,kind:'running',taskId:task.id}]),2);
@@ -56,5 +64,5 @@ try{
   assert.equal((await send(ep+'/revoke',scope)).status,200);
   await read.click();
   await report.getByText('未能读取当前任务',{exact:false}).waitFor();
-  console.log('Cloud Chromium: device receipt and execution state were separate; revoked status cleared.');
+  console.log('Cloud Chromium: readiness, receipt and execution state were separate; revoked status cleared.');
 }finally{await browser?.close();await server.close();db.close();}

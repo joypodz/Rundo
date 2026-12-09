@@ -178,6 +178,23 @@ export function makeRuntimeTaskRoutes(config:Config){
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
     operatorSettings:{agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
+  const deviceProbe=z.strictObject({bindings:z.array(z.strictObject({taskId:id,approvalId:id,actionDigest:hash})).max(32)
+    .refine(items=>new Set(items.map(item=>item.taskId)).size===items.length)});
+  app.post('/v1/runtime/tasks/device-preflight',async c=>{
+    const value=deviceProbe.safeParse(await c.req.json().catch(()=>null));
+    if(!value.success)return c.json({error:'设备绑定格式无效'},400);
+    const who=c.get('actor');
+    if(config.hostedPlugin||localExecutionStatus(config.localExecutionAvailable,who)!=='registered'||(await controls?.read(who))?.pauseStarts)
+      return c.json({readyTaskIds:[]});
+    const readyTaskIds:string[]=[];
+    for(const probe of value.data.bindings){
+      const task=await owned(who,probe.taskId),approval=task?.approval;
+      if(task?.state==='queued'&&task.cancelPending===0&&approval?.state==='pending'&&approval.id===probe.approvalId&&
+        approval.actionDigest===probe.actionDigest&&approval.expiresAt>clock())readyTaskIds.push(probe.taskId);
+    }
+    // No prompt, filesystem path, grant or provider identity is returned to the relay.
+    return c.json({readyTaskIds});
+  });
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),
       mode:z.enum(['direct','orchestrate']),pane:z.enum(['session','artifacts','browser'])});

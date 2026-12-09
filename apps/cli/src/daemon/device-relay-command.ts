@@ -1,7 +1,8 @@
 import {constants} from 'node:fs';
 import {open,realpath} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
-import {daemonRuntimeLaunch,daemonRuntimeStatus,localLaunchGrant,localTaskId,type LocalLaunchGrant,type LocalTaskOperation,type LocalTaskStatus} from './runtime-bridge.ts';
+import {setTimeout as wait} from 'node:timers/promises';
+import {daemonRuntimeLaunch,daemonRuntimePreflight,daemonRuntimeStatus,localLaunchGrant,localTaskId,type LocalLaunchGrant,type LocalTaskOperation,type LocalTaskStatus} from './runtime-bridge.ts';
 import {tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import {tunnelRelay} from './tunnel-relay.ts';
 import {openRelayJournal} from './tunnel-journal.ts';
@@ -9,7 +10,7 @@ import {openRelayJournal} from './tunnel-journal.ts';
 type Binding=Readonly<{remoteTaskId:string;localTaskId:string;allowCancel:boolean;dispatch?:LocalLaunchGrant;observe?:true;readOnlyStatus?:true}>;
 type RelayConfig=Readonly<{
   origin:string;nodeId:string;leaseId:string;token:string;port:number;
-  lastCommand:number;lastEvent:number;bindings:readonly Binding[];
+  lastCommand:number;lastEvent:number;bindings:readonly Binding[];reportReadiness?:true;
 }>;
 const fail=()=>Error('设备桥配置或操作未确认');
 const identifier=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
@@ -20,7 +21,8 @@ function record(value:unknown):value is Record<string,unknown>{
 }
 
 export function parseRelayConfig(value:unknown):RelayConfig{
-  if(!record(value)||Object.keys(value).length!==8)throw fail();
+  if(!record(value)||Object.keys(value).length!==8+Number(Object.hasOwn(value,'reportReadiness'))||
+    (Object.hasOwn(value,'reportReadiness')&&value.reportReadiness!==true))throw fail();
   const {origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings}=value;
   if(typeof origin!=='string'||origin.length>512||typeof nodeId!=='string'||!identifier.test(nodeId)||
     typeof leaseId!=='string'||!identifier.test(leaseId)||typeof token!=='string'||!secret.test(token)||
@@ -40,7 +42,8 @@ export function parseRelayConfig(value:unknown):RelayConfig{
       ...(localLaunchGrant(item.dispatch)?{dispatch:Object.freeze({...item.dispatch})}:{}),...(item.observe===true?{observe:true as const}:{}),
       ...(item.readOnlyStatus===true?{readOnlyStatus:true as const}:{})}));
   }
-  return Object.freeze({origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings:Object.freeze(entries)});
+  return Object.freeze({origin,nodeId,leaseId,token,port,lastCommand,lastEvent,bindings:Object.freeze(entries),
+    ...(value.reportReadiness===true?{reportReadiness:true as const}:{})});
 }
 
 type LocalRuntime=(id:string,operation?:LocalTaskOperation)=>Promise<LocalTaskStatus|undefined>;
@@ -103,8 +106,21 @@ async function readPrivate(path:string){
   }finally{await file.close();}
 }
 
+export async function reportDeviceReadiness(config:RelayConfig,preflight:ReturnType<typeof daemonRuntimePreflight>,
+  transport:Pick<ReturnType<typeof tunnelClient>,'readinessChallenge'|'reportReadiness'>,signal:AbortSignal){
+  signal.throwIfAborted();
+  const challenge=await transport.readinessChallenge(signal);
+  const pinned=config.bindings.flatMap(binding=>binding.dispatch?[{taskId:binding.localTaskId,...binding.dispatch}]:[]);
+  const ready=new Set(pinned.length?await preflight(pinned):[]);
+  signal.throwIfAborted();
+  // Report only the server-side IDs. The approval grant and local IDs never leave the loopback bridge.
+  const taskIds=config.bindings.filter(binding=>binding.dispatch&&ready.has(binding.localTaskId)).map(binding=>binding.remoteTaskId);
+  await transport.reportReadiness(challenge,taskIds,signal);
+}
+
 export async function runDeviceRelay(path:string,localToken:string){
   let stop:AbortController|undefined,journal:Awaited<ReturnType<typeof openRelayJournal>>|undefined;
+  let readiness:Promise<void>|undefined;
   const finish=()=>stop?.abort();
   try{
     const config=await readPrivate(path);
@@ -115,8 +131,17 @@ export async function runDeviceRelay(path:string,localToken:string){
     const relay=tunnelRelay(transport,{journal,lastCommand:config.lastCommand,lastEvent:config.lastEvent,observe:scopedDeviceObservation(config,local),apply:scopedDeviceAction(config,local,daemonRuntimeLaunch(String(config.port),localToken))});
     stop=new AbortController();
     process.once('SIGINT',finish);process.once('SIGTERM',finish);
+    if(config.reportReadiness){
+      const signal=stop.signal,preflight=daemonRuntimePreflight(String(config.port),localToken);
+      readiness=(async()=>{
+        while(!signal.aborted){
+          try{await reportDeviceReadiness(config,preflight,transport,signal);}catch{/* Missing hints do not stop the relay or its tasks. */}
+          try{await wait(4000,undefined,{signal,ref:false});}catch{return;}
+        }
+      })();
+    }
     await relay.run(stop.signal);
     return {stopped:true,lastCommand:relay.lastCommand};
   }catch{throw fail();}
-  finally{process.off('SIGINT',finish);process.off('SIGTERM',finish);journal?.close();}
+  finally{stop?.abort();await readiness;process.off('SIGINT',finish);process.off('SIGTERM',finish);journal?.close();}
 }

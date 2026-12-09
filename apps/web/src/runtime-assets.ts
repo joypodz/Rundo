@@ -950,6 +950,21 @@ async function readDeviceTaskStatus(epoch,lease){
     field.textContent=lease.nodeId+'：命令回执 '+receipt+'；最后报告 '+phase+lastSeen+'。回执不代表启动，也不代表设备仍在线。';
   }catch{if(same())field.textContent=lease.nodeId+'：未能读取当前任务，或该设备没有关联此任务。设备任务结果未知；请在本机工作台核对。';}
 }
+async function readDeviceReadiness(epoch,lease){
+  if(!deviceOpen(epoch))return;
+  const id=taskId,request=++deviceTaskRead,field=find('device-task-feedback');
+  if(!id||task?.id!==id){field.textContent='请先打开要核对的任务。';return;}
+  const same=()=>deviceOpen(epoch)&&request===deviceTaskRead&&id===taskId;
+  field.textContent='正在核对设备上的任务绑定…';
+  try{
+    const path=deviceEndpoint+'/'+encodeURIComponent(lease.nodeId)+'/'+encodeURIComponent(lease.leaseId)+'/tasks/'+encodeURIComponent(id)+'/readiness';
+    const {readiness}=await call(path);
+    if(!same())return;
+    const label=readiness==='ready'?'刚报告此任务的本机绑定就绪；没有发送执行命令。':readiness==='not_ready'?
+      '最近的报告未确认此任务可派发。请核对设备侧审批绑定。':'没有新鲜的就绪报告；曾连接不等于可执行。';
+    field.textContent=lease.nodeId+'：'+label;
+  }catch{if(same())field.textContent='暂时不能核对此任务的设备就绪状态。';}
+}
 async function loadDeviceLeases(epoch){
   if(!deviceOpen(epoch))return;
   const read=++deviceRead;
@@ -959,8 +974,12 @@ async function loadDeviceLeases(epoch){
     const list=find('device-leases');list.replaceChildren();
     for(const lease of devices){
       const row=document.createElement('li');
+      const readiness=lease.readiness;
+      const status=readiness?.state==='ready'&&Number.isSafeInteger(readiness.count)&&readiness.count>0?
+        '已报告 '+readiness.count+' 个就绪绑定':readiness?.state==='not_ready'?'最近没有就绪绑定':
+        readiness?.state==='stale'?'就绪报告已过期':'执行就绪未确认';
       row.textContent=lease.nodeId+' · '+(lease.lastSeen===null?'尚未观察到连接':'曾连接')+
-        ' · 到期 '+new Date(lease.expiresAt).toLocaleTimeString()+' ';
+        ' · '+status+' · 到期 '+new Date(lease.expiresAt).toLocaleTimeString()+' ';
       const revoke=button('撤销 '+lease.nodeId,()=>{
         if(!deviceOpen(epoch)||deviceBusy)return;
         const confirm=button('确认撤销',async()=>{
@@ -976,6 +995,7 @@ async function loadDeviceLeases(epoch){
         confirm.focus();
       });
       const observe=button('查看 '+lease.nodeId+' 的当前任务状态',()=>void readDeviceTaskStatus(epoch,lease));
+      const ready=button('核对 '+lease.nodeId+' 的任务绑定',()=>void readDeviceReadiness(epoch,lease));
       const reconcile=button('只读补查 '+lease.nodeId,()=>{
         if(!deviceOpen(epoch)||deviceBusy)return;
         const id=taskId,field=find('device-task-feedback');
@@ -996,7 +1016,7 @@ async function loadDeviceLeases(epoch){
         field.textContent='只向该设备查询当前任务的本机状态，不启动或停止任务。';
         field.append(' ',confirm);confirm.focus();
       });
-      row.append(observe,' ',reconcile,' ',revoke);list.append(row);
+      row.append(observe,' ',ready,' ',reconcile,' ',revoke);list.append(row);
     }
     if(!list.childElementCount)list.textContent='没有有效租约。';
   }catch{if(deviceOpen(epoch)&&read===deviceRead)find('device-feedback').textContent='暂时无法读取设备租约。';}

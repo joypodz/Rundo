@@ -759,3 +759,37 @@ test('PostgreSQL IM intake persists one scoped receipt on intake and never recla
   await store.receive(owner,{...channel,messageId:'expired-receipt'},'local-acp',900_000,placement);
   assert.equal(await rejoined.take(owner,{telegram:channel.installation},301000),undefined);
 });
+
+test('PostgreSQL relay readiness is one-use, scoped and expires across replicas independently from connection activity',async()=>{
+  const {PostgresTunnelStore,postgresTunnelMigration}=await import('../src/postgres-tunnel-store.ts');
+  const pg=new PGlite();let now=1000;
+  try{
+    await pg.exec(postgresTunnelMigration);
+    const a=new PostgresTunnelStore(pg,()=>now),b=new PostgresTunnelStore(pg,()=>now);
+    const who={tenant:'fixture',actor:'owner'},outside={tenant:'fixture',actor:'other'};
+    const scope={nodeId:'desktop',leaseId:'fixture-lease'},leaseToken='b8'.repeat(32);
+    const job='e050ec82-3d24-4cda-a8f2-62af9d590406',ticket='a1'.repeat(16),older='91'.repeat(16);
+    await a.grant(scope,leaseToken,who);
+    assert.equal(await a.issueReadiness(scope,older),true);
+    assert.equal(await b.issueReadiness(scope,ticket),true);
+    assert.equal(await a.attestReadiness(scope,older,[job]),false);
+    const contenders=await Promise.all([a.attestReadiness(scope,ticket,[job]),b.attestReadiness(scope,ticket,[job])]);
+    assert.equal(contenders.filter(Boolean).length,1);
+    assert.equal(await b.ownerReadiness(who,scope,job),'ready');
+    assert.equal(await b.ownerReadiness(outside,scope,job),undefined);
+    assert.deepEqual((await b.ownerStatus(who))[0]?.readiness,{state:'ready',count:1});
+    now=16_000;
+    assert.ok(await a.authenticate('Bearer '+leaseToken));
+    const after=(await b.ownerStatus(who))[0];
+    assert.equal(after?.observedAgeMs,0);
+    assert.deepEqual(after?.readiness,{state:'stale',count:0});
+    assert.equal(await a.ownerReadiness(who,scope,job),'unknown');
+    now=2000;
+    assert.equal(await b.ownerReadiness(who,scope,job),'unknown');
+    assert.equal(await a.issueReadiness(scope,ticket),true);
+    now=22_000;
+    assert.equal(await b.attestReadiness(scope,ticket,[job]),false);
+    assert.equal(await a.revoke(scope,who),true);
+    assert.equal(await b.issueReadiness(scope,ticket),false);
+  }finally{await pg.close();}
+});
