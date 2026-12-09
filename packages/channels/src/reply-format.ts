@@ -47,6 +47,13 @@ export function formatStatusCard(intent:Intent,workspaceUrl?:string){
   return workspaceUrl?card(reply,statusText(intent.taskId,intent.taskState),workspaceUrl):reply;
 }
 
+export function formatIntakeReceipt(intent:ThreadIntent,localUnavailable:boolean,workspaceUrl?:string){
+  const text='Rundo 任务 '+intent.taskId+'：已接单，需审批才会执行。'+(localUnavailable?
+    '接单时所选本机执行器不可用。请在 Rundo 工作台检查 Agent 接入。':'请在 Rundo 工作台查看审批。');
+  const reply=formatThreadReply(intent,text);
+  return workspaceUrl?card(reply,text,workspaceUrl):reply;
+}
+
 export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string,decision?:{approve:string;reject:string}){
   const text='Rundo 任务 '+intent.taskId+'：请打开工作台查看审批状态。';
   const reply=formatThreadReply(intent,text);

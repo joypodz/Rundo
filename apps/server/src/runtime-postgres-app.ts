@@ -11,6 +11,8 @@ import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe} from './runtime-task-routes.ts';
 import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {postgresIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
+import {intakeNotice,intakeReceiptPump} from './runtime-intake-receipts.ts';
 import {postgresOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
 import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
@@ -54,10 +56,14 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
-    return ledger.receive(who,event,driverId);
+    // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
+    return ledger.receive(who,event,driverId,900_000,{workspace:'default',mode:'direct',
+      intakeNotice:intakeNotice(sender,undefined,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
+  const notices=intakeReceiptPump(sender,postgresIntakeReceipts(options.store),owner,intake.sources,async()=>
+    (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   const tunnel=options.enableTunnel?new PostgresTunnelStore(options.store,clock):undefined;
   async function authenticate(request:Request){
@@ -111,6 +117,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
   function pump(){
     if(ending||writeFailed)return Promise.resolve(0);
+    notices.kick();
     pumping??=(async()=>{
       await writes;
       let count=0;
@@ -132,7 +139,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
   function close(){
     ending=true;readApprovals?.close();
     return closing??=(async()=>{
-      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await writes;}
+      const noticeClose=notices.close();
+      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}
     })();
   }
   return Object.freeze({app,pump,close});

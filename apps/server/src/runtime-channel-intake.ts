@@ -16,12 +16,12 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  threadStop:z.boolean().optional(),directApproval:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  threadStop:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 });
 export const RuntimeTelegramRegistration=z.strictObject({
   installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
   topic:numericId.refine(id=>Number(id)>0).or(z.literal('0')).default('0'),
-  directApproval:z.boolean().optional(),bot:z.string().regex(/^[A-Za-z0-9_]{5,32}$/),webhookSecret:z.string().regex(/^[A-Za-z0-9_-]{24,256}$/),
+  directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),bot:z.string().regex(/^[A-Za-z0-9_]{5,32}$/),webhookSecret:z.string().regex(/^[A-Za-z0-9_-]{24,256}$/),
   statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[1-9][0-9]{5,18}:[A-Za-z0-9_-]{20,100}$/).optional(),
 });
 export type RuntimeChannelRegistration=Readonly<{

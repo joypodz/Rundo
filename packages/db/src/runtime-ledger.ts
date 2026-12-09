@@ -6,6 +6,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
+import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './runtime-intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
 const error=()=>Error('任务状态未确认');
@@ -15,7 +16,7 @@ const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean}>;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -85,6 +86,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       summary TEXT,retry_at INTEGER NOT NULL DEFAULT 0,
       UNIQUE(tenant,channel,installation,thread,message_id)
     ) WITHOUT ROWID;
+    ${intakeReceiptsMigration('runtime_')}
     CREATE TABLE IF NOT EXISTS runtime_memory_submission(
       task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
@@ -299,7 +301,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
       const digest=hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
-      this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,this.#now()+ttl);
+      const now=this.#now();
+      this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
+      if(!('parent' in session)&&session.intakeNotice)
+        this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
   }
   sessionNode(who:Principal,id:string){

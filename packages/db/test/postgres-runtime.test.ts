@@ -64,7 +64,7 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_final_receipts','rundo_runtime_intake_receipts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity']);
 
   const preferences={revision:0,mode:'direct',pane:'browser'} as const;
@@ -733,4 +733,29 @@ test('local terminal receipts are immutable, scoped, and require the matching st
   assert.equal((await store.get(owner,mismatch))?.state,'running');
   assert.equal((await reopened.due('local-acp',16,true,{owner,localHandles:[]})).length,0);
   assert.deepEqual((await reopened.due('local-acp',16,true,{owner,localHandles:['current-run']})).map(row=>row.id),[mismatch]);
+});
+
+test('PostgreSQL IM intake persists one scoped receipt on intake and never reclaims a reserved send',async t=>{
+  const {postgresIntakeReceipts}=await import('../src/runtime-intake-receipts.ts');
+  const pg=new PGlite();t.after(()=>pg.close());
+  await pg.exec(postgresRuntimeMigration);
+  const store=new PostgresRuntimeRepository(pg,()=>1000);
+  const channel={...first,channel:'telegram',installation:'telegram-live-fixture',thread:'-200022:40:327'} as const;
+  const placement={workspace:'default',mode:'direct',intakeNotice:'accepted'} as const;
+  const {task}=await store.receive(owner,channel,'local-acp',900_000,placement);
+  assert.equal((await store.receive(owner,channel,'local-acp',900_000,placement)).duplicate,true);
+  const rejoined=postgresIntakeReceipts(pg);
+  assert.equal(await rejoined.take(other,{telegram:channel.installation},1000),undefined);
+  assert.equal(await rejoined.take(owner,{telegram:'wrong-installation'},1000),undefined);
+  const competing=await Promise.all([rejoined,postgresIntakeReceipts(pg)].map(client=>
+    client.take(owner,{telegram:channel.installation},1000)));
+  assert.deepEqual(competing.filter(Boolean),[{id:task.id,tenant:owner.tenant,channel:'telegram',
+    installation:channel.installation,thread:channel.thread,availability:'accepted'}]);
+  await rejoined.settle(other,task.id,'sent');
+  await rejoined.settle(owner,task.id,'review');
+  assert.deepEqual((await pg.query('SELECT state FROM rundo_runtime_intake_receipts')).rows,[{state:'review'}]);
+  assert.equal(await postgresIntakeReceipts(pg).take(owner,{telegram:channel.installation},1000),undefined);
+  assert.equal((await store.get(owner,task.id))?.approval.state,'pending');
+  await store.receive(owner,{...channel,messageId:'expired-receipt'},'local-acp',900_000,placement);
+  assert.equal(await rejoined.take(owner,{telegram:channel.installation},301000),undefined);
 });

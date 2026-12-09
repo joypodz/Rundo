@@ -16,6 +16,8 @@ import {deviceOwnerRoutes} from './runtime-device-owner.ts';
 import {devicePairingRoutes} from './runtime-device-pairing.ts';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
+import {sqliteIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
+import {intakeNotice,intakeReceiptPump} from './runtime-intake-receipts.ts';
 import {sqliteOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
 import {channelStatusSender} from './runtime-channel-status.ts';
 import {acceptedRuntimeSource,runtimeChannelIntake,type RuntimeChannelRegistration} from './runtime-channel-intake.ts';
@@ -71,10 +73,13 @@ export function createRuntimeApp(options:Options){
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
-    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default'});
+    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default',
+      intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
+  const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
+    (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
@@ -112,6 +117,7 @@ export function createRuntimeApp(options:Options){
   }});}
   function pump(){
     if(closed)return Promise.resolve(0);
+    notices.kick();
     pumping??=(async()=>{
       let processed=0;
       for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!(await controls?.read(owner))?.pauseStarts)){
@@ -134,7 +140,8 @@ export function createRuntimeApp(options:Options){
     closed=true;
     readApprovals?.close();sessions?.close();
     return cleanup=(async()=>{
-      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);}
+      const noticeClose=notices.close();
+      try{await closeWorker();}finally{await pumping?.catch(()=>undefined);await noticeClose;}
     })();
   }
   function bindLoopback(origin:string){

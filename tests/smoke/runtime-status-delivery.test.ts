@@ -344,3 +344,57 @@ it('acknowledges another intake while an ACP Worker is running and sends only ex
     release.resolve();try{await running;}finally{await runtime.close();db.close();await rm(root,{recursive:true,force:true});}
   }
 },12000);
+
+it('acknowledges an opted-in Telegram intake without waiting for sender or executor, once per original task',async()=>{
+  const owner={tenant:'fixture',actor:'owner'},token='bf'.repeat(32),db=new DatabaseSync(':memory:');
+  const telegram={installation:'intake-receipt',user:'1855',chat:'-200022',topic:'40',bot:'samplebot',
+    webhookSecret:'synthetic_intake_token_only',statusToken:'12345678:synthetic_intake_never_live',
+    statusCardUrl:workspaceUrl,intakeReceipt:true};
+  const release=Promise.withResolvers<void>(),sendSeen=Promise.withResolvers<void>(),observed=vi.fn();
+  const bind=vi.fn(async()=>undefined);
+  const runtime=createRuntimeApp({db,owner,ownerToken:token,driverId:'local-acp',telegram,
+    localExecutionAvailable:()=>false,hooks:{bind,onText(){}}});
+  server.use(http.post('https://api.telegram.org/bot'+telegram.statusToken+'/sendMessage',async({request})=>{
+    observed(await request.json());
+    sendSeen.resolve();
+    await release.promise;
+    // No confirmation of the correct topic; mark the outcome uncertain and do not retry.
+    return HttpResponse.json({ok:true,result:{message_id:328,chat:{id:-200022},
+      message_thread_id:41,reply_to_message:{message_id:327}}});
+  }));
+  const command='/rundo@samplebot';
+  const event={update_id:31001,message:{message_id:327,chat:{id:-200022,type:'supergroup'},from:{id:1855,is_bot:false},
+    message_thread_id:40,text:command+' private synthetic prompt',entities:[{offset:0,length:command.length,type:'bot_command'}]}};
+  const send=(secret=telegram.webhookSecret)=>runtime.app.request('/v1/runtime/channels/telegram/events',{
+    method:'POST',body:JSON.stringify(event),headers:{'x-telegram-bot-api-secret-token':secret}});
+  try{
+    expect((await send('invalid-secret')).status).toBe(401);
+    expect((await send()).status).toBe(200);
+    expect(observed).not.toHaveBeenCalled();
+    expect(await runtime.pump()).toBe(0);
+    await sendSeen.promise;
+    expect((await send()).status).toBe(200);
+    expect(await runtime.pump()).toBe(0);
+    const rows=db.prepare('SELECT id,state FROM runtime_tasks').all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].state).toBe('queued');
+    expect(observed).toHaveBeenCalledExactlyOnceWith({
+      chat_id:-200022,message_thread_id:40,reply_parameters:{message_id:327,allow_sending_without_reply:false},
+      text:'Rundo 任务 '+rows[0].id+'：已接单，需审批才会执行。接单时所选本机执行器不可用。请在 Rundo 工作台检查 Agent 接入。',
+      reply_markup:{inline_keyboard:[[{text:'打开 Rundo 工作台',url:workspaceUrl}]]},
+    });
+    expect(bind).not.toHaveBeenCalled();
+    release.resolve();
+    await vi.waitFor(()=>expect(db.prepare('SELECT state FROM runtime_intake_receipts').get()).toMatchObject({state:'review'}));
+    expect(await runtime.pump()).toBe(0);
+    expect(observed).toHaveBeenCalledTimes(1);
+  }finally{release.resolve();await runtime.close();db.close();}
+});
+
+it('does not send an intake receipt after rebinding the installation to another chat',()=>{
+  const statusToken='12345678:synthetic_rebind_never_live';
+  const sender=channelStatusSender({telegram:{installation:'intake-receipt',user:'1855',chat:'-200099',topic:'40',
+    bot:'samplebot',webhookSecret:'synthetic_intake_token_only',statusToken,intakeReceipt:true}});
+  expect(()=>sender!.sendIntake({id:'original-task',tenant:'fixture',channel:'telegram',
+    installation:'telegram-live-intake-receipt',thread:'-200022:40:327',availability:'accepted'})).toThrow();
+});

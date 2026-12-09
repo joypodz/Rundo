@@ -1,5 +1,6 @@
 import {z} from 'zod';
-import {formatApprovalReviewCard,formatStatusCard} from '@rundo/channels/reply-format';
+import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard} from '@rundo/channels/reply-format';
+import type {IntakeReceipt} from '@rundo/db/runtime-intake-receipts';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
 import type {RuntimeChannelRegistration} from './runtime-channel-intake.ts';
@@ -33,7 +34,7 @@ async function post(url:string,headers:Record<string,string>,body:object){
   }finally{void reader.cancel().catch(()=>{});}
 }
 
-/** Send only a status sentence to the previously signed thread, after an explicit owner action. */
+/** Send only bounded status to the previously signed thread. Automatic intake is explicitly opt-in. */
 export function channelStatusSender(config:RuntimeChannelRegistration){
   const cardUrls={
     slack:RuntimeStatusCardUrl.optional().parse(config.slack?.statusCardUrl),
@@ -44,12 +45,19 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
   const available=(channel:string)=>channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
   if(!Object.values(tokens).some(Boolean))return undefined;
   const reviewAvailable=(channel:string)=>available(channel)&&Boolean(cardUrls[channel as keyof typeof cardUrls]);
+  const intakeAvailable=(channel:string)=>available(channel)&&config[channel as keyof RuntimeChannelRegistration]?.intakeReceipt===true;
+  function stillBound(receipt:IntakeReceipt){
+    if(receipt.channel==='slack')return receipt.thread.split(':')[0]===config.slack?.channel;
+    if(receipt.channel==='feishu')return receipt.thread.split(':')[0]===config.feishu?.chat;
+    const target=parseTelegramThread(receipt.thread);
+    return Boolean(target&&config.telegram&&String(target.chat)===config.telegram.chat&&String(target.topic)===config.telegram.topic);
+  }
   function scoped(task:Task,suffix:'terminal'|'approval'){
     return {id:task.id+':'+suffix,taskId:task.id,tenant:task.tenant,
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
   // Do not send task instructions, approval IDs, digests, or authentication material.
-  async function deliver(task:Task,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
+  async function deliver(task:Pick<Task,'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
     const token=tokens[intent.provider];
     if(!token)throw rejected();
     if(intent.provider==='slack'){
@@ -71,7 +79,13 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       return String(result.data.result.message_id);
     }
   }
-  return Object.freeze({available,reviewAvailable,
+  return Object.freeze({available,reviewAvailable,intakeAvailable,
+    sendIntake(receipt:IntakeReceipt){
+      // Reusing an installation ID after rebinding must not disclose a receipt in the former chat.
+      if(!intakeAvailable(receipt.channel)||!stillBound(receipt))throw rejected();
+      return deliver(receipt,formatIntakeReceipt({...receipt,id:receipt.id+':intake',taskId:receipt.id},
+        receipt.availability==='local_unavailable',cardUrls[receipt.channel]));
+    },
     send(task:Task){
       return deliver(task,formatStatusCard({...scoped(task,'terminal'),taskState:TerminalRunState.parse(task.state)},
         cardUrls[task.channel as keyof typeof cardUrls]));

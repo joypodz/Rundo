@@ -6,6 +6,7 @@ import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './runtime-types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './runtime-ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
+import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './runtime-intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
 export type RuntimePostgres=Query&{transaction<T>(body:(tx:Query)=>Promise<T>):Promise<T>};
@@ -25,7 +26,7 @@ const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
 const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean}>;
+type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;intakeNotice?:IntakeAvailability}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
   UNIQUE(tenant,channel,installation,thread,message_id)
 );
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
+${intakeReceiptsMigration('rundo_runtime_')}
 CREATE TABLE IF NOT EXISTS rundo_runtime_memory_submission(
   task_id text PRIMARY KEY REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,input_digest text NOT NULL
 );
@@ -287,6 +289,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const approvalId=randomUUID();
       const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
       await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approvalId,id,digest,now+ttl]);
+      if(session.intakeNotice)await tx.query("INSERT INTO rundo_runtime_intake_receipts VALUES($1,$2,$3,'pending')",
+        [id,session.intakeNotice,now+intakeReceiptTtl]);
       const task=await this.#get(tx,who,id);
       if(!task)throw invalid();
       return {task,duplicate:false};
