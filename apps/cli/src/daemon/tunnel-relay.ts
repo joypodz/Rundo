@@ -1,6 +1,6 @@
 import {once} from 'node:events';
 import {setTimeout as pause} from 'node:timers/promises';
-import {type tunnelClient,type TunnelCommand} from './sse-post-client.ts';
+import {TunnelAuthorizationError,type tunnelClient,type TunnelCommand} from './sse-post-client.ts';
 import type {RelayJournal,WatchCheckpoint} from './tunnel-journal.ts';
 import {tunnelBatchSender,tunnelOutbox} from './tunnel-outbox.ts';
 
@@ -90,8 +90,10 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
               else await pause(due,undefined,{signal:AbortSignal.any([stop,wake])});
             }catch{/* cancellation and new events both cause a fresh readiness check */}
           }
-          catch{
+          catch(error){
             if(stop.aborted)return;
+            // A refused lease is not a lost ACK. Keep the sealed batch scoped to the old lease.
+            if(error instanceof TunnelAuthorizationError){operationalFailure=error;own.abort();return;}
             try{outbox.ready();}catch{operationalFailure=bad();own.abort();return;}
             await hold(250);
           }
@@ -126,7 +128,7 @@ export function tunnelRelay(transport:Transport,options:Readonly<{
             }
           }catch(error){
             if(stop.aborted)break;
-            if(++faults>=4){operationalFailure=error;break;}
+            if(error instanceof TunnelAuthorizationError||++faults>=4){operationalFailure=error;break;}
           }
           await hold(250);
         }

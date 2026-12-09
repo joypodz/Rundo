@@ -112,7 +112,7 @@ it('carries a bound device command through production SSE and POST, reconciling 
   }finally{stop.abort();await runtime.close();db.close();}
 },8000);
 
-it('lets a device dispatch only the exact locally pinned approval and starts it through the real ACP worker',async()=>{
+it.each(['within lease','after lease expiry'])('runs only the pinned local approval through ACP (%s)',async scenario=>{
   const {daemonRuntimeLaunch,daemonRuntimeStatus}=await import('../../apps/cli/src/daemon/runtime-bridge.ts');
   const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime-loopback.ts');
   const {mkdtemp,realpath,rm}=await import('node:fs/promises');
@@ -133,7 +133,9 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
     }}});
   const server=await listenRuntimeLoopback(runtime);
   const remoteDb=new DatabaseSync(':memory:');
-  const cloud=createRuntimeApp({db:remoteDb,owner,ownerToken,driverId:'local-acp',enableTunnel:true,
+  let cloudNow=1000;
+  const tunnel=new SqliteTunnelStore(remoteDb,()=>cloudNow);
+  const cloud=createRuntimeApp({db:remoteDb,owner,ownerToken,driverId:'local-acp',tunnel,
     hooks:{async bind(){return undefined;},onText(){}}});
   try{
     const ledger=new SqliteRuntimeLedger(db,clock);
@@ -146,7 +148,10 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
     const admin='Bearer rundo-owner-'+ownerToken;
     const post=(suffix:string,body:object)=>cloud.app.request(endpoint+suffix,{method:'POST',
       headers:{authorization:admin,'content-type':'application/json'},body:JSON.stringify(body)});
-    const {nodeId,leaseId,token}=await (await post('',{nodeId:'device'})).json() as {nodeId:string;leaseId:string;token:string};
+    const grant=await post('',{nodeId:'device'});
+    expect(grant.status).toBe(201);
+    const {nodeId,leaseId,token,expiresAt}=await grant.json() as {nodeId:string;leaseId:string;token:string;expiresAt:number};
+    if(scenario==='after lease expiry')cloudNow=expiresAt-1;
     const path=endpoint+'/'+nodeId+'/'+leaseId+'/tasks/'+remoteId;
     const view=async()=>(await cloud.app.request(path,{headers:{authorization:admin}})).json();
     expect((await cloud.app.request(path,{headers:{authorization:'Bearer '+token}})).status).toBe(401);
@@ -176,6 +181,29 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
     void runner.catch(()=>{});
     await vi.waitFor(async()=>{void runtime.pump();expect(await view()).toMatchObject({lastReceipt:'accepted',lastReportedState:'running'});},
       {timeout:3500,interval:40});
+    if(scenario==='after lease expiry'){
+      cloudNow=expiresAt;
+      expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
+      await expect(runner).rejects.toThrow('设备租约不再授权');
+      terminal.resolve();
+      await vi.waitFor(async()=>{void runtime.pump();expect(ledger.get(owner,id)?.state).toBe('succeeded');},
+        {timeout:3500,interval:40});
+      await expect(transport.post([{seq:3,kind:'succeeded',taskId:remoteId}])).rejects.toThrow('设备租约不再授权');
+      const lease=await post('',{nodeId});
+      expect(lease.status).toBe(201);
+      const replaced=await lease.json() as {nodeId:string;leaseId:string;token:string};
+      expect(replaced.leaseId).not.toBe(leaseId);
+      const headers={authorization:'Bearer '+replaced.token,'content-type':'application/json'};
+      expect((await cloud.app.request('/api/tunnel/events',{method:'POST',headers,
+        body:JSON.stringify({v:1,nodeId,leaseId,events:[{seq:3,kind:'succeeded',taskId:remoteId}]})})).status).toBe(403);
+      expect(await tunnel.after(replaced,0)).toEqual([]);
+      expect((await cloud.app.request(endpoint+'/'+nodeId+'/'+replaced.leaseId+'/tasks/'+remoteId,
+        {headers:{authorization:admin}})).status).toBe(404);
+      expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
+      expect(bind).toHaveBeenCalledTimes(1);
+      expect(remoteLedger.get(owner,remoteId)?.state).toBe('queued');
+      return;
+    }
     terminal.resolve();
     await vi.waitFor(async()=>{void runtime.pump();expect(await view()).toMatchObject({lastReceipt:'accepted',lastReportedState:'succeeded'});},
       {timeout:3500,interval:40});
@@ -188,6 +216,6 @@ it('lets a device dispatch only the exact locally pinned approval and starts it 
     expect((await cloud.app.request(path,{headers:{authorization:admin}})).status).toBe(404);
   }finally{
     terminal.resolve();stop.abort();
-    try{await runner;}finally{await cloud.close();await server.close();remoteDb.close();db.close();await rm(root,{recursive:true,force:true});}
+    try{await (scenario==='after lease expiry'?runner?.catch(()=>{}):runner);}finally{await cloud.close();await server.close();remoteDb.close();db.close();await rm(root,{recursive:true,force:true});}
   }
 },12000);

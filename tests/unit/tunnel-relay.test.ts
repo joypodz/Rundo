@@ -1,6 +1,8 @@
 import {expect,it,vi} from 'vitest';
 import {tunnelRelay} from '../../apps/cli/src/daemon/tunnel-relay.ts';
 
+import {tunnelClient,TunnelAuthorizationError} from '../../apps/cli/src/daemon/sse-post-client.ts';
+
 const command={v:1 as const,seq:1,kind:'TASK_DISPATCH' as const,nodeId:'node',leaseId:'lease',taskId:'task'};
 
 it('resumes a lost SSE stream from the applied cursor and replays only the sealed POST',async()=>{
@@ -133,4 +135,25 @@ it.skipIf(process.platform==='win32')('fences two open journal handles before ei
       expect(never).not.toHaveBeenCalled();
     }finally{hold.resolve();await expect(first).rejects.toThrow('synthetic ambiguous completion');}
   }finally{a.close();b.close();await rm(root,{recursive:true,force:true});}
+});
+
+it.each(['stream','events'])('halts without retry when the server denies the lease on %s',async denied=>{
+  const calls:string[]=[];
+  const request:typeof fetch=async(input,options)=>{
+    const path=new URL(String(input)).pathname;
+    calls.push(path);
+    if(path.endsWith('/'+denied))return new Response(null,{status:denied==='events'?403:401});
+    // Keep the stream open after the sole command so the POST rejection drives shutdown.
+    const stream=new ReadableStream<Uint8Array>({start(controller){
+      controller.enqueue(new TextEncoder().encode('id: 1\nevent: command\ndata: '+JSON.stringify(command)+'\n\n'));
+      options?.signal?.addEventListener('abort',()=>controller.close(),{once:true});
+    }});
+    return new Response(stream,{headers:{'content-type':'text/event-stream'}});
+  };
+  const apply=vi.fn(async()=> 'accepted' as const);
+  const relay=tunnelRelay(tunnelClient('https://fixture.invalid',command,'a'.repeat(64),request),
+    {lastCommand:0,lastEvent:0,apply});
+  await expect(relay.run(AbortSignal.timeout(2000))).rejects.toBeInstanceOf(TunnelAuthorizationError);
+  expect(calls).toEqual(denied==='stream'?['/api/tunnel/stream']:['/api/tunnel/stream','/api/tunnel/events']);
+  expect(apply).toHaveBeenCalledTimes(denied==='stream'?0:1);
 });

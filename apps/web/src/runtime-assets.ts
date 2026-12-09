@@ -819,7 +819,7 @@ async function readDeviceTaskStatus(epoch,lease){
     const lastSeen=Number.isSafeInteger(report.lastSeen)&&report.lastSeen>=0&&report.lastSeen<=8640000000000000
       ?'；设备上次联系 '+new Date(report.lastSeen).toLocaleTimeString():'';
     field.textContent=lease.nodeId+'：命令回执 '+receipt+'；最后报告 '+phase+lastSeen+'。不代表设备仍在线。';
-  }catch{if(same())field.textContent=lease.nodeId+'：未能读取当前任务，或该设备没有关联此任务。';}
+  }catch{if(same())field.textContent=lease.nodeId+'：未能读取当前任务，或该设备没有关联此任务。设备任务结果未知；请在本机工作台核对。';}
 }
 async function loadDeviceLeases(epoch){
   if(!deviceOpen(epoch))return;

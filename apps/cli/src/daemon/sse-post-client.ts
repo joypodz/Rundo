@@ -5,6 +5,12 @@ type Progress=Readonly<{seq:number;kind:(typeof deviceEventKinds)[number];taskId
 const key=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(value);
 const number=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
 const fail=()=>Error('设备隧道未得到可归属的确认');
+export class TunnelAuthorizationError extends Error{
+  constructor(){super('设备租约不再授权；本机任务状态未改变');}
+}
+const assertAuthorized=(response:Response)=>{
+  if(response.status===401||response.status===403)throw new TunnelAuthorizationError();
+};
 const bytesLimit=256*1024,maxFrame=8192,maxFrames=128;
 
 function command(value:unknown,seq:number,scope:Scope):TunnelCommand{
@@ -31,10 +37,11 @@ export function tunnelClient(origin:string,scope:Scope,token:string,request:type
       const r=await request(destination+'/api/tunnel/stream',{redirect:'error',cache:'no-store',
         headers:{authorization,accept:'text/event-stream','last-event-id':String(after)},signal});
       const body=r.body?.getReader();
-      if(!body){attempt.abort();throw fail();}
+      if(!body){attempt.abort();assertAuthorized(r);throw fail();}
       const decoder=new TextDecoder('utf-8',{fatal:true});
       let bytes=0,buffer='',count=0,cursor=after;
       try{
+        assertAuthorized(r);
         if(!r.ok||!/^text\/event-stream(?:;|$)/i.test(r.headers.get('content-type')??''))throw fail();
         for(;;){
           const {value,done}=await body.read();
@@ -67,9 +74,10 @@ export function tunnelClient(origin:string,scope:Scope,token:string,request:type
       const r=await request(destination+'/api/tunnel/events',{method:'POST',redirect:'error',cache:'no-store',
         headers:{authorization,'content-type':'application/json'},signal:signal?AbortSignal.any([signal,timer]):timer,
         body:JSON.stringify({v:1,...bound,events:batch})});
-      const read=r.body?.getReader();if(!read)throw fail();
+      const read=r.body?.getReader();if(!read){assertAuthorized(r);throw fail();}
       const decoder=new TextDecoder('utf-8',{fatal:true});let body='',received=0;
       try{
+        assertAuthorized(r);
         if(!r.ok||!/^application\/json(?:;|$)/i.test(r.headers.get('content-type')??''))throw fail();
         for(;;){const {done,value}=await read.read();if(done)break;
           received+=value.byteLength;if(received>1024)throw fail();body+=decoder.decode(value,{stream:true});
