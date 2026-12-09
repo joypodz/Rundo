@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
-import {methods,type McpServer} from '@agentclientprotocol/sdk/experimental/v2';
-import {acpAdmissionMs,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {methods} from '@agentclientprotocol/sdk/experimental/v2';
+import type {McpServer} from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import {acpAdmissionMs,allowsAcpSession,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
 
@@ -60,8 +61,7 @@ export async function runApprovedAcpTurn(
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
   const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
-    // Authentication is a separate workflow; never try methods, credentials, or fallback here.
-    if(!init.capabilities?.session||init.authMethods?.length)throw stopUnsafe();
+    if(!await allowsAcpSession(ctx,init,admissionSignal))throw stopUnsafe();
     const options={stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start({...options,cancellationSignal:admissionSignal});

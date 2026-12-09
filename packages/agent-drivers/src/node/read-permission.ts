@@ -1,4 +1,4 @@
-import type {RequestPermissionRequest,RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2';
+import type {RequestPermissionRequest,RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import type {workspaceSafetyFuse} from './safety-fuse.ts';
 
 type Guard=Awaited<ReturnType<typeof workspaceSafetyFuse>>;

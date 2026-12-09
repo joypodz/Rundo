@@ -196,7 +196,7 @@ test('opt-in production HTTP listener imports no preview fixtures or mandatory R
       const names=specifier.split('/');
       const dependency=all.get(names.splice(0,specifier.startsWith('@')?2:1).join('/'));
       if(!dependency){
-        // Only the optional, read-only Agent probe may load the pinned SDK's unstable v2 entry.
+        // Keep the pinned SDK's auth/status extension at the stdio boundary only.
         if(local==='packages/agent-drivers/src/node/acp-stdio.ts'&&specifier==='@agentclientprotocol/sdk/experimental/v2/unstable')continue;
         assert.ok(wanted.includes(specifier),`Unexpected production dependency: ${specifier}`);
         continue;

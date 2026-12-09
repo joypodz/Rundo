@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {AcpV2FollowUpGate} from '@rundo/core';
-import {methods,type ClientContext} from '@agentclientprotocol/sdk/experimental/v2';
-import {withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {methods} from '@agentclientprotocol/sdk/experimental/v2';
+import type {ClientContext} from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import {allowsAcpSession,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import type {Authorization} from './acp-session.ts';
 
@@ -34,8 +35,8 @@ export async function runApprovedAcpFollowUp(
   // Validate both before launch. Authority is checked again before cancellation or prompt insertion.
   const guard=await workspaceSafetyFuse({owner,workspace,root},verifyAll);
   await guard.assertRoot();
-  return withLocalAcpV2(agent,45_000,signal,async(ctx,init,stop)=>{
-    if(!init.capabilities?.session||init.authMethods?.length)throw deny();
+  return withLocalAcpV2(agent,45_000,signal,async(ctx,init,stop,admission)=>{
+    if(!await allowsAcpSession(ctx,init,admission))throw deny();
     const options={cancellationSignal:stop,stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);

@@ -3,3 +3,5 @@
 交互式 `rundo init` 与 `rundo agent auth codex`／`rundo agent auth claude-code` 可调用 [Codex 的原生状态命令](https://developers.openai.com/codex/cli/reference) 或 [Claude Code 的原生状态命令](https://code.claude.com/docs/en/cli-reference)。这只反映原生 CLI 对其默认本地配置的报告，并不证明 ACP 适配器已获授权、账号仍可联网或有可用额度。检查不会运行登录命令、接受自定义启动指令、传入当前进程的 API Key，也不会返回子进程输出、账号或路径。非交互 `rundo init` 和 `agent plan` 仍只初始化或离线探测。
 
 Qoder 当前只提供[交互式状态检查](https://docs.qoder.com/cli/authentication)，不会为了探测启动交互会话或读取令牌。Windows 尚未验证检测时的可执行文件权限边界，暂不支持无交互探测。
+
+真实 Web 任务不会代替用户发起登录。部分适配器即使已登录也会在握手里公布登录方式；公布方式不等于尚未登录。已批准任务会在该次本机 ACP 进程建会话前核对它公布的 `auth/status`：只有确认已认证或无需认证才继续。未登录、状态未知或检查报错时不会发送任务文本。未提供状态的旧适配器只有在不声明任何登录方式时才沿用无认证执行路径。

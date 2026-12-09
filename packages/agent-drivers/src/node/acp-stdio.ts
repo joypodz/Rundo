@@ -5,7 +5,7 @@ import {access,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
-import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2';
+import {client,methods,ndJsonStream,PROTOCOL_VERSION,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 
 export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;gitRollback?:'exclusive-worktree'}>;
 export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
@@ -107,33 +107,44 @@ export type AcpReadiness=Readonly<{
   authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown';
 }>;
 
-/** The pinned SDK exposes auth/status only in its v2 unstable entrypoint. Keep approved turns on stable. */
+function advertisesAuthStatus(init:InitializeResponse){
+  const value=init.capabilities?.auth?.status;
+  return Boolean(value&&typeof value==='object'&&!Array.isArray(value));
+}
+
+async function readAcpAuthentication(ctx:ClientContext,signal:AbortSignal):Promise<AcpReadiness['authentication']>{
+  const status=await ctx.request(methods.agent.auth.status,{},{
+    cancellationSignal:signal,stopWaitingOnCancel:true,
+  });
+  signal.throwIfAborted();
+  // Keep only the state. The provider's account identities and diagnostics are not copied.
+  return status.state==='authenticated'||status.state==='unauthenticated'||status.state==='not_required'?
+    status.state:'unknown';
+}
+
+/** The method list advertises how to sign in, not whether sign-in is still required.
+ * Check advertised status on this exact, approved process before opening a session.
+ * Never invoke login or pass a credential; unknown status is not authentication evidence. */
+export async function allowsAcpSession(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal){
+  if(!init.capabilities?.session)return false;
+  if(!advertisesAuthStatus(init))return !init.authMethods?.length;
+  try{
+    const state=await readAcpAuthentication(ctx,signal);
+    return state==='authenticated'||state==='not_required';
+  }catch{
+    // A provider error can contain account or connection details. Expose only denial.
+    return false;
+  }
+}
+
 export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:AbortSignal,launchAuthorized:()=>boolean):Promise<AcpReadiness>{
   let handshake:AcpReadiness['handshake']='unconfirmed';
   let authentication:AcpReadiness['authentication']='unknown';
   try{
-    const {client:authClient,methods:authMethods,PROTOCOL_VERSION:AUTH_PROTOCOL_VERSION}=
-      await import('@agentclientprotocol/sdk/experimental/v2/unstable');
-    await withLocalAcpTransport(option,3000,signal,(stream,stop)=>{
-      const protocol=authClient({name:'rundo'});
-      protocol.onRequest(authMethods.client.session.requestPermission,()=>({outcome:{outcome:'cancelled'}}));
-      return protocol.connectWith(stream,async context=>{
-        const cancellation={cancellationSignal:stop,stopWaitingOnCancel:true};
-        const init=await context.request(authMethods.agent.initialize,{
-          protocolVersion:AUTH_PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},capabilities:{},
-        },cancellation);
-        stop.throwIfAborted();
-        if(init.protocolVersion!==2||AUTH_PROTOCOL_VERSION!==2)return;
-        handshake='confirmed';
-        const advertised=init.capabilities?.auth?.status;
-        if(!advertised||typeof advertised!=='object'||Array.isArray(advertised))return;
-        const status=await context.request(authMethods.agent.auth.status,{},cancellation);
-        stop.throwIfAborted();
-        // Retain only a fixed state; never expose provider-supplied account fields or other metadata.
-        if(status.state==='authenticated'||status.state==='unauthenticated'||status.state==='not_required')
-          authentication=status.state;
-      });
-    },launchAuthorized);
+    await withLocalAcpV2(option,3000,signal,async(ctx,init,stop)=>{
+      handshake='confirmed';
+      if(advertisesAuthStatus(init))authentication=await readAcpAuthentication(ctx,stop);
+    },undefined,launchAuthorized);
   }catch{
     // A timeout, method error or cancellation is not evidence of login.
     authentication='unknown';
