@@ -22,3 +22,18 @@ it.skipIf(process.getuid===undefined)('discovers the expected npm bin, not an ar
     expect(await findInstalledCodexAdapter(['.','',wrong,bin].join(delimiter))).toBe(entry);
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it.skipIf(process.getuid===undefined)('finds an explicitly installed home-prefix adapter without modifying PATH',async()=>{
+  const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-home-adapter-')));
+  try{
+    const modules=join(home,'.rundo-adapters','codex','node_modules');
+    const packageRoot=join(modules,'@agentclientprotocol','codex-acp'),bin=join(modules,'.bin');
+    await mkdir(packageRoot,{recursive:true,mode:0o700});
+    await mkdir(bin);
+    const entry=join(packageRoot,'index.js');
+    await writeFile(entry,'throw Error("discovery must not start it");');
+    await writeFile(join(packageRoot,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'index.js'}}));
+    await symlink(entry,join(bin,'codex-acp'));
+    expect(await findInstalledCodexAdapter('',home)).toBe(entry);
+  }finally{await rm(home,{recursive:true,force:true});}
+});

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {accessSync,constants,lstatSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
-import {delimiter,isAbsolute,parse} from 'node:path';
+import {delimiter,isAbsolute,join,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
 import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
@@ -10,6 +10,7 @@ import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from '../gateway/channel-intake.ts';
 import {RuntimeSlackRegistration} from '../gateway/slack.ts';
 import {runtimeArtifactReader} from './artifact-reader.ts';
+import {errorCode,LocalStartupFailure,startupStep,type StartupCode} from './startup-error.ts';
 
 const invalid=()=>Error('本机生产运行端配置无效');
 const control=/[\x00-\x1f\x7f]/;
@@ -28,22 +29,38 @@ export type LocalRuntimeConfig=z.input<typeof definitions>;
 
 export async function enrollLocalRuntime(config:unknown){
   const parsed=definitions.safeParse(config);
-  if(!parsed.success||process.getuid===undefined)throw invalid();
-  if(parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))throw invalid();
+  if(!parsed.success){
+    const path=parsed.error.issues[0]?.path;
+    const field=path?.[0]==='agent'?path[1]:undefined;
+    const code:StartupCode=field==='root'?'WORKSPACE_PATH':field==='executable'?'AGENT_PATH':
+      field==='searchPath'?'AGENT_SEARCH':'CONFIG_FIELDS';
+    throw new LocalStartupFailure(code);
+  }
+  if(process.getuid===undefined||parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))
+    throw new LocalStartupFailure('CONFIG_FIELDS');
   const {directory,owner,tenant,port,agent:entry}=parsed.data;
-  if(await realpath(entry.root)!==entry.root||await realpath(entry.executable)!==entry.executable)throw invalid();
-  const [rootIdentity,agentIdentity]=await Promise.all([
-    lstat(entry.root,{bigint:true}),lstat(entry.executable,{bigint:true}),
-  ]);
-  if(!rootIdentity.isDirectory()||!agentIdentity.isFile()||(agentIdentity.mode&0o022n)!==0n)throw invalid();
+  const rootIdentity=await startupStep('WORKSPACE_PATH',async()=>{
+    if(await realpath(entry.root)!==entry.root)throw invalid();
+    const stat=await lstat(entry.root,{bigint:true});
+    if(!stat.isDirectory())throw invalid();
+    return stat;
+  });
+  const agentIdentity=await startupStep('AGENT_PATH',async()=>{
+    if(await realpath(entry.executable)!==entry.executable)throw invalid();
+    const stat=await lstat(entry.executable,{bigint:true});
+    if(!stat.isFile()||(stat.mode&0o022n)!==0n)throw invalid();
+    return stat;
+  });
   const paths=entry.searchPath??[];
-  if(new Set(paths).size!==paths.length)throw invalid();
-  const approvedPaths=await Promise.all(paths.map(async path=>{
-    if(await realpath(path)!==path)throw invalid();
-    const stat=await lstat(path,{bigint:true});
-    if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
-    return {path,stat};
-  }));
+  const approvedPaths=await startupStep('AGENT_SEARCH',async()=>{
+    if(new Set(paths).size!==paths.length)throw invalid();
+    return Promise.all(paths.map(async path=>{
+      if(await realpath(path)!==path)throw invalid();
+      const stat=await lstat(path,{bigint:true});
+      if(!stat.isDirectory()||(stat.mode&0o022n)!==0n)throw invalid();
+      return {path,stat};
+    }));
+  });
   const identity=Object.freeze({tenant,actor:owner});
   const agent:LocalAgent=Object.freeze({executable:entry.executable,args:Object.freeze([...entry.args]),cwd:entry.root,
     searchPath:Object.freeze([...paths]),maxRunMinutes:entry.maxRunMinutes,gitRollback:entry.gitRollback});
@@ -60,7 +77,13 @@ export async function enrollLocalRuntime(config:unknown){
       approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
     ])).digest('hex'),
   }):undefined;
-  const ownerToken=await readLocalToken(directory);
+  const ownerToken=await startupStep('TOKEN_INVALID',async()=>{
+    try{await lstat(join(directory,'local.token'));}catch(error){
+      if(errorCode(error)==='ENOENT')throw new LocalStartupFailure('TOKEN_MISSING');
+      throw error;
+    }
+    return readLocalToken(directory);
+  });
   let active=true;
   function current(){
     if(!active)return false;

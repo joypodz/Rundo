@@ -3,9 +3,10 @@ import {join} from 'node:path';
 import {loadLocalRuntimeConfig} from '@rundo/protocol/runtime-config-file';
 import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
 import {loadRundoPlugins} from '@rundo/sdk/node';
-import {productionRedisWakeConfig} from '../bus/wake-config.ts';
 import {startHostedPluginRuntime} from './hosted-plugin.ts';
-import {startLocalRuntime} from './local.ts';
+import {inspectPrivateRuntimeDb,startLocalRuntime} from './local.ts';
+import {enrollLocalRuntime} from './local-enrollment.ts';
+import {LocalStartupFailure,reportStartup,startupStep} from './startup-error.ts';
 import {readConfig} from './config-file.ts';
 import {createLocalAcceptanceGrant} from '../security/local-acceptance.ts';
 import {applyRuntimeEnvironment} from './environment-overlay.ts';
@@ -20,28 +21,46 @@ function termination(){
   }};
 }
 
+async function readWebStartup(path?:string){
+  const {env,environment}=await startupStep('ENVIRONMENT',async()=>{
+    const {env}=await loadLocalRuntimeConfig();
+    return {env,environment:parseRuntimeEnvironment(env)};
+  });
+  if(environment.redisUrl!==undefined||env.RUNDO_STATEBUS_NAMESPACE!==undefined)
+    throw new LocalStartupFailure('REDIS_LOCAL');
+  const file=path??join(environment.home??env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo'),'server.json');
+  const config=applyRuntimeEnvironment(await readConfig(file),environment);
+  return {config,env,environment};
+}
+
+/** Read only the registered setup and SQLite metadata. No Agent probe or listener. */
+export async function diagnoseLocalWeb(){
+  try{
+    const {config,environment}=await readWebStartup();
+    const enrolled=await enrollLocalRuntime(config);
+    try{
+      if(!enrolled.localExecutionAvailable(enrolled.owner))throw new LocalStartupFailure('AGENT_PATH');
+      await inspectPrivateRuntimeDb(enrolled.directory,environment.dbUrl);
+      console.log('本机自检通过：配置、令牌、工作区、Agent 可执行文件和 SQLite 路径有效。未启动 Agent，未检查登录或端口。');
+    }finally{enrolled.close();}
+  }catch(error){reportStartup('本机自检失败',error);}
+}
+
 export async function runLocalWebCommand(command:
   {kind:'registered';path?:string;chat?:boolean}|{kind:'plugin';path:string}){
   const stop=termination();
   try{
-    const {env}=await loadLocalRuntimeConfig();
-    if(productionRedisWakeConfig(env))throw Error('共享 Redis 唤醒应使用 PostgreSQL 生产入口');
-    const environment=parseRuntimeEnvironment(env);
-    const path=command.path??join(environment.home??env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo'),'server.json');
-    const config=applyRuntimeEnvironment(await readConfig(path),environment);
+    const {config,env,environment}=await readWebStartup(command.path);
     const handle=command.kind==='plugin'?await startHostedPluginRuntime(config,environment.dbUrl,env):
-      await startLocalRuntime(config,await loadRundoPlugins(env),environment.dbUrl);
+      await startLocalRuntime(config,await startupStep('PLUGINS',()=>loadRundoPlugins(env)),environment.dbUrl);
     try{
       // Report only loopback URLs. The credential and registered paths never leave the host.
       const chat=command.kind==='registered'&&command.chat?{chat:handle.url+'/chat'}:{};
       console.log(JSON.stringify({ready:true,url:handle.url,...chat}));
       await stop.wait;
     }finally{await handle.close();}
-  }catch{
-    // Do not surface a config path, database URI, or error text containing credentials.
-    console.error('未能启动本机生产运行端；请检查私有配置、令牌、Agent 和工作区路径；共享 Redis 唤醒请使用 PostgreSQL 生产入口。');
-    process.exitCode=1;
-  }finally{stop.release();}
+  }catch(error){reportStartup('未能启动本机生产运行端',error);}
+  finally{stop.release();}
 }
 
 /** Disposable acceptance deliberately skips all normal deployment config, plugins and external storage. */
@@ -56,8 +75,6 @@ export async function runLocalAcceptance(path:string){
       else console.log(JSON.stringify({ready:true,chat,expiresInSeconds:300}));
       await stop.wait;
     }finally{await handle.close();}
-  }catch{
-    console.error('无法启动临时 Codex 验收。请核对 Node 与已安装的 Codex ACP 适配器。');
-    process.exitCode=1;
-  }finally{stop.release();}
+  }catch(error){reportStartup('无法启动临时 Codex 验收',error);}
+  finally{stop.release();}
 }

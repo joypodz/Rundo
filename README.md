@@ -25,9 +25,9 @@ npm run try:codex
 
 打开终端输出的 `chat` 链接。临时工作区、SQLite 和本机登记会自动创建；**不用准备 `server.json`，也不用手动输入令牌**。页面会填好一条测试消息，点击「交给 Agent」再单独批准。链接一次有效，5 分钟过期，仅限本机回环。退出按 Ctrl+C，临时数据随正常退出清理。该入口不触碰常用配置，不安装或登录 Agent，不自动发送任务，也不是操作系统沙盒。
 
-如果适配器装在自定义目录，使用 `npm run try:codex -- --adapter /绝对路径/node_modules/.bin/codex-acp`。如果尚未安装，按 [Codex ACP 安装指引](https://github.com/agentclientprotocol/codex-acp#installation)安装后再试；Codex ACP 账号须先在本机准备好。
+如果适配器装在自定义目录，使用 `npm run try:codex -- --adapter /绝对路径/node_modules/.bin/codex-acp`。如果尚未安装，交互终端会明确显示适配器包名，输入 `y` 后才用 npm 官方公共仓库安装到 `~/.rundo-adapters/codex` 并继续。不会运行安装脚本、覆盖已有安装或修改全局 PATH；非交互终端不会自动安装。仅安装原生 Codex CLI 不等于安装 ACP 适配器；账号也须先在本机准备好。
 
-在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行脚本可用 npm：`npm run dev:local` 直接从源码启动已有的私有配置，不必反复构建 CLI；`npm run try:codex` 单独用于一次性验收。修改服务端代码后，按 Ctrl+C 停止再启动，避免在有任务时静默重启。
+在本地开发时，依赖仍用 `pnpm install --frozen-lockfile` 安装。运行脚本可用 npm：`npm run dev:local` 直接从源码启动已有的私有配置，不必反复构建 CLI；`npm run try:codex` 单独用于一次性验收。修改服务端代码后，按 Ctrl+C 停止再启动，避免在有任务时静默重启。 如果启动失败，`npm run doctor:local` 会只读检查配置、令牌、已登记的本地路径与 SQLite 文件；不启动 Agent、不检查账号、不占用端口。
 
 ## V2.2：从源码启动本机 Web 工作台
 
