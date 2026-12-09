@@ -8,7 +8,7 @@ import {PostgresRuntimeArtifacts} from '@rundo/db/postgres-runtime-artifacts';
 import type {RuntimeReadArtifact} from './runtime-artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {createLocalAcpWorker} from './local-acp-worker.ts';
-import {makeRuntimeTaskRoutes} from './runtime-task-routes.ts';
+import {makeRuntimeTaskRoutes,type AgentReadinessProbe} from './runtime-task-routes.ts';
 import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
 import {postgresOperatorControls,OperatorChannel} from './runtime-operator-controls.ts';
 import {channelStatusSender} from './runtime-channel-status.ts';
@@ -27,11 +27,11 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
-    (options.hostedPlugin&&(options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+    (options.hostedPlugin&&(options.agentReadiness||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');
   const owner=Object.freeze({...options.owner}),expected=digest(ownerToken);
@@ -64,7 +64,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     const token=header.startsWith(prefix)?header.slice(prefix.length):'';
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
-  app.route('/',makeRuntimeTaskRoutes({driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({agentReadiness:options.agentReadiness,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

@@ -10,11 +10,9 @@ export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:st
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
 
-/** Owns the child and connection for one bounded trusted adapter operation. */
-export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,signal:AbortSignal|undefined,
-  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>,
-  permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
-  launchAuthorized?:()=>boolean){
+/** All stdio calls share the same pinned executable, environment, bound and cleanup. */
+async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
+  op:(stream:ReturnType<typeof ndJsonStream>,stop:AbortSignal)=>Promise<T>,launchAuthorized?:()=>boolean){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000)throw invalid();
   if(!isAbsolute(option.executable)||!isAbsolute(option.cwd)||control.test(option.executable)||control.test(option.cwd)||
      !Array.isArray(option.args)||option.args.length>24||option.args.some(x=>typeof x!=='string'||x.length>1024||control.test(x)))
@@ -47,26 +45,74 @@ export async function withLocalAcpV2<T>(option:LocalAgent, timeoutMs:number,sign
   const lease=launchAuthorized?setInterval(()=>{if(!allowed())authority.abort(invalid());},100):undefined;
   lease?.unref();
   try{
-    const protocol=client({name:'rundo'});
-    protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
     const stream=ndJsonStream(Writable.toWeb(child.stdin),Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
       {maxMessageBytes:64*1024});
-    return await protocol.connectWith(stream,async ctx=>{
-      const response=await ctx.request(methods.agent.initialize,{
-        protocolVersion:PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},capabilities:{},
-      },{cancellationSignal:stop,stopWaitingOnCancel:true});
-      stop.throwIfAborted();
-      if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
-      const out=await op(ctx,response,stop);
-      stop.throwIfAborted();
-      return out;
-    });
+    const out=await op(stream,stop);
+    stop.throwIfAborted();
+    return out;
   }finally{
     clearInterval(lease);stop.removeEventListener('abort',terminate);
     terminate();
     const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},500);
     try{await closed;}finally{clearTimeout(kill);}
   }
+}
+
+export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
+  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal)=>Promise<T>,
+  permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
+  launchAuthorized?:()=>boolean){
+  return withLocalAcpTransport(option,timeoutMs,signal,(stream,stop)=>{
+    const protocol=client({name:'rundo'});
+    protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
+    return protocol.connectWith(stream,async ctx=>{
+      const response=await ctx.request(methods.agent.initialize,{
+        protocolVersion:PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},capabilities:{},
+      },{cancellationSignal:stop,stopWaitingOnCancel:true});
+      stop.throwIfAborted();
+      if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
+      return op(ctx,response,stop);
+    });
+  },launchAuthorized);
+}
+
+export type AcpReadiness=Readonly<{
+  handshake:'confirmed'|'unconfirmed';
+  authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown';
+}>;
+
+/** The pinned SDK exposes auth/status only in its v2 unstable entrypoint. Keep approved turns on stable. */
+export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:AbortSignal,launchAuthorized:()=>boolean):Promise<AcpReadiness>{
+  let handshake:AcpReadiness['handshake']='unconfirmed';
+  let authentication:AcpReadiness['authentication']='unknown';
+  try{
+    const {client:authClient,methods:authMethods,PROTOCOL_VERSION:AUTH_PROTOCOL_VERSION}=
+      await import('@agentclientprotocol/sdk/experimental/v2/unstable');
+    await withLocalAcpTransport(option,3000,signal,(stream,stop)=>{
+      const protocol=authClient({name:'rundo'});
+      protocol.onRequest(authMethods.client.session.requestPermission,()=>({outcome:{outcome:'cancelled'}}));
+      return protocol.connectWith(stream,async context=>{
+        const cancellation={cancellationSignal:stop,stopWaitingOnCancel:true};
+        const init=await context.request(authMethods.agent.initialize,{
+          protocolVersion:AUTH_PROTOCOL_VERSION,info:{name:'rundo',version:'0.1.0'},capabilities:{},
+        },cancellation);
+        stop.throwIfAborted();
+        if(init.protocolVersion!==2||AUTH_PROTOCOL_VERSION!==2)return;
+        handshake='confirmed';
+        const advertised=init.capabilities?.auth?.status;
+        if(!advertised||typeof advertised!=='object'||Array.isArray(advertised))return;
+        const status=await context.request(authMethods.agent.auth.status,{},cancellation);
+        stop.throwIfAborted();
+        // Retain only a fixed state; never expose provider-supplied account fields or other metadata.
+        if(status.state==='authenticated'||status.state==='unauthenticated'||status.state==='not_required')
+          authentication=status.state;
+      });
+    },launchAuthorized);
+  }catch{
+    // A timeout, method error or cancellation is not evidence of login.
+    authentication='unknown';
+  }
+  return {handshake,authentication};
 }
 
 /** Handshake against an explicitly selected local executable; never discovers or runs credentials. */

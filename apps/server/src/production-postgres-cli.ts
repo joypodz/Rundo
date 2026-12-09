@@ -67,7 +67,7 @@ async function run(path:string,hosted:boolean){
       },
     };
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime}):
-      createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,driverId:'local-acp',
+      createPostgresRuntimeApp({store,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{bind:selection.runtime.bind,onText(){},reconcileResult:selection.runtime.reconcileResult}});

@@ -10,6 +10,9 @@ export const runtimeHtml=`<!doctype html>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
 <p>Agent 安装路径和 IM 密钥由管理员配置。这里可以暂停新任务、控制已登记渠道的接单，或管理设备租约。</p>
 <details id="settings-agent"><summary>Agent 接入</summary><p id="settings-agent-status"></p>
+<section id="agent-readiness" hidden><p>检查运行端登记的本机 Agent。不会登录、创建会话或发送任务。</p>
+<button type="button" id="agent-readiness-check">检查连接和认证</button>
+<p id="agent-readiness-result" role="status"></p></section>
 <div id="agent-controls" hidden><label><input type="checkbox" id="pause-agent-starts">暂停启动新的 Agent 任务</label>
 <p>已运行的任务继续处理。重新启用后，已经审批的待执行任务可以启动。</p></div></details>
 <details id="settings-session" open><summary>主会话编排</summary>
@@ -155,7 +158,7 @@ function clearNotes(){
 let spendConfig=null,spendBusy=false,spendEpoch=0;
 let deviceEpoch=0,deviceRead=0,deviceTaskRead=0,deviceBusy=false;
 let pairSerial=0,pairDraft;
-let liveControls,controlBusy=false,controlOp=0;
+let liveControls,controlBusy=false,controlOp=0,agentReadSerial=0;
 let canvasPane='session',ownerPreferences=null,preferencesEpoch=0,preferencesBusy=false,memoryRead=0;
 let capsuleItems=[],capsuleIntent=0,capsuleTyped=null;
 let timelineItems=[],toolSummary=[],timelineKey='',timelineTask='';
@@ -746,6 +749,7 @@ function showPreferences(){
     (pluginNames.length?'已装入扩展：'+pluginNames.join('、')+'。':'未装入扩展。'):'未收到运行端配置。';
   find('settings-connection-status').textContent=(info?.deviceTunnel?'设备隧道已配置':'未配置设备隧道')+
     '；'+(channels.length?'已配置接单：'+channels.join('、'):'未配置 IM 接单')+'。配置不代表已在线。';
+  find('agent-readiness').hidden=info?.agentReadiness!==true;
   const edit=info?.editableControls===true;
   find('agent-controls').hidden=find('runtime-control-save').hidden=!edit;
   find('im-operator-controls').hidden=!edit||channels.length===0;
@@ -753,6 +757,33 @@ function showPreferences(){
   find('settings-read-status').textContent=info?.readReview?'本机文件读取可以请求单次审批。':'当前运行端未开放文件读取审批。';
   return dialog;
 }
+function clearAgentReadiness(){
+  ++agentReadSerial;
+  find('agent-readiness-result').textContent='';find('agent-readiness-check').disabled=false;
+}
+find('agent-readiness-check').addEventListener('click',async()=>{
+  const dialog=find('preferences-dialog'),details=find('settings-agent'),button=find('agent-readiness-check');
+  if(!dialog.open||!details.open||features.operatorSettings?.agentReadiness!==true)return;
+  const serial=++agentReadSerial,field=find('agent-readiness-result');
+  const current=()=>dialog.open&&details.open&&serial===agentReadSerial;
+  button.disabled=true;field.textContent='正在检查已登记 Agent…';
+  try{
+    const report=await call('/v1/runtime/tasks/agent-readiness',{});
+    if(!current())return;
+    if(report.registration!=='registered'){
+      field.textContent='本机登记已失效或不可用；未检查连接或认证。';
+      return;
+    }
+    const authLabels={authenticated:'Agent 报告已认证',unauthenticated:'Agent 报告需要登录',
+      not_required:'Agent 报告无需认证',unknown:'认证未知，未确认登录'};
+    const label=Object.hasOwn(authLabels,report.authentication)?authLabels[report.authentication]:authLabels.unknown;
+    field.textContent=report.label+'：已登记；ACP v2 '+(report.handshake==='confirmed'?'握手通过':'握手未确认')+
+      '；'+label+'。这不是任务执行结果。';
+  }catch{if(current())field.textContent='本次检查无结果；不能据此判断是否登录。';}
+  finally{if(current())button.disabled=false;}
+});
+find('settings-agent').addEventListener('toggle',()=>{if(!find('settings-agent').open)clearAgentReadiness();});
+find('preferences-dialog').addEventListener('close',clearAgentReadiness);
 const controlsEndpoint='/v1/runtime/tasks/operator-controls';
 function newControlsView(){
   const serial=++controlOp,dialog=find('preferences-dialog'),button=find('apply-operator-controls');

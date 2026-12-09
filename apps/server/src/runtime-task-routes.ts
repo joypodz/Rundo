@@ -22,7 +22,9 @@ type RuntimeLedger={[Name in keyof LedgerMethods]:(...args:Parameters<LedgerMeth
   ReturnType<LedgerMethods[Name]>|Promise<ReturnType<LedgerMethods[Name]>>};
 type MaybeAsync<Methods>={[Name in keyof Methods]:Methods[Name] extends (...args:infer Args)=>infer Output?
   (...args:Args)=>Output|Promise<Output>:never};
-type Config=Readonly<{driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Readonly<{label:string;
+  handshake:'confirmed'|'unconfirmed';authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown'}>|undefined>;
+type Config=Readonly<{agentReadiness?:AgentReadinessProbe;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -75,6 +77,22 @@ export function makeRuntimeTaskRoutes(config:Config){
         return c.json({error:'该渠道尚未登记'},409);
       const saved=await controls.save(c.get('actor'),draft.data);
       return saved?c.json({controls:saved}):c.json({error:'运行设置已在另一页面修改'},409);
+    });
+  }
+  if(config.agentReadiness){
+    let probing=false,lastStarted=-Infinity;
+    const check=config.agentReadiness;
+    app.post('/v1/runtime/tasks/agent-readiness',async c=>{
+      if(!z.strictObject({}).safeParse(await c.req.json().catch(()=>null)).success)
+        return c.json({error:'连接检查不接收配置'},400);
+      const now=performance.now();
+      if(probing||now-lastStarted<1000)return c.json({error:'连接检查进行中或刚刚完成'},429);
+      probing=true;lastStarted=now;
+      try{
+        const result=await check(c.get('actor'),c.req.raw.signal);
+        return c.json(result?{registration:'registered',label:result.label,handshake:result.handshake,authentication:result.authentication}:
+          {registration:'unavailable',handshake:'not_checked',authentication:'unknown'});
+      }finally{probing=false;}
     });
   }
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
@@ -149,7 +167,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
-    operatorSettings:{editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
+    operatorSettings:{agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
   if(preferences){
     const input=z.strictObject({revision:z.number().int().min(0).max(1_000_000),

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Open Core 与去 Mock | 生产默认不加载扩展；显式信任目录、私有 SDK、固定版本 Driver 已可验证；Vitest、MSW 和仿真 stdio 已用于回归；SQLite 源码启动、PostgreSQL CLI 配置校验及 PGlite 运行端回归均检查生产导入，拒绝仓库测试和演练模块 | Channel/AuthProvider 注册项的生产接线、剩余预览导出及未执行分支的隔离审计；未用真实 PostgreSQL 服务验收 |
 | 数据库 | SQLite 默认；可选 PostgreSQL，以 PGlite 验证持久化与设备中继 | PostgreSQL 编排能力与 SQLite 未完全对齐；实际 PostgreSQL 服务验收独立 |
-| ACP、本机 CLI 与登录 | stdio 流、queue/steer、受限 Session MCP 及文件读取审批有合成覆盖；Codex 和 Claude Code 可检查原生登录态 | Qoder 自动检查、真实 ACP 授权/账号联调；登录状态不等于 ACP 授权 |
+| ACP、本机 CLI 与登录 | stdio 流、queue/steer、受限 Session MCP 及文件读取审批有合成覆盖；Web 可读已登记本机 Agent 的握手与可选认证状态，Codex 和 Claude Code 可检查原生登录态 | Qoder 自动检查、真实 ACP 授权/账号联调；登录状态不等于 ACP 授权 |
 | CLI 产物与部署 | 单 ESM CLI 有构建验收 | Rundo 本身的可选容器部署与平台安装需独立验证，不等于沙盒调度 |
 | 设备租约到期 | 模拟时钟验证旧租约到期后任务仍本机完成；新租约可经双端显式授权补查，不重派也不继承旧回执 | 跨租约历史留存与实际跨网络部署验收 |
 | 六位码配对 | 生产 API 将配对码与设备私密凭证分离；Web 设置核对后确认，POSIX CLI 只向新私有配置写入令牌；过期与一次性兑换有合成覆盖 | 原生 Windows 凭证文件、多实例共享待配对状态 |
