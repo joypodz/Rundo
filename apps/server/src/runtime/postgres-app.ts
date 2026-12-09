@@ -1,3 +1,4 @@
+import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
 import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
@@ -52,10 +53,15 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,async(who,event,stopId)=>{
+  const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
-    if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='rollback'){
+      if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
+        task:await ledger.get(who,command.id),...statusDelivery});
+      return;
+    }
     // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
     return ledger.receive(who,event,driverId,900_000,{workspace:'default',mode:'direct',
       intakeNotice:intakeNotice(sender,undefined,who,event.channel)});

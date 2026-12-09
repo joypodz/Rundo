@@ -1,3 +1,4 @@
+import {rollbackTaskEnded} from './feishu-rollback.ts';
 import {localExecutionStatus,type LocalExecutionAvailable} from '../runtime/execution-availability.ts';
 import {ownerGlobalRuleScope} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
@@ -76,18 +77,28 @@ export function makeRuntimeTaskRoutes(config:Config){
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
     return task?.driverId===driverId&&validSource?task:undefined;
   };
-  const canOfferRollback=(task:Task)=>Boolean(config.rollback&&task.channel==='web'&&task.externalId&&
-    task.approval?.state==='approved'&&['succeeded','failed'].includes(task.state)&&!task.cancelPending);
+  async function canOfferRollback(who:Principal,task:Task){
+    if(!config.rollback||!rollbackTaskEnded(task))return false;
+    if(task.channel==='web')return true;
+    // Following a public card link is not authentication or consent. The owner must still
+    // authenticate here and separately elect to apply the normal worktree-bound preview.
+    return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&
+      await statusDelivery.store.view(who,task.id,'rollback')==='sent';
+  }
   // Rollback never accepts a filesystem path, patch text, workspace ID, or Agent instruction.
   if(config.rollback){
     const rollback=config.rollback;
     app.post('/v1/runtime/tasks/:id/rollback/:step',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
-      if(!task||!canOfferRollback(task))return c.json({error:'无可确认的任务回滚'},404);
+      if(!task||!await canOfferRollback(who,task))return c.json({error:'无可确认的任务回滚'},404);
       const step=c.req.param('step');
       if(step!=='preview'&&step!=='apply')return c.json({error:'无可确认的任务回滚'},404);
       const origin=c.req.header('origin');
-      if(c.req.header('sec-fetch-site')==='cross-site'||origin!==undefined&&origin!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);
+      // A local server may sit behind TLS termination. Accept only the explicitly registered
+      // public workbench origin, never an attacker-controlled forwarding header.
+      if(c.req.header('sec-fetch-site')==='cross-site'||origin!==undefined&&
+        origin!==new URL(c.req.url).origin&&origin!==statusDelivery?.sender.rollbackOrigin())
+        return c.json({error:'仅允许同站操作'},403);
       const body=await c.req.json().catch(()=>null);
       const parsed=(step==='preview'?z.strictObject({}):z.strictObject({confirmation:hash})).safeParse(body);
       if(!parsed.success)return c.json({error:'回滚请求无效'},400);
@@ -257,7 +268,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
-    return c.json({task:{...detail(task),...review,...receiptSummary,...(canOfferRollback(task)?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
+    return c.json({task:{...detail(task),...review,...receiptSummary,...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));

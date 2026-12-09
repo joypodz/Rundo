@@ -3,11 +3,12 @@ import type {Principal} from '@rundo/protocol/ingress-contract';
 import type {Task} from './types.ts';
 import type {RuntimePostgres} from './postgres.ts';
 
-export type DeliveryKind='status'|'approval';
+export type DeliveryKind='status'|'approval'|'rollback';
 export type StatusDeliveryState='reserved'|'sent'|'review';
 export type StatusDeliveryPort=Readonly<{
   view(who:Principal,id:string,kind?:DeliveryKind):StatusDeliveryState|undefined|Promise<StatusDeliveryState|undefined>;
   reserve(who:Principal,task:Task):boolean|Promise<boolean>;
+  reserveRollback(who:Principal,task:Task):boolean|Promise<boolean>;
   reserveReview(who:Principal,task:Task,now:number):boolean|Promise<boolean>;
   saveApprovalCard(who:Principal,id:string,messageId:string):boolean|Promise<boolean>;
   matchesApprovalCard(who:Principal,id:string,messageId:string):boolean|Promise<boolean>;
@@ -15,8 +16,8 @@ export type StatusDeliveryPort=Readonly<{
 }>;
 const table=(prefix:string,kind:DeliveryKind)=>'CREATE TABLE IF NOT EXISTS '+prefix+kind+'_delivery ('+
   'task_id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN (\'reserved\',\'sent\',\'review\')))';
-const deliveryTable=(prefix:string,kind:DeliveryKind)=>prefix+(kind==='approval'?'approval_delivery':'status_delivery');
-const migration=(prefix:string)=>(['status','approval'] as const).map(kind=>table(prefix,kind)).join(';')+';CREATE TABLE IF NOT EXISTS '+prefix+'approval_card(task_id TEXT PRIMARY KEY,message_id TEXT NOT NULL);';
+const deliveryTable=(prefix:string,kind:DeliveryKind)=>prefix+({status:'status_delivery',approval:'approval_delivery',rollback:'rollback_delivery'} as const)[kind];
+const migration=(prefix:string)=>(['status','approval','rollback'] as const).map(kind=>table(prefix,kind)).join(';')+';CREATE TABLE IF NOT EXISTS '+prefix+'approval_card(task_id TEXT PRIMARY KEY,message_id TEXT NOT NULL);';
 export const postgresStatusDeliveryMigration=migration('rundo_runtime_');
 const vars=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 
@@ -33,6 +34,14 @@ export function sqliteStatusDelivery(db:DatabaseSync):StatusDeliveryPort{
         WHERE tenant=? AND actor=? AND id=? AND state=? AND state IN ('cancelled','succeeded','failed')
           AND channel=? AND installation=? AND thread=?`)
         .run(...vars(who,task.id),task.state,task.channel,task.installation,task.thread).changes===1;
+    },
+    reserveRollback(who,task){
+      return db.prepare(`INSERT OR IGNORE INTO runtime_rollback_delivery SELECT t.id,'reserved'
+        FROM runtime_tasks t JOIN runtime_approvals a ON a.task_id=t.id
+        WHERE t.tenant=? AND t.actor=? AND t.id=? AND t.state IN ('succeeded','failed')
+          AND t.external_id IS NOT NULL AND NOT t.cancel_pending AND a.state='approved'
+          AND t.channel='feishu' AND t.installation=? AND t.thread=? AND t.driver_id=?`)
+        .run(...vars(who,task.id),task.installation,task.thread,task.driverId).changes===1;
     },
     reserveReview(who,task,now){
       if(task.state!=='queued'||task.approval?.state!=='pending')return false;
@@ -71,6 +80,14 @@ export function pgStatusDelivery(db:RuntimePostgres):StatusDeliveryPort{
         WHERE tenant=$1 AND actor=$2 AND id=$3 AND state=$4 AND state IN ('cancelled','succeeded','failed')
           AND channel=$5 AND installation=$6 AND thread=$7 ON CONFLICT DO NOTHING RETURNING task_id`,
         [...vars(who,task.id),task.state,task.channel,task.installation,task.thread])).rows.length===1;
+    },
+    async reserveRollback(who,task){
+      return (await db.query(`INSERT INTO rundo_runtime_rollback_delivery SELECT t.id,'reserved'
+        FROM rundo_runtime_tasks t JOIN rundo_runtime_approvals a ON a.task_id=t.id
+        WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3 AND t.state IN ('succeeded','failed')
+          AND t.external_id IS NOT NULL AND NOT t.cancel_pending AND a.state='approved'
+          AND t.channel='feishu' AND t.installation=$4 AND t.thread=$5 AND t.driver_id=$6
+          ON CONFLICT DO NOTHING RETURNING task_id`,[...vars(who,task.id),task.installation,task.thread,task.driverId])).rows.length===1;
     },
     async reserveReview(who,task,now){
       if(task.state!=='queued'||task.approval?.state!=='pending')return false;

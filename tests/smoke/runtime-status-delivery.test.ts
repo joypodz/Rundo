@@ -398,3 +398,86 @@ it('does not send an intake receipt after rebinding the installation to another 
   expect(()=>sender!.sendIntake({id:'original-task',tenant:'fixture',channel:'telegram',
     installation:'telegram-live-intake-receipt',thread:'-200022:40:327',availability:'accepted'})).toThrow();
 });
+
+it('offers Feishu rollback review once in the verified original thread and never applies from a message',async()=>{
+  const db=new DatabaseSync(':memory:'),owner={tenant:'fixture',actor:'owner'},ownerToken='72'.repeat(32);
+  const feishu={installation:'fixture-git-review',app:'cli_fixture',tenant:'tenant_fixture',threadRollback:true,
+    user:'ou_owner',bot:'ou_bot',chat:'oc_git_review',encryptKey:'synthetic-encrypt-key',
+    verificationToken:'synthetic-verify-key',statusToken:'synthetic_rollback_status_token',statusCardUrl:workspaceUrl};
+  const actualRollback=vi.fn((_who:unknown,id:string,confirmation?:string)=>({
+    taskId:id,status:confirmation?'applied':'preview',files:['fixture.txt'],confirmation:'e'.repeat(64),
+  }));
+  const runtime=createRuntimeApp({db,owner,ownerToken,driverId:'local-acp',feishu,rollback:actualRollback,
+    hooks:{async bind(){return undefined;},onText(){}}});
+  const ledger=new SqliteRuntimeLedger(db),authorization='Bearer rundo-owner-'+ownerToken;
+  const api=(path:string,body?:object,auth=authorization)=>runtime.app.request('/v1/runtime/tasks'+path,{
+    method:body?'POST':'GET',headers:{authorization:auth,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const observed=vi.fn();
+  server.use(http.post('https://open.feishu.cn/open-apis/im/v1/messages/:root/reply',async({params,request})=>{
+    observed(params.root,await request.json());
+    return HttpResponse.json({code:0,data:{root_id:params.root==='om_uncertain'?'om_wrong':params.root}});
+  }));
+  const send=(n:number,text:string,root:string,user=feishu.user,signed=true)=> {
+    const event={schema:'2.0',header:{token:feishu.verificationToken,app_id:feishu.app,tenant_key:feishu.tenant,
+      event_id:'ev_git_review_'+n,event_type:'im.message.receive_v1'},
+      event:{sender:{sender_type:'user',sender_id:{open_id:user}},
+        message:{message_id:'om_review_'+n,chat_id:feishu.chat,chat_type:'p2p',root_id:root,parent_id:root,
+          message_type:'text',content:JSON.stringify({text})}}};
+    const iv=Buffer.alloc(16,n),cipher=createCipheriv('aes-256-cbc',createHash('sha256').update(feishu.encryptKey).digest(),iv);
+    const body=JSON.stringify({encrypt:Buffer.concat([iv,cipher.update(JSON.stringify(event)),cipher.final()]).toString('base64')});
+    const timestamp=String(Math.trunc(Date.now()/1000)),nonce='fixture-'+n;
+    const signature=createHash('sha256').update(timestamp+nonce+feishu.encryptKey).update(body).digest('hex');
+    return runtime.app.request('/v1/runtime/channels/feishu/events',{method:'POST',body,
+      headers:{'x-lark-request-timestamp':timestamp,'x-lark-request-nonce':nonce,'x-lark-signature':signed?signature:'0'.repeat(64)}});
+  };
+  function row(thread:string,done=true){
+    const {task}=ledger.receive(owner,{channel:'feishu',installation:'feishu-live-'+feishu.installation,
+      thread:feishu.chat+':'+thread,messageId:'fixture-'+thread,text:'never-send-workspace-content'},'local-acp');
+    if(done){
+      const approval=task.approval!;
+      ledger.decideApproval(owner,task.id,{approvalId:approval.id,actionDigest:approval.actionDigest,decision:'approve'});
+      ledger.begin(owner,task.id);ledger.attach(owner,task.id,'fixture-run');
+      ledger.finish(owner,task.id,'fixture-run',{state:'succeeded',summary:'never-send-result'});
+    }
+    return task.id;
+  }
+  try{
+    const task=row('om_origin'),pending=row('om_pending',false),uncertain=row('om_uncertain');
+    const command='/rollback '+task;
+    expect((await api('/'+task+'/rollback/preview',{})).status).toBe(404);
+    expect((await send(1,command,'om_origin',feishu.user,false)).status).toBe(401);
+    for(const result of [await send(2,command,'om_other'),await send(3,command,'om_origin','ou_other'),
+      await send(4,'/rollback '+pending,'om_pending'),await send(5,'/rollback malformed','om_origin')])
+      expect(await result.json()).toEqual({ok:true});
+    expect(observed).not.toHaveBeenCalled();expect(actualRollback).not.toHaveBeenCalled();
+    expect((await runtime.app.request('/v1/runtime/tasks/operator-controls',{method:'PUT',headers:{authorization},
+      body:JSON.stringify({pauseStarts:false,pausedChannels:['feishu'],revision:0})})).status).toBe(200);
+    expect((await send(6,command,'om_origin')).status).toBe(200);
+    expect(observed).not.toHaveBeenCalled();
+    expect((await runtime.app.request('/v1/runtime/tasks/operator-controls',{method:'PUT',headers:{authorization},
+      body:JSON.stringify({pauseStarts:false,pausedChannels:[],revision:1})})).status).toBe(200);
+    for(const response of await Promise.all([send(7,command,'om_origin'),send(8,command,'om_origin')]))
+      expect(await response.json()).toEqual({ok:true});
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.calls[0]?.[0]).toBe('om_origin');
+    const card=observed.mock.calls[0]?.[1];
+    expect(card).toMatchObject({msg_type:'interactive',reply_in_thread:true});
+    expect(card.content).toContain(workspaceUrl+'#rundo-task='+task);
+    expect(card.content).not.toMatch(/never-send|callback|confirmation|fixture\.txt/);
+    expect(actualRollback).not.toHaveBeenCalled();
+    expect((await api('/'+task+'/rollback/preview',{},'wrong')).status).toBe(401);
+    expect((await (await api('/'+task)).json())).toMatchObject({task:{rollbackReview:true}});
+    const preview=async(origin:string,fetchSite:string)=>runtime.app.request(baseRollback(),{method:'POST',body:'{}',
+      headers:{authorization,'content-type':'application/json',origin,'sec-fetch-site':fetchSite,'x-forwarded-host':'wrong.example'}});
+    function baseRollback(){return '/v1/runtime/tasks/'+task+'/rollback/preview';}
+    expect((await preview('https://wrong.example','same-origin')).status).toBe(403);
+    expect((await preview('https://rundo.example.test','cross-site')).status).toBe(403);
+    expect((await (await preview('https://rundo.example.test','same-origin')).json())).toEqual({files:['fixture.txt'],confirmation:'e'.repeat(64)});
+    expect(actualRollback).toHaveBeenCalledTimes(1);
+    expect(actualRollback).toHaveBeenLastCalledWith(owner,task,undefined);
+    for(const n of [9,10])expect(await (await send(n,'/rollback '+uncertain,'om_uncertain')).json()).toEqual({ok:true});
+    expect(observed).toHaveBeenCalledTimes(2);
+    expect((await api('/'+uncertain+'/rollback/preview',{})).status).toBe(404);
+    expect((await (await api('')).json() as {items:unknown[]}).items).toHaveLength(3);
+  }finally{await runtime.close();db.close();}
+});

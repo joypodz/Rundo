@@ -381,6 +381,21 @@ test('PostgreSQL terminal reply reservations survive repeated owners and uncerta
   const restarted=pgStatusDelivery(pg);
   assert.equal(await restarted.view(owner,task.id),'review');
   assert.equal(await restarted.reserve(owner,terminal),false);
+  assert.equal(await restarted.reserveRollback(owner,terminal),false);
+  const {task:feishu}=await ledger.receive(owner,{...first,channel:'feishu',installation:'feishu-live-fixture',
+    messageId:'pending-rollback',thread:'oc_fixture:om_fixture'},'local-acp');
+  assert.equal(await restarted.reserveRollback(owner,feishu),false);
+  await ledger.decideApproval(owner,feishu.id,{approvalId:feishu.approval.id,actionDigest:feishu.approval.actionDigest,decision:'approve'});
+  await ledger.begin(owner,feishu.id);await ledger.attach(owner,feishu.id,'fixture-feishu-run');
+  await ledger.finish(owner,feishu.id,'fixture-feishu-run',{state:'succeeded',summary:'private fixture'});
+  const finished=(await ledger.get(owner,feishu.id))!;
+  assert.equal(await restarted.reserveRollback(other,finished),false);
+  assert.equal(await restarted.reserveRollback(owner,{...finished,thread:'different'}),false);
+  assert.deepEqual((await Promise.all([restarted.reserveRollback(owner,finished),runtime.reserveRollback(owner,finished)])).sort(),[false,true]);
+  await restarted.settle(owner,feishu.id,'sent','rollback');
+  assert.equal(await runtime.view(owner,feishu.id,'rollback'),'sent');
+  assert.equal(await runtime.view(owner,feishu.id,'status'),undefined);
+
   assert.equal(await restarted.view(other,task.id),undefined);
 });
 

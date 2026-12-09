@@ -55,6 +55,12 @@ export function formatIntakeReceipt(intent:ThreadIntent,localUnavailable:boolean
   return workspaceUrl?card(reply,text,workspaceUrl):reply;
 }
 
+export function formatRollbackReviewCard(intent:ThreadIntent,workspaceUrl:string){
+  if(intent.channel!=='feishu')throw Error('该渠道不支持回滚入口');
+  const text='Rundo 任务 '+intent.taskId+'：请在工作台核对回滚预览。此卡片不会修改文件。';
+  return card(formatThreadReply(intent,text),text,workspaceUrl);
+}
+
 export function formatApprovalReviewCard(intent:ThreadIntent,workspaceUrl:string,decision?:{approve:string;reject:string}){
   const text='Rundo 任务 '+intent.taskId+'：请打开工作台查看审批状态。';
   const reply=formatThreadReply(intent,text);

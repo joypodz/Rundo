@@ -1185,6 +1185,15 @@ find('connect').addEventListener('submit',async event=>{
       }
     }
     submit.hidden=false;status.textContent='已连接';startInbox();
+    // Deep links only pick a task after this browser authenticated. They contain no credential.
+    const linked=/^#rundo-task=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(location.hash)?.[1];
+    if(linked){
+      const key=token;
+      try{
+        const {task:linkedTask}=await call('/v1/runtime/tasks/'+linked);
+        if(cycle===ownCycle&&token===key&&linkedTask?.id===linked&&linkedTask.rollbackReview===true)choose(linked);
+      }catch{/* Leave the workbench available without disclosing an unavailable task. */}
+    }
   }catch{if(cycle===ownCycle){token='';status.textContent='未能连接，请核对令牌。';}}
 });
 submit.addEventListener('submit',async event=>{

@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard} from '@rundo/channels/reply-format';
+import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard,formatRollbackReviewCard} from '@rundo/channels/reply-format';
 import type {IntakeReceipt} from '@rundo/db/runtime-intake-receipts';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
@@ -52,7 +52,7 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
     const target=parseTelegramThread(receipt.thread);
     return Boolean(target&&config.telegram&&String(target.chat)===config.telegram.chat&&String(target.topic)===config.telegram.topic);
   }
-  function scoped(task:Task,suffix:'terminal'|'approval'){
+  function scoped(task:Task,suffix:'terminal'|'approval'|'rollback'){
     return {id:task.id+':'+suffix,taskId:task.id,tenant:task.tenant,
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
@@ -79,7 +79,16 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       return String(result.data.result.message_id);
     }
   }
-  return Object.freeze({available,reviewAvailable,intakeAvailable,
+  const rollbackAvailable=()=>config.feishu?.threadRollback===true&&reviewAvailable('feishu');
+  return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,
+    rollbackOrigin:()=>rollbackAvailable()?new URL(cardUrls.feishu!).origin:undefined,
+    async sendRollbackReview(task:Task){
+      if(task.channel!=='feishu'||!rollbackAvailable()||task.thread.split(':')[0]!==config.feishu?.chat)throw rejected();
+      const url=new URL(cardUrls.feishu!);
+      // A task selector, not a token or approval. The workbench authenticates before looking it up.
+      url.hash='rundo-task='+task.id;
+      await deliver(task,formatRollbackReviewCard(scoped(task,'rollback'),url.href));
+    },
     sendIntake(receipt:IntakeReceipt){
       // Reusing an installation ID after rebinding must not disclose a receipt in the former chat.
       if(!intakeAvailable(receipt.channel)||!stillBound(receipt))throw rejected();

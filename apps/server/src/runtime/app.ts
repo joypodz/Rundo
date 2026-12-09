@@ -1,3 +1,4 @@
+import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
 import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
@@ -69,10 +70,15 @@ export function createRuntimeApp(options:Options){
   }
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
-  const intake=runtimeChannelIntake(options,owner,async(who,event,stopId)=>{
+  const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
-    if(stopId)return ledger.flagCancel(who,stopId,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='rollback'){
+      if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
+        task:await ledger.get(who,command.id),...statusDelivery});
+      return;
+    }
     return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:options.orchestration?.workspace??'default',
       intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
   },
