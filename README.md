@@ -28,7 +28,7 @@ npm run dev
 - **已有登记，或明确设置了运行环境**：按原配置启动真实 Web 服务并监视源码。服务端源码变更会重启进程，可能打断正在执行的任务；浏览器按需刷新。坏配置不会自动转成临时验收。
 - **已登记但想单独验一次 Codex**：运行 `npm run try:codex`。它不读取已有服务端登记，使用临时工作区、SQLite 和一次性入口。自定义适配器可用 `npm run try:codex -- --adapter /absolute/path/to/codex-acp`。
 
-打开终端给的本机 `/chat` 链接（临时链接一次有效，5 分钟过期，无需抄令牌）。可以先点「检查 Codex 接入」。如果握手正常但未登录，在终端用 `codex login` 完成 [Codex CLI 登录](https://developers.openai.com/codex/auth)，再回来检查。Rundo 不代登录，浏览器里的 Rundo 令牌也不是 Codex 登录。**点「交给 Agent」而不是「发送」**，确认测试指令后点「批准执行」；只有任务完成并能查看 Codex 的回复，才算真实验收通过。
+打开终端给的本机 `/chat` 链接（临时链接一次有效，5 分钟过期，无需抄令牌）。可以先点「检查 Codex 接入」。如果握手正常但未登录，回到终端运行 `npm run codex:login`，使用随 ACP 安装的官方 Codex 完成 [登录](https://developers.openai.com/codex/auth)，再回来检查。可以用 `npm run codex:login -- --status` 只查状态；已有官方 Codex CLI 也可以直接用 `codex login`。Rundo 不代登录，浏览器里的 Rundo 令牌也不是 Codex 登录。**点「交给 Agent」而不是「发送」**，确认测试指令后点「批准执行」；只有任务完成并能查看 Codex 的回复，才算真实验收通过。
 
 不需要先构建、手填 `server.json`、配置 PostgreSQL/Redis，也不需要共享任何凭据。临时工作区不是操作系统沙盒；退出按 Ctrl+C，正常退出会清理此次 Rundo 临时数据，不清理 Codex 安装或登录。长期验收不希望自动重启时，用 `npm run dev:local` 启动已有登记，失败可用 `npm run doctor:local` 只读检查。
 

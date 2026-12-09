@@ -168,11 +168,11 @@ $('acceptance-check').addEventListener('click',async()=>{
     if(state?.handshake!=='confirmed'){
       result.textContent='未确认 ACP 2.0 握手。请检查 Codex ACP 是否可启动、版本是否支持 ACP 2.0。';
     }else if(state.authentication==='unauthenticated'){
-      result.textContent='ACP 握手正常，但 Codex 未登录。请在终端完成 codex login，然后回来重新检查。';
+      result.textContent='ACP 握手正常，但 Codex 未登录。请在终端运行 npm run codex:login，再回来重新检查。';
     }else if(state.authentication==='authenticated'||state.authentication==='not_required'){
       result.textContent='ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。';
     }else{
-      result.textContent='ACP 握手正常，但未确认登录状态。请先在 Codex CLI 核对登录。';
+      result.textContent='ACP 握手正常，但未确认登录状态。可在终端运行 npm run codex:login -- --status 核对登录。';
     }
   }catch{if(same(session))result.textContent='未能检查接入，请重试。';}
   finally{if(same(session))button.disabled=false;}

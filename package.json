@@ -10,6 +10,7 @@
     "dev:local": "node apps/cli/src/production-cli.ts up --web",
     "dev:local:watch": "node --watch --watch-preserve-output --watch-kill-signal=SIGTERM apps/cli/src/production-cli.ts up --web",
     "doctor:local": "node apps/cli/src/production-cli.ts doctor --local",
+    "codex:login": "node scripts/codex-login.ts",
     "try:codex": "node apps/cli/src/production-cli.ts try --codex",
     "dev:mock": "node tests/helpers/server/preview-entry.ts",
     "demo:web": "node scripts/web-demo.ts",
