@@ -69,9 +69,10 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
         result.data.ts===intent.body.thread_ts)throw rejected();
       return result.data.ts;
     }else if(intent.provider==='feishu'){
-      // The provider's card envelope has a byte limit, regardless of character count.
-      if(Buffer.byteLength(JSON.stringify(intent.body),'utf8')>30_000)throw rejected();
-      const result=await post('https://open.feishu.cn'+intent.path,{authorization:'Bearer '+token},intent.body);
+      // Keep the official SDK outside the standalone CLI and unrelated channel startup paths.
+      if(!config.feishu)throw rejected();
+      const {sendFeishuSdkReply}=await import('./feishu-sdk.ts');
+      const result=await sendFeishuSdkReply(config.feishu.app,token,intent.path,intent.body,post);
       const receipt=confirmedFeishuReply(task.thread,result);
       if(!receipt)throw rejected();
       return receipt;

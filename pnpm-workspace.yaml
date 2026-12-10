@@ -7,3 +7,5 @@ packages:
 allowBuilds:
   esbuild: false
   msw: false
+  # Only the Feishu SDK uses protobufjs; its optional setup script is not required for reply calls.
+  protobufjs: false

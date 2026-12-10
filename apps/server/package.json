@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
+    "@larksuiteoapi/node-sdk": "1.77.0",
     "@redis/client": "^6.4.0",
     "@rundo/agent-drivers": "workspace:*",
     "@rundo/channels": "workspace:*",
