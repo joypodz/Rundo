@@ -56,10 +56,17 @@ try{
   if(argv.length===1&&(argv[0]==='--login'||argv[0]==='--login-status')){
     const {loginBundledCodex}=await import('../apps/cli/src/commands/codex-login.ts');
     process.exitCode=await loginBundledCodex(argv[0]==='--login-status');
-  }else if(argv.length===1&&argv[0]==='--doctor'){
-    const {diagnoseLocalWeb}=await import('../apps/server/src/runtime/local-command.ts');
-    await diagnoseLocalWeb();
-  }else await supervise();
+  }else if(argv.includes('--doctor')||argv.length===1&&argv[0]==='--help'){
+    const {devDoctor,devHelp}=await import('./dev-options.ts');
+    if(argv.includes('--doctor'))await devDoctor(argv);else console.log(devHelp);
+  }else{
+    const tty=Boolean(process.stdin.isTTY&&process.stdout.isTTY);
+    if(argv.includes('--guide')||(tty&&!argv.length)){
+      const {discoveryGuideReason,serveDiscoveryGuide}=await import('./dev-guide.ts');
+      const reason=await discoveryGuideReason(argv,tty);
+      if(reason)await serveDiscoveryGuide(tty,reason);else await supervise();
+    }else await supervise();
+  }
 }catch(error){
   process.exitCode=1;
   console.error(error instanceof Error?error.message:'无法启动开发服务，请运行 pnpm dev --doctor。');

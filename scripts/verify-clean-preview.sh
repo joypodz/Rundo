@@ -2,19 +2,27 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/verify-clean-preview.sh [--offline] [--store-dir /absolute/store] [--cache-dir /absolute/metadata] [--tree exact-tree-oid] [--mock-transports] [--isolated-plugin] [--private-sdk]' >&2
+  printf '%s\n' 'Usage: bash scripts/verify-clean-preview.sh [--release] [--offline] [--store-dir /absolute/store] [--cache-dir /absolute/metadata] [--tree exact-tree-oid] [--mock-transports] [--isolated-plugin] [--private-sdk] [--playwright-root /absolute/tools --browser /absolute/chromium --browser-sha256 trusted-digest]' >&2
   exit 2
 }
 
 offline=0
+release=0
 store=''
 cache=''
 tree=''
 mock_transports=0
 isolated_plugin=0
 private_sdk=0
+playwright=''
+browser=''
+browser_sha=''
 while (($#)); do
   case "$1" in
+    --playwright-root) (($# >= 2)) && [[ "$2" == /* && -z "$playwright" ]] || usage; playwright="$2"; shift 2 ;;
+    --browser) (($# >= 2)) && [[ "$2" == /* && -z "$browser" ]] || usage; browser="$2"; shift 2 ;;
+    --browser-sha256) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{64}$ && -z "$browser_sha" ]] || usage; browser_sha="$2"; shift 2 ;;
+    --release) release=1; shift ;;
     --offline) offline=1; shift ;;
     --mock-transports) mock_transports=1; shift ;;
     --isolated-plugin) isolated_plugin=1; shift ;;
@@ -25,6 +33,13 @@ while (($#)); do
     *) usage ;;
   esac
 done
+
+if ((release)) || [[ -n "$playwright$browser$browser_sha" ]]; then
+  [[ -n "$playwright" && -n "$browser" && -n "$browser_sha" ]] || {
+    printf '%s\n' 'Browser release verification requires all three pinned browser inputs.' >&2
+    usage
+  }
+fi
 
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
@@ -58,6 +73,12 @@ pinned_pnpm "$@"
 # Reuse the developer gate, including both builds and the source smoke pass.
 pinned_pnpm check
 pinned_pnpm build
+if [[ -n "$browser" ]]; then
+  # Real browser, two user entry points, same approval and replay assertions; never fall back to HTTP.
+  pinned_pnpm exec node scripts/proof-browser-entries.mjs --playwright-root "$playwright" --browser "$browser" --browser-sha256 "$browser_sha"
+else
+  printf '%s\n' 'Dual-entry browser release gate NOT RUN (no pinned Chromium and Playwright inputs).'
+fi
 pinned_pnpm exec node tests/helpers/web/build.ts
 pinned_pnpm exec node scripts/verify-web-build.ts
 pinned_pnpm exec node scripts/proof-production-cli.ts

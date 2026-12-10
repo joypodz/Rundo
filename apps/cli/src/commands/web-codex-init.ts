@@ -1,6 +1,7 @@
 import {constants} from 'node:fs';
 import {access,link,lstat,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {delimiter,dirname,isAbsolute,join,parse} from 'node:path';
+import {type CodexLaunch} from '@rundo/agent-drivers/node/codex-launch';
 import {initLocalToken} from '@rundo/protocol/local-token';
 
 const physicalPath=(path:string)=>
@@ -9,7 +10,7 @@ const error=()=>Error('请提供独立的 RUNDO_HOME、已存在的工作区及�
 const code=(x:unknown)=>x instanceof Error&&'code' in x?x.code:undefined;
 
 /** Prepare the local Web registration without installing, authenticating or launching an Agent. */
-export async function initWebCodex(home:string|undefined,workspacePath:string,adapterPath:string){
+export async function initWebCodex(home:string|undefined,workspacePath:string,adapterPath:string,codexLaunch?:CodexLaunch){
   if(!home||!physicalPath(home)||!physicalPath(workspacePath)||!physicalPath(adapterPath)||
     !['linux','darwin'].includes(process.platform))throw error();
   const [workspace,adapter,executable]=await Promise.all([
@@ -35,7 +36,7 @@ export async function initWebCodex(home:string|undefined,workspacePath:string,ad
     const source=join(temporary,'server.json');
     await writeFile(source,JSON.stringify({
       directory:home,owner:'local-owner',tenant:'local',port:0,
-      agent:{label:'Codex',workspace:'local-codex',root:workspace,executable,args:[adapter],searchPath},
+      agent:{label:'Codex',workspace:'local-codex',root:workspace,executable,args:[adapter],searchPath,...(codexLaunch?{codexLaunch}:{})},
     },null,2)+'\n',{mode:0o600,flag:'wx'});
     // Atomic publication also rules out two competing initializers replacing each other.
     try{await link(source,target);}catch(cause){

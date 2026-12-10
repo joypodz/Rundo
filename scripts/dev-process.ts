@@ -1,8 +1,7 @@
-import {LocalModelChat} from '../apps/server/src/gateway/model-chat.ts';
+import {defaultDevKind,parseDevArgs,probeDevCodex,DevUsage,physicalExecutable,type DevKind} from './dev-options.ts';
 import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
 import {basename,dirname,isAbsolute,join} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 import {fileURLToPath} from 'node:url';
@@ -15,55 +14,25 @@ import {startRegisteredDev} from '../apps/server/src/runtime/local-command.ts';
 import {createDevBrowserAccess} from '../apps/server/src/security/local-acceptance.ts';
 import {reportStartup} from '../apps/server/src/runtime/startup-error.ts';
 
-type Kind='registered'|'codex'|'custom'|'fake'|'qoder';
-type Choice={kind:Kind;entry?:string;temp?:string;scenario?:string};
+type Kind=DevKind;
+type Choice={kind:Kind;entry?:string;native?:string;temp?:string;scenario?:string};
 const [provided,...args]=process.argv.slice(2);
 const peer=fileURLToPath(new URL('../tests/helpers/acp-dev-peer.ts',import.meta.url));
 const tty=!!(process.stdin.isTTY&&process.stdout.isTTY);
 let question:AbortController|undefined;
-const flags={select:false,kind:undefined as Kind|undefined,entry:undefined as string|undefined,scenario:undefined as string|undefined};
-let modelChat:LocalModelChat|undefined;
-const scenarios=['stream','approval','artifact','failure','timeout'];
+let flags:ReturnType<typeof parseDevArgs>;
 const snapshotName='local-dev.json';
 const tempName=/^session-[A-Za-z0-9]{6}$/;
 const kinds:Kind[]=['registered','codex','custom','fake','qoder'];
-const help='pnpm dev [--select | --driver=codex|custom|fake|qoder] [--adapter <绝对路径>] [--chat-model=本机名称:标签] [--scenario=stream|approval|artifact|failure|timeout] | --login | --login-status | --doctor';
-
 async function noFile(path:string){
   try{await lstat(path);return false;}
   catch(error){if(error instanceof Error&&'code' in error&&error.code==='ENOENT')return true;throw error;}
-}
-function parse(){
-  for(let i=0;i<args.length;i++){
-    const arg=args[i];
-    if(arg==='--select'&&!flags.select)flags.select=true;
-    else if(arg?.startsWith('--driver=')&&!flags.kind&&['codex','custom','fake','qoder'].includes(arg.slice(9)))flags.kind=arg.slice(9) as Kind;
-    else if(arg?.startsWith('--chat-model=')&&!modelChat){
-      const result=LocalModelChat.safeParse({provider:'ollama',model:arg.slice('--chat-model='.length)});
-      if(!result.success)throw Error('模型聊天需要已安装的本机模型及显式标签，例如 gemma3:4b；不接受 cloud 型号。');
-      modelChat=result.data;
-    }
-    else if(arg==='--adapter'&&!flags.entry&&args[i+1])flags.entry=args[++i];
-    else if(arg?.startsWith('--scenario=')&&!flags.scenario&&scenarios.includes(arg.slice(11)))flags.scenario=arg.slice(11);
-    else throw Error('用法：'+help);
-  }
-  if(modelChat&&flags.kind==='fake')throw Error('Fake 模式不调用模型。请去掉 --chat-model 或选择非 Fake 运行端。');
-  if(flags.select&&(flags.kind||flags.entry)||flags.kind==='fake'&&flags.entry||flags.entry&&!isAbsolute(flags.entry)||
-    flags.scenario&&flags.kind!=='fake')
-    throw Error('用法：'+help);
 }
 async function confirmedDir(path:string){
   const dir=await lstat(path);
   if(await realpath(path)!==path||!dir.isDirectory()||dir.uid!==process.getuid?.()||(dir.mode&0o077)!==0)
     throw Error('临时开发工作区未确认。');
   return dir;
-}
-async function registeredExists(){
-  const configured=process.env.RUNDO_HOME??process.env.RUNDO_DAEMON_DIR??join(homedir(),'.rundo');
-  if(!isAbsolute(configured))return true;
-  return !await noFile(join(configured,'server.json'))||
-    ['RUNDO_DB_URL','RUNDO_REDIS_URL','REDIS_URL','RUNDO_STATEBUS_NAMESPACE','RUNDO_PLUGINS_DIR']
-      .some(key=>process.env[key]!==undefined);
 }
 async function ask(prompt:string){
   if(!tty)throw Error('需要交互式终端；也可以直接指定 --driver 和 --adapter。');
@@ -78,13 +47,14 @@ async function choose():Promise<Kind|'reset'|undefined>{
 }
 
 function devError(prefix:string,error:unknown){
-  if(error instanceof Error&&/^(?:用法：|模型聊天需要|Fake 模式不调用模型|需要交互式终端|未找到 Codex ACP|未找到可信的 pnpm|ACP 路径必须)/.test(error.message)){
+  if(error instanceof DevUsage||error instanceof Error&&/^(?:用法：|模型聊天需要|Fake 模式不调用模型|需要交互式终端|未找到 Codex ACP|未找到可信的 pnpm|ACP 路径必须)/.test(error.message)){
     process.exitCode=1;console.error(prefix+'：'+error.message);
   }else reportStartup(prefix,error);
 }
 
 async function run(){
-  parse();
+  flags=parseDevArgs(args);
+  const {modelChat}=flags;
   if(process.platform!=='linux'&&process.platform!=='darwin')throw Error('本机开发入口目前支持 macOS 和 Linux。');
   if(!provided||!isAbsolute(provided)||!/^rundo-dev-[A-Za-z0-9]{6}$/.test(basename(provided)))
     throw Error('请从 pnpm dev 启动。');
@@ -100,23 +70,32 @@ async function run(){
   async function prepare(kind:Kind,previous?:Choice):Promise<Choice|undefined>{
     if(kind==='registered')return {kind};
     let entry=previous?.entry;
+    const native=previous?previous.native:flags.native;
+    let files:Awaited<ReturnType<typeof probeDevCodex>>['files'];
     const scenario=kind==='fake'?previous?.scenario??flags.scenario??'stream':undefined;
     if(kind==='codex'){
-      entry=entry??await resolveLocalCodexAdapter(flags.entry);
-      if(!entry)return;
+      let probe=await probeDevCodex(entry??flags.entry,native);
+      if(!probe.files){
+        if(!tty||previous||flags.entry)throw new DevUsage(probe.reason!);
+        console.log(probe.reason);
+        const installed=await resolveLocalCodexAdapter();
+        if(!installed)return;
+        probe=await probeDevCodex(installed,native);
+      }
+      files=probe.files;if(!files)throw new DevUsage(probe.reason!);
+      entry=files.adapter.path;
     }else if(kind==='custom'||kind==='qoder'){
       entry=entry??flags.entry??await ask(kind==='qoder'?'请输入已安装的 qoder 可执行文件绝对路径：':'请输入 ACP 可执行文件绝对路径：');
       if(!entry)return;
-      if(!isAbsolute(entry))throw Error('ACP 路径必须是绝对路径。');
-      entry=await realpath(entry).catch(()=>{throw Error('ACP 路径必须指向已安装的可执行文件。');});
+      entry=await physicalExecutable(entry,kind==='custom');
     }
-    if(previous?.temp)return {kind,entry,temp:previous.temp,scenario};
+    if(previous?.temp)return {kind,entry,native:files?.native?.path,temp:previous.temp,scenario};
     const dir=await mkdtemp(join(root,'session-'));
     const workspace=join(dir,'workspace'),state=join(dir,'state');
     try{
       await mkdir(workspace,{mode:0o700});
       if(kind==='codex'){
-        await initWebCodex(state,workspace,entry!);
+        await initWebCodex(state,workspace,entry!,files);
       }else{
         await initLocalToken(state);
         if(kind==='fake'){
@@ -133,7 +112,7 @@ async function run(){
             searchPath:[...new Set([dirname(executable),...(recipe?[dirname(await realpath(process.execPath))]:[]),await realpath('/usr/bin'),await realpath('/bin')])]}};
         await writeFile(join(state,'server.json'),JSON.stringify(configuration),{flag:'wx',mode:0o600});
       }
-      return {kind,entry,temp:basename(dir),scenario};
+      return {kind,entry,native:files?.native?.path,temp:basename(dir),scenario};
     }catch(error){await deleteTemp(basename(dir));throw error;}
   }
 
@@ -165,7 +144,11 @@ async function run(){
   function link(browser=false){
     if(!live)return;
     const chat=live.link();
-    console.log(JSON.stringify({ready:true,mode:live.choice.kind,url:live.handle.url,chat,expiresInSeconds:300}));
+    const runtime=live.choice.kind==='codex'?(live.choice.native?'explicit-native':'adapter-default'):undefined;
+    if(tty){
+      console.log('本机聊天链接（一次有效，5 分钟内打开，请勿分享）：\n'+chat);
+      if(runtime)console.log(runtime==='explicit-native'?'Codex ACP · 已向适配器指定本机 Codex（CODEX_PATH）':'Codex ACP · 由适配器选择 Codex（官方默认使用自带版本）');
+    }else console.log(JSON.stringify({ready:true,mode:live.choice.kind,url:live.handle.url,chat,expiresInSeconds:300,...(runtime?{codexRuntime:runtime}:{})}));
     if(browser){
       const child=spawn(process.platform==='darwin'?'/usr/bin/open':'xdg-open',[chat],{shell:false,stdio:'ignore'});
       child.once('error',()=>console.error('浏览器未能自动打开，请复制上一行的本机链接。'));
@@ -212,9 +195,9 @@ async function run(){
         if(!live?.choice.temp){console.log('不会重置已登记的账本。此操作只作用于本次临时模式。');return;}
         if(await ask('只重置本次临时工作区和账本。请输入 reset 确认：')!=='reset')return;
         // Reset the current mode without asking again for an already pinned path.
-        flags.entry=live.choice.entry;flags.scenario=live.choice.scenario;
+        flags.entry=live.choice.entry;flags.native=live.choice.native;flags.scenario=live.choice.scenario;
         await selectMode(live.choice.kind,true);
-      }else if(selection){flags.entry=undefined;flags.scenario=undefined;await selectMode(selection);}
+      }else if(selection){flags.entry=undefined;flags.native=undefined;flags.scenario=undefined;await selectMode(selection);}
     }catch(error){devError('未能切换开发模式',error);process.exitCode=undefined;}
     finally{busy=false;if(!stopping)raw(true);}
   }
@@ -269,9 +252,10 @@ async function run(){
     if(!remembered&&flags.select){
       const selected=await choose();
       if(!selected)return;
-      kind=selected==='reset'?'fake':selected;
+      if(selected==='reset'){console.log('本次还没有可重置的临时工作区；不会清理已有登记。');return;}
+      kind=selected;
     }
-    kind??=await registeredExists()?'registered':'codex';
+    kind=await defaultDevKind(kind);
     const chosen=await prepare(kind,remembered);
     if(!chosen||stopping)return;
     live=await open(chosen,preferredPort);

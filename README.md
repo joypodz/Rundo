@@ -11,15 +11,21 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开终端打印的本机地址。`/chat` 是聊天界面，`/` 是完整工作台。已有 `server.json` 时先校验并沿用配置；没有配置时，启动器会探测已安装的 Codex ACP，并为当前会话创建临时工作区和 SQLite 账本，不需要手写配置。找不到可信适配器时，交互终端会先展示安装选项，由你确认。若已有配置启动失败，可用 `pnpm dev --doctor` 诊断。
-
-已安装本机 Ollama 模型？可选用[纯文本模型聊天](docs/local-model-chat.md)，不创建任务，也不调用 Codex。
+打开终端给出的**本机聊天链接**。没有 `server.json` 也能启动：Rundo 先看是否已有私有登记，再找可信的 Codex ACP 适配器；临时模式使用独立工作区和 SQLite，不改你的仓库。不需要在网页里填路径或令牌。如果没有适配器，交互终端里的 `pnpm dev` 先给出**只读接入指南**的本机链接，按 `o` 打开。此时不安装、不执行，也不偷偷切换 Fake。按 `q` 退出后，可用下面的 Codex 命令显式选择和确认安装。无 TTY 时，默认命令解释缺什么并退出；需要无头预览这份指南可用 `pnpm dev --guide`。
 
 ## 在浏览器验证真实 Codex
 
-1. 用 `pnpm dev -- --driver=codex` 显式选择 Codex，或用 `pnpm dev -- --select` 在终端切换模式。其他可信 ACP 适配器可直接指定：`pnpm dev -- --driver=custom --adapter /absolute/path`。临时模式不是操作系统沙盒。
-2. 打开终端给出的本机聊天链接，先点「检查 Codex 接入」。回环链接的临时登录码在 5 分钟内只能用一次，打开后浏览器会立刻从地址栏移除，只在当前标签页保留开发会话凭据。不要分享链接。直接打开不带登录码的页面时，仍可手动输入本机令牌。Rundo 登录不代表 Codex 已登录；可用 `pnpm dev --login-status` 查看随适配器安装的 Codex 状态，用 `pnpm dev --login` 或已安装的 `codex login` 完成登录，再回到页面检查。
-3. 输入「只回复 OK，不读取或修改文件」。点「交给 Agent」，查看待执行任务并批准。收到实际回复才算真实链路通过；握手成功或测试驱动的回执都不算。
+1. **选运行端（通常不用选）。** `pnpm dev` 的官方 Codex ACP 适配器默认使用它自带的 Codex，未必是你平时输入 `codex` 时的那一份。要验证 **PATH 里的本机 Codex**，在 macOS/Linux 上运行：
+   ```sh
+   pnpm dev --driver=codex --codex-path "$(command -v codex)"
+   ```
+   `codex` 是执行端，`codex-acp` 是连接 Rundo 的桥，两者不能互换。也可用环境变量指定：`RUNDO_DEV_DRIVER=codex RUNDO_DEV_CODEX_PATH=/绝对路径/codex pnpm dev`。已有适配器但未被发现，用 `--adapter /绝对路径/入口.js`。不确定选中了什么，给**同一命令**加 `--doctor` 做只读检查。
+2. **打开链接。** 终端的 `/chat` 链接仅限本机、5 分钟有效且只能兑换一次，请勿分享。`/` 是工作台。可选点「检查 Codex 接入」验证 ACP 握手和可用的登录状态；这不是选择 Agent 的必要步骤，也不会开始任务。Rundo 网页登录不等于 Codex 登录。若使用适配器默认 Codex，运行 `pnpm dev --login-status` / `pnpm dev --login`；若显式指定本机 Codex，通过该执行文件自己的 `login` 登录。
+3. **验证一次真实执行。** 输入「只回复 OK，不读取或修改文件」，点「交给 Agent」，核对并批准这次任务。看到同一个任务收到真实回复并完成，才算本机链路通过。临时工作区不是操作系统沙盒。
+
+其他已安装的 ACP 可执行文件：`pnpm dev --driver=custom --adapter /绝对路径/程序`。想从终端选择可用模式，运行 `pnpm dev --select`。支持带分隔符的旧写法；[选择优先级、环境变量及验收边界](docs/local-dev-entry.md)。
+
+已安装本机 Ollama 模型？可选用[纯文本模型聊天](docs/local-model-chat.md)，不创建任务，也不调用 Codex。
 
 ## 开发快捷键
 
@@ -34,9 +40,9 @@ pnpm dev
 
 ## 无账号验证
 
-用 `pnpm dev -- --driver=qoder --adapter /absolute/path/to/qoder` 检查已安装的 Qoder（或从选择菜单进入）。Rundo 自动附加 [Qoder 官方要求](https://docs.qoder.com/cli/acp)的 `--acp`，不自动安装或发起登录。在聊天页点「检查已登记 Agent」查看握手结果。当前运行端需要 ACP v2，不会自动降级；实机 Qoder 会话尚未验收。
+用 `pnpm dev --driver=qoder --adapter /absolute/path/to/qoder` 检查已安装的 Qoder（或从选择菜单进入）。Rundo 自动附加 [Qoder 官方要求](https://docs.qoder.com/cli/acp)的 `--acp`，不自动安装或发起登录。在聊天页点「检查已登记 Agent」查看握手结果。当前运行端需要 ACP v2，不会自动降级；实机 Qoder 会话尚未验收。
 
-`pnpm dev -- --driver=fake` 使用同一开发入口和聊天界面，不调用外部 Agent。默认模拟流式回复；可加 `--scenario=approval` 验证审批，或选择 `stream`、`artifact`、`failure`、`timeout`。自动化测试使用隔离的测试替身和合成数据，不读取现有工作区凭据。没有单独的 Mock 演示服务入口。
+`pnpm dev --driver=fake` 使用同一开发入口和聊天界面，不调用外部 Agent。默认模拟流式回复；可加 `--scenario=approval` 验证审批，或选择 `stream`、`artifact`、`failure`、`timeout`。自动化测试使用隔离的测试替身和合成数据，不读取现有工作区凭据。没有单独的 Mock 演示服务入口。
 
 | 命令 | 用途 |
 |---|---|

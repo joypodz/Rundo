@@ -3,6 +3,9 @@ packages:
   - apps/*
   - packages/*
 
+# Start scripts do not install or replace dependencies. Installation is an explicit step.
+verifyDepsBeforeRun: warn
+
 # The Node test harness does not install browser workers or run build lifecycle hooks.
 allowBuilds:
   esbuild: false

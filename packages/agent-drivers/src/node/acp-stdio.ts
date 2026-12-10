@@ -7,9 +7,10 @@ import {delimiter,isAbsolute} from 'node:path';
 import {Readable,Writable} from 'node:stream';
 import {client,methods,ndJsonStream,PROTOCOL_VERSION,RequestError,type ClientContext,type InitializeResponse,type RequestPermissionRequest,type RequestPermissionResponse} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 
+import {codexLaunchCurrent,type CodexLaunch} from './codex-launch.ts';
 import {codexFailureClientMeta} from './codex-failure.ts';
 
-export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;maxFollowupTurns?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:true}>;
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;codexLaunch?:CodexLaunch;searchPath?:readonly string[];maxRunMinutes?:number;maxFollowupTurns?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:true}>;
 export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
 // Additional approved session/prompt insertions only; the first instruction is not included.
 export const localAcpFollowupTurns=Object.freeze({min:0,max:8});
@@ -61,8 +62,11 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
     stop.throwIfAborted();
   }
   const isolateForProof=onWorkerExit!==undefined&&(process.platform==='linux'||process.platform==='darwin');
+  // Recheck both physical pins after the last await, including probes not tied to a task.
+  const files=option.codexLaunch;
+  if(files&&!codexLaunchCurrent(files,args))throw invalid();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,detached:isolateForProof,
-    stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8'}});
+    stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8',...(files?.native?{CODEX_PATH:files.native.path}:{})}});
   const closed=once(child,'close').catch(()=>[]);
   const terminate=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
   stop.addEventListener('abort',terminate,{once:true});

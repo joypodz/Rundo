@@ -1,3 +1,4 @@
+import {codexLaunchCurrent} from '@rundo/agent-drivers/node/codex-launch';
 import {LocalModelChat} from '../gateway/model-chat.ts';
 import {createHash} from 'node:crypto';
 import {accessSync,constants,lstatSync} from 'node:fs';
@@ -18,7 +19,9 @@ const invalid=()=>Error('本机生产运行端配置无效');
 const control=/[\x00-\x1f\x7f]/;
 const localPath=z.string().max(4096).refine(x=>isAbsolute(x)&&!control.test(x)&&parse(x).root!==x);
 const identifier=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+const filePin=z.strictObject({path:localPath,revision:z.string().regex(/^[0-9a-f]{64}$/)});
 const localLaunch=z.strictObject({
+  codexLaunch:z.strictObject({adapter:filePin,native:filePin.optional()}).optional(),
   label:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,47}$/).optional(),
   executable:localPath,args:z.array(z.string().max(1024).refine(x=>!control.test(x))).max(24),
   maxRunMinutes:z.number().int().min(localAcpRunMinutes.min).max(localAcpRunMinutes.max).optional(),
@@ -75,6 +78,10 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
       accessSync(profile.executable,constants.X_OK);
       return stat;
     });
+    const files=profile.codexLaunch&&Object.freeze({adapter:Object.freeze(profile.codexLaunch.adapter),
+      ...(profile.codexLaunch.native?{native:Object.freeze(profile.codexLaunch.native)}:{})});
+    if(files&&(profile.executable!==await realpath(process.execPath)||!codexLaunchCurrent(files,profile.args)))
+      throw new LocalStartupFailure('AGENT_PATH');
     const paths=profile.searchPath??[];
     const approvedPaths=await startupStep('AGENT_SEARCH',async()=>{
       if(new Set(paths).size!==paths.length)throw invalid();
@@ -86,7 +93,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
       }));
     });
     const agent:LocalAgent=Object.freeze({executable:profile.executable,args:Object.freeze([...profile.args]),cwd:entry.root,
-      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,maxFollowupTurns:profile.maxFollowupTurns,gitRollback:profile.gitRollback,
+      ...(files?{codexLaunch:files}:{}),searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,maxFollowupTurns:profile.maxFollowupTurns,gitRollback:profile.gitRollback,
       ...(profile.codexFailureSignal?{codexFailureSignal:true as const}:{})});
     // Keep the original source revision format for existing exit receipts.
     const configurationRevision=createHash('sha256').update(JSON.stringify([
@@ -95,11 +102,12 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
       [agentIdentity.dev,agentIdentity.ino,agentIdentity.mode,agentIdentity.mtimeNs,agentIdentity.ctimeNs,agentIdentity.size].map(String),
       agent.args,agent.maxRunMinutes??localAcpRunMinutes.default,agent.gitRollback??null,
       approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
+      ...(files?[files]:[]),
       ...(profile.codexFailureSignal?[profile.codexFailureSignal]:[]),
       ...(profile.maxFollowupTurns===undefined?[]:[{maxFollowupTurns:profile.maxFollowupTurns}]),
     ])).digest('hex');
     function current(){
-      if(!active)return false;
+      if(!active||(files&&!codexLaunchCurrent(files,agent.args)))return false;
       try{
         accessSync(agent.executable,constants.X_OK);
         const workspace=lstatSync(agent.cwd,{bigint:true}),executable=lstatSync(agent.executable,{bigint:true});
