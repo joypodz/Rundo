@@ -5,7 +5,7 @@ import type {SqliteRuntimeLedger} from './ledger.ts';
 
 type Mode='steer'|'queue';
 type Intent=Readonly<{requestId:string;mode:Mode;text:string}>;
-type State='pending'|'approved'|'rejected'|'expired'|'claimed'|'inserted'|'uncertain';
+type State='pending'|'approved'|'rejected'|'expired'|'claimed'|'inserted'|'uncertain'|'limit_reached';
 type Item=Readonly<{id:string;taskId:string;runId:string;requestId:string;mode:Mode;text:string;
   digest:string;expiresAt:number;state:State;insertedId:string|null}>;
 const idGrammar=/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$/;
@@ -24,6 +24,9 @@ export class SqliteRuntimeFollowups{
       singleton INTEGER PRIMARY KEY CHECK(singleton=1),watermark INTEGER NOT NULL
     );
     INSERT OR IGNORE INTO runtime_followup_clock VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS runtime_followup_limits(
+      task_id TEXT PRIMARY KEY NOT NULL,run_id TEXT NOT NULL,maximum INTEGER NOT NULL CHECK(maximum BETWEEN 0 AND 8)
+    );
     CREATE TABLE IF NOT EXISTS runtime_followups(
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,
       task_id TEXT NOT NULL,run_id TEXT NOT NULL,request_id TEXT NOT NULL,
@@ -50,6 +53,32 @@ export class SqliteRuntimeFollowups{
   #existing(taskId:string,id:string){
     return this.#db.prepare('SELECT '+scopedFields+' FROM runtime_followups WHERE task_id=? AND id=?').get(taskId,id) as unknown as Item|undefined;
   }
+  // The trusted worker pins a ceiling for this exact launch before its first prompt.
+  // A restarted listener cannot raise it and a replacement handle never inherits it.
+  pinLimit(who:Principal,taskId:string,runId:string,maximum:number){
+    if(!Number.isSafeInteger(maximum)||maximum<0||maximum>8||!idGrammar.test(runId))throw rejected();
+    this.#tx(()=>{
+      const task=this.#ledger.get(who,taskId);
+      if(task?.state!=='submitting'||task.approval?.state!=='approved'||task.cancelPending!==0||task.externalId)throw rejected();
+      this.#db.prepare('INSERT OR IGNORE INTO runtime_followup_limits(task_id,run_id,maximum) VALUES(?,?,?)').run(taskId,runId,maximum);
+      if(this.#limit(taskId,runId)?.maximum!==maximum)throw rejected();
+    });
+  }
+  #limit(taskId:string,runId:string){
+    const row=this.#db.prepare(`SELECT maximum,
+      (SELECT COUNT(*) FROM runtime_followups f WHERE f.task_id=i.task_id AND f.run_id=i.run_id AND state='inserted') AS confirmed,
+      EXISTS(SELECT 1 FROM runtime_followups f WHERE f.task_id=i.task_id AND f.run_id=i.run_id AND state IN ('claimed','uncertain')) AS uncertain
+      FROM runtime_followup_limits i WHERE task_id=? AND run_id=?`).get(taskId,runId);
+    return row?{maximum:Number(row.maximum),confirmed:Number(row.confirmed),uncertain:row.uncertain===1}:undefined;
+  }
+  limit(who:Principal,taskId:string){
+    const task=this.#ledger.get(who,taskId);
+    return task?.externalId?this.#limit(taskId,task.externalId):undefined;
+  }
+  #exhausted(taskId:string,runId:string){
+    const limit=this.#limit(taskId,runId);
+    return !!limit&&limit.confirmed>=limit.maximum;
+  }
   offer(who:Principal,taskId:string,intent:Intent){
     if(!idGrammar.test(intent.requestId)||!['steer','queue'].includes(intent.mode)||typeof intent.text!=='string'||
       !intent.text.trim()||Buffer.byteLength(intent.text)>3000)throw rejected();
@@ -62,6 +91,7 @@ export class SqliteRuntimeFollowups{
         if(old.mode!==intent.mode||old.text!==intent.text||old.runId!==task.externalId)throw rejected();
         return {item:old,duplicate:true};
       }
+      if(this.#exhausted(taskId,task.externalId!))return undefined;
       const count=Number(this.#db.prepare('SELECT COUNT(*) AS n FROM runtime_followups WHERE task_id=?').get(taskId)?.n);
       if(!Number.isSafeInteger(count)||count>=32)throw rejected();
       const id=randomUUID(),runId=task.externalId!;
@@ -93,14 +123,14 @@ export class SqliteRuntimeFollowups{
       const next=allow?'approved':'rejected';
       if(item.digest!==digest||this.#now()>=item.expiresAt)throw rejected();
       if(item.state===next)return item;
-      if(item.state!=='pending')throw rejected();
+      if(item.state!=='pending'||allow&&this.#exhausted(taskId,item.runId))throw rejected();
       this.#db.prepare("UPDATE runtime_followups SET state=? WHERE id=?").run(next,id);
       return this.#existing(taskId,id);
     });
   }
   claim(who:Principal,taskId:string,runId:string){
     return this.#tx(()=>{
-      if(!this.#task(who,taskId,runId))return undefined;
+      if(!this.#task(who,taskId,runId)||this.#exhausted(taskId,runId))return undefined;
       const now=this.#now();
       // An ambiguous receipt fences later control intents rather than starting another write.
       if(this.#db.prepare("SELECT 1 FROM runtime_followups WHERE task_id=? AND run_id=? AND state IN ('claimed','uncertain') LIMIT 1")
@@ -113,6 +143,16 @@ export class SqliteRuntimeFollowups{
       return this.#existing(taskId,item.id);
     });
   }
+  beforeSend(who:Principal,taskId:string,runId:string,id:string):'valid'|'expired'{
+    return this.#tx(()=>{
+      const item=this.#existing(taskId,id);
+      if(!this.#task(who,taskId,runId)||item?.runId!==runId||item.state!=='claimed'||this.#exhausted(taskId,runId))throw rejected();
+      if(this.#now()<item.expiresAt)return 'valid';
+      // This check runs strictly before the relevant wire write, never after a missing receipt.
+      this.#db.prepare("UPDATE runtime_followups SET state='expired' WHERE id=? AND state='claimed'").run(id);
+      return 'expired';
+    });
+  }
   settle(who:Principal,taskId:string,runId:string,id:string,insertedId?:string){
     if(insertedId!==undefined&&!idGrammar.test(insertedId))throw rejected();
     return this.#tx(()=>{
@@ -122,6 +162,11 @@ export class SqliteRuntimeFollowups{
       if(row.state===next&&row.insertedId===(insertedId??null))return true;
       if(row.state!=='claimed')return false;
       this.#db.prepare('UPDATE runtime_followups SET state=?,inserted_id=? WHERE id=?').run(next,insertedId??null,id);
+      if(insertedId!==undefined&&this.#exhausted(taskId,runId)){
+        // The provider acknowledged the last slot. Only unclaimed offers are known unsent.
+        this.#db.prepare(`UPDATE runtime_followups SET state=CASE WHEN expires_at<=? THEN 'expired' ELSE 'limit_reached' END
+          WHERE task_id=? AND run_id=? AND state IN ('pending','approved')`).run(this.#now(),taskId,runId);
+      }
       return true;
     });
   }

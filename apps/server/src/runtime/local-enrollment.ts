@@ -4,7 +4,7 @@ import {lstat,realpath} from 'node:fs/promises';
 import {delimiter,isAbsolute,join,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
-import {inspectEnrolledAcpOptions,inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import {inspectEnrolledAcpOptions,inspectEnrolledAcpReadiness,localAcpFollowupTurns,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
 import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {gitRollbackAvailability,reviewAutomaticGitRollback} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
@@ -26,7 +26,9 @@ const localLaunch=z.strictObject({
 const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
-  agent:localLaunch.extend({workspace:identifier,root:localPath,gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
+  agent:localLaunch.extend({workspace:identifier,root:localPath,
+    maxFollowupTurns:z.number().int().min(localAcpFollowupTurns.min).max(localAcpFollowupTurns.max).optional(),
+    gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
   handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
@@ -57,7 +59,7 @@ export async function enrollLocalRuntime(config:unknown){
     targetEntry.executable===entry.executable&&JSON.stringify(targetEntry.args)===JSON.stringify(entry.args)))
     throw new LocalStartupFailure('CONFIG_FIELDS');
   let active=true;
-  async function pin(profile:z.output<typeof localLaunch>&{gitRollback?:'exclusive-worktree';codexFailureSignal?:'air-v1'}){
+  async function pin(profile:z.output<typeof localLaunch>&{maxFollowupTurns?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:'air-v1'}){
     const agentIdentity=await startupStep('AGENT_PATH',async()=>{
       if(await realpath(profile.executable)!==profile.executable)throw invalid();
       const stat=await lstat(profile.executable,{bigint:true});
@@ -76,7 +78,7 @@ export async function enrollLocalRuntime(config:unknown){
       }));
     });
     const agent:LocalAgent=Object.freeze({executable:profile.executable,args:Object.freeze([...profile.args]),cwd:entry.root,
-      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,gitRollback:profile.gitRollback,
+      searchPath:Object.freeze([...paths]),maxRunMinutes:profile.maxRunMinutes,maxFollowupTurns:profile.maxFollowupTurns,gitRollback:profile.gitRollback,
       ...(profile.codexFailureSignal?{codexFailureSignal:true as const}:{})});
     // Keep the original source revision format for existing exit receipts.
     const configurationRevision=createHash('sha256').update(JSON.stringify([
@@ -86,6 +88,7 @@ export async function enrollLocalRuntime(config:unknown){
       agent.args,agent.maxRunMinutes??localAcpRunMinutes.default,agent.gitRollback??null,
       approvedPaths.map(({path,stat})=>[path,String(stat.dev),String(stat.ino),String(stat.mode)]),
       ...(profile.codexFailureSignal?[profile.codexFailureSignal]:[]),
+      ...(profile.maxFollowupTurns===undefined?[]:[{maxFollowupTurns:profile.maxFollowupTurns}]),
     ])).digest('hex');
     function current(){
       if(!active)return false;

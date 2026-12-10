@@ -55,6 +55,7 @@ export const runtimeHtml=`<!doctype html>
 <pre id="device-grant-value" tabindex="0"></pre><button id="device-grant-clear" type="button">清除显示</button></section>
 <p id="device-feedback" role="status"></p></div></details>
 <details id="settings-safety"><summary>安全护栏</summary>
+<p>本机追加轮数只限制 Rundo 发给同一 Worker 的后续提示，不限制 Agent 内部工具或费用。若管理员已设置，具体上限显示在「会话与终端」。</p>
 <p id="settings-read-status"></p><button type="button" id="preferences-spend">设置 Agent 上报费用阈值</button></details>
 <div id="runtime-control-save" hidden><button id="apply-operator-controls" type="button">应用 Agent 和 IM 设置</button>
 <p id="operator-control-feedback" role="status"></p></div>
@@ -106,6 +107,7 @@ export const runtimeHtml=`<!doctype html>
 <button type="button" id="canvas-tab-browser" role="tab" aria-controls="canvas-browser">云浏览器</button>
 </div><div id="canvas-session" role="tabpanel" aria-labelledby="canvas-tab-session">
 <h4>当前会话树</h4><div id="tree"></div>
+<p id="followup-cap" hidden></p>
 <form id="followup" hidden><label>后续消息<textarea id="followup-text" maxlength="3000" rows="3" required></textarea></label>
 <label>发送方式<select id="followup-mode"><option value="queue">在本轮结束后追加</option><option value="steer">中止本轮并转向</option></select></label>
 <button id="followup-submit">提交后续审批</button></form>
@@ -216,7 +218,7 @@ const submit=find('submit'),taskSection=find('task'),approve=find('start'),cance
 const followForm=find('followup'),followList=find('followup-list'),tree=find('tree');
 let remoteReceipt,receiptBusy=false,approvalNotice,noticeBusy=false;
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
-let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
+let features={orchestration:false,followups:false},followups=[],followLimit,nodes=[],treeRevision='',followRevision='';
 let feishuReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 let rollbackTask='',retryTask='',syncRetry;
@@ -248,13 +250,13 @@ async function call(path,body,method='POST',signal){
   if(!response.ok)throw new Error(String(response.status));
   return response.json();
 }
-const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
+const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定',limit_reached:'达到本次运行的追加上限，未发送'};
 const showImAssociation=mountImAssociation(find('im-association-preview'),call,choose,button);
 function choose(id){
   showImAssociation();
   retryTask='';syncRetry=undefined;find('acp-retry-review').replaceChildren();
   rollbackTask='';find('rollback-review').replaceChildren();
-  resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
+  resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];followLimit=undefined;nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
   if(id&&ownerPreferences)selectCanvas(ownerPreferences.pane);
   render();watch();
@@ -415,7 +417,7 @@ function renderArtifacts(){
   const text=selectedArtifact?.text??'';
   if(preview.textContent!==text)preview.textContent=text;
   find('artifact-notes').hidden=!selectedArtifact;
-  const offer=features.followups&&task.state==='running'&&!task.cancellationRequested;
+  const offer=features.followups&&task.state==='running'&&!task.cancellationRequested&&!(followLimit&&followLimit.confirmed>=followLimit.maximum);
   const canRemember=features.memories&&!task.externalRequest;
   const listKey=JSON.stringify([taskId,selectedArtifact?.id,offer,canRemember,notes]);
   if(notesKey!==listKey){
@@ -723,7 +725,12 @@ function render(){
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
   readPath.textContent=currentRead?'允许读取 '+currentRead.path+' ？':'';
-  followForm.hidden=task.handoff===true||!features.followups||task.state!=='running'||task.cancellationRequested;
+  const cap=find('followup-cap');
+  const bounded=!task.handoff&&features.followups&&Number.isSafeInteger(followLimit?.maximum)&&Number.isSafeInteger(followLimit?.confirmed);
+  cap.hidden=!bounded;
+  cap.textContent=bounded?'本次运行已确认追加 '+followLimit.confirmed+' / '+followLimit.maximum+' 轮。只限制 Rundo 追加的提示，不限制 Agent 内部工具、推理或费用。'+
+    (followLimit.uncertain?'另有一条发送结果未确认，不会自动重试。':''):'';
+  followForm.hidden=(bounded&&followLimit.confirmed>=followLimit.maximum)||task.handoff===true||!features.followups||task.state!=='running'||task.cancellationRequested;
   const treeKey=JSON.stringify([taskId,nodes.map(({elapsedMs,contextUsed,contextSize,...node})=>node)]);
   if(treeRevision!==treeKey){
   treeRevision=treeKey;tree.replaceChildren();
@@ -831,7 +838,7 @@ function watch(){
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
         features.artifacts?call(route+'/artifacts'):undefined,features.timeline?call(route+'/timeline'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;remoteReceipt=next.statusDelivery;approvalNotice=next.approvalNotice;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
+      task=next.task;remoteReceipt=next.statusDelivery;approvalNotice=next.approvalNotice;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];followLimit=updates?.turnLimit;artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -1342,7 +1349,7 @@ submit.addEventListener('submit',async event=>{
   try{
     const added=await call('/v1/runtime/tasks',draft);
     if(cycle!==ownCycle)return;
-    resetWorkerEvidence();task=added.task;remoteReceipt=approvalNotice=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
+    resetWorkerEvidence();task=added.task;remoteReceipt=approvalNotice=undefined;taskId=task.id;cursor=0;currentRead=draft=followDraft=undefined;followups=[];followLimit=undefined;nodes=[];plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];prompt.value='';closeCapsules();capsuleItems=[];renderCapsules();if(ownerPreferences)selectCanvas(ownerPreferences.pane);output.textContent='';
     ++executionSerial;showExecutionAvailability(added.executionAvailability);
     status.textContent=added.executionAvailability==='no_executor'?'已接收。提交时没有可用执行节点。':
       added.executionAvailability==='unknown'?'已接收，执行端暂时无法确认。':'已连接';

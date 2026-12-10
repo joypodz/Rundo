@@ -19,7 +19,7 @@ export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
 type Hooks=Readonly<{
   exclusiveWorkspaceReady?():boolean;
   resolve(request:Readonly<StartRequest>,principal?:Readonly<Principal>):Promise<ResolvedRun|undefined>;
-  followups?(run:Readonly<StartRequest>,externalId:string,principal?:Readonly<Principal>):LiveFollowUpPort|undefined;
+  followups?(run:Readonly<StartRequest>,externalId:string,principal?:Readonly<Principal>,maximum?:number):LiveFollowUpPort|undefined;
   reviewReadPermission?:ReviewAcpReadPermission;
   text(event:Readonly<{runId:string;externalId:string;messageId:string;text:string}>):void;
   tool?(event:AcpToolActivity & Readonly<{runId:string;externalId:string}>):void;
@@ -114,7 +114,7 @@ export class AcpLocalAgentDriver implements Driver {
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
-          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor,this.#hooks.followups?.(entry.request,id,entry.principal),
+          }, cancel=>{entry.cancelForeground=cancel;},this.#hooks.reviewReadPermission,sessionMcp?.descriptor,this.#hooks.followups?.(entry.request,id,entry.principal,binding.agent.maxFollowupTurns),
           event=>this.#hooks.usage?.({...event,runId:entry.request.runId,externalId:id}),
           event=>this.#hooks.tool?.({...event,runId:entry.request.runId,externalId:id}),
           binding.agent.gitRollback==='exclusive-worktree'?()=>{

@@ -1,4 +1,4 @@
-export {inspectLocalAcpV2,inspectEnrolledAcpReadiness,localAcpRunMinutes,type AcpReadiness,type LocalAgent} from './acp-stdio.ts';
+export {inspectLocalAcpV2,inspectEnrolledAcpReadiness,localAcpFollowupTurns,localAcpRunMinutes,type AcpReadiness,type LocalAgent} from './acp-stdio.ts';
 export {runApprovedAcpTurn,type Authorization} from './acp-session.ts';
 export {workspaceSafetyFuse,type WorkspaceGrant,type GuardedRead} from './safety-fuse.ts';
 export {AcpLocalAgentDriver,type AcpRetirementReceipt} from './agent-driver.ts';

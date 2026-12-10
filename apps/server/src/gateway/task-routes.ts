@@ -693,7 +693,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     app.get('/v1/runtime/tasks/:id/followups',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
       if(!task)return c.json({error:'任务不存在'},404);
-      return c.json({items:followups.list(who,task.id)?.map(show)??[]});
+      return c.json({items:followups.list(who,task.id)?.map(show)??[],turnLimit:followups.limit(who,task.id)});
     });
     app.post('/v1/runtime/tasks/:id/followups',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));

@@ -151,12 +151,17 @@ export function createRuntimeApp(options:Options){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
     },
-    followups:(run,externalId,actor)=>actor?{
-      claim:()=>followups.claim(actor,run.runId,externalId),
-      settle:(id,insertedId)=>{
-        if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
-      },
-    }:undefined,
+    followups:(run,externalId,actor,maximum)=>{
+      if(!actor)return;
+      if(maximum!==undefined)followups.pinLimit(actor,run.runId,externalId,maximum);
+      return {
+        claim:()=>followups.claim(actor,run.runId,externalId),
+        beforeSend:maximum===undefined?undefined:id=>followups.beforeSend(actor,run.runId,externalId,id),
+        settle:(id,insertedId)=>{
+          if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
+        },
+      };
+    },
     bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
     reviewReadPermission:readApprovals?.review??hooks.reviewReadPermission,
     retirementReceipt:handoffSource?async(receipt,actor)=>{

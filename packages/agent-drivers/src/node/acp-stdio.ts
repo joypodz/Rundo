@@ -9,8 +9,10 @@ import {client,methods,ndJsonStream,PROTOCOL_VERSION,RequestError,type ClientCon
 
 import {codexFailureClientMeta} from './codex-failure.ts';
 
-export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:true}>;
+export type LocalAgent=Readonly<{executable:string;args:readonly string[];cwd:string;searchPath?:readonly string[];maxRunMinutes?:number;maxFollowupTurns?:number;gitRollback?:'exclusive-worktree';codexFailureSignal?:true}>;
 export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
+// Additional approved session/prompt insertions only; the first instruction is not included.
+export const localAcpFollowupTurns=Object.freeze({min:0,max:8});
 export const acpAdmissionMs=30_000;
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
