@@ -10,7 +10,7 @@ import type {ReviewAcpReadPermission} from './read-permission.ts';
 
 type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding;
   // Private execution bindings only. A queue claim or client label never supplies this grant.
-  recordLoginRequired?:()=>Promise<boolean>;selected?:AcpSelectedPrompt;commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
+  consumeFirstPrompt?:()=>boolean;recordLoginRequired?:()=>Promise<boolean>;selected?:AcpSelectedPrompt;commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
@@ -109,7 +109,7 @@ export class AcpLocalAgentDriver implements Driver {
         let rollback:ReturnType<typeof beginGitRollback>|undefined;
         // No automatic rollback. Only a turn with confirmed background completion yields a sealed preview.
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
-          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,selected:binding.selected,
+          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,selected:binding.selected,consumeFirstPrompt:binding.consumeFirstPrompt,
             onAdmissionLoginRequired:()=>{loginRefused=true;},...(binding.handoffContext?{handoffContext:binding.handoffContext}:{})},binding.authorize,
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();

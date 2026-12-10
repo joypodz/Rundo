@@ -14,8 +14,10 @@ export class ExecutionWorker<T extends Task=Task> {
   private readonly driver:Driver;
   private readonly driverId:string;
   private readonly onRunning?:RunningWorkHook;
+  private readonly begin:ExecutionRepository['begin'];
   private readonly active=new Map<string,Promise<T|undefined>>();
-  constructor(store:ExecutionRepository<T>,driver:Driver,driverId:string,onRunning?:RunningWorkHook){
+  constructor(store:ExecutionRepository<T>,driver:Driver,driverId:string,onRunning?:RunningWorkHook,begin?:ExecutionRepository['begin']){
+    this.begin=begin??((who,id)=>store.begin(who,id));
     this.store=store;this.driver=driver;this.driverId=driverId;this.onRunning=onRunning;
   }
   tick(who:Principal,id:string){
@@ -40,7 +42,7 @@ export class ExecutionWorker<T extends Task=Task> {
       return this.store.get(who,id);
     }
     // Record the attempt before calling the provider. A lost response is ambiguous, not permission to retry.
-    if(decision.kind==='try-start' && await this.store.begin(who,id)){
+    if(decision.kind==='try-start' && await this.begin(who,id)){
       try{
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text},who);
         await this.store.attach(who,id,RemoteId.parse(run.externalId));

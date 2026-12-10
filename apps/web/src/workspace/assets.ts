@@ -702,7 +702,7 @@ function render(){
       ()=>taskId===own&&token===key&&task?.rollbackReview===true);
   }
   if(!task)return;
-  phase.textContent=task.state==='queued'&&task.approval?.state==='approved'?
+  phase.textContent=task.privateRulesUnavailable===true?'私有规则与当前工作区登记不匹配；请恢复原登记，或重新提交新任务。':task.state==='queued'&&task.approval?.state==='approved'?
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':
       executionAvailability==='no_executor'?'已审批，等待执行节点':'已审批，等待启动'):(states[task.state]??'状态未确认');
   const external=find('external-request');
@@ -720,7 +720,7 @@ function render(){
   receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
   receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
     remoteReceipt?'发送结果待核对，不会重复发送。':'';
-  approve.disabled=acp===null||task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
+  approve.disabled=task.privateRulesUnavailable===true||acp===null||task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;

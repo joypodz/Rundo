@@ -38,7 +38,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -404,7 +404,7 @@ export function makeRuntimeTaskRoutes(config:Config){
       {executionSummary:task.summary}:{};
     const acpSelection=await config.acpReview?.(who,task.id);
     const retry=task.state==='failed'&&task.driverId==='local-acp'&&localOwnerRequest(c.req.raw)?await config.acpRetry?.status(who,task.id):undefined;
-    return c.json({task:{...detail(task),...review,...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
+    return c.json({task:{...detail(task),...review,...(task.state==='queued'&&config.privateRulesUnavailable?.(who,task.id)?{privateRulesUnavailable:true}:{}),...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
       ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   async function longResult(who:Principal,task:Task){
@@ -751,6 +751,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!task)return c.json({error:'任务不存在'},404);
     const action=approval.safeParse(await c.req.json().catch(()=>null));
     if(!action.success)return c.json({error:'审批格式无效'},400);
+    if(task.approval?.state==='pending'&&action.data.decision==='approve'&&config.privateRulesUnavailable?.(who,task.id))
+      return c.json({error:'私有规则没有匹配的原始工作区登记；请恢复原登记或重新提交新任务。'},409);
     if(task.driverId!==driverId&&action.data.decision==='approve'){
       const preview=await config.handoff?.store.handoffReview(who,task.id);
       if(!preview||preview.pin.approvalId!==action.data.approvalId||preview.pin.actionDigest!==action.data.actionDigest)

@@ -1,3 +1,4 @@
+import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
 import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
@@ -83,7 +84,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   readonly #db:DatabaseSync;
   readonly #clock:()=>number;
   readonly #wake?:()=>void;
-  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void){
+  readonly #ruleHost?:Readonly<Principal&AcpEnrollment>;
+  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void,ruleHost?:Readonly<Principal&AcpEnrollment>){
+    if(ruleHost){
+      if(!ruleHost.actor||!ruleHost.tenant||!workspaceName.test(ruleHost.workspace)||!(/^[0-9a-f]{64}$/).test(ruleHost.configurationRevision))throw error();
+      this.#ruleHost=Object.freeze({...ruleHost});
+    }
     this.#db=db;this.#clock=clock;this.#wake=wake;
     db.exec(`${sqliteRuntimeMemoryMigration}
     CREATE TABLE IF NOT EXISTS runtime_tasks(
@@ -102,6 +108,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_memory_submission(
       task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
+    ${ruleEnrollmentMigration}
     CREATE TABLE IF NOT EXISTS runtime_approvals(
       id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
     ) WITHOUT ROWID;
@@ -574,16 +581,29 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(event.channel!=='feishu'||!/^[0-9a-f]{64}$/.test(session.feishuRegistration))throw error();
         this.#db.prepare('INSERT INTO runtime_feishu_review_bindings VALUES(?,?)').run(id,session.feishuRegistration);
       }
-      if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
+      if(memoryInput){
+        this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
+        const h=this.#ruleHost,empty=text===event.text;
+        const pinned=!empty&&h?.tenant===who.tenant&&h.actor===who.actor&&h.workspace===workspace&&driverId==='local-acp';
+        // No rules indeed existed, or record the enrollment at creation. Never infer a historical pin on replay.
+        if(empty||pinned)this.#db.prepare('INSERT INTO runtime_rule_enrollments(task_id,empty_snapshot,workspace,revision) VALUES(?,?,?,?)')
+          .run(id,Number(empty),pinned?workspace:null,pinned?h.configurationRevision:null);
+      }
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
       const now=this.#now();
       const digest=binding?explicitStartDigest(who,id,text,workspace,holdId,now+ttl,binding):
-        hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
+        this.#ordinaryDigest(who,id,driverId,text,holdId,workspace,mode,parent?.id??null);
       if(sealed)this.#db.prepare('INSERT INTO runtime_acp_selections(task_id,revision,binding) VALUES(?,?,?)').run(id,sealed.revision,sealed.json);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
       if(!('parent' in session)&&session.intakeNotice)
         this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
+  }
+  #ordinaryDigest(who:Principal,id:string,driver:string,text:string,gate:string,workspace:string,mode:string,parent:string|null){
+    const fields:unknown[]=['start',who.tenant,who.actor,id,driver,text,gate,workspace,mode,parent];
+    const pin=this.#db.prepare('SELECT revision FROM runtime_rule_enrollments WHERE task_id=? AND empty_snapshot=0').get(id);
+    if(pin)fields.push('physical-rules/v1',pin.revision);
+    return hash(fields);
   }
   #selectedClaim(who:Principal,task:Task){
     const row=this.#db.prepare('SELECT revision,binding FROM runtime_acp_selections WHERE task_id=?').get(task.id);
@@ -598,7 +618,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const gate=task.approval;
     if(gate&&node&&node.parentId===null&&node.mode==='direct'&&
       !this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(task.id)&&
-      gate.actionDigest!==hash(['start',who.tenant,who.actor,task.id,task.driverId,task.text,gate.id,node.workspace,node.mode,null]))throw error();
+      gate.actionDigest!==this.#ordinaryDigest(who,task.id,task.driverId,task.text,gate.id,node.workspace,node.mode,null))throw error();
   }
   acpSelectionForReview(who:Principal,id:string){
     const task=this.get(who,id);
@@ -740,6 +760,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(!gate||gate.id!==decision.approvalId||gate.actionDigest!==decision.actionDigest||
         !['approve','reject'].includes(decision.decision))throw error();
       const target=decision.decision==='approve'?'approved':'rejected';
+      if(gate.state==='pending'&&target==='approved'&&this.privateRulePin(who,id)===null)throw error();
       if(target==='approved')this.#selectedClaim(who,task);
       if(gate.state===target)return task;
       if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
@@ -764,15 +785,38 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       return true;
     });
   }
+  /** null means scoped/historical but no usable pin; undefined means no private rules. */
+  privateRulePin(who:Principal,id:string):AcpEnrollment|null|undefined{
+    const row=this.#db.prepare(`SELECT p.empty_snapshot AS empty,p.workspace,p.revision
+      FROM runtime_memory_submission m JOIN runtime_tasks t ON t.id=m.task_id
+      LEFT JOIN runtime_rule_enrollments p ON p.task_id=m.task_id WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
+    if(!row||row.empty===1)return;
+    const h=this.#ruleHost;
+    return h&&h.tenant===who.tenant&&h.actor===who.actor&&h.workspace===row.workspace&&h.configurationRevision===row.revision?
+      {workspace:h.workspace,configurationRevision:h.configurationRevision}:null;
+  }
+  beginForEnrollment(who:Principal,id:string,actual:AcpEnrollment){
+    return this.#begin(who,id,undefined,actual)===true;
+  }
+  consumeRulePrompt(who:Principal,id:string,approvalId:string,digest:string,actual:AcpEnrollment){
+    return this.#tx(()=>{
+      const pin=this.privateRulePin(who,id);
+      if(!pin||pin.workspace!==actual.workspace||pin.configurationRevision!==actual.configurationRevision)return false;
+      return this.#db.prepare(`UPDATE runtime_rule_enrollments SET prompt_spent=1 WHERE task_id=? AND prompt_spent=0 AND EXISTS(
+        SELECT 1 FROM runtime_tasks t JOIN runtime_approvals a ON a.task_id=t.id WHERE t.id=? AND t.tenant=? AND t.actor=?
+        AND t.state='submitting' AND t.cancel_pending=0 AND t.external_id IS NULL AND a.id=? AND a.action_digest=?
+        AND a.state='approved' AND a.expires_at>?)`).run(id,id,who.tenant,who.actor,approvalId,digest,this.#now()).changes===1;
+    });
+  }
   begin(who:Principal,id:string){
     return this.#begin(who,id)===true;
   }
   beginSelectedAcp(who:Principal,id:string,enrollment:AcpEnrollment){
     if(!enrollment)return;
-    const result=this.#begin(who,id,enrollment);
+    const result=this.#begin(who,id,enrollment,enrollment);
     return typeof result==='object'?result:undefined;
   }
-  #begin(who:Principal,id:string,enrollment?:AcpEnrollment){
+  #begin(who:Principal,id:string,enrollment?:AcpEnrollment,actual?:AcpEnrollment){
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id);
       if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
@@ -791,10 +835,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const claim=this.#selectedClaim(who,task);
       if(enrollment?(!claim||claim.selection.configurationRevision!==enrollment.configurationRevision||
         node?.workspace!==enrollment.workspace):Boolean(claim))return false;
+      const pin=this.privateRulePin(who,id);
+      if(pin===null||pin&&(actual?.workspace!==pin.workspace||actual.configurationRevision!==pin.configurationRevision))return false;
+      if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=1 WHERE task_id=?').run(id);
       const changed=this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
         AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
         AND ${handoffWorkspaceFreeSql('runtime_',true)}`)
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
+      if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=0 WHERE task_id=?').run(id);
       if(!changed||!claim)return changed;
       const claimId=randomUUID();
       if(this.#db.prepare('UPDATE runtime_acp_selections SET claim_id=? WHERE task_id=? AND claim_id IS NULL')
@@ -962,11 +1010,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.driver_id=? AND (
         (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
           AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
-          AND ${runnableAcpSelectionSql('runtime_')}
+          AND ${runnableAcpSelectionSql('runtime_')} AND ${runnableRulesSql}
           AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
         (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')} AND ${noUnattachedAcpSelectionSql('runtime_','t')})
-      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,this.#ruleHost?.tenant??null,this.#ruleHost?.actor??null,this.#ruleHost?.workspace??null,this.#ruleHost?.configurationRevision??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();

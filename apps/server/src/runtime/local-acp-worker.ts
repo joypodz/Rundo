@@ -27,6 +27,9 @@ type Hooks=Readonly<{
 }>;
 
 export function createLocalAcpWorker(store:ExecutionRepository&Partial<SelectionStore>&{
+  privateRulePin?(who:Principal,id:string):AcpEnrollment|null|undefined;
+  beginForEnrollment?(who:Principal,id:string,enrollment:AcpEnrollment):boolean;
+  consumeRulePrompt?(who:Principal,id:string,approvalId:string,digest:string,actual:AcpEnrollment):boolean;
   failUnsentAcpLogin?(who:Principal,id:string,approvalId:string,digest:string,claimId:string|null):boolean|Promise<boolean>;
 },driverId:string,hooks:Hooks,clock:()=>number=Date.now){
   const selected=selectedAcpStarts(store,hooks.selectedEnrollment,clock,hooks.mayStartSelected??(async()=>true));
@@ -47,13 +50,16 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
         live.driverId!==driverId||live.text!==request.prompt||live.approval?.state!=='approved'||
         live.approval.id!==approval.id||live.approval.actionDigest!==approval.actionDigest)return;
       const {agent,grant,current}=binding;
+      const pin=store.privateRulePin?.(actor,task.id);
+      if(pin===null||pin&&(pin.workspace!==grant.workspace||pin.configurationRevision!==binding.configurationRevision))return;
+      const consumeFirstPrompt=pin?()=>store.consumeRulePrompt?.(actor,task.id,approval.id,approval.actionDigest,pin)===true:undefined;
       const digest=createHash('sha256').update(request.prompt).digest('hex');
       const stillGranted=()=>current({owner:actor.actor,workspace:grant.workspace,taskId:task.id,
         key:request.idempotencyKey,digest});
       const selection=await selected.binding(actor,live,binding.configurationRevision,grant.workspace);
       const recordLoginRequired=store.failUnsentAcpLogin&&driverId==='local-acp'?async()=>
         stillGranted()&&await store.failUnsentAcpLogin!(actor,task.id,approval.id,approval.actionDigest,selection?.claimId??null):undefined;
-      return {...selection,recordLoginRequired,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
+      return {...selection,consumeFirstPrompt,recordLoginRequired,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,
@@ -64,7 +70,8 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
     reconcileResult:hooks.reconcileResult,
     finalReceipt:hooks.finalReceipt,retirementReceipt:hooks.retirementReceipt,
   });
-  const ordinary=new ExecutionWorker(store,driver,driverId);
+  const ordinary=new ExecutionWorker(store,driver,driverId,undefined,store.beginForEnrollment&&hooks.selectedEnrollment?
+    (who,id)=>store.beginForEnrollment!(who,id,hooks.selectedEnrollment!):undefined);
   const worker={async tick(who:Principal,id:string){
     if(selected.enrollment&&await selected.handle(who,await store.get(who,id),driver,()=>driver.acceptsNewRun))return store.get(who,id);
     return ordinary.tick(who,id);

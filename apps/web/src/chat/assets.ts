@@ -492,7 +492,8 @@ async function inspect(session,row,ticket=focusTicket){
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
   row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
   row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';
-  row.gate=task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
+  if(task.privateRulesUnavailable===true)row.summary='私有规则与当前工作区登记不匹配；请恢复原登记，或重新提交新任务。';
+  row.gate=task.privateRulesUnavailable!==true&&task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
     {approvalId:a.id,actionDigest:a.actionDigest}:undefined;
   paint();renderHistory(lastItems);
   // Reading user-visible response is explicit. Never subscribe to Worker diagnostics from the chat.

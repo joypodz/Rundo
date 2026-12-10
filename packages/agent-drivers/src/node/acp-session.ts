@@ -27,7 +27,7 @@ export type LiveFollowUpPort=Readonly<{
 
 export type AcpHandoffContext=Readonly<{summary:string;artifacts:readonly Readonly<{id:string;sha256:string}>[]}>;
 export type AcpSelectedPrompt=Readonly<{canPrompt:()=>boolean;selection:ApprovedAcpSelection;consumePrompt:(signal:AbortSignal)=>Promise<boolean>}>;
-type Intent=Readonly<{selected?:AcpSelectedPrompt;onAdmissionLoginRequired?:()=>void;taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
+type Intent=Readonly<{consumeFirstPrompt?:()=>boolean;selected?:AcpSelectedPrompt;onAdmissionLoginRequired?:()=>void;taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
 
 function firstPrompt(prompt:string,context:AcpHandoffContext|undefined){
   if(!context)return prompt;
@@ -102,9 +102,11 @@ export async function runApprovedAcpTurn(
     scope=session.sessionId;
     try{
       await guard.assertRoot();
+      const consumeFirst=()=>active()&&(!intent.consumeFirstPrompt||intent.consumeFirstPrompt());
+      if(!intent.selected&&!consumeFirst())throw stopUnsafe();
       let {messageId}=intent.selected?await promptWithApprovedAcpSelection(session,intent.selected.selection,openingPrompt,{
         idempotencyKey:key,signal:admissionSignal,authorized:()=>active()&&intent.selected!.canPrompt(),assertReady:()=>guard.assertRoot(),
-        consumePrompt:()=>intent.selected!.consumePrompt(admissionSignal),
+        consumePrompt:async()=>await intent.selected!.consumePrompt(admissionSignal)&&consumeFirst(),
       }):await session.prompt(openingPrompt,{...options,idempotencyKey:key,cancellationSignal:admissionSignal});
       admissionSignal.throwIfAborted();
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
