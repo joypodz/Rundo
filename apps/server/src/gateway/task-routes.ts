@@ -38,7 +38,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{imAssociation?:NonNullable<ReturnType<typeof createImAssociation>>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -104,10 +104,12 @@ export function makeRuntimeTaskRoutes(config:Config){
     app.get('/v1/runtime/tasks/:id/im-association-preview',async c=>{
       const who=c.get('actor'),taskId=id.safeParse(c.req.param('id'));
       if(!taskId.success)return c.json({error:'任务不存在'},404);
-      const paused=(await controls.read(who))?.pausedChannels;
-      const candidate=paused?.some(ch=>ch==='slack'||ch==='feishu')?null:
-        await preview.preview(who,taskId.data,(owner,id)=>ledger.get(owner,id));
-      return c.json({candidate});
+      const before=await controls.read(who);
+      if(before.pausedChannels.some(ch=>ch==='slack'||ch==='feishu'))return c.json({candidate:null});
+      const candidate=await preview.preview(who,taskId.data,(owner,id)=>ledger.get(owner,id));
+      // A different instance may pause intake while our eligibility reads are in flight.
+      const unchanged=!candidate||(await controls.read(who)).revision===before.revision;
+      return c.json({candidate:unchanged?candidate:null});
     });
   }
   if(config.acpRetry){

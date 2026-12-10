@@ -52,10 +52,10 @@ export function acceptedRuntimeSource(task:{channel:string;installation:string},
 }
 
 /** One optional, owner-mapped installation per channel. Ingress is not execution approval. */
-export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot){
+export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot,receiveSignedRoot?:Intake){
   const app=new Hono(),sources:RuntimeExternalSources={};
   if(options.slack){
-    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe);
+    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe,receiveSignedRoot);
     sources.slack=slack.installation;app.route('/',slack.app);
   }
   if(options.feishu){
@@ -64,7 +64,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
     const parse=feishuIngress({
       scope:{tenant:owner.tenant,channel:'feishu',installation},encryptKey:config.encryptKey,verificationToken:config.verificationToken,
       appId:config.app,tenantKey:config.tenant,botOpenId:config.bot,
-      allowAssociationRoot:Boolean(observe&&config.associationWorkspace),allowNativeFollowup:config.nativeThreadFollowup,allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
+      allowAssociationRoot:Boolean((observe||receiveSignedRoot)&&config.associationWorkspace),allowNativeFollowup:config.nativeThreadFollowup,allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
       findActor:id=>id===config.user?owner:undefined,acceptsChat:id=>id===config.chat,
     });
     const route='/v1/runtime/channels/feishu/events';
@@ -98,7 +98,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
             await receive(event.actor,event.event,{kind,id:id.data.toLowerCase()});
           // Use the same response for success and rejection; don't expose task existence through Feishu.
         }else{
-          const receipt=await receive(event.actor,event.event);
+          const receipt=await (event.associationRoot&&receiveSignedRoot?receiveSignedRoot:receive)(event.actor,event.event);
           if(event.associationRoot)observe?.(event.actor,event.event,receipt);
         }
       }catch{return c.json({error:'事件未确认'},503);}

@@ -1,3 +1,5 @@
+import type {pgImAssociationReview} from './im-association.ts';
+export {pgImAssociationReview,pgImReviewMigration} from './im-association.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
 import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
@@ -33,7 +35,8 @@ const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
 const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type SignedRootRecorder=ReturnType<ReturnType<typeof pgImAssociationReview>['attach']>['recordFreshSignedRoot'];
+type RuntimeRoot=Readonly<{recordSignedRoot?:SignedRootRecorder;workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -623,7 +626,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         [id,session.intakeNotice,now+intakeReceiptTtl]);
       const task=await this.#get(tx,who,id);
       if(!task)throw invalid();
-      return {task,duplicate:false};
+      // Only freshly committed signed root intake may enroll a shared review candidate;
+      // both the new task and its candidate write roll back if either operation fails.
+      const receipt={task,duplicate:false};
+      if(session.recordSignedRoot)await session.recordSignedRoot(tx,who,event,receipt);
+      return receipt;
     });
   }
   async decideApproval(who:Principal,id:string,input:ApprovalDecision){

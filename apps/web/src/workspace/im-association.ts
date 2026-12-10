@@ -8,7 +8,7 @@ export const mountImAssociationJs=String.raw`function mountImAssociation(root,re
     if(current===key)return;
     current=key;const mine=++version;root.hidden=!valid;root.replaceChildren();if(!valid)return;
     const intro=document.createElement('p'),status=document.createElement('p');
-    intro.textContent='仅在本机最近 10 分钟的已标记任务中核对。不会合并会话、转发内容或沿用审批。';
+    intro.textContent='仅核对同一登记工作区最近 10 分钟内已标记的任务。不会合并会话、转发内容或沿用审批。';
     status.setAttribute('role','status');
     const path='/v1/runtime/tasks/'+id+'/im-association-preview';
     let open,busy=false;

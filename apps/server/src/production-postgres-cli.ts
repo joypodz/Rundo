@@ -1,3 +1,4 @@
+import {PgImReviewConfig,provisionPgImReview} from './gateway/postgres-im-review.ts';
 import {loadLocalRuntimeConfig} from '@rundo/protocol/runtime-config-file';
 import {productionRedisWakeConfig} from './bus/wake-config.ts';
 import type {WorkerWakeBus} from '@rundo/core';
@@ -8,7 +9,7 @@ import type {Queryable} from '@rundo/db/postgres-outbox';
 import {postgresStatusDeliveryMigration} from '@rundo/db/runtime-status-delivery';
 import {postgresTunnelMigration} from '@rundo/db/postgres-tunnel-store';
 import {postgresArtifactsMigration} from '@rundo/db/postgres-runtime-artifacts';
-import {postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {pgImReviewMigration,postgresRuntimeMigration,type RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {enrollLocalRuntime} from './runtime/local-enrollment.ts';
 import {readConfig} from './runtime/config-file.ts';
 import {startPostgresWake} from './bus/postgres-wake.ts';
@@ -19,7 +20,7 @@ import {parseRuntimeEnvironment,PostgresConnectionUrl} from '@rundo/protocol/run
 import {applyRuntimeEnvironment} from './runtime/environment-overlay.ts';
 
 const config=z.strictObject({local:z.unknown(),postgres:z.strictObject({
-  schema:z.string().regex(/^rundo_[a-z0-9_]{1,39}$/),url:z.string().max(2048).optional(),
+  schema:z.string().regex(/^rundo_[a-z0-9_]{1,39}$/),imAssociation:PgImReviewConfig.optional(),url:z.string().max(2048).optional(),
 })});
 
 const port=(connection:Queryable)=>({
@@ -34,6 +35,7 @@ async function run(path:string,hosted:boolean){
   const redis=productionRedisWakeConfig(env);
   const environment=parseRuntimeEnvironment(env);
   const {local,postgres}=config.parse(await readConfig(path));
+  if(hosted&&postgres.imAssociation)throw Error('跨 IM 候选仅供已登记本机运行端');
   const url=PostgresConnectionUrl.parse(environment.dbUrl??postgres.url);
   const localConfig=applyRuntimeEnvironment(local,environment);
   const selection=hosted?
@@ -55,6 +57,8 @@ async function run(path:string,hosted:boolean){
   try{
     await pool.query('CREATE SCHEMA IF NOT EXISTS '+postgres.schema,[]);
     await pool.query(postgresRuntimeMigration,[]);
+    // Leave the base schema untouched when no shared review generation is configured.
+    if(postgres.imAssociation&&enrolled)await pool.query(pgImReviewMigration,[]);
     if(enrolled?.deviceTunnel)await pool.query(postgresTunnelMigration,[]);
     if(enrolled?.readArtifact)await pool.query(postgresArtifactsMigration,[]);
     if(enrolled?.slack?.statusToken||enrolled?.feishu?.statusToken||enrolled?.telegram?.statusToken)
@@ -75,9 +79,12 @@ async function run(path:string,hosted:boolean){
         }finally{connection.release(!healthy);}
       },
     };
+    const imAssociationGeneration=postgres.imAssociation&&enrolled?
+      await provisionPgImReview(store,{owner:enrolled.owner,driverId:'local-acp',source:enrolled.selectedEnrollment,
+        slack:enrolled.slack,feishu:enrolled.feishu},postgres.imAssociation):undefined;
     if(redis)bus=(await import('./bus/redis-worker-wake.ts')).createProductionRedisWorkerWake(redis);
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime,onCommittedWork:bus?.publish}):
-      createPostgresRuntimeApp({store,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,acpOptionSource:selection.runtime.acpOptionSource,rollback:selection.runtime.rollback,handoffSource:selection.runtime.handoffSource,handoffTarget:selection.runtime.handoffTarget,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
+      createPostgresRuntimeApp({store,imAssociationGeneration,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,acpOptionSource:selection.runtime.acpOptionSource,rollback:selection.runtime.rollback,handoffSource:selection.runtime.handoffSource,handoffTarget:selection.runtime.handoffTarget,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
         feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{selectedEnrollment:selection.runtime.selectedEnrollment,bind:selection.runtime.bind,exclusiveWorkspaceReady:selection.runtime.exclusiveWorkspaceReady,onText(){},reconcileResult:selection.runtime.reconcileResult}});

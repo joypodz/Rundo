@@ -1,10 +1,14 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createRequire} from 'node:module';
 import {copyFile,mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
+import {inspectPluginInventory} from '../../apps/server/src/runtime/plugin-inventory.ts';
+import {createPostgresRuntimeApp} from '../../apps/server/src/runtime/postgres-app.ts';
+import {postgresRuntimeMigration,type RuntimePostgres} from '../../packages/db/src/runtime/postgres.ts';
 import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
 it.skipIf(!['linux','darwin'].includes(process.platform)).each(['server','web'])('%s production CLI loads an opt-in plugin without letting it control owner auth',async mode=>{
@@ -45,3 +49,22 @@ it.skipIf(!['linux','darwin'].includes(process.platform)).each(['server','web'])
     }finally{cli.kill('SIGTERM');await closed;}
   }finally{await rm(root,{recursive:true,force:true});}
 },15_000);
+
+it.skipIf(process.platform==='win32')('exposes isolated inventory to the PostgreSQL owner only, without transferring any executable providers',async()=>{
+  type Pg=RuntimePostgres & {exec(sql:string):Promise<unknown>;close():Promise<void>};
+  const {PGlite}=createRequire(new URL('../../packages/db/package.json',import.meta.url))('@electric-sql/pglite') as {PGlite:new()=>Pg};
+  const directory=await realpath(await mkdtemp(join(tmpdir(),'rundo-pg-inventory-'))),pg=new PGlite();
+  let stop:(()=>Promise<void>)|undefined;
+  try{
+    await copyFile(new URL('../helpers/plugins/demo.mjs',import.meta.url),join(directory,'demo.mjs'));
+    const plugins=await inspectPluginInventory({RUNDO_PLUGINS_DIR:directory});
+    for(const {kind,id} of plugins.list())expect(plugins.get(kind,id)).toBeUndefined();
+    await pg.exec(postgresRuntimeMigration);
+    const token='a1'.repeat(32),runtime=createPostgresRuntimeApp({store:pg,plugins,ownerToken:token,
+      owner:{tenant:'fixture',actor:'owner'},driverId:'local-acp',hooks:{async bind(){return undefined;},onText(){}}});
+    stop=runtime.close;
+    const path='/v1/runtime/tasks/features';expect((await runtime.app.request(path)).status).toBe(401);
+    const accepted=await runtime.app.request(path,{headers:{authorization:'Bearer rundo-owner-'+token}});
+    expect(accepted.status).toBe(200);expect(await accepted.json()).toMatchObject({operatorSettings:{driver:'local-acp',execution:'built-in',plugins:['demo']}});
+  }finally{try{await stop?.();await pg.close();}finally{await rm(directory,{recursive:true,force:true});}}
+});

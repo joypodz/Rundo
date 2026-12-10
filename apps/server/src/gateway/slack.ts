@@ -17,10 +17,10 @@ export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 /** An explicitly registered installation may introduce tasks and, if enabled, receive signed owner approvals. */
 export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principal,
   receive:(owner:Principal,event:Inbound)=>unknown|Promise<unknown>,
-  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number},observe?:ObserveSignedRoot){
+  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number},observe?:ObserveSignedRoot,receiveSignedRoot?:typeof receive){
   const config=RuntimeSlackRegistration.parse(input),installation='slack-live-'+config.team+'-'+config.app;
   const parse=slackIngress({
-    allowAssociationRoot:Boolean(observe&&config.associationWorkspace),scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
+    allowAssociationRoot:Boolean((observe||receiveSignedRoot)&&config.associationWorkspace),scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
     teamId:config.team,appId:config.app,botUser:config.bot,
     findActor:who=>who===config.user?owner:undefined,acceptsChannel:channel=>channel===config.channel,
   });
@@ -36,7 +36,7 @@ export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principa
     if(signed.kind==='accepted'){
       // Acknowledge only after durable, idempotent intake. The worker still requires an owner approval.
       try{
-        const receipt=await receive(signed.actor,signed.event);
+        const receipt=await (signed.associationRoot&&receiveSignedRoot?receiveSignedRoot:receive)(signed.actor,signed.event);
         if(signed.associationRoot)observe?.(signed.actor,signed.event,receipt);
       }catch{return c.json({error:'事件未确认'},503);}
     }

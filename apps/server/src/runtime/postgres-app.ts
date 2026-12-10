@@ -1,3 +1,4 @@
+import {pgReviewSetup} from '../gateway/postgres-im-review.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
@@ -9,7 +10,7 @@ import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {Hono} from 'hono';
-import type {Principal} from '@rundo/protocol';
+import type {Inbound,Principal} from '@rundo/protocol';
 import {PostgresRuntimeArtifacts} from '@rundo/db/postgres-runtime-artifacts';
 import type {RuntimeReadArtifact} from './artifact-reader.ts';
 import {PostgresRuntimeRepository,type RuntimePostgres} from '@rundo/db/postgres-runtime';
@@ -22,7 +23,7 @@ import {postgresIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
 import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
 import {postgresOperatorControls,OperatorChannel} from './operator-controls.ts';
 import {channelStatusSender} from '../gateway/channel-status.ts';
-import {acceptedRuntimeSource,feishuFollowupBinding,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
+import {acceptedRuntimeSource,feishuFollowupBinding,runtimeChannelIntake,type ThreadCommand,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
 import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {PostgresTunnelStore} from '@rundo/db/postgres-tunnel-store';
 import {makeStoredTunnelRoutes} from '../gateway/tunnel-routes.ts';
@@ -37,12 +38,12 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;imAssociationGeneration?:number;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
-    (options.hostedPlugin&&(options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+    (options.hostedPlugin&&(options.imAssociationGeneration!==undefined||options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');
   const handoffSource=options.handoffSource?Object.freeze({...options.handoffSource}):undefined;
@@ -69,7 +70,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
   const feishuFollowupReviews=reviewBinding?pgFeishuFollowupReviews(options.store,reviewBinding):undefined;
-  const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
+  const shared=options.imAssociationGeneration===undefined?undefined:pgReviewSetup(options.store,{
+    ...options,source:options.hooks?.selectedEnrollment??handoffSource});
+  const imAssociation=shared?.registration.attach(options.imAssociationGeneration!);
+  const receiveIm=async(who:Principal,event:Inbound,command?:ThreadCommand,signedRoot=false)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
@@ -81,11 +85,13 @@ export function createPostgresRuntimeApp(options:Readonly<{
       return;
     }
     // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
-    return ledger.receive(who,event,driverId,900_000,{workspace:handoffSource?.workspace??'default',mode:'direct',
+    return ledger.receive(who,event,driverId,900_000,{workspace:shared?.workspace??handoffSource?.workspace??'default',mode:'direct',
+      recordSignedRoot:signedRoot?imAssociation?.recordFreshSignedRoot:undefined,
       feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,undefined,who,event.channel)});
-  },
-    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
+  };
+  const intake=runtimeChannelIntake(options,owner,receiveIm,statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined,
+    undefined,imAssociation?(who,event)=>receiveIm(who,event,undefined,true):undefined);
   app.route('/',intake.app);
   const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
@@ -111,7 +117,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
