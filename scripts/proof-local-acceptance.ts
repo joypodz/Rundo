@@ -21,7 +21,8 @@ let child:ReturnType<typeof spawn>|undefined,closed:Promise<unknown[]>|undefined
 try{
   await mkdir(scratch);await mkdir(preserved);
   await writeFile(join(preserved,'server.json'),'must not be read or replaced');
-  await writeFile(adapter,'process.argv.push("authenticated",'+JSON.stringify(log)+'); await import('+JSON.stringify(peer)+');',{flag:'wx',mode:0o600});
+  const scenario=dev?'cached-unknown-then-authenticated':'authenticated';
+  await writeFile(adapter,'process.argv.push('+JSON.stringify(scenario)+','+JSON.stringify(log)+'); await import('+JSON.stringify(peer)+');',{flag:'wx',mode:0o600});
   if(dev){
     // Run only the synthetic peer; automatic workspace discovery is tested without executing a vendor program.
     child=spawn('pnpm',['--silent','dev','--driver=codex','--adapter',adapter],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
@@ -101,13 +102,13 @@ try{
         assert.equal(await page.locator('#chat-message').inputValue(),'');
         assert.equal(posted,1);
         await page.locator('#chat-message').fill('现在有几个任务在跑？');
-        await page.getByRole('button',{name:'发送'}).click();
+        await page.getByRole('button',{name:'本机问答',exact:true}).click();
         await page.getByText('只回答问题，未提交任务。',{exact:true}).waitFor();
         page.once('dialog',(dialog:{accept():Promise<void>})=>dialog.accept());
         await page.getByRole('button',{name:'停止核对'}).click();
         commit=true;
         await page.locator('#chat-message').fill('只回复验收结果，不读写文件。');
-        await page.getByRole('button',{name:'交给 Agent'}).click();
+        await page.locator('#chat-message').press('Enter');
         await page.getByRole('button',{name:'重试委派'}).waitFor();
         const storage=await page.evaluate(()=>sessionStorage.getItem('rundo:loopback-dev-pending'));
         assert.match(storage??'',/^[a-f0-9-]{36}$/);

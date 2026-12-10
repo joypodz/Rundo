@@ -82,9 +82,9 @@ export async function runApprovedAcpTurn(
   let scope:string|undefined,foregroundLive=false,groupGone=false,foregroundDrained=false,rateLimited=false;
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
-  const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
+  const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal,observeAuth)=>{
     const requireLogin=()=>{intent.onAdmissionLoginRequired?.();return Error(acpLoginRequiredSummary);};
-    const allowed=await acpSessionAdmission(ctx,init,admissionSignal);
+    const allowed=await acpSessionAdmission(ctx,init,admissionSignal,observeAuth);
     admissionSignal.throwIfAborted();
     if(!active())throw stopUnsafe();
     if(allowed==='login-required')throw requireLogin();

@@ -11,7 +11,7 @@ import {makeRuntimeTaskRoutes} from '../../apps/server/src/gateway/task-routes.t
 import {runApprovedAcpTurn} from '../../packages/agent-drivers/src/node/index.ts';
 
 it.each([
-  ['authenticated',true],['not_required',true],
+  ['authenticated',true],['not_required',true],['cached-unknown-then-authenticated',true],
   ['unauthenticated',false],['future-state',false],['method-error',false],['legacy-login-only',false],
 ] as const)('checks %s on the same ACP process before sending any task text',async(scenario,allow)=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-acp-turn-auth-')));
@@ -38,7 +38,7 @@ it.each([
 },8000);
 
 it.each([
-  ['unauthenticated',false,true],['new-auth-required',false,true],['new-auth-required',true,true],
+  ['unauthenticated',false,true],['cached-unknown-then-signed-out',false,true],['new-auth-required',false,true],['new-auth-required',true,true],
   ['legacy-login-only',false,false],['method-error',false,false],['status-auth-error',false,false],
   ['new-http-401',false,false],['new-billing',false,false],['new-429',false,false],
   ['new-text-only',false,false],['prompt-auth-error',false,false],

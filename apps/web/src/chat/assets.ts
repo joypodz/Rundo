@@ -75,7 +75,8 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 .tag{display:inline-block;color:var(--purple);background:#efe9f8;border-radius:999px;font-size:12px;padding:2px 8px;margin-left:5px}.flow,.dock{width:min(780px,100%);margin-inline:auto;padding-inline:clamp(14px,4vw,32px)}.flow{flex:1}
 #chat-welcome{text-align:center;margin:clamp(38px,10vh,115px) auto 24px;max-width:520px}#chat-welcome h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.035em;margin:18px 0 8px}#chat-welcome p{color:var(--sub);margin:0}.mark{margin:auto;width:50px;height:50px;border-radius:16px;font-size:26px}
 #chat-connect{max-width:420px;margin:24px auto 40px;color:var(--sub)}.field{display:flex;gap:8px;margin-top:7px}.field input{min-width:0;flex:1;background:white;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
-.field button,#chat-send{background:var(--purple);color:white;border-color:var(--purple)}
+.field button,#chat-send,.codex-dev #chat-delegate{background:var(--purple);color:white;border-color:var(--purple)}
+.codex-dev #chat-send:not(.model-send){background:white;color:var(--ink);border-color:var(--line);order:-1}
 #chat-thread{padding-block:20px}.exchange{display:grid;gap:12px;margin:14px 0 27px;min-width:0}.bubble{max-width:min(92%,700px);min-width:0;border-radius:16px;padding:10px 15px;overflow-wrap:anywhere}.you{justify-self:end;background:#ebe3f6}.agent{justify-self:start;background:white;border:1px solid var(--line)}.bubble strong{font-size:12px;color:var(--sub)}.bubble p,.bubble pre{margin:3px 0;white-space:pre-wrap;overflow-wrap:anywhere}.bubble pre{font:inherit}
 .exchange details{margin:8px 0}.exchange details pre{padding:8px;background:var(--paper);border-radius:8px}.exchange .actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
 .dock{position:sticky;bottom:0;background:var(--paper);padding-bottom:8px}#chat-form{padding:10px 12px 8px;background:white;border:1px solid #d8cee8;border-radius:17px;box-shadow:var(--shadow)}#chat-form:focus-within{border-color:var(--purple)}
@@ -219,6 +220,11 @@ function clearModel(){
   modelMode=false;modelHistory=[];modelTurn?.abort();modelTurn=undefined;
 }
 function modelUi(){
+  const codexDev=who?.dev===true&&who.sample===true&&!who.fake;
+  $('form').classList.toggle('codex-dev',codexDev);
+  $('send').classList.toggle('model-send',modelMode);
+  $('enter-hint').textContent=(modelMode?'Enter 模型聊天':codexDev?'Enter 提交 Codex 任务（须批准）':'Enter 本机问答')+' · Shift + Enter 换行';
+  $('send').firstChild.textContent=modelMode?'发送给模型':codexDev?'本机问答':'发送 · 本机问答';
   if(!surface.modelChat)return;
   const available=Boolean(who&&chatModel);
   $('model-panel').hidden=!available;
@@ -226,8 +232,6 @@ function modelUi(){
   $('model-mode').setAttribute('aria-pressed',String(modelMode));
   $('model-mode').textContent=modelMode?'切回本机问答':'使用模型聊天 · '+(chatModel||'');
   $('model-notice').textContent=available?'模型服务：Ollama · 127.0.0.1:11434。仅在模型模式发送输入和最近两轮模型对话，不发送任务信息。':'';
-  $('enter-hint').textContent=(modelMode?'Enter 模型聊天':'Enter 本机问答')+' · Shift + Enter 换行';
-  $('send').firstChild.textContent=modelMode?'发送给模型':'发送 · 本机问答';
 }
 if(surface.modelChat)$('model-mode').addEventListener('click',()=>{
   if(!who||!chatModel||sending||draft||checking||pendingId)return;
@@ -311,7 +315,7 @@ $('executor-check').addEventListener('click',async()=>{
   if(!session||!activeExecutor(session,generation)||button.hidden||button.disabled)return;
   button.disabled=true;$('executor-status').textContent='正在检查握手与认证…';
   try{
-    const result=await request(session,tasks+'/agent-readiness',{});
+    const result=await request(session,tasks+'/agent-readiness',{},5500);
     if(!activeExecutor(session,generation))return;
     if(result?.registration!=='registered'||typeof result.label!=='string'){
       $('executor-status').textContent='当前未确认可用的本机 Agent。';return;
@@ -331,7 +335,7 @@ $('acceptance-check').addEventListener('click',async()=>{
   if(!session||$('acceptance').hidden||button.disabled)return;
   button.disabled=true;result.textContent='正在检查握手和登录状态，不会发出测试消息…';
   try{
-    const state=await request(session,tasks+'/agent-readiness',{});
+    const state=await request(session,tasks+'/agent-readiness',{},5500);
     if(!same(session))return;
     if(state?.handshake==='version_mismatch'){
       result.textContent='Codex 适配器返回 ACP v1；此运行端需要 ACP v2。请更新适配器后再检查，无需重新登录。';
@@ -342,7 +346,7 @@ $('acceptance-check').addEventListener('click',async()=>{
     }else if(state.authentication==='authenticated'||state.authentication==='not_required'){
       result.textContent='ACP 握手正常，可以提交测试消息。收到 Codex 回复且任务完成才算验收通过。';
     }else{
-      result.textContent='ACP 握手正常，但未确认登录状态。可在终端运行 pnpm dev --login-status 核对登录。';
+      result.textContent='ACP 握手正常，但未收到明确的登录状态，不代表未登录。可以点「交给 Agent」并批准；Rundo 会在发送任务正文前再次核对。';
     }
   }catch{if(same(session))result.textContent='未能检查接入，请重试。';}
   finally{if(same(session))button.disabled=false;}
@@ -430,7 +434,7 @@ function paint(){
           if(input.value!==''&&input.value!==talk.question){
             showStatus('输入框已有草稿，已保留。请先处理当前草稿，等输入框清空后再带入这个问题。');
           }else{
-            clearModel();ui();input.value=talk.question;showStatus('原问题已带入，尚未提交。可以先编辑，再点「交给 Agent」；Enter 仍是本机问答。');
+            clearModel();ui();input.value=talk.question;showStatus('原问题已带入，尚未提交。可以先编辑，再点「交给 Agent」。');
           }
           input.focus();
         });
@@ -608,7 +612,7 @@ $('forget').addEventListener('click',()=>{
 });
 async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
   if(who||connecting||!digest.test(key)){showStatus('请输入有效的 64 位本机令牌。');return;}
-  const session=new AbortController();session.key=key;session.fake=fake;session.dev=dev;connecting=session;
+  const session=new AbortController();session.key=key;session.fake=fake;session.dev=dev;session.sample=sample;connecting=session;
   $('connect').querySelector('button').disabled=true;showStatus('正在连接…');
   try{
     const value=await request(session,listPath);parseHistory(value);
@@ -705,7 +709,9 @@ $('new').addEventListener('click',()=>{
 });
 $('message').addEventListener('keydown',event=>{
   if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){
-    event.preventDefault();if(!$('send').disabled)$('form').requestSubmit($('send'));
+    event.preventDefault();
+    const button=who?.dev&&who.sample&&!who.fake&&!modelMode?$('delegate'):$('send');
+    if(!button.disabled)$('form').requestSubmit(button);
   }
 });
 $('form').addEventListener('submit',async event=>{

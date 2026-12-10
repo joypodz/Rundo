@@ -24,8 +24,8 @@ export async function inspectEnrolledAcpOptions(agent:LocalAgent,grant:Workspace
   if(!current()||signal.aborted||agent.cwd!==grant.root)return;
   try{
     const guard=await workspaceSafetyFuse(grant,current);
-    return await withLocalAcpV2(agent,3000,signal,async(ctx,init,stop)=>{
-      if(!await allowsAcpSession(ctx,init,stop))return;
+    return await withLocalAcpV2(agent,3000,signal,async(ctx,init,stop,_admission,observeAuth)=>{
+      if(!await allowsAcpSession(ctx,init,stop,observeAuth))return;
       await guard.assertRoot();stop.throwIfAborted();
       const session=await ctx.buildSession({cwd:grant.root,additionalDirectories:[],mcpServers:[]})
         .start({cancellationSignal:stop,stopWaitingOnCancel:true});

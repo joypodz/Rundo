@@ -21,7 +21,7 @@ pnpm dev
    ```
    `codex` 是执行端，`codex-acp` 是连接 Rundo 的桥，两者不能互换。也可用环境变量指定：`RUNDO_DEV_DRIVER=codex RUNDO_DEV_CODEX_PATH=/绝对路径/codex pnpm dev`。已有适配器但未被发现，用 `--adapter /绝对路径/入口.js`。不确定选中了什么，给**同一命令**加 `--doctor` 做只读检查。
 2. **打开链接。** 终端的 `/chat` 链接仅限本机、5 分钟有效且只能兑换一次，请勿分享。`/` 是工作台。可选点「检查 Codex 接入」验证 ACP 握手和可用的登录状态；这不是选择 Agent 的必要步骤，也不会开始任务。Rundo 网页登录不等于 Codex 登录。若使用适配器默认 Codex，运行 `pnpm dev --login-status` / `pnpm dev --login`；若显式指定本机 Codex，通过该执行文件自己的 `login` 登录。
-3. **验证一次真实执行。** 输入「只回复 OK，不读取或修改文件」，点「交给 Agent」，核对并批准这次任务。看到同一个任务收到真实回复并完成，才算本机链路通过。临时工作区不是操作系统沙盒。
+3. **验证一次真实执行。** 输入「只回复 OK，不读取或修改文件」，按 Enter 或点「交给 Agent」，核对并批准这次任务。「本机问答」不会调用 Codex。看到同一个任务收到真实回复并完成，才算本机链路通过。临时工作区不是操作系统沙盒。
 
 其他已安装的 ACP 可执行文件：`pnpm dev --driver=custom --adapter /绝对路径/程序`。想从终端选择可用模式，运行 `pnpm dev --select`。支持带分隔符的旧写法；[选择优先级、环境变量及验收边界](docs/local-dev-entry.md)。
 

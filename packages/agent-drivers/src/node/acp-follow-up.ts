@@ -35,8 +35,8 @@ export async function runApprovedAcpFollowUp(
   // Validate both before launch. Authority is checked again before cancellation or prompt insertion.
   const guard=await workspaceSafetyFuse({owner,workspace,root},verifyAll);
   await guard.assertRoot();
-  return withLocalAcpV2(agent,45_000,signal,async(ctx,init,stop,admission)=>{
-    if(!await allowsAcpSession(ctx,init,admission))throw deny();
+  return withLocalAcpV2(agent,45_000,signal,async(ctx,init,stop,admission,observeAuth)=>{
+    if(!await allowsAcpSession(ctx,init,admission,observeAuth))throw deny();
     const options={cancellationSignal:stop,stopWaitingOnCancel:true};
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);

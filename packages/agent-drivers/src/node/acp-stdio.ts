@@ -97,13 +97,31 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
 }
 
 export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:AbortSignal|undefined,
-  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal,admission:AbortSignal)=>Promise<T>,
+  op:(context:ClientContext,init:InitializeResponse,stop:AbortSignal,admission:AbortSignal,observeAuth:ObserveAuth)=>Promise<T>,
   permission?:(request:RequestPermissionRequest,signal:AbortSignal)=>Promise<RequestPermissionResponse>,
   launchAuthorized?:()=>boolean,beforeLaunch?:()=>void,onWorkerExit?:()=>void,commitLaunch?:(signal:AbortSignal)=>Promise<boolean>){
   return withLocalAcpTransport(option,timeoutMs,signal,(stream,stop)=>{
     const protocol=client({name:'rundo'});
     // Bound initialization and insertion without imposing this short deadline on the accepted turn.
     const admission=AbortSignal.any([stop,AbortSignal.timeout(acpAdmissionMs)]);
+    let state:KnownAuthentication|undefined;
+    const reported=Promise.withResolvers<void>();
+    // Some ACP peers answer auth/status from an initially empty cache, then send
+    // the authoritative result asynchronously on this same connection.
+    protocol.onNotification(methods.client.auth.statusUpdate,notice=>{
+      state=knownAuthentication(notice.params.state);
+      if(state)reported.resolve();
+    });
+    const observeAuth:ObserveAuth=async signal=>{
+      signal.throwIfAborted();
+      if(state)return state;
+      const timer=new AbortController();
+      try{
+        await Promise.race([reported.promise,pause(2500,undefined,{signal:AbortSignal.any([signal,timer.signal]),ref:false})]);
+        signal.throwIfAborted();
+        return state??'unknown';
+      }finally{timer.abort();}
+    };
     protocol.onRequest(methods.client.session.requestPermission,request=>permission?.(request.params,AbortSignal.any([stop,request.signal]))??{outcome:{outcome:'cancelled'}});
     return protocol.connectWith(stream,async ctx=>{
       const response=await ctx.request(methods.agent.initialize,{
@@ -112,7 +130,7 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
       },{cancellationSignal:admission,stopWaitingOnCancel:true});
       admission.throwIfAborted();
       if(response.protocolVersion!==PROTOCOL_VERSION||PROTOCOL_VERSION!==2)throw Error('本地 Agent 不支持 ACP v2');
-      return op(ctx,response,stop,admission);
+      return op(ctx,response,stop,admission,observeAuth);
     });
   },launchAuthorized,beforeLaunch,onWorkerExit,commitLaunch);
 }
@@ -121,6 +139,10 @@ export type AcpReadiness=Readonly<{
   handshake:'confirmed'|'unconfirmed'|'version_mismatch';
   authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown';
 }>;
+type KnownAuthentication=Exclude<AcpReadiness['authentication'],'unknown'>;
+type ObserveAuth=(signal:AbortSignal)=>Promise<AcpReadiness['authentication']>;
+const knownAuthentication=(value:unknown):KnownAuthentication|undefined=>
+  value==='authenticated'||value==='unauthenticated'||value==='not_required'?value:undefined;
 
 /** Only classify the error of session/new, not an identically worded status or prompt failure. */
 export function isAcpNewSessionAuthRequired(error:unknown){
@@ -132,26 +154,25 @@ function advertisesAuthStatus(init:InitializeResponse){
   return Boolean(value&&typeof value==='object'&&!Array.isArray(value));
 }
 
-async function readAcpAuthentication(ctx:ClientContext,signal:AbortSignal):Promise<AcpReadiness['authentication']>{
+async function readAcpAuthentication(ctx:ClientContext,signal:AbortSignal,observeAuth:ObserveAuth):Promise<AcpReadiness['authentication']>{
   const status=await ctx.request(methods.agent.auth.status,{},{
     cancellationSignal:signal,stopWaitingOnCancel:true,
   });
   signal.throwIfAborted();
   // Keep only the state. The provider's account identities and diagnostics are not copied.
-  return status.state==='authenticated'||status.state==='unauthenticated'||status.state==='not_required'?
-    status.state:'unknown';
+  return knownAuthentication(status.state)??await observeAuth(signal);
 }
 
 /** The method list advertises how to sign in, not whether sign-in is still required.
  * Check advertised status on this exact, approved process before opening a session.
  * Never invoke login or pass a credential; unknown status is not authentication evidence. */
-export async function acpSessionAdmission(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal):Promise<'allow'|'login-required'|'unconfirmed'>{
+export async function acpSessionAdmission(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal,observeAuth:ObserveAuth):Promise<'allow'|'login-required'|'unconfirmed'>{
   if(!init.capabilities?.session)return 'unconfirmed';
   // Without auth capabilities the adapter can still accept session/new. An advertised
   // sign-in method alone, however, proves neither an active login nor its absence.
   if(!advertisesAuthStatus(init))return init.authMethods?.length?'unconfirmed':'allow';
   try{
-    const state=await readAcpAuthentication(ctx,signal);
+    const state=await readAcpAuthentication(ctx,signal,observeAuth);
     if(state==='unauthenticated')return 'login-required';
     return state==='authenticated'||state==='not_required'?'allow':'unconfirmed';
   }catch{
@@ -159,17 +180,17 @@ export async function acpSessionAdmission(ctx:ClientContext,init:InitializeRespo
     return 'unconfirmed';
   }
 }
-export async function allowsAcpSession(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal){
-  return await acpSessionAdmission(ctx,init,signal)==='allow';
+export async function allowsAcpSession(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal,observeAuth:ObserveAuth){
+  return await acpSessionAdmission(ctx,init,signal,observeAuth)==='allow';
 }
 
 export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:AbortSignal,launchAuthorized:()=>boolean):Promise<AcpReadiness>{
   let handshake:AcpReadiness['handshake']='unconfirmed';
   let authentication:AcpReadiness['authentication']='unknown';
   try{
-    await withLocalAcpV2(option,3000,signal,async(ctx,init,stop)=>{
+    await withLocalAcpV2(option,4500,signal,async(ctx,init,stop,_admission,observeAuth)=>{
       handshake='confirmed';
-      if(advertisesAuthStatus(init))authentication=await readAcpAuthentication(ctx,stop);
+      if(advertisesAuthStatus(init))authentication=await readAcpAuthentication(ctx,stop,observeAuth);
     },undefined,launchAuthorized);
   }catch(error){
     // The SDK rejects an incompatible initialize response before invoking the
