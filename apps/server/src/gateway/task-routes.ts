@@ -50,9 +50,12 @@ const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex
   decision:z.enum(['approve','reject'])});
 const principal=z.strictObject({tenant:z.string().min(1).max(128),actor:z.string().min(1).max(128)});
 const id=z.uuid();
+function taskStatus(t:Task){
+  return {id:t.id,state:t.state,cancellationRequested:Boolean(t.cancelPending)};
+}
 function detail(t:Task){
   // Keep the shared receipt minimal; the owner-only detail route handles prompt review.
-  return {id:t.id,driverId:t.driverId,state:t.state,cancellationRequested:Boolean(t.cancelPending),
+  return {...taskStatus(t),driverId:t.driverId,
     ...(t.channel!=='web'?{externalRequest:{source:t.channel,text:t.text}}:{}),
     ...(t.approval?{approval:{id:t.approval.id,state:t.approval.state,actionDigest:t.approval.actionDigest,
       expiresAt:t.approval.expiresAt}}:{})};
@@ -364,6 +367,13 @@ export function makeRuntimeTaskRoutes(config:Config){
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     return c.json({nodes:await ledger.sessionTree(who,task.id)??[]});
+  });
+  app.get('/v1/runtime/tasks/:id/status',async c=>{
+    // Keep the daemon/IDE payload bounded regardless of prompt size. This read shares
+    // the detail route's owner, registered source and handoff checks, never its contents.
+    const task=await owned(c.get('actor'),c.req.param('id'),true);
+    if(!task)return c.json({error:'任务不存在'},404);
+    return c.json({task:taskStatus(task)});
   });
   app.get('/v1/runtime/tasks/:id',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
@@ -754,7 +764,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!task)return c.json({error:'任务不存在'},404);
     try{
       const updated=await ledger.flagCancel(who,task.id);
-      return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
+      // Pick the response projection only after the ordinary authenticated cancellation.
+      return updated?c.json({task:c.req.query('view')==='status'?taskStatus(updated):detail(updated)}):c.json({error:'任务不存在'},404);
     }catch{return c.json({error:'取消未确认'},409);}
   });
   return app;

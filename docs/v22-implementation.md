@@ -46,7 +46,7 @@ RUNDO_PLUGINS_DIR=/absolute/physical/plugins \
   node apps/server/src/production-local-cli.ts --plugin-config /absolute/private/config.json
 ```
 
-私有配置字段为 `directory`（已初始化所有者令牌的目录）、`tenant`、`owner`、`port`、`driver`（如 `example:runner`）、`entrySha256`（所选插件入口的 SHA-256）和 `deploymentRevision`。选择的 Driver 必须声明 `execution: 'hosted'`。入口哈希不匹配时不会执行模块。更新传递依赖或部署配置时请更改部署修订号，旧任务不会交给新版本，也不会自动迁移。
+私有配置字段为 `directory`（已初始化所有者令牌的目录）、`tenant`、`owner`、`port`、`driver`（如 `example:runner`）、`entrySha256`（所选插件入口的 SHA-256）和 `deploymentRevision`。选择的 Driver 必须声明 `execution: 'hosted'`。固定哈希的部署只主动导入所选入口，不扫描或执行同目录的其他独立插件；入口哈希不匹配时不会执行该模块。所选入口声明的依赖仍照常加载，哈希不覆盖这些依赖。入口与依赖必须属于受信任且在运行期间不改写的部署；这不是子进程或操作系统沙盒。更新传递依赖或部署配置时请更改部署修订号，旧任务不会交给新版本，也不会自动迁移。
 
 Web 提交仍须由所有者审批，后台写入执行声明后才发送获批内容。待审批、未归属和旧版本任务不发给插件；启动回执不明时不重新提交。终态回执在任务详情以纯文本展示。此入口未接 IM、工作区授权或真实第三方服务；仅管理员控制的插件可以在进程内执行。
 

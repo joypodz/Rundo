@@ -73,7 +73,7 @@ export function daemonRuntimeStatus(port:string|undefined,token:string){
     if(!localTaskId(id)||!(['status','cancel','submit'] as const).includes(operation)||
       (operation==='submit'?!localTaskPrompt(text):text!==undefined))return undefined;
     const cancel=operation==='cancel',submit=operation==='submit';
-    const path=submit?'/v1/runtime/tasks':'/v1/runtime/tasks/'+id+(cancel?'/cancel':'');
+    const path=submit?'/v1/runtime/tasks':'/v1/runtime/tasks/'+id+(cancel?'/cancel?view=status':'/status');
     const result=await localRequest(target,path,submit?{messageId:id,text}:undefined,submit||cancel);
     if(result?.status!==200&&(!submit||result?.status!==201))return undefined;
     return readLocalTaskStatus(result.body?.task,submit?undefined:id);

@@ -17,7 +17,7 @@ it('parses only exact authenticated status frames',()=>{
 });
 
 it('queries a fixed owner-only loopback route and strips extra result fields',async()=>{
-  let redirect=false;
+  let redirect=false,oversized=false;
   const requests:Array<{url?:string;auth?:string;method?:string}>=[];
   const server=createServer((request,response)=>{
     requests.push({url:request.url,auth:request.headers.authorization,method:request.method});
@@ -25,7 +25,7 @@ it('queries a fixed owner-only loopback route and strips extra result fields',as
     response.setHeader('content-type','application/json');
     const cancellationRequested=request.method==='POST';
     response.end(JSON.stringify({task:{id:task,state:cancellationRequested?'cancel_requested':'running',
-      cancellationRequested,secret:'not returned'}}));
+      cancellationRequested,secret:oversized?'x'.repeat(4096):'not returned'}}));
   });
   try{
     const ready=once(server,'listening');
@@ -37,12 +37,16 @@ it('queries a fixed owner-only loopback route and strips extra result fields',as
     expect(await bridge(task)).toEqual({id:task,state:'running',cancellationRequested:false});
     expect(await bridge('../')).toBeUndefined();
     expect(await bridge(task,'cancel')).toEqual({id:task,state:'cancel_requested',cancellationRequested:true});
-    redirect=true;
-    expect(await bridge(task)).toBeUndefined();
+    oversized=true;expect(await bridge(task)).toBeUndefined();
+    // An oversized cancellation acknowledgement is uncertain, not permission to send it twice.
+    expect(await bridge(task,'cancel')).toBeUndefined();
+    redirect=true;expect(await bridge(task)).toBeUndefined();
     expect(requests).toEqual([
-      {url:'/v1/runtime/tasks/'+task,auth:'Bearer rundo-owner-'+token,method:'GET'},
-      {url:'/v1/runtime/tasks/'+task+'/cancel',auth:'Bearer rundo-owner-'+token,method:'POST'},
-      {url:'/v1/runtime/tasks/'+task,auth:'Bearer rundo-owner-'+token,method:'GET'},
+      {url:'/v1/runtime/tasks/'+task+'/status',auth:'Bearer rundo-owner-'+token,method:'GET'},
+      {url:'/v1/runtime/tasks/'+task+'/cancel?view=status',auth:'Bearer rundo-owner-'+token,method:'POST'},
+      {url:'/v1/runtime/tasks/'+task+'/status',auth:'Bearer rundo-owner-'+token,method:'GET'},
+      {url:'/v1/runtime/tasks/'+task+'/cancel?view=status',auth:'Bearer rundo-owner-'+token,method:'POST'},
+      {url:'/v1/runtime/tasks/'+task+'/status',auth:'Bearer rundo-owner-'+token,method:'GET'},
     ]);
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

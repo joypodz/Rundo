@@ -168,7 +168,8 @@ function runtimeImports(file:string,body:string){
       // Allow only the opt-in loader's checked physical file URL. Other computed imports
       // still fail the production traversal rather than escaping the dependency check.
       if(file===resolve(root,'packages/sdk/src/load-directory.ts')&&node.expression.kind===ts.SyntaxKind.ImportKeyword&&
-        node.arguments[0]?.getText(source)==='pathToFileURL(path).href')return;
+        node.arguments.length===1&&node.arguments[0]?.getText(source)===
+          "pathToFileURL(path).href+(selected?'?rundo-entry-sha256='+selected.sha256:'')")return;
       add(node.arguments[0]);
     }
     ts.forEachChild(node,visit);
@@ -176,6 +177,15 @@ function runtimeImports(file:string,body:string){
   visit(source);
   return found;
 }
+
+test('the SDK loader exception is specific to the verified entry URL, pin suffix and file',()=>{
+  const loader=resolve(root,'packages/sdk/src/load-directory.ts');
+  const checked="pathToFileURL(path).href+(selected?'?rundo-entry-sha256='+selected.sha256:'')";
+  assert.deepEqual(runtimeImports(loader,'import('+checked+')'),[]);
+  for(const expression of ['url.href','pathToFileURL(other).href',checked.replace('selected.sha256','userInput')])
+    assert.throws(()=>runtimeImports(loader,'import('+expression+')'),/literal modules/);
+  assert.throws(()=>runtimeImports(resolve(root,'apps/server/src/other.ts'),'import('+checked+')'),/literal modules/);
+});
 
 test('opt-in production HTTP listener imports no preview fixtures or mandatory Redis/Postgres clients',async()=>{
   const all=await workspaces(),server=all.get('@rundo/server')!;
