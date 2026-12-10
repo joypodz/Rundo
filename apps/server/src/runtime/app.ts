@@ -86,13 +86,13 @@ export function createRuntimeApp(options:Options){
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const receiptStore=sqliteIntakeReceipts(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db),cards:receiptStore.liveCards}:undefined;
-  const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
+  const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
   const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
-      return feishuFollowupReviews?.offer(who,command.id,event.thread,event.messageId,command.messageId,command.text);
+      return feishuFollowupReviews?.offer(who,command.target,event.thread,event.messageId,command.messageId,command.text);
     if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,

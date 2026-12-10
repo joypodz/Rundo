@@ -4,10 +4,10 @@ import type {Principal} from '@rundo/protocol/ingress-contract';
 import type {RuntimePostgres} from './postgres.ts';
 
 type Prefix='runtime_'|'rundo_runtime_';
-type Bound=Readonly<{registration:string;installation:string;chat:string;driverId:string}>;
+type Bound=Readonly<{registration:string;installation:string;chat:string;driverId:string;nativeCardBinding?:string}>;
 type Review={id:string;taskId:string;text:string};
 export type FeishuFollowupReviews=Readonly<{
-  offer(who:Principal,taskId:string,thread:string,eventId:string,messageId:string,text:string):Promise<void>;
+  offer(who:Principal,target:string|{parentCard:string},thread:string,eventId:string,messageId:string,text:string):Promise<void>;
   pending(who:Principal):Promise<Review[]>;
   dismiss(who:Principal,taskId:string,reviewId:string):Promise<boolean>;
 }>;
@@ -37,17 +37,28 @@ function reviewStore(p:Prefix,run:Query,bound:Bound):FeishuFollowupReviews{
     AND b.registration=? AND substr(t.thread,1,length(?))=?`;
   const args=(who:Principal)=>[who.tenant,who.actor,installation,driverId,registration,chat+':',chat+':'];
   return {
-    async offer(who,taskId,thread,eventId,messageId,text){
+    async offer(who,target,thread,eventId,messageId,text){
       if(!text.trim()||Buffer.byteLength(text)>3000||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))return;
+      const card=typeof target!=='string';
+      if(card&&(!bound.nativeCardBinding||!/^om_[a-zA-Z0-9_-]{2,96}$/.test(target.parentCard)))return;
+      // A thread alone is not a task id. Verify the exact provider-confirmed parent card and
+      // refuse multi-task threads (including tasks from older registrations or other drivers).
+      // Resolve the target inside the write, never from a preflight list, a title, or recency.
+      const exact=typeof target==='string'?'t.id=?':`EXISTS(SELECT 1 FROM ${p}feishu_live_cards c
+        JOIN ${p}intake_receipts n ON n.task_id=c.id AND n.state='sent' WHERE c.id=t.id
+          AND c.installation=t.installation AND c.thread=t.thread AND c.child=? AND c.binding=?)
+        AND NOT EXISTS(SELECT 1 FROM ${p}tasks other WHERE other.id<>t.id AND other.tenant=t.tenant
+          AND other.channel=t.channel AND other.installation=t.installation AND other.thread=t.thread)`;
+      const targetArgs=typeof target==='string'?[target]:[target.parentCard,bound.nativeCardBinding!];
       // At most 64 open reviews per task. On a full queue or a concurrent slot collision the
       // constraint aborts the write (webhook 503); a retry of a committed receipt always wins first.
       await run(`WITH RECURSIVE slots(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM slots WHERE n<64)
         INSERT INTO ${p}feishu_reviews(id,task_id,tenant,installation,event_id,message_id,body,slot)
         SELECT ?,t.id,t.tenant,t.installation,?,?,?,(SELECT MIN(n) FROM slots WHERE NOT EXISTS(
           SELECT 1 FROM ${p}feishu_reviews live WHERE live.task_id=t.id AND live.slot=n))
-        FROM ${join} WHERE ${scope} AND t.id=? AND t.thread=? AND NOT EXISTS(
+        FROM ${join} WHERE ${scope} AND ${exact} AND t.thread=? AND NOT EXISTS(
           SELECT 1 FROM ${p}feishu_reviews old WHERE old.tenant=t.tenant AND old.installation=t.installation
-            AND (old.event_id=? OR old.message_id=?))`,[randomUUID(),eventId,messageId,text,...args(who),taskId,thread,eventId,messageId]);
+            AND (old.event_id=? OR old.message_id=?))`,[randomUUID(),eventId,messageId,text,...args(who),...targetArgs,thread,eventId,messageId]);
     },
     async pending(who){
       return (await run(`SELECT r.id,r.task_id AS "taskId",r.body AS text FROM ${join}

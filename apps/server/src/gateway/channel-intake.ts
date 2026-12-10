@@ -17,9 +17,11 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 }).refine(v=>!v.liveStatusCard||(v.intakeReceipt&&v.statusCardUrl&&v.statusToken),
-    {message:'飞书动态状态卡需要先配置接单卡、工作台链接和状态令牌'});
+    {message:'飞书动态状态卡需要先配置接单卡、工作台链接和状态令牌'})
+  .refine(v=>!v.nativeThreadFollowup||(v.threadFollowup&&v.liveStatusCard),
+    {message:'飞书原生回复补充需要先开启线程补充和动态状态卡'});
 export const RuntimeTelegramRegistration=z.strictObject({
   installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
   topic:numericId.refine(id=>Number(id)>0).or(z.literal('0')).default('0'),
@@ -31,14 +33,14 @@ export type RuntimeChannelRegistration=Readonly<{
   feishu?:z.infer<typeof RuntimeFeishuRegistration>;
   telegram?:z.infer<typeof RuntimeTelegramRegistration>;
 }>;
-export type ThreadCommand=Readonly<{kind:'stop'|'rollback';id:string}|{kind:'followup';id:string;messageId:string;text:string}>;
+export type ThreadCommand=Readonly<{kind:'stop'|'rollback';id:string}|{kind:'followup';target:string|{parentCard:string};messageId:string;text:string}>;
 
-export function feishuFollowupBinding(config:RuntimeChannelRegistration['feishu'],driverId:string){
+export function feishuFollowupBinding(config:RuntimeChannelRegistration['feishu'],driverId:string,liveBinding?:string){
   if(config?.threadFollowup!==true)return;
   const {installation,app,tenant,user,bot,chat}=RuntimeFeishuRegistration.parse(config);
   // Deliberately exclude rotating secrets: the trusted identities (not the signing material) own the review.
   const registration=createHash('sha256').update(JSON.stringify([installation,app,tenant,user,bot,chat])).digest('hex');
-  return {installation:'feishu-live-'+installation,chat,driverId,registration};
+  return {installation:'feishu-live-'+installation,chat,driverId,registration,nativeCardBinding:config.nativeThreadFollowup?liveBinding:undefined};
 }
 type Intake=(owner:Principal,event:Inbound,command?:ThreadCommand)=>unknown|Promise<unknown>;
 
@@ -61,7 +63,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
     const parse=feishuIngress({
       scope:{tenant:owner.tenant,channel:'feishu',installation},encryptKey:config.encryptKey,verificationToken:config.verificationToken,
       appId:config.app,tenantKey:config.tenant,botOpenId:config.bot,
-      allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
+      allowNativeFollowup:config.nativeThreadFollowup,allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
       findActor:id=>id===config.user?owner:undefined,acceptsChat:id=>id===config.chat,
     });
     const route='/v1/runtime/channels/feishu/events';
@@ -81,10 +83,12 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
         const text=event.event.text;
         if(/^\/follow(?:\s|$)/i.test(text)){
           // A signed, explicit supplement is private review material, never a new task or an execution grant.
-          const match=/^\/follow[ \t]+([0-9a-f-]{36})[ \t]+([\s\S]+)$/i.exec(text);
+          const match=/^\/follow[ \t]+(--here|[0-9a-f-]{36})[ \t]+([\s\S]+)$/i.exec(text);
           const id=z.uuid().safeParse(match?.[1]),body=match?.[2]?.trim();
-          if(config.threadFollowup&&event.replyMessageId&&id.success&&body&&Buffer.byteLength(body)<=3000)
-            await receive(event.actor,event.event,{kind:'followup',id:id.data.toLowerCase(),messageId:event.replyMessageId,text:body});
+          const target=id.success?id.data.toLowerCase():match?.[1]?.toLowerCase()==='--here'&&
+            config.nativeThreadFollowup&&event.replyParentId?{parentCard:event.replyParentId}:undefined;
+          if(config.threadFollowup&&event.replyMessageId&&target&&body&&Buffer.byteLength(body)<=3000)
+            await receive(event.actor,event.event,{kind:'followup',target,messageId:event.replyMessageId,text:body});
         }else if(/^\/(?:stop|rollback)(?:\s|$)/i.test(text)){
           // Reserve the command even when disabled or malformed; it must never become an Agent prompt.
           const match=/^\/(stop|rollback)[ \t]+([0-9a-f-]{36})$/i.exec(text);

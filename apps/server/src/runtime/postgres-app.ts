@@ -65,13 +65,13 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const receiptStore=postgresIntakeReceipts(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store),cards:receiptStore.liveCards}:undefined;
-  const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
+  const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
   const feishuFollowupReviews=reviewBinding?pgFeishuFollowupReviews(options.store,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
-      return feishuFollowupReviews?.offer(who,command.id,event.thread,event.messageId,command.messageId,command.text);
+      return feishuFollowupReviews?.offer(who,command.target,event.thread,event.messageId,command.messageId,command.text);
     if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
