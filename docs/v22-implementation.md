@@ -35,7 +35,7 @@ RUNDO_PLUGINS_DIR=/absolute/physical/directory \
 
 安装锁定依赖后，运行 `node scripts/stage-private-sdk.ts /absolute/output/directory` 可生成 `@rundo/sdk` 根入口的私有 ESM 与类型声明归档。它把 Rundo 的契约编入声明，不要求消费者安装其他 Rundo 工作区包；只声明锁定版本的公开 Zod 类型依赖。用于开发扩展的入口是 `@rundo/sdk`，不是运行端内部的 `@rundo/sdk/node`。
 
-用 `node scripts/private-sdk-consumer-proof.ts` 或干净树验收的 `--private-sdk` 验证：在独立目录仅从本地归档离线安装，以 TypeScript 严格编译扩展，经过钉住入口哈希的加载后仍须通过 Web 审批才执行。该验证也确认不兼容版本无法调用注册入口。它不发布包，不接触实际注册表，也不会把同一进程中运行的可信 JS 扩展变成沙盒。
+用 `node scripts/private-sdk-consumer-proof.ts` 或干净树验收的 `--private-sdk` 验证：在独立目录仅从本地归档离线安装，以 TypeScript 严格编译扩展，经过钉住入口哈希的加载后仍须通过 Web 审批才执行。该验证也确认不兼容版本无法调用注册入口。它不发布包，不接触实际注册表，也不能证明扩展具备操作系统沙盒。
 
 ## 运行一个指定版本的托管 Driver
 
@@ -46,9 +46,9 @@ RUNDO_PLUGINS_DIR=/absolute/physical/plugins \
   node apps/server/src/production-local-cli.ts --plugin-config /absolute/private/config.json
 ```
 
-私有配置字段为 `directory`（已初始化所有者令牌的目录）、`tenant`、`owner`、`port`、`driver`（如 `example:runner`）、`entrySha256`（所选插件入口的 SHA-256）和 `deploymentRevision`。选择的 Driver 必须声明 `execution: 'hosted'`。固定哈希的部署只主动导入所选入口，不扫描或执行同目录的其他独立插件；入口哈希不匹配时不会执行该模块。所选入口声明的依赖仍照常加载，哈希不覆盖这些依赖。入口与依赖必须属于受信任且在运行期间不改写的部署；这不是子进程或操作系统沙盒。更新传递依赖或部署配置时请更改部署修订号，旧任务不会交给新版本，也不会自动迁移。
+私有配置字段为 `directory`（已初始化所有者令牌的目录）、`tenant`、`owner`、`port`、`driver`（如 `example:runner`）、`entrySha256`（所选插件入口的 SHA-256）和 `deploymentRevision`。选择的 Driver 必须声明 `execution: 'hosted'`。固定哈希的部署只主动导入所选入口，不扫描或执行同目录的其他独立插件；入口哈希不匹配时不会执行该模块。所选入口声明的依赖仍照常加载，哈希不覆盖这些依赖。托管入口在一个独立子进程中加载、注册并调用 Driver。子进程不继承 Server 的环境变量，服务令牌和账本不会经接口传给它；如需插件专用凭据，应独立部署，不要依赖读取 Server 的环境。独立进程隔离故障，不限制同一操作系统用户本可访问的文件或网络，因此入口和依赖仍必须由管理员信任并保证运行期间不改写。更新传递依赖或部署配置时请更改部署修订号，旧任务不会交给新版本，也不会自动迁移。
 
-Web 提交仍须由所有者审批，后台写入执行声明后才发送获批内容。待审批、未归属和旧版本任务不发给插件；启动回执不明时不重新提交。终态回执在任务详情以纯文本展示。此入口未接 IM、工作区授权或真实第三方服务；仅管理员控制的插件可以在进程内执行。
+Web 提交仍须由所有者审批，后台写入执行声明后才发送获批内容。待审批、未归属和旧版本任务不发给插件；启动回执不明时不重新提交。终态回执在任务详情以纯文本展示。子进程断开后，已获批但尚未开始的任务保持排队，不会把响应丢失的任务当成没开始而重发。此入口未接 IM、工作区授权或真实第三方服务。普通扩展清单检查不使用这个托管子进程。
 
 PostgreSQL 入口同样支持 `--plugin-config`，把上述私有托管驱动配置放在 `local` 字段，并保留通常的 `postgres` 连接配置。托管任务不会使用本机目录授权。自动化验收使用 PGlite；没有用真实 PostgreSQL 服务或实际供应商账号联调。
 

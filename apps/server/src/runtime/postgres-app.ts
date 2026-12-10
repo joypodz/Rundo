@@ -38,7 +38,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
   store:RuntimePostgres;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
-}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
+}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
@@ -97,7 +97,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     return secret.test(token)&&timingSafeEqual(expected,digest(token))?owner:undefined;
   }
   const backend=options.hostedPlugin?
-    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver):localWorker(options.hooks);
+    createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver,options.hostedPlugin.acceptsNewRun):localWorker(options.hooks);
   const liveSource=handoffSource&&'localHandles' in backend?{...handoffSource,
     ownsHandle:(id:string)=>backend.localHandles().includes(id)}:undefined;
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,

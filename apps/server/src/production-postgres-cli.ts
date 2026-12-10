@@ -43,7 +43,9 @@ async function run(path:string,hosted:boolean){
   const enrolled=selection.type==='local'?selection.runtime:undefined;
   if(enrolled?.orchestration)
     throw Error('此 PostgreSQL 入口不支持会话编排');
-  const pool=openPostgresPool({kind:'postgres',schema:postgres.schema,url});
+  const pool=await Promise.resolve().then(()=>openPostgresPool({kind:'postgres',schema:postgres.schema,url})).catch(async error=>{
+    if(selection.type==='hosted')await selection.runtime.closeBroker();throw error;
+  });
   let bus:WorkerWakeBus|undefined;
   let closeRuntime:(()=>Promise<void>)|undefined;
   let closeWake:(()=>Promise<void>)|undefined;
@@ -89,7 +91,8 @@ async function run(path:string,hosted:boolean){
     process.off('SIGTERM',finish);process.off('SIGINT',finish);
     enrolled?.close();bus?.close();
     try{await closeWake?.();}finally{
-      try{await closeRuntime?.();}finally{await pool.end();}
+      const closeBroker=selection.type==='hosted'?selection.runtime.closeBroker:undefined;
+      try{await Promise.all([closeRuntime?.(),closeBroker?.()]);}finally{await pool.end();}
     }
   }
 }

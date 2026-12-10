@@ -3,7 +3,7 @@ import type {ExecutionRepository} from '@rundo/db';
 import type {Principal} from '@rundo/protocol';
 import {ExecutionWorker} from './execution-worker.ts';
 
-export function createHostedPluginWorker(store:ExecutionRepository,driverId:string,owner:Principal,driver:Driver){
+export function createHostedPluginWorker(store:ExecutionRepository,driverId:string,owner:Principal,driver:Driver,acceptsNewRun=()=>true){
   if(driver.capabilities.execution!=='hosted')throw Error('扩展必须声明托管执行');
   const guarded:Driver={
     capabilities:Object.freeze({...driver.capabilities}),
@@ -22,5 +22,5 @@ export function createHostedPluginWorker(store:ExecutionRepository,driverId:stri
     getStatus:driver.getStatus.bind(driver),
     requestCancel:driver.requestCancel?.bind(driver),
   };
-  return {worker:new ExecutionWorker(store,guarded,driverId),acceptsNewRun:()=>true,async close(){}};
+  return {worker:new ExecutionWorker(store,guarded,driverId),acceptsNewRun,async close(){}};
 }
