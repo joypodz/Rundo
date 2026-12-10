@@ -46,6 +46,13 @@ export function agentChatHtml(surface:ChatSurface){
 <details id="chat-executor-pill" class="capsule"><summary>执行体 · <span id="chat-executor-name">${surface.executorName}</span></summary><div class="capsule-panel">
 <p id="chat-executor-status" role="status">${surface.executorStatus}</p>
 <button id="chat-executor-check" type="button" hidden>检查已登记 Agent</button>
+<section id="chat-acp" aria-label="本次委派的模型" hidden>
+<button id="chat-acp-default" type="button" aria-pressed="true">使用 Agent 默认设置</button>
+<button id="chat-acp-probe" type="button">读取可选模型</button>
+<p id="chat-acp-status" role="status"></p>
+<div id="chat-acp-models" class="acp-models" role="group" aria-label="Agent 与模型"></div>
+<div id="chat-acp-efforts" class="acp-efforts" role="group" aria-label="该模型的推理程度" hidden></div>
+</section>
 <p id="chat-executor-model" class="muted">${surface.runtimeDetails?'仅显示原生上报的选项，不猜测模型或推理档位。':''}</p></div></details>
 </div>
 <div class="tools"><span>Enter 问答 · Shift + Enter 换行</span><div class="send-actions">
@@ -73,13 +80,114 @@ main{min-width:0;min-height:100dvh;display:flex;flex-direction:column}main>heade
 #chat-message{display:block;width:100%;min-height:52px;max-height:35vh;border:0;resize:vertical;background:white;color:inherit;padding:4px;outline:none}.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sub);font-size:12px}
 .send-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.send-actions button{white-space:nowrap}
 .composer-capsules{display:flex;flex-wrap:wrap;gap:7px;margin:5px 0 8px}.capsule{position:relative;max-width:100%}.capsule summary{list-style:none;cursor:pointer;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--sub);font-size:12px;overflow-wrap:anywhere}.capsule summary::after{content:' ‹';display:inline-block;transform:rotate(-90deg);padding:0 1px}.capsule summary::-webkit-details-marker{display:none}.capsule[open] summary{background:#efe9f8;color:var(--purple)}.capsule-panel{position:absolute;bottom:calc(100% + 8px);left:0;width:min(280px,75vw);background:white;border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:var(--shadow);font-size:13px;z-index:2;overflow-wrap:anywhere}.capsule-panel p{margin:5px 0}.capsule-panel .muted{color:var(--sub)}
+#chat-executor-pill .capsule-panel{max-height:min(64dvh,31rem);overflow-y:auto}#chat-acp{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}#chat-acp button{font-size:13px;white-space:normal;overflow-wrap:anywhere}#chat-acp button[aria-pressed=true]{border-color:var(--purple);color:var(--purple);background:#efe9f8}.acp-models{display:grid;gap:3px}.acp-models button{text-align:left}.acp-efforts{border-top:1px solid var(--line);padding-top:8px;margin-top:8px;display:flex;gap:4px;flex-wrap:wrap}.acp-efforts button{flex:1;padding:4px 7px}
 @media(max-width:520px){.capsule-panel{position:static;margin:5px 0;width:min(280px,calc(100vw - 60px));box-shadow:none}}
 #chat-status,#chat-acceptance-result,.note{color:var(--sub);font-size:13px;margin:6px 0}.note{text-align:center}.sr{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 @media(max-width:690px){body{display:block}.rail{height:auto;position:static;display:grid;grid-template-columns:1fr auto;gap:7px;padding:9px 13px;border-right:0;border-bottom:1px solid var(--line)}.rail details{grid-column:1;max-height:130px}.rail .workspace-link{align-self:center;margin:0;padding:0;text-align:right}main{min-height:calc(100dvh - 118px)}main>header{min-height:46px}#chat-welcome{margin-top:36px}.note{font-size:12px}}
 `;
 
+/** Only wire IDs (not display captions) identify what the owner is approving. */
+export const acpSelectionReviewJs=String.raw`function acpSelectionReview(value){
+  if(value===undefined)return '';
+  const key=s=>typeof s==='string'&&s.length>0&&s.length<=128&&/^[A-Za-z0-9_][A-Za-z0-9_.:@-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.:@-]*)*$/.test(s);
+  const pair=p=>p&&key(p.configId)&&key(p.value);
+  if(value?.v!==1||typeof value.configurationRevision!=='string'||!/^[a-f0-9]{64}$/.test(value.configurationRevision)||
+    !pair(value.model)||(value.effort!==undefined&&(!pair(value.effort)||value.effort.configId===value.model.configId)))return null;
+  const setting=p=>p.configId+' = '+p.value;
+  return '已固定模型：'+setting(value.model)+'；推理程度：'+(value.effort?setting(value.effort):'Agent 默认')+'。';
+}`;
+
+/** The catalogue and the owner's choice live only in this page. Closing the popover or seeing a new
+ * catalogue must not cause an unacknowledged submission to change model on retry. */
+export const mountAcpChooserJs=String.raw`function mountAcpChooser(el,request,capture,active,editable,finish){
+  let catalog,choice,defaultChosen=false,enabled=false,ticket=0,busy=false;
+  const key=s=>typeof s==='string'&&s.length>0&&s.length<=128&&/^[A-Za-z0-9_][A-Za-z0-9_.:@-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.:@-]*)*$/.test(s);
+  const caption=s=>typeof s==='string'&&s.length>0&&s.length<=100&&s.trim()===s&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(s);
+  const pair=p=>p&&key(p.configId)&&key(p.value);
+  const eq=(a,b)=>a&&b&&a.configId===b.configId&&a.value===b.value;
+  const ids=p=>({configId:p.configId,value:p.value});
+  function group(list){
+    return Array.isArray(list)&&list.length<=48&&list.every(row=>pair(row)&&caption(row.name)&&typeof row.current==='boolean')&&
+      list.every(row=>row.configId===list[0].configId)&&new Set(list.map(row=>row.value)).size===list.length;
+  }
+  function valid(c){
+    return c&&typeof c.catalogId==='string'&&/^[a-f0-9]{64}$/.test(c.catalogId)&&Number.isSafeInteger(c.expiresAt)&&
+      c.expiresAt>Date.now()&&caption(c.agentLabel)&&group(c.models)&&group(c.efforts)&&(!c.efforts.length||
+      (pair(c.effortModel)&&c.models.some(m=>m.current&&eq(m,c.effortModel))&&c.efforts[0].configId!==c.effortModel.configId));
+  }
+  const status=text=>{el('acp-status').textContent=text;};
+  const mayEdit=()=>enabled&&!busy&&editable();
+  function button(parent,label,pressed,onClick){
+    const node=document.createElement('button');node.type='button';node.textContent=label;
+    node.setAttribute('aria-pressed',String(pressed));node.disabled=!mayEdit();
+    const version=ticket,source=catalog;
+    node.addEventListener('click',()=>{
+      if(!mayEdit()||version!==ticket||source!==catalog||!active(capture())||!parent.contains(node))return;
+      if(!source||source.expiresAt<=Date.now()){catalog=undefined;render();status('选项已过期，请重新读取并选择。');return;}
+      onClick();
+    });
+    parent.append(node);
+  }
+  function select(model,effort){
+    choice={wire:{catalogId:catalog.catalogId,model:ids(model),...(effort?{effort:ids(effort)}:{})},
+      expiresAt:catalog.expiresAt,label:catalog.agentLabel+' · '+model.name+(effort?' · '+effort.name:'')};
+    updateName();render();status('已选择 '+choice.label+'；仅用于你接下来明确委派的任务。');
+  }
+  function updateName(){if(choice||defaultChosen)el('executor-name').textContent=choice?.label??'Agent 默认';}
+  function render(){
+    const models=el('acp-models'),efforts=el('acp-efforts');
+    models.replaceChildren();efforts.replaceChildren();efforts.hidden=true;
+    el('acp').hidden=!enabled&&!choice;el('acp-probe').hidden=!enabled;el('acp-probe').disabled=!mayEdit();
+    el('acp-default').disabled=!editable()||busy;el('acp-default').setAttribute('aria-pressed',String(!choice));
+    if(!enabled||!catalog||catalog.expiresAt<=Date.now())return;
+    const current=choice?.wire.catalogId===catalog.catalogId?choice.wire:undefined;
+    for(const model of catalog.models){
+      button(models,catalog.agentLabel+' · '+model.name,Boolean(eq(current?.model,model)),()=>{
+        select(model);if(!(catalog.efforts.length&&eq(catalog.effortModel,model)))finish();
+        else el('acp-efforts').querySelector('button')?.focus();
+      });
+    }
+    if(current&&catalog.efforts.length&&eq(current.model,catalog.effortModel)){
+      efforts.hidden=false;
+      for(const effort of catalog.efforts)button(efforts,effort.name,Boolean(eq(current.effort,effort)),()=>{
+        select(catalog.models.find(m=>eq(m,current.model)),effort);finish();
+      });
+    }
+  }
+  el('acp-probe').addEventListener('click',async()=>{
+    const view=capture();if(!active(view)||!mayEdit())return;
+    const mine=++ticket;busy=true;catalog=undefined;if(choice)choice.needsPick=true;render();status('正在读取 Agent 上报的模型；不发送任务…');
+    try{
+      const result=await request(view.session);
+      if(mine!==ticket||!active(view))return;
+      if(!valid(result))throw Error('invalid catalogue');
+      catalog=result;
+      status(!result.models.length?'Agent 没有上报可选模型。':choice?'请点选模型以使用这次读取的选项。':'请选择模型，或保留 Agent 默认设置。');
+    }catch{if(mine===ticket&&active(view))status('未取得有效选项。不会替你更改模型或提交任务。');}
+    finally{if(mine===ticket&&active(view)){busy=false;render();}}
+  });
+  el('acp-default').addEventListener('click',()=>{
+    if(!active(capture())||!editable()||busy||(!enabled&&!choice))return;
+    choice=undefined;defaultChosen=true;updateName();render();finish();
+  });
+  return {
+    name:updateName,
+    invalidate(){if(choice)choice.needsPick=true;catalog=undefined;render();},
+    availability(value){enabled=value===true&&!capture().session?.fake;if(!enabled){catalog=undefined;if(choice)choice.needsPick=true;}render();},
+    close(){++ticket;enabled=false;busy=false;status('');render();updateName();},
+    reset(){catalog=choice=undefined;++ticket;defaultChosen=enabled=busy=false;},
+    sync:render,
+    read(){
+      if(!choice)return undefined;
+      // Never degrade an expired pin to a freely routed task.
+      if(choice.needsPick||choice.expiresAt<=Date.now())throw Error('expired catalogue');
+      return choice.wire;
+    },
+  };
+}`;
+
 export function agentChatScript(config:ChatSurface){
-  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst localReply=(${answerRundoQuestion.toString()});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountAcpChooser=(${mountAcpChooserJs});\nconst localReply=(${answerRundoQuestion.toString()});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const $=id=>document.getElementById('chat-'+id);
 const tasks=surface.taskPath,listPath=surface.listPath;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -105,6 +213,9 @@ const rows=new Map();
 let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
 let talks=[],topic,talkIndex=0;
 let executorGeneration=0;
+const acp=mountAcpChooser($,session=>request(session,tasks+'/acp-options',{},15000),
+  ()=>({session:who,generation:executorGeneration}),view=>Boolean(view.session)&&activeExecutor(view.session,view.generation),
+  ()=>Boolean(who)&&!sending&&!draft&&!pendingId&&!checking,()=>{$('executor-pill').open=false;$('executor-pill').querySelector('summary').focus();});
 const showStatus=text=>{$('status').textContent=text;};
 const failure=status=>Object.assign(Error('request failed'),{status});
 const same=session=>who===session&&!session.signal.aborted;
@@ -117,30 +228,37 @@ function ui(){
   $('recovery').hidden=!who||!pendingId||sending;
   $('recover').disabled=checking;$('forget').disabled=checking;
   $('delegate').disabled=!who||sending||checking||Boolean(pendingId&&!draft);$('delegate').textContent=draft?'重试委派':'交给 Agent';
-  $('message').readOnly=sending||Boolean(draft);
+  $('message').readOnly=sending||Boolean(draft);acp.sync();
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
   tabDevToken(null);clearPending();checking=false;who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
   talks=[];topic=undefined;talkIndex=0;
-  closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
+  acp.reset();closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
   $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
 }
-async function request(session,path,body){
-  const sign=AbortSignal.any([session.signal,AbortSignal.timeout(4500)]);
+async function request(session,path,body,timeout=4500){
+  const sign=AbortSignal.any([session.signal,AbortSignal.timeout(timeout)]);
   const response=await fetch(path,{method:body===undefined?'GET':'POST',signal:sign,cache:'no-store',
     redirect:'error',credentials:'omit',headers:{authorization:surface.authorizationPrefix+session.key,
     ...(body===undefined?{}:{'content-type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
-  if(!response.ok)throw failure(response.status);
+  if(!response.ok){
+    const err=failure(response.status);
+    if(body?.acpChoice&&response.status===409){
+      const data=await response.json().catch(()=>null);
+      if(data?.code==='ACP_CHOICE_UNCONFIRMED')err.choiceUnconfirmed=true;
+    }
+    throw err;
+  }
   return response.json();
 }
 function clearExecutor(){
   ++executorGeneration;
   $('executor-check').hidden=true;$('executor-check').disabled=false;
   $('executor-name').textContent=surface.executorName;
-  $('executor-status').textContent=surface.executorStatus;
+  $('executor-status').textContent=surface.executorStatus;acp.close();
 }
 function closeCapsules(){
   $('permission-pill').open=false;$('executor-pill').open=false;clearExecutor();
@@ -156,7 +274,10 @@ $('executor-pill').addEventListener('toggle',async()=>{
   try{
     const capabilities=await request(session,tasks+'/features');
     if(!activeExecutor(session,generation))return;
-    if(capabilities?.operatorSettings?.agentReadiness!==true){$('executor-status').textContent='此运行端没有可核对的本机接入。';return;}
+    acp.availability(capabilities?.operatorSettings?.acpModelSelection);
+    if(capabilities?.operatorSettings?.agentReadiness!==true){
+      $('executor-status').textContent=$('acp-probe').hidden?'此运行端没有可核对的本机接入。':'可读取本机 Agent 上报的模型选项。';return;
+    }
     $('executor-check').hidden=false;
     $('executor-status').textContent='可主动检查已登记 Agent 的握手和认证，不会创建会话或启动任务。';
   }catch{if(activeExecutor(session,generation))$('executor-status').textContent='暂时无法读取接入状态。';}
@@ -171,13 +292,13 @@ $('executor-check').addEventListener('click',async()=>{
     if(result?.registration!=='registered'||typeof result.label!=='string'){
       $('executor-status').textContent='当前未确认可用的本机 Agent。';return;
     }
-    $('executor-name').textContent=result.label.slice(0,48);
+    $('executor-name').textContent=result.label.slice(0,48);acp.name();
     if(result.handshake==='version_mismatch'){
       $('executor-status').textContent='Agent 返回 ACP v1；此运行端需要 ACP v2，未检查登录。请使用支持 ACP v2 的适配器。';return;
     }
     const connection=result.handshake==='confirmed'?'握手已确认':'握手未确认';
     const auth={authenticated:'认证已确认',unauthenticated:'尚未认证',not_required:'不要求认证',unknown:'未上报认证状态'};
-    $('executor-status').textContent=connection+' · '+(Object.hasOwn(auth,result.authentication)?auth[result.authentication]:auth.unknown)+'。模型和推理档位未上报。';
+    $('executor-status').textContent=connection+' · '+(Object.hasOwn(auth,result.authentication)?auth[result.authentication]:auth.unknown)+($('acp-probe').hidden?'。模型和推理档位未上报。':'。可另行读取模型选项。');
   }catch{if(activeExecutor(session,generation))$('executor-status').textContent='此次连接检查未确认。';}
   finally{if(activeExecutor(session,generation))button.disabled=false;}
 });
@@ -267,7 +388,7 @@ function paint(){
   const hasMessages=Boolean(row||talks.length);
   $('welcome').hidden=hasMessages;$('thread').hidden=!hasMessages;
   const prior=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
-  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded,row?.rollbackReview]);
+  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.acpReview,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded,row?.rollbackReview]);
   if(signature===viewSignature)return;
   viewSignature=signature;$('thread').replaceChildren();
   let next=0;
@@ -307,6 +428,7 @@ function paint(){
     if(row.review){
       const review=add(reply,'details');review.open=true;
       add(review,'summary','将发送给 Agent 的完整内容');add(review,'pre',row.review);
+      if(row.acpReview!==''&&row.acpReview!==undefined)add(review,'p',row.acpReview??'无法核对固定模型，不可批准。');
       if(row.handoffReview){
         const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
         if(value.automaticProviderReview===true)add(review,'p','原 Agent 确认限流。Rundo 已准备接班，尚未启动。');
@@ -317,7 +439,7 @@ function paint(){
       }
     }
     const bar=add(reply,'div',undefined,'actions');
-    action(bar,'批准执行',()=>void decide(row,'approve'),row.acting);
+    action(bar,'批准执行',()=>void decide(row,'approve'),row.acting||row.acpReview===null);
     action(bar,'拒绝',()=>void decide(row,'reject'),row.acting);
   }else if(row.loaded&&runningStates.has(row.state)&&row.state!=='cancel_requested'){
     action(reply,'请求取消',()=>void cancel(row),row.acting);
@@ -344,6 +466,11 @@ async function inspect(session,row,ticket=focusTicket){
   row.state=task.state;row.loaded=true;row.rollbackReview=task.rollbackReview===true;
   row.manualHandoff=task.manualHandoff===true;
   row.handoffReview=task.handoffReview;
+  row.acpReview=acpSelectionReview(task.acpSelection);
+  if(row.expectedAcp){
+    const equal=(a,b)=>a?.configId===b?.configId&&a?.value===b?.value;
+    if(!task.acpSelection||!equal(row.expectedAcp.model,task.acpSelection.model)||!equal(row.expectedAcp.effort,task.acpSelection.effort))row.acpReview=null;
+  }
   row.handoffNext=uuid.test(task.handoffNext?.id??'')?task.handoffNext.id:undefined;
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
   row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
@@ -411,19 +538,20 @@ async function mutate(row,suffix,body,pendingText){
   finally{row.acting=false;if(same(session)&&ticket===focusTicket)paint();}
 }
 function decide(row,decision){
-  if(!row.gate)return;
+  if(!row.gate||decision==='approve'&&row.acpReview===null)return;
   return mutate(row,'/approval',{...row.gate,decision},decision==='approve'?'已记录批准。任务由后台执行。':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
 async function checkPending(){
   const session=who,prior=pendingId;
-  if(!session?.dev||!prior||checking||sending)return;
+  if(!session||!prior||checking||sending)return;
   checking=true;ui();showStatus('正在核对上次委派…');
   try{
     const {taskId}=await request(session,tasks+'/submission-receipt?messageId='+encodeURIComponent(prior));
     if(!same(session)||pendingId!==prior)return;
     if(typeof taskId!=='string'||!uuid.test(taskId))throw Error('invalid receipt');
-    clearPending();draft=undefined;
+    if(draft?.acpChoice)remember(taskId).expectedAcp=draft.acpChoice;
+    clearPending();draft=undefined;acp.reset();closeCapsules();
     showStatus('找到了上次委派，没有重复提交。');
     void open(taskId,true);
   }catch(error){
@@ -432,7 +560,7 @@ async function checkPending(){
 }
 $('recover').addEventListener('click',()=>void checkPending());
 $('forget').addEventListener('click',()=>{
-  if(!who?.dev||!pendingId||checking||sending||
+  if(!who||!pendingId||checking||sending||
     !window.confirm('停止核对不会撤销旧委派。它可能已接单，请先查看工作台再发新任务。仍要停止核对吗？'))return;
   clearPending();draft=undefined;ui();showStatus('已停止核对，未取消或重发上次委派。');
 });
@@ -553,19 +681,30 @@ $('form').addEventListener('submit',async event=>{
   }
   // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.
   if(checking||pendingId&&!draft)return;
-  const submitted=draft??={messageId:crypto.randomUUID(),text};
+  if(!draft){
+    let acpChoice;
+    try{acpChoice=acp.read();}catch{showStatus('所选模型需要重新确认。请打开执行体重新读取并选择，或明确改用 Agent 默认；任务未发送。');return;}
+    draft={messageId:crypto.randomUUID(),text,...(acpChoice?{acpChoice}:{})};
+  }
+  const submitted=draft;
   // Only the request identity survives reload; the prompt stays in memory.
-  if(session.dev){pendingId=submitted.messageId;tabPending(pendingId);}
+  if(session.dev||submitted.acpChoice)pendingId=submitted.messageId;
+  if(session.dev)tabPending(pendingId);
   sending=true;ui();showStatus('正在接单…');
   try{
     const value=await request(session,tasks,{...surface.source,...submitted});
     if(!same(session))return;
     const task=record(value),row=remember(task.id);
+    row.expectedAcp=submitted.acpChoice;
     row.text=submitted.text;row.afterTalk=talkIndex;row.state=task.state;row.availability=value.executionAvailability;
-    if(session.dev)clearPending();
-    draft=undefined;$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');
+    if(pendingId===submitted.messageId)clearPending();
+    draft=undefined;acp.reset();closeCapsules();$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');
     void open(task.id,true);
-  }catch(e){recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');}
+  }catch(e){
+    if(same(session)&&e?.choiceUnconfirmed){
+      acp.invalidate();showStatus('模型选项未获确认。请先核对上次委派；如决定停止核对，请重新选择模型后再委派。未自动重发。');
+    }else recover(session,e,'未收到接单确认。请点「重试委派」核对同一条消息，不会另起任务。');
+  }
   finally{if(same(session)){sending=false;ui();$('message').focus();}}
 });
 void openDevBrowser().then(handled=>{if(!handled)void openLocalAcceptance();});

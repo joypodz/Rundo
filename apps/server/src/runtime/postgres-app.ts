@@ -1,3 +1,4 @@
+import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
 import {pgFeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
 import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
@@ -34,7 +35,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;owner:Principal;ownerToken:string;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
@@ -60,6 +61,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   mountRuntimeAssets(app);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
+  const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
@@ -104,7 +106,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
         !(await controls?.read(owner))?.pauseStarts);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({acpCatalog,acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -186,7 +188,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
     return pumping;
   }
   function close(){
-    ending=true;manualHandoff?.close();readApprovals?.close();
+    ending=true;acpCatalog?.close();manualHandoff?.close();readApprovals?.close();
     return closing??=(async()=>{
       const noticeClose=notices.close();
       try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}

@@ -1,5 +1,6 @@
 import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
+import {acpSelectionReviewJs} from '../chat/assets.ts';
 export {agentChatHtml,agentChatCss,agentChatScript,runtimeChatSurface,type ChatSurface} from '../chat/assets.ts';
 
 export const runtimeHtml=`<!doctype html>
@@ -79,7 +80,7 @@ export const runtimeHtml=`<!doctype html>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
-<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre><pre id="handoff-context" hidden aria-label="待发送的接班参考"></pre></section>
+<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre><p id="acp-selection-review" hidden></p><pre id="handoff-context" hidden aria-label="待发送的接班参考"></pre></section>
 <button type="button" id="send-approval-notice" hidden>通知原渠道到工作台查看审批</button><p id="approval-notice-receipt" hidden></p>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
@@ -202,7 +203,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -649,6 +650,8 @@ function render(){
   const reviewText=find('prompt-review-text');
   if(reviewText.textContent!==review)reviewText.textContent=review;
   find('prompt-review').hidden=!review;
+  const acp=acpSelectionReview(task?.acpSelection),selection=find('acp-selection-review');
+  selection.hidden=!review||acp==='';selection.textContent=review?(acp??'无法核对固定模型，不可批准。'):'';
   const handoffContext=find('handoff-context'),handoff=review?task?.handoffReview:undefined;
   handoffContext.hidden=!handoff;
   const access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
@@ -690,7 +693,7 @@ function render(){
   receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
   receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
     remoteReceipt?'发送结果待核对，不会重复发送。':'';
-  approve.disabled=task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
+  approve.disabled=acp===null||task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;

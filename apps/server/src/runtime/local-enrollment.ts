@@ -4,7 +4,7 @@ import {lstat,realpath} from 'node:fs/promises';
 import {delimiter,isAbsolute,join,parse} from 'node:path';
 import {z} from 'zod';
 import {readLocalToken} from '@rundo/protocol/local-token';
-import {inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
+import {inspectEnrolledAcpOptions,inspectEnrolledAcpReadiness,localAcpRunMinutes,type LocalAgent,type WorkspaceGrant} from '@rundo/agent-drivers/node';
 import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from './handoff-acp-worker.ts';
 import {gitRollbackAvailability,reviewAutomaticGitRollback} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
@@ -144,6 +144,11 @@ export async function enrollLocalRuntime(config:unknown){
     if(signal.aborted||!profile.current())return;
     return {label:entry.label??'本机已登记的 Agent',...result};
   }
+  const acpOptionSource=Object.freeze({workspace:grant.workspace,configurationRevision,agentLabel:entry.label??'本机已登记的 Agent',
+    current:localExecutionAvailable,async inspect(who:Principal,signal:AbortSignal){
+      if(!localExecutionAvailable(who))return;
+      return inspectEnrolledAcpOptions(agent,grant,signal,()=>localExecutionAvailable(who));
+    }});
   async function reconcileResult(_request:unknown,evidence:{stopReason:string;evidence?:Readonly<{backgroundClear:true;assistantTextSeen:boolean}>}):Promise<Exclude<RemoteStatus,{state:'running'}>|undefined>{
     if(!current())return undefined;
     // Cancellation additionally requires an independently delivered cancel request for this exact session.
@@ -158,7 +163,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

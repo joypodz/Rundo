@@ -16,9 +16,12 @@ let model=scenario==='unchanged'?'fixture/b':'fixture/a',effort=scenario==='unch
 for await(const line of createInterface({input:process.stdin})){
   const {id,method,params}=JSON.parse(line);
   appendFileSync(log,JSON.stringify({method,...(method==='session/set_config_option'?{configId:params.configId,value:params.value}:{}),
+    ...(method==='session/new'&&scenario.startsWith('api-')?{emptyMcp:params.mcpServers?.length===0}:{}),
     ...(params.sessionId?{sessionId:params.sessionId}:{}),...(method==='session/prompt'?{model,effort,key:params.idempotencyKey}:{})})+'\n');
   if(method==='initialize'&&params.protocolVersion===2){
-    send({id,result:{protocolVersion:2,info:{name:'choice-fixture',version:'1'},capabilities:{session:{}}}});
+    send({id,result:{protocolVersion:2,info:{name:'choice-fixture',version:'1'},capabilities:{session:{},...(scenario.startsWith('api-')?{auth:{status:{}}}:{})}}});
+  }else if(method==='auth/status'&&scenario.startsWith('api-')){
+    send({id,result:{state:scenario==='api-no-login'?'unauthenticated':'not_required',accounts:[]}});
   }else if(method==='session/new'){
     send({id,result:{sessionId,...(scenario==='none'?{}:{configOptions:catalog(model,effort)})}});
     if(scenario==='stale'){
@@ -39,7 +42,7 @@ for await(const line of createInterface({input:process.stdin})){
     if(scenario==='flow-wait'&&params.configId==='depth')
       while(!existsSync(log+'.release'))await pause(5);
     send({id,result:{configOptions:catalog(model,effort,scenario==='removed'?'replacement':'depth')}});
-  }else if(method==='session/prompt'&&scenario.startsWith('flow')&&params.sessionId===sessionId&&
+  }else if(method==='session/prompt'&&(scenario.startsWith('flow')||scenario==='api-flow')&&params.sessionId===sessionId&&
     /^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)&&params.prompt[0]?.text==='synthetic'){
     if(scenario==='flow-lose-ack')process.exit(0);
     const messageId='fixture-insertion';
