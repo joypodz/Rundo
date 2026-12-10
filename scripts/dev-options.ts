@@ -86,7 +86,7 @@ export async function probeDevCodex(entry?:string,native?:string,env=process.env
   const nativePin=native===undefined?undefined:pin(native,'native');
   const found=entry??await findInstalledCodexAdapter(env.PATH??'',home);
   if(!found)return {reason:(nativePin||await hasNativeCodex(env.PATH??'')?'检测到本机 codex，但它不是 Codex ACP 适配器。':'未检测到可用的 Codex ACP 适配器。')+
-    ' 不需要 server.json。若已有适配器，请用 pnpm dev --driver=codex --adapter /绝对路径/入口.js；或在交互终端确认安装适配器。只测界面可显式运行 pnpm dev --driver=fake。'};
+    ' 不需要 server.json。在项目根目录执行 pnpm install --frozen-lockfile，再运行 pnpm dev。若已有适配器，也可用 --adapter /绝对路径/入口.js。只测界面可显式运行 pnpm dev --driver=fake。'};
   const files:CodexLaunch={adapter:pin(found,'adapter'),...(nativePin?{native:nativePin}:{})};
   return {files};
 }

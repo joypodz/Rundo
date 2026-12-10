@@ -6,7 +6,6 @@ import {basename,dirname,isAbsolute,join} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 import {fileURLToPath} from 'node:url';
 import {initWebCodex} from '../apps/cli/src/commands/web-codex-init.ts';
-import {resolveLocalCodexAdapter} from '../apps/cli/src/commands/try-codex.ts';
 import {builtinAgent} from '../packages/protocol/src/agent/catalog.ts';
 import {initLocalToken} from '../packages/protocol/src/local/token.ts';
 import {startLocalRuntime} from '../apps/server/src/runtime/local.ts';
@@ -74,14 +73,8 @@ async function run(){
     let files:Awaited<ReturnType<typeof probeDevCodex>>['files'];
     const scenario=kind==='fake'?previous?.scenario??flags.scenario??'stream':undefined;
     if(kind==='codex'){
-      let probe=await probeDevCodex(entry??flags.entry,native);
-      if(!probe.files){
-        if(!tty||previous||flags.entry)throw new DevUsage(probe.reason!);
-        console.log(probe.reason);
-        const installed=await resolveLocalCodexAdapter();
-        if(!installed)return;
-        probe=await probeDevCodex(installed,native);
-      }
+      // The workspace lockfile owns the development adapter; startup never installs packages.
+      const probe=await probeDevCodex(entry??flags.entry,native);
       files=probe.files;if(!files)throw new DevUsage(probe.reason!);
       entry=files.adapter.path;
     }else if(kind==='custom'||kind==='qoder'){

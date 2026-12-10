@@ -20,19 +20,28 @@ export async function trustedAdapterAncestors(path:string){
 }
 const code=(error:unknown)=>error instanceof Error&&'code' in error?error.code:undefined;
 
-async function trustedPnpm(){
-  const node=await realpath(process.execPath),locator=process.env.npm_execpath;
-  const unavailable=()=>Error('未找到可信的 pnpm 入口。请用项目指定的 pnpm 11.25.0 运行开发命令。');
-  if(!locator||!isAbsolute(locator))throw unavailable();
-  const entry=await realpath(locator);
-  if(!/^pnpm\.(?:mjs|cjs|js)$/.test(basename(entry))||!await trustedAdapterAncestors(dirname(entry)))throw unavailable();
-  const stat=await lstat(entry,{bigint:true});
-  const manifest=join(dirname(dirname(entry)),'package.json'),metadata=await lstat(manifest);
-  if(!stat.isFile()||(stat.mode&0o022n)!==0n||!metadata.isFile()||(metadata.mode&0o022)!==0||metadata.size>64_000)
-    throw unavailable();
-  const names=JSON.parse(await readFile(manifest,'utf8')) as {name?:unknown;version?:unknown};
-  if(names.name!=='pnpm'||names.version!=='11.25.0')throw unavailable();
-  return {node,entry,identity:[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':')};
+class PnpmInstallCheckError extends Error{}
+
+/** Launching Rundo successfully does not authorize it to invoke a package manager. */
+export async function trustedPnpm(locator=process.env.npm_execpath){
+  const unavailable=(reason:string)=>new PnpmInstallCheckError('未找到可信的 pnpm 入口，未自动安装 ACP 适配器：'+reason+
+    '。无需修改 Homebrew 权限；可按 docs/local-dev-entry.md 的「手动安装 ACP 适配器」安装，再用 --adapter 指定入口。');
+  if(!locator||!isAbsolute(locator))throw unavailable('没有收到 pnpm 的绝对入口');
+  try{
+    const node=await realpath(process.execPath),entry=await realpath(locator);
+    if(!/^pnpm\.(?:mjs|cjs|js)$/.test(basename(entry)))throw unavailable('当前 pnpm 没有可识别的 JavaScript 入口');
+    if(!await trustedAdapterAncestors(dirname(entry)))throw unavailable('当前 pnpm 的上级目录存在不受信任的所有者或写权限');
+    const stat=await lstat(entry,{bigint:true});
+    const manifest=join(dirname(dirname(entry)),'package.json'),metadata=await lstat(manifest);
+    if(!stat.isFile()||(stat.mode&0o022n)!==0n||!metadata.isFile()||(metadata.mode&0o022)!==0||metadata.size>64_000)
+      throw unavailable('pnpm 入口或包清单未通过文件检查');
+    const names=JSON.parse(await readFile(manifest,'utf8')) as {name?:unknown;version?:unknown};
+    if(names.name!=='pnpm'||names.version!=='11.25.0')throw unavailable('入口不属于自动安装器要求的 pnpm 11.25.0');
+    return {node,entry,identity:[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':')};
+  }catch(error){
+    if(error instanceof PnpmInstallCheckError)throw error;
+    throw unavailable('无法核对 pnpm 入口及其包清单');
+  }
 }
 
 export function adapterInstallArgv(prefix:string){

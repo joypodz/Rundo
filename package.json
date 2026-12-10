@@ -18,6 +18,7 @@
     "clean": "turbo clean"
   },
   "devDependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",

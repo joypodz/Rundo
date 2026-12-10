@@ -1,8 +1,25 @@
-import {mkdtemp,mkdir,readdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdtemp,mkdir,readdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it,vi} from 'vitest';
-import {installPrivateCodexAdapter,selectCodexAdapter} from '../../apps/cli/src/commands/codex-adapter-install.ts';
+import {installPrivateCodexAdapter,selectCodexAdapter,trustedPnpm} from '../../apps/cli/src/commands/codex-adapter-install.ts';
+
+it.skipIf(process.getuid===undefined)('distinguishes an installed but unsuitable package-manager entry from a missing pnpm',async()=>{
+  const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-pnpm-entry-')));
+  try{
+    const bin=join(home,'pnpm','bin'),entry=join(bin,'pnpm.cjs');
+    await mkdir(bin,{recursive:true});
+    await expect(trustedPnpm(entry)).rejects.toThrow(/无法核对.*手动安装 ACP 适配器/);
+    await writeFile(entry,'throw Error("must not execute")');
+    const manifest=join(home,'pnpm','package.json');
+    await writeFile(manifest,JSON.stringify({name:'pnpm',version:'11.25.0'}));
+    await expect(trustedPnpm(entry)).resolves.toMatchObject({entry});
+    await chmod(bin,0o775);
+    await expect(trustedPnpm(entry)).rejects.toThrow(/上级目录.*写权限.*--adapter/);
+    await chmod(bin,0o755);await writeFile(manifest,JSON.stringify({name:'pnpm',version:'11.24.0'}));
+    await expect(trustedPnpm(entry)).rejects.toThrow(/要求的 pnpm 11.25.0/);
+  }finally{await rm(home,{recursive:true,force:true});}
+});
 
 it('does not offer or install another package when a selected or discovered adapter exists',async()=>{
   const port={find:vi.fn(async()=>'/fixture/installed'),confirm:vi.fn(async()=>true),install:vi.fn(async()=>{})};

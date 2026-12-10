@@ -11,7 +11,7 @@ const page=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta 
 <h2>如果你平时用 codex 命令</h2><p><code>codex</code> 是执行程序；<code>codex-acp</code> 是 Rundo 与它通信的适配器。两者不能互换。
 回到终端按 <kbd>q</kbd> 或 <kbd>Ctrl+C</kbd> 退出指南，然后运行：</p>
 <pre><code>pnpm dev --driver=codex --codex-path "$(command -v codex)"</code></pre>
-<p>这会使用你指定的本机 Codex。若缺适配器，交互终端会提示是否安装；只有确认后才下载。</p>
+<p>这会请求使用你指定的本机 Codex。如果还没装项目依赖，先在仓库根目录运行 <code>pnpm install --frozen-lockfile</code>，再运行启动命令。启动器不会自动安装。</p>
 <h2>如果不指定自己的 Codex</h2><pre><code>pnpm dev --driver=codex</code></pre>
 <p>官方适配器默认使用它自带的 Codex。适配器已装在其他位置，可加 <code>--adapter /绝对路径/入口.js</code>。仅想检查配置时，加 <code>--doctor</code>；它不启动 Agent。</p>
 <h2>如何知道真的接通了？</h2><p>准备就绪后，用新的终端链接打开聊天页。提交「只回复 OK」，核对并批准这一次任务，收到该任务的实际回复才算通过。看到本页、找到程序或握手成功都不能代替这一步。</p>

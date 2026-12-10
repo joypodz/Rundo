@@ -1,11 +1,25 @@
 import {execFile} from 'node:child_process';
-import {mkdir,mkdtemp,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {expect,it} from 'vitest';
 import {findBundledCodex} from '../../apps/cli/src/commands/codex-login.ts';
+import {findInstalledCodexAdapter} from '../../apps/cli/src/commands/try-codex.ts';
+
+it.skipIf(process.getuid===undefined)('discovers the lockfile-installed ACP and its Codex launcher from the workspace bin without starting either',async()=>{
+  const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-workspace-adapter-')));
+  try{
+    const modulePath=fileURLToPath(new URL('../../node_modules/',import.meta.url));
+    const adapterRoot=await realpath(join(modulePath,'@agentclientprotocol','codex-acp'));
+    const manifest=JSON.parse(await readFile(join(adapterRoot,'package.json'),'utf8')) as {version:string;bin:{'codex-acp':string}};
+    expect(manifest.version).toBe('2.13.0');
+    const found=await findInstalledCodexAdapter(join(modulePath,'.bin'),home);
+    expect(found).toBe(join(adapterRoot,manifest.bin['codex-acp']));
+    await expect(findBundledCodex(found!)).resolves.toMatch(/[/\\]node_modules[/\\]@openai[/\\]codex[/\\]bin[/\\]codex\.js$/);
+  }finally{await rm(home,{recursive:true,force:true});}
+});
 
 it.skipIf(process.getuid===undefined)('uses a verified bundled Codex in status-only mode without invoking the ACP peer',async()=>{
   const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-bundled-login-')));
