@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {PGlite} from '@electric-sql/pglite';
+import {postgresRuntimeMigration,PostgresRuntimeRepository} from '../src/runtime/postgres.ts';
+import {postgresIntakeReceipts} from '../src/runtime/intake-receipts.ts';
+
+test('PostgreSQL races for one scoped live card; a lost PATCH result remains fenced after reopen',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await db.exec(postgresRuntimeMigration);
+  const who={tenant:'one',actor:'owner'},other={tenant:'two',actor:'owner'},registration='feishu-live-fixture';
+  const binding='a'.repeat(64),source={feishu:registration};
+  const repo=new PostgresRuntimeRepository(db,()=>1000);
+  const {task}=await repo.receive(who,{channel:'feishu',installation:registration,thread:'oc_group:om_root',messageId:'evt',
+    text:'private test content'},'local-acp',90_000,{workspace:'work',mode:'direct',intakeNotice:'accepted'});
+  const store=postgresIntakeReceipts(db),notice=(await store.take(who,source,1000))!;
+  assert.ok(notice);
+  await store.liveCards.bind(who,notice,'om_child',binding,1000);
+  assert.equal((await db.query('SELECT id FROM rundo_runtime_feishu_live_cards')).rows.length,0);
+  await store.settle(who,task.id,'sent');
+  await store.liveCards.bind(who,notice,'om_root',binding,1000);
+  await store.liveCards.bind(other,notice,'om_child',binding,1000);
+  await store.liveCards.bind(who,{...notice,thread:'oc_wrong:om_root'},'om_child',binding,1000);
+  assert.equal((await db.query('SELECT id FROM rundo_runtime_feishu_live_cards')).rows.length,0);
+  await store.liveCards.bind(who,notice,'om_child',binding,1000);
+  await db.query("UPDATE rundo_runtime_tasks SET state='running' WHERE id=$1",[task.id]);
+  const second=postgresIntakeReceipts(db);
+  assert.equal(await second.liveCards.take(who,registration,binding,1399),undefined);
+  assert.equal(await second.liveCards.take(other,registration,binding,1400),undefined);
+  assert.equal(await second.liveCards.take(who,registration,'b'.repeat(64),1400),undefined);
+  const jobs=await Promise.all([store,second].map(s=>s.liveCards.take(who,registration,binding,1400)));
+  const claimed=jobs.filter(Boolean);
+  assert.equal(claimed.length,1);const card=claimed[0]!;
+  assert.deepEqual(card,{id:task.id,installation:registration,thread:notice.thread,binding,child:'om_child',version:1,target:'running'});
+  await second.liveCards.settle(other,card,true,1401);
+  await second.liveCards.settle(who,{...card,version:0},true,1401);
+  await second.liveCards.settle(who,{...card,child:'om_different'},true,1401);
+  assert.deepEqual((await db.query('SELECT phase FROM rundo_runtime_feishu_live_cards')).rows,[{phase:'reserved'}]);
+  await db.query("UPDATE rundo_runtime_tasks SET state='succeeded' WHERE id=$1",[task.id]);
+  const resumed=postgresIntakeReceipts(db);
+  assert.equal(await resumed.liveCards.take(who,registration,binding,5000),undefined);
+  await resumed.liveCards.settle(who,card,false,5000);
+  assert.equal(await resumed.liveCards.take(who,registration,binding,10_000),undefined);
+  assert.deepEqual((await db.query('SELECT phase FROM rundo_runtime_feishu_live_cards')).rows,[{phase:'review'}]);
+});

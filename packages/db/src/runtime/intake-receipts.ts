@@ -1,3 +1,5 @@
+import {liveCardsMigration,sqliteLiveCards,postgresLiveCards} from './feishu-live-cards.ts';
+export type {LiveCards,LiveCardClaim} from './feishu-live-cards.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from '@rundo/protocol';
 import type {RuntimePostgres} from './postgres.ts';
@@ -17,12 +19,14 @@ export const intakeReceiptsMigration=(prefix:'runtime_'|'rundo_runtime_')=>`
     state text NOT NULL CHECK(state IN ('pending','reserved','sent','review'))
   );
   CREATE INDEX IF NOT EXISTS ${prefix}intake_pending ON ${prefix}intake_receipts(expires_at,task_id) WHERE state='pending';
+  ${liveCardsMigration(prefix)}
 `;
 const target=(who:Principal,sources:RuntimeExternalSources,now:number)=>
   [who.tenant,who.actor,sources.slack??null,sources.feishu??null,sources.telegram??null,now] as const;
 
 export function sqliteIntakeReceipts(db:DatabaseSync){
   return {
+    liveCards:sqliteLiveCards(db),
     take(who:Principal,sources:RuntimeExternalSources,now:number){
       // Write the reservation before contacting the provider. A crashed/uncertain send is never resubmitted.
       const reserved=db.prepare(`UPDATE runtime_intake_receipts SET state='reserved' WHERE task_id=(
@@ -47,6 +51,7 @@ export function sqliteIntakeReceipts(db:DatabaseSync){
 
 export function postgresIntakeReceipts(db:RuntimePostgres){
   return {
+    liveCards:postgresLiveCards(db),
     async take(who:Principal,sources:RuntimeExternalSources,now:number){
       const {rows}=await db.query<IntakeReceipt>(`WITH next_receipt AS (
         SELECT t.id,t.tenant,t.channel,t.installation,t.thread,n.availability

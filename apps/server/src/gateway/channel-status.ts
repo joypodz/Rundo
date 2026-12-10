@@ -1,6 +1,7 @@
+import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard,formatRollbackReviewCard} from '@rundo/channels/reply-format';
-import type {IntakeReceipt} from '@rundo/db/runtime-intake-receipts';
+import type {IntakeReceipt,LiveCardClaim} from '@rundo/db/runtime-intake-receipts';
 import {confirmedFeishuReply} from '@rundo/channels/feishu-reply';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
 import type {Task} from '@rundo/db';
@@ -17,8 +18,8 @@ const slackConfirm=z.object({ok:z.literal(true),channel:z.string(),ts:slackTs,me
 const telegramConfirm=z.object({ok:z.literal(true),result:z.object({message_id:z.number().int().positive(),
   message_thread_id:z.number().int().optional(),chat:z.object({id:z.number().int()}),reply_to_message:z.object({message_id:z.number().int()})})});
 
-async function post(url:string,headers:Record<string,string>,body:object){
-  const response=await fetch(url,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
+async function writeJson(method:'POST'|'PATCH',url:string,headers:Record<string,string>,body:object){
+  const response=await fetch(url,{method,headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
     redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(6000)});
   if(!response.ok||response.redirected||!response.body||!response.headers.get('content-type')?.startsWith('application/json'))
     throw rejected();
@@ -33,6 +34,8 @@ async function post(url:string,headers:Record<string,string>,body:object){
     throw rejected();
   }finally{void reader.cancel().catch(()=>{});}
 }
+
+const post=(url:string,headers:Record<string,string>,body:object)=>writeJson('POST',url,headers,body);
 
 /** Send only bounded status to the previously signed thread. Automatic intake is explicitly opt-in. */
 export function channelStatusSender(config:RuntimeChannelRegistration){
@@ -86,7 +89,23 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
     }
   }
   const rollbackAvailable=()=>config.feishu?.threadRollback===true&&reviewAvailable('feishu');
-  return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,stillBound,
+  const f=config.feishu;
+  const liveBinding=f?.liveStatusCard&&f.intakeReceipt&&cardUrls.feishu&&tokens.feishu?
+    createHash('sha256').update(JSON.stringify(['feishu-live-card-v1',f.installation,f.app,f.tenant,f.user,f.bot,f.chat,cardUrls.feishu])).digest('hex'):undefined;
+  return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,stillBound,liveBinding,
+    async patchLiveCard(card:LiveCardClaim){
+      const root=card.thread.split(':')[1];
+      if(!liveBinding||!f||!tokens.feishu||card.binding!==liveBinding||card.child===root||
+        !stillBound({...card,channel:'feishu'}))throw rejected();
+      const labels={submitting:'正在启动',running:'执行中',cancel_requested:'正在取消',succeeded:'已完成',failed:'未完成',cancelled:'已取消'} as const;
+      if(!Object.hasOwn(labels,card.target))throw rejected();
+      // Deliberately compose from the task id and public state only: never forward output, tool arguments or thoughts.
+      const content=JSON.stringify({schema:'2.0',header:{title:{tag:'plain_text',content:'Rundo 任务 '+card.id+'：'+labels[card.target]+'。'}},
+        body:{elements:[{tag:'button',text:{tag:'plain_text',content:'打开 Rundo 工作台'},type:'default',
+          behaviors:[{type:'open_url',default_url:cardUrls.feishu}]}]}});
+      const {patchFeishuSdkCard}=await import('./feishu-sdk.ts');
+      return patchFeishuSdkCard(f.app,tokens.feishu,card.child,content,(url,headers,data)=>writeJson('PATCH',url,headers,data));
+    },
     rollbackOrigin:()=>rollbackAvailable()?new URL(cardUrls.feishu!).origin:undefined,
     async sendRollbackReview(task:Task){
       if(task.channel!=='feishu'||!rollbackAvailable()||task.thread.split(':')[0]!==config.feishu?.chat)throw rejected();

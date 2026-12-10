@@ -10,7 +10,7 @@ import type {ReviewAcpReadPermission} from './read-permission.ts';
 
 type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding;
   // Private execution bindings only. A queue claim or client label never supplies this grant.
-  selected?:AcpSelectedPrompt;commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
+  recordLoginRequired?:()=>Promise<boolean>;selected?:AcpSelectedPrompt;commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
@@ -99,15 +99,18 @@ export class AcpLocalAgentDriver implements Driver {
     this.#attempts.set(request.idempotencyKey,entry);
     const work=(async()=>{
       let sessionMcp:AcpSessionMcpBinding|undefined;
+      let loginRefused=false,recordLoginRequired:ResolvedRun['recordLoginRequired'];
       try{
         const binding=await within(controller.signal,()=>this.#hooks.resolve(entry.request,entry.principal));
         sessionMcp=binding?.sessionMcp;
         if(!binding||controller.signal.aborted)throw denied();
         const commitLaunch=binding.commitLaunch;
+        recordLoginRequired=binding.recordLoginRequired;
         let rollback:ReturnType<typeof beginGitRollback>|undefined;
         // No automatic rollback. Only a turn with confirmed background completion yields a sealed preview.
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
-          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,selected:binding.selected,...(binding.handoffContext?{handoffContext:binding.handoffContext}:{})},binding.authorize,
+          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,selected:binding.selected,
+            onAdmissionLoginRequired:()=>{loginRefused=true;},...(binding.handoffContext?{handoffContext:binding.handoffContext}:{})},binding.authorize,
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
@@ -142,7 +145,14 @@ export class AcpLocalAgentDriver implements Driver {
         }
         else entry.ambiguous=true;
       }catch{
-        entry.ambiguous=true;start.reject(denied());
+        entry.ambiguous=true;
+        // No external handle, assistant result or retirement proof: authentication refusal
+        // is observed before the first prompt. Only an owner-scoped durable write frees capacity.
+        if(loginRefused&&!entry.observed&&!controller.signal.aborted&&recordLoginRequired){
+          try{if(await within(controller.signal,recordLoginRequired))this.#retainConfirmed(entry.request.idempotencyKey);}
+          catch{/* Preserve ambiguity when the ledger could not record the refusal. */}
+        }
+        start.reject(denied());
       }finally{sessionMcp?.close();}
     })();
     this.#running.add(work);

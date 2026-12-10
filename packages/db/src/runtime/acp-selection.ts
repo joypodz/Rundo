@@ -53,3 +53,22 @@ export function runnableAcpSelectionSql(p:'runtime_'|'rundo_runtime_'){
 export function noUnattachedAcpSelectionSql(p:'runtime_'|'rundo_runtime_',task:string){
   return `(${task}.external_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM ${p}acp_selections s WHERE s.task_id=${task}.id))`;
 }
+
+// Pre-prompt authentication refusal is not a terminal provider receipt. An ordinary
+// attempt cannot close a selected or handoff task; a selected claim cannot close an
+// attempt whose prompt permit may already have been used.
+export function unsentAcpLoginSql(p:'runtime_'|'rundo_runtime_'){
+  const pg=p==='rundo_runtime_',t=p+'tasks';
+  const [tenant,actor,id,gate,digest,claim,summary]=pg?
+    ['$1','$2','$3','$4','$5','$6::text','$7']:[':tenant',':actor',':id',':gate',':digest',':claim',':summary'];
+  return `UPDATE ${t} SET state=CASE WHEN cancel_pending THEN 'cancelled' ELSE 'failed' END,
+    summary=CASE WHEN cancel_pending THEN NULL ELSE ${summary} END,retry_at=0
+    WHERE tenant=${tenant} AND actor=${actor} AND id=${id} AND driver_id='local-acp'
+    AND state='submitting' AND external_id IS NULL
+    AND EXISTS(SELECT 1 FROM ${p}approvals a WHERE a.task_id=${t}.id AND a.id=${gate}
+      AND a.action_digest=${digest} AND a.state='approved')
+    AND NOT EXISTS(SELECT 1 FROM ${p}handoffs h WHERE h.successor_id=${t}.id)
+    AND ((${claim} IS NULL AND NOT EXISTS(SELECT 1 FROM ${p}acp_selections s WHERE s.task_id=${t}.id))
+      OR EXISTS(SELECT 1 FROM ${p}acp_selections s WHERE s.task_id=${t}.id AND s.claim_id=${claim}))
+    AND NOT EXISTS(SELECT 1 FROM ${p}acp_prompt_permits a WHERE a.task_id=${t}.id)`;
+}

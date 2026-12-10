@@ -146,3 +146,39 @@ test('PostgreSQL unsent retirement and prompt permit are mutually exclusive in e
     assert.equal((await first.get(owner,task.id))?.state,retireFirst?'failed':'submitting');
   }
 });
+
+for(const backend of ['sqlite','postgres'] as const){
+  test(backend+' accepts an unsent login refusal only from the matching local admission, before any prompt permit',async t=>{
+    const db=backend==='sqlite'?new DatabaseSync(':memory:'):new PGlite();
+    t.after(()=>db.close());
+    if(db instanceof PGlite)await db.exec(postgresRuntimeMigration);
+    const repo=db instanceof DatabaseSync?new SqliteRuntimeLedger(db,()=>10):new PostgresRuntimeRepository(db,()=>10);
+    for(const selectedCase of ['default','default-cancel','selected','admitted','already-attached'] as const){
+      const pinned=['selected','admitted'].includes(selectedCase);
+      const {task}=await repo.receive(owner,{...first,messageId:selectedCase},'local-acp',60000,
+        {workspace,mode:'direct',...(pinned?{acpSelection:selected}:{})});
+      const {id:gate,actionDigest:digest}=task.approval!;
+      await repo.decideApproval(owner,task.id,{approvalId:gate,actionDigest:digest,decision:'approve'});
+      const refuse=(claim:string|null,who=owner,approval=gate,hash=digest)=>repo.failUnsentAcpLogin(who,task.id,approval,hash,claim);
+      assert.equal(await refuse(null),false);
+      const claim=pinned?(await repo.beginSelectedAcp(owner,task.id,enrolled))!.claimId:null;
+      if(!pinned)assert.equal(await repo.begin(owner,task.id),true);
+      assert.equal(await refuse(gate),false);
+      assert.equal(await refuse(claim,other),false);
+      assert.equal(await refuse(claim,owner,task.id),false);
+      assert.equal(await refuse(claim,owner,gate,'wrong-digest'),false);
+      if(pinned)assert.equal(await refuse(null),false);
+      if(selectedCase==='default-cancel')await repo.flagCancel(owner,task.id);
+      if(selectedCase==='admitted')assert.equal(await repo.selectedAcpAdmission(owner,task.id,claim!,enrolled,true),true);
+      if(selectedCase==='already-attached')await repo.attach(owner,task.id,'external');
+      const unsafe=selectedCase==='admitted'||selectedCase==='already-attached';
+      assert.equal(await refuse(claim),!unsafe);
+      assert.equal(await refuse(claim),false);
+      const result=(await repo.get(owner,task.id))!;
+      assert.equal(result.state,selectedCase==='admitted'?'submitting':selectedCase==='already-attached'?'running':
+        selectedCase==='default-cancel'?'cancelled':'failed');
+      if(result.state==='failed')assert.match(result.summary!,/本机 Agent 要求登录/);
+      else assert.equal(result.summary,null);
+    }
+  });
+}

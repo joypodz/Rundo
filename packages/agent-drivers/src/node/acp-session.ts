@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {methods} from '@agentclientprotocol/sdk/experimental/v2';
+import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
 import type {McpServer} from '@agentclientprotocol/sdk/experimental/v2/unstable';
-import {acpAdmissionMs,allowsAcpSession,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {acpAdmissionMs,acpSessionAdmission,isAcpNewSessionAuthRequired,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {assertEffectiveAcpSelection,promptWithApprovedAcpSelection,type ApprovedAcpSelection} from './acp-selection.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import {codexFailureWasNegotiated,isConfirmedCodexRateLimit} from './codex-failure.ts';
@@ -25,7 +26,7 @@ export type LiveFollowUpPort=Readonly<{
 
 export type AcpHandoffContext=Readonly<{summary:string;artifacts:readonly Readonly<{id:string;sha256:string}>[]}>;
 export type AcpSelectedPrompt=Readonly<{canPrompt:()=>boolean;selection:ApprovedAcpSelection;consumePrompt:(signal:AbortSignal)=>Promise<boolean>}>;
-type Intent=Readonly<{selected?:AcpSelectedPrompt;taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
+type Intent=Readonly<{selected?:AcpSelectedPrompt;onAdmissionLoginRequired?:()=>void;taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
 
 function firstPrompt(prompt:string,context:AcpHandoffContext|undefined){
   if(!context)return prompt;
@@ -78,11 +79,23 @@ export async function runApprovedAcpTurn(
   const gate=reviewRead&&readPermissionGate({owner,workspace,taskId,guard,review:reviewRead,
     inScope:id=>active()&&foregroundLive&&id===scope});
   const turn=await withLocalAcpV2(agent,minutes*60_000,signal,async(ctx,init,stop,admissionSignal)=>{
-    if(!await allowsAcpSession(ctx,init,admissionSignal))throw stopUnsafe();
+    const requireLogin=()=>{intent.onAdmissionLoginRequired?.();return Error(acpLoginRequiredSummary);};
+    const allowed=await acpSessionAdmission(ctx,init,admissionSignal);
+    admissionSignal.throwIfAborted();
+    if(!active())throw stopUnsafe();
+    if(allowed==='login-required')throw requireLogin();
+    if(allowed!=='allow')throw stopUnsafe();
     const negotiatedFailure=agent.codexFailureSignal===true&&codexFailureWasNegotiated(init._meta);
     const options={stopWaitingOnCancel:true};
     await guard.assertRoot();
-    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools}).start({...options,cancellationSignal:admissionSignal});
+    const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:tools})
+      .start({...options,cancellationSignal:admissionSignal}).catch(error=>{
+        // The v2 SDK's auth_required code is definitive only on this session/new RPC.
+        // A prompt error happens after a possible write and must stay ambiguous.
+        if(!admissionSignal.aborted&&active()&&isAcpNewSessionAuthRequired(error))
+          throw requireLogin();
+        throw stopUnsafe();
+      });
     scope=session.sessionId;
     try{
       await guard.assertRoot();

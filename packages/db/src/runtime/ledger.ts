@@ -1,9 +1,9 @@
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
-import {acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
+import {unsentAcpLoginSql,acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
-import {RemoteStatus} from '@rundo/protocol/execution';
+import {acpLoginRequiredSummary,RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
@@ -729,13 +729,17 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
     return outputId.test(externalId)&&this.#attach(who,id,externalId,claimId);
   }
-  // Preflight before spawning; the final call consumes the ticket before the first ACP prompt.
+  failUnsentAcpLogin(who:Principal,id:string,approvalId:string,digest:string,claimId:string|null){
+    return this.#db.prepare(unsentAcpLoginSql('runtime_')).run({tenant:who.tenant,actor:who.actor,id,
+      gate:approvalId,digest,claim:claimId,summary:acpLoginRequiredSummary}).changes===1;
+  }
   failUnsentSelectedAcp(who:Principal,id:string,claimId:string){
     return this.#db.prepare(`UPDATE runtime_tasks SET state=CASE WHEN cancel_pending=1 THEN 'cancelled' ELSE 'failed' END,
       summary='未发送任务提示：启动授权或已选设置未确认，请重新提交。' WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
       AND EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=runtime_tasks.id AND s.claim_id=?)
       AND NOT EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=runtime_tasks.id)`).run(...whoKey(who,id),claimId).changes===1;
   }
+  // Preflight before spawning; the final call consumes the ticket before the first ACP prompt.
   selectedAcpAdmission(who:Principal,id:string,claimId:string,enrollment:AcpEnrollment,consumePrompt:boolean){
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id),node=this.sessionNode(who,id);

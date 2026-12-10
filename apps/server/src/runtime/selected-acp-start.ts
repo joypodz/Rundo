@@ -63,7 +63,7 @@ export function selectedAcpStarts(store:Partial<SelectionStore>,profile:AcpEnrol
       if(!await store.selectedAcpAdmission!(who,task.id,claim.claimId,enrolled,consume))return false;
       return !signal.aborted&&current()&&await mayStart(who)&&!signal.aborted&&current();
     };
-    return {commitLaunch:(signal:AbortSignal)=>check(signal,false),
+    return {claimId:claim.claimId,commitLaunch:(signal:AbortSignal)=>check(signal,false),
       selected:{selection:claim.selection,canPrompt:current,consumePrompt:(signal:AbortSignal)=>check(signal,true)}};
   }
   return {handle,binding,enrollment,close(){closed=true;}};

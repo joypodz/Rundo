@@ -2,6 +2,9 @@ import {appendFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 
 const [scenario,log]=process.argv.slice(2);
+const privateError=(code)=>({code,message:'Authentication required (private test diagnostic)',data:{account:'private-test-account'}});
+const newFaults={'new-auth-required':-32000,'new-http-401':401,'new-billing':402,'new-429':429,'new-text-only':-32603};
+const admittedTests=['authenticated','not_required','prompt-auth-error',...Object.keys(newFaults)];
 let observedAuth=false;
 for await(const line of createInterface({input:process.stdin})){
   const msg=JSON.parse(line);
@@ -18,14 +21,18 @@ for await(const line of createInterface({input:process.stdin})){
     case 'auth/status':
       if(Object.keys(msg.params??{}).length)throw Error('status must not contain credentials');
       observedAuth=true;
+      if(scenario==='status-stall')break;
       if(scenario==='method-error')send({id:msg.id,error:{code:-32601,message:'synthetic private diagnostic'}});
-      else reply({state:scenario,accounts:[],_meta:{private:'synthetic diagnostic'}});
+      else if(scenario==='status-auth-error')send({id:msg.id,error:privateError(-32000)});
+      else reply({state:admittedTests.includes(scenario)&&scenario!=='not_required'?'authenticated':scenario,accounts:[],_meta:{private:'synthetic diagnostic'}});
       break;
     case 'session/new':
-      if(!observedAuth||!['authenticated','not_required'].includes(scenario))throw Error('missing reserved auth check');
-      reply({sessionId:'auth-session'});
+      if(!observedAuth||!admittedTests.includes(scenario))throw Error('missing reserved auth check');
+      if(Object.hasOwn(newFaults,scenario))send({id:msg.id,error:privateError(newFaults[scenario])});
+      else reply({sessionId:'auth-session'});
       break;
     case 'session/prompt':
+      if(scenario==='prompt-auth-error'){send({id:msg.id,error:privateError(-32000)});break;}
       reply({messageId:'auth-prompt'});
       update({sessionUpdate:'user_message',messageId:'auth-prompt'});
       update({sessionUpdate:'state_update',state:'running'});

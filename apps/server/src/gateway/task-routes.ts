@@ -1,3 +1,4 @@
+import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
 import {WebAcpChoice,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import type {FeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
@@ -344,7 +345,9 @@ export function makeRuntimeTaskRoutes(config:Config){
     const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const handoffPhase=manualHandoff&&!isHandoff&&!successor?await manualHandoff.phase(who,task.id):undefined;
-    const receiptSummary=config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
+    // Never echo errors from local agents. Only this fixed pre-prompt notice is owner-visible.
+    const loginRefusal=task.driverId==='local-acp'&&task.state==='failed'&&task.externalId===null&&task.summary===acpLoginRequiredSummary;
+    const receiptSummary=loginRefusal?{executionSummary:acpLoginRequiredSummary}:config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     const acpSelection=await config.acpReview?.(who,task.id);
     return c.json({task:{...detail(task),...review,...receiptSummary,...(acpSelection?{acpSelection}:{}),

@@ -45,8 +45,9 @@ export class ExecutionWorker<T extends Task=Task> {
         const run=await this.driver.start({runId:id,idempotencyKey:key,prompt:task.text},who);
         await this.store.attach(who,id,RemoteId.parse(run.externalId));
       }catch{
-        // A lost acknowledgement backs off reconciliation, never schedules another start.
-        await this.store.deferRecovery(who,id);
+        // A typed pre-prompt refusal may already be durably terminal. Do not schedule
+        // reconciliation for that case; lost acknowledgements still back off, never restart.
+        if((await this.store.get(who,id))?.state==='submitting')await this.store.deferRecovery(who,id);
       }
     }else if(decision.kind==='lookup-start'&&this.driver.lookup){
       try{

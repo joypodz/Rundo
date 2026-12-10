@@ -26,7 +26,9 @@ type Hooks=Readonly<{
   exclusiveWorkspaceReady?:NodeDriverOptions['exclusiveWorkspaceReady'];
 }>;
 
-export function createLocalAcpWorker(store:ExecutionRepository&Partial<SelectionStore>,driverId:string,hooks:Hooks,clock:()=>number=Date.now){
+export function createLocalAcpWorker(store:ExecutionRepository&Partial<SelectionStore>&{
+  failUnsentAcpLogin?(who:Principal,id:string,approvalId:string,digest:string,claimId:string|null):boolean|Promise<boolean>;
+},driverId:string,hooks:Hooks,clock:()=>number=Date.now){
   const selected=selectedAcpStarts(store,hooks.selectedEnrollment,clock,hooks.mayStartSelected??(async()=>true));
   const driver=new AcpLocalAgentDriver({
     exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
@@ -49,7 +51,9 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
       const stillGranted=()=>current({owner:actor.actor,workspace:grant.workspace,taskId:task.id,
         key:request.idempotencyKey,digest});
       const selection=await selected.binding(actor,live,binding.configurationRevision,grant.workspace);
-      return {...selection,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
+      const recordLoginRequired=store.failUnsentAcpLogin&&driverId==='local-acp'?async()=>
+        stillGranted()&&await store.failUnsentAcpLogin!(actor,task.id,approval.id,approval.actionDigest,selection?.claimId??null):undefined;
+      return {...selection,recordLoginRequired,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,

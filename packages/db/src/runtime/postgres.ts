@@ -1,11 +1,11 @@
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
-import {acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
+import {unsentAcpLoginSql,acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,type HandoffPlan,type HandoffRetirement,type HandoffPort} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {ApprovalDecision,Inbound,Principal,RemoteStatus,RunState} from '@rundo/protocol';
-import {RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
+import {acpLoginRequiredSummary,RemoteStatus as ResultSchema} from '@rundo/protocol/execution';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
@@ -764,6 +764,15 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   }
   async attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
     return externalKey.test(externalId)&&await this.#attach(who,id,externalId,claimId);
+  }
+  failUnsentAcpLogin(who:Principal,id:string,approvalId:string,digest:string,claimId:string|null){
+    return this.#db.transaction(async tx=>{
+      // Serialize with selected prompt admission, then check the permit using the fresh snapshot.
+      await this.#now(tx);
+      if((await this.#get(tx,who,id,true))?.state!=='submitting')return false;
+      return (await tx.query(unsentAcpLoginSql('rundo_runtime_')+' RETURNING id',[
+        ...key(who,id),approvalId,digest,claimId,acpLoginRequiredSummary])).rows.length===1;
+    });
   }
   failUnsentSelectedAcp(who:Principal,id:string,claimId:string){
     return this.#db.transaction(async tx=>{

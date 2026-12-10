@@ -116,6 +116,11 @@ export type AcpReadiness=Readonly<{
   authentication:'authenticated'|'unauthenticated'|'not_required'|'unknown';
 }>;
 
+/** Only classify the error of session/new, not an identically worded status or prompt failure. */
+export function isAcpNewSessionAuthRequired(error:unknown){
+  return error instanceof RequestError&&error.code===-32000;
+}
+
 function advertisesAuthStatus(init:InitializeResponse){
   const value=init.capabilities?.auth?.status;
   return Boolean(value&&typeof value==='object'&&!Array.isArray(value));
@@ -134,16 +139,22 @@ async function readAcpAuthentication(ctx:ClientContext,signal:AbortSignal):Promi
 /** The method list advertises how to sign in, not whether sign-in is still required.
  * Check advertised status on this exact, approved process before opening a session.
  * Never invoke login or pass a credential; unknown status is not authentication evidence. */
-export async function allowsAcpSession(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal){
-  if(!init.capabilities?.session)return false;
-  if(!advertisesAuthStatus(init))return !init.authMethods?.length;
+export async function acpSessionAdmission(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal):Promise<'allow'|'login-required'|'unconfirmed'>{
+  if(!init.capabilities?.session)return 'unconfirmed';
+  // Without auth capabilities the adapter can still accept session/new. An advertised
+  // sign-in method alone, however, proves neither an active login nor its absence.
+  if(!advertisesAuthStatus(init))return init.authMethods?.length?'unconfirmed':'allow';
   try{
     const state=await readAcpAuthentication(ctx,signal);
-    return state==='authenticated'||state==='not_required';
+    if(state==='unauthenticated')return 'login-required';
+    return state==='authenticated'||state==='not_required'?'allow':'unconfirmed';
   }catch{
-    // A provider error can contain account or connection details. Expose only denial.
-    return false;
+    // A timeout or method error (even -32000 on auth/status) does not attest login state.
+    return 'unconfirmed';
   }
+}
+export async function allowsAcpSession(ctx:ClientContext,init:InitializeResponse,signal:AbortSignal){
+  return await acpSessionAdmission(ctx,init,signal)==='allow';
 }
 
 export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:AbortSignal,launchAuthorized:()=>boolean):Promise<AcpReadiness>{
