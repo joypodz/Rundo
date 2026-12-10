@@ -1,3 +1,4 @@
+import {ImAssociationWorkspace,type ObserveSignedRoot} from './im-association.ts';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
@@ -9,17 +10,17 @@ import type {Inbound,Principal} from '@rundo/protocol';
 const id=z.string().regex(/^[A-Z0-9]{2,32}$/);
 export const RuntimeSlackRegistration=z.strictObject({
   team:id,app:id,user:id,bot:id,channel:id,signingSecret:z.string().regex(/^[A-Za-z0-9]{16,128}$/),
-  directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
+  associationWorkspace:ImAssociationWorkspace.optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
 });
 export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 
 /** An explicitly registered installation may introduce tasks and, if enabled, receive signed owner approvals. */
 export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principal,
   receive:(owner:Principal,event:Inbound)=>unknown|Promise<unknown>,
-  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number}){
+  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number},observe?:ObserveSignedRoot){
   const config=RuntimeSlackRegistration.parse(input),installation='slack-live-'+config.team+'-'+config.app;
   const parse=slackIngress({
-    scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
+    allowAssociationRoot:Boolean(observe&&config.associationWorkspace),scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
     teamId:config.team,appId:config.app,botUser:config.bot,
     findActor:who=>who===config.user?owner:undefined,acceptsChannel:channel=>channel===config.channel,
   });
@@ -34,7 +35,10 @@ export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principa
     if(signed.kind==='challenge')return c.text(signed.challenge);
     if(signed.kind==='accepted'){
       // Acknowledge only after durable, idempotent intake. The worker still requires an owner approval.
-      try{await receive(signed.actor,signed.event);}catch{return c.json({error:'事件未确认'},503);}
+      try{
+        const receipt=await receive(signed.actor,signed.event);
+        if(signed.associationRoot)observe?.(signed.actor,signed.event,receipt);
+      }catch{return c.json({error:'事件未确认'},503);}
     }
     return c.text('ok');
   });

@@ -1,3 +1,4 @@
+import {mountImAssociationJs} from './im-association.ts';
 import {mountAcpRetryReviewJs} from '../runtime/acp-retry-review.ts';
 import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
@@ -79,6 +80,7 @@ export const runtimeHtml=`<!doctype html>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
 <section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-start" hidden>发起 Agent 接班</button><button type="button" id="handoff-next" hidden>查看接班任务</button><section id="acp-retry-review" hidden></section><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
+<section id="im-association-preview" aria-label="跨渠道任务核对" hidden></section>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
@@ -93,7 +95,8 @@ export const runtimeHtml=`<!doctype html>
 <button id="plan-add" type="button">添加步骤</button>
 <button id="plan-save" type="button">保存计划</button>
 <button id="plan-confirm" type="button">确认选中步骤</button>
-</div></section>
+</div><button id="plan-scope-assess" type="button" hidden>标记范围已扩大（仅供复核）</button>
+<p id="plan-scope-state" hidden></p></section>
 <button type="button" id="worker-details-open">查看 Worker 详情</button>
 <section id="timeline-panel" hidden><h3>任务时间线</h3><div id="timeline-list"></div></section>
 </div><section id="canvas" aria-label="工作台">
@@ -205,7 +208,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -246,7 +249,9 @@ async function call(path,body,method='POST',signal){
   return response.json();
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
+const showImAssociation=mountImAssociation(find('im-association-preview'),call,choose,button);
 function choose(id){
+  showImAssociation();
   retryTask='';syncRetry=undefined;find('acp-retry-review').replaceChildren();
   rollbackTask='';find('rollback-review').replaceChildren();
   resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
@@ -352,6 +357,12 @@ function renderPlan(){
   find('plan-add').disabled=!editable||planSteps.length>=8;
   find('plan-save').disabled=!editable||!planSteps.length||!planDirty;
   find('plan-confirm').disabled=!editable||!plan||planDirty||!planSteps.some(step=>step.enabled);
+  const scopeReview=confirmed&&plan.scopeAssessment;
+  find('plan-scope-assess').hidden=scopeReview!=='available';
+  find('plan-scope-assess').disabled=planBusy;
+  find('plan-scope-state').hidden=!scopeReview;
+  find('plan-scope-state').textContent=scopeReview==='recorded'?'你已标记本版计划范围扩大。父任务和各子任务仍按原计划处理；没有停止、切换或启动 Agent。':
+    '只有你确认任务范围扩大时才标记；此操作只保存判断，不批准接班。';
   const root=find('plan-steps');
   const signature=JSON.stringify([taskId,editable,confirmed,planSteps.map(step=>step.id)]);
   if(planKey===signature)return;
@@ -647,6 +658,9 @@ find('handoff-next').addEventListener('click',()=>{
 });
 function render(){
   taskSection.hidden=!task;
+  const canReview=token&&features.imAssociationPreview===true&&task?.id===taskId&&!task.cancellationRequested&&
+    (task.state==='queued'&&task.approval?.state==='pending'||task.state==='submitting'||task.state==='running');
+  showImAssociation(canReview?taskId:undefined,task?.externalRequest?.source);
   // A receipt alone is not a preview. Wait for the owned detail with the same digest.
   const review=task?.approval?.state==='pending'&&task.promptReview?.actionDigest===task.approval.actionDigest?
     task.promptReview.text:'';
@@ -1402,6 +1416,18 @@ async function changePlan(confirm){
 }
 find('plan-save').addEventListener('click',()=>changePlan(false));
 find('plan-confirm').addEventListener('click',()=>changePlan(true));
+find('plan-scope-assess').addEventListener('click',async()=>{
+  if(planBusy||!taskId||plan?.state!=='confirmed'||plan.scopeAssessment!=='available')return;
+  const own=taskId,revision=plan.revision,digest=plan.digest;
+  planBusy=true;renderPlan();
+  try{
+    const {assessment}=await call('/v1/runtime/tasks/'+own+'/plan/scope-review',
+      {revision,digest,assessment:'scope-increased',action:'record-for-review-only'});
+    if(own!==taskId||plan?.revision!==revision||plan.digest!==digest)return;
+    if(assessment.state==='recorded'&&assessment.revision===revision&&assessment.digest===digest)plan={...plan,scopeAssessment:'recorded'};
+  }catch{if(own===taskId)status.textContent='未确认标记已保存；请先重新查看计划。';}
+  finally{planBusy=false;if(task)renderPlan();}
+});
 followForm.addEventListener('submit',async event=>{
   event.preventDefault();
   if(followSubmitting||!taskId)return;

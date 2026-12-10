@@ -39,3 +39,4 @@ export {handoffSession,prepareSessionHandoff,maxHandoffSummaryBytes,
 export {checkHandoffAdmission,type HandoffAdmission} from './session/handoff-admission.ts';
 export {createProviderBreaker,providerCooldownMs,type ProviderFailure,type ProviderAvailability} from './routing/provider-breaker.ts';
 export {matchesHandoffLaunch,type HandoffLaunchPin} from './session/handoff-admission.ts';
+export {imAssociationLabel,chooseImAssociation} from './routing/im-association.ts';

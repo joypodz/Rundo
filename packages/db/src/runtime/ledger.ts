@@ -125,6 +125,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       task_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=1 AND revision<=128),
       digest TEXT NOT NULL,steps TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed'))
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS runtime_plan_scope_reviews(
+      task_id TEXT PRIMARY KEY REFERENCES runtime_plan_drafts(task_id),tenant TEXT NOT NULL,actor TEXT NOT NULL,
+      workspace TEXT NOT NULL,revision INTEGER NOT NULL,plan_digest TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_final_receipts(
       task_id TEXT NOT NULL,external_id TEXT NOT NULL,status TEXT NOT NULL,
       PRIMARY KEY(task_id,external_id)
@@ -682,6 +686,35 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       }
       this.#db.prepare("UPDATE runtime_plan_drafts SET state='confirmed' WHERE task_id=?").run(id);
       return this.plan(who,id);
+    });
+  }
+  /** Optional owner assessment of an already confirmed plan, not a scheduling signal.
+   * No provider, source launch claim or target approval can be obtained from this table. */
+  planScopeAssessment(who:Principal,id:string,workspace:string){
+    const task=this.get(who,id),node=this.sessionNode(who,id),plan=this.plan(who,id);
+    if(!task||task.driverId!=='local-acp'||task.channel!=='web'||task.thread!=='direct'||task.installation!=='runtime'||
+      !node||node.rootId!==id||node.parentId!==null||node.workspace!==workspace||node.mode!=='orchestrate'||
+      !plan||plan.state!=='confirmed'||!plan.steps.some(s=>s.enabled)||
+      plan.digest!==hash(['plan',who.tenant,who.actor,id,workspace,plan.revision,plan.steps]))return;
+    const recorded=!!this.#db.prepare(`SELECT 1 FROM runtime_plan_scope_reviews
+      WHERE task_id=? AND tenant=? AND actor=? AND workspace=? AND revision=? AND plan_digest=?`)
+      .get(id,who.tenant,who.actor,workspace,plan.revision,plan.digest);
+    // Don't reopen a settled/cancelled plan to create a new annotation.
+    const live=task.cancelPending===0&&['queued','running'].includes(task.state)&&
+      (task.state==='queued'?task.approval?.state==='pending'&&task.approval.expiresAt>Math.max(this.#clock(),
+        Number(this.#db.prepare('SELECT watermark FROM runtime_clock WHERE singleton=1').get()?.watermark)):
+        !!task.externalId&&task.approval?.state==='approved');
+    return recorded||live?{state:recorded?'recorded' as const:'available' as const,revision:plan.revision,digest:plan.digest}:undefined;
+  }
+  recordPlanScopeAssessment(who:Principal,id:string,workspace:string,revision:number,digest:string){
+    return this.#tx(()=>{
+      this.#now();
+      const item=this.planScopeAssessment(who,id,workspace);
+      if(!item||item.revision!==revision||item.digest!==digest)return;
+      if(item.state==='recorded')return item;
+      this.#db.prepare('INSERT INTO runtime_plan_scope_reviews(task_id,tenant,actor,workspace,revision,plan_digest) VALUES(?,?,?,?,?,?)')
+        .run(id,who.tenant,who.actor,workspace,revision,digest);
+      return {...item,state:'recorded' as const};
     });
   }
   spawnSession(who:Principal,parentId:string,requestId:string,prompt:string){

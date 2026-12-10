@@ -14,7 +14,7 @@ const Mention=z.object({type:z.literal('app_mention'),user:SlackId,channel:Slack
 const Verification=z.object({type:z.literal('url_verification'),challenge:z.string().min(1).max(256)});
 
 export type SlackIngressConfig={
-  signingSecret:string;scope:ExternalScope;teamId:string;appId:string;botUser:string;
+  allowAssociationRoot?:boolean;signingSecret:string;scope:ExternalScope;teamId:string;appId:string;botUser:string;
   findActor:(slackUserId:string)=>Principal|undefined;
   acceptsChannel:(channelId:string)=>boolean;
 };
@@ -23,7 +23,7 @@ export type SlackIngress=
   |{kind:'ignored'}
   |{kind:'unauthenticated'}
   |{kind:'invalid'}
-  |{kind:'accepted';scope:ExternalScope;actor:Principal;event:Inbound};
+  |{kind:'accepted';associationRoot?:true;scope:ExternalScope;actor:Principal;event:Inbound};
 
 export function slackIngress(config:SlackIngressConfig,clock=Date.now){
   const scope=ExternalScope.parse(config.scope);
@@ -61,6 +61,6 @@ export function slackIngress(config:SlackIngressConfig,clock=Date.now){
       return {kind:'ignored'};
     const event=Inbound.safeParse({channel:'slack',installation:scope.installation,
       thread:channel+':'+(thread_ts??ts),messageId:payload.event_id,text:text.replace(prefix,'')});
-    return event.success?{kind:'accepted',scope,actor:actor.data,event:event.data}:{kind:'invalid'};
+    return event.success?{kind:'accepted',scope,actor:actor.data,event:event.data,...(config.allowAssociationRoot&&!thread_ts?{associationRoot:true}:{})}:{kind:'invalid'};
   };
 }

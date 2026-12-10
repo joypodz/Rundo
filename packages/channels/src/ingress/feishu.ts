@@ -26,7 +26,7 @@ const Text=z.strictObject({text:z.string().max(12_100)});
 
 export type FeishuIngressConfig={
   encryptKey:string;verificationToken:string;scope:ExternalScope;appId:string;tenantKey:string;botOpenId:string;
-  allowCardActions?:boolean;allowThreadFollowup?:boolean;allowNativeFollowup?:boolean;
+  allowAssociationRoot?:boolean;allowCardActions?:boolean;allowThreadFollowup?:boolean;allowNativeFollowup?:boolean;
   findActor:(openId:string)=>Principal|undefined;acceptsChat:(chatId:string)=>boolean;
 };
 export type FeishuIngress=
@@ -35,7 +35,7 @@ export type FeishuIngress=
   | {kind:'invalid'}
   | {kind:'ignored'}
   | {kind:'approval';actor:Principal;chatId:string;messageId:string;decision:'approve'|'reject';value:string}
-  | {kind:'accepted';replyMessageId?:string;replyParentId?:string;scope:ExternalScope;actor:Principal;event:Inbound};
+  | {kind:'accepted';associationRoot?:true;replyMessageId?:string;replyParentId?:string;scope:ExternalScope;actor:Principal;event:Inbound};
 
 const utf8=new TextDecoder('utf-8',{fatal:true});
 function matches(value:string,expected:Buffer){
@@ -115,6 +115,7 @@ export function feishuIngress(config:FeishuIngressConfig,clock=Date.now){
     const normalized=Inbound.safeParse({channel:'feishu',installation:scope.installation,
       messageId:header.event_id,thread:message.chat_id+':'+(message.root_id??message.message_id),text});
     return normalized.success?{kind:'accepted',scope,actor:actor.data,event:normalized.data,
+      ...(config.allowAssociationRoot&&!message.root_id&&!message.parent_id?{associationRoot:true}:{}),
       ...(config.allowThreadFollowup&&message.root_id&&message.root_id!==message.message_id&&message.parent_id!==message.message_id?
         {replyMessageId:message.message_id,...(config.allowNativeFollowup&&message.parent_id&&message.parent_id!==message.root_id?
           {replyParentId:message.parent_id}:{})}:{})}:{kind:'invalid'};

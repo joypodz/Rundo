@@ -1,3 +1,4 @@
+import {createImAssociation} from '../gateway/im-association.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
@@ -90,6 +91,7 @@ export function createRuntimeApp(options:Options){
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
   const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding):undefined;
+  const imAssociation=createImAssociation(options,handoffSource?.workspace??options.orchestration?.workspace,owner,driverId,clock);
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
@@ -105,7 +107,7 @@ export function createRuntimeApp(options:Options){
       feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
   },
-    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
+    statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined,imAssociation?.observe);
   app.route('/',intake.app);
   const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
@@ -125,7 +127,7 @@ export function createRuntimeApp(options:Options){
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));

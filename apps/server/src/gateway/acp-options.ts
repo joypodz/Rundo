@@ -18,6 +18,12 @@ export const sameAcpOrigin=(r:Request)=>{
   const origin=r.headers.get('origin'),site=r.headers.get('sec-fetch-site');
   return (site===null||site==='same-origin'||site==='none')&&(origin===null||origin===new URL(r.url).origin);
 };
+/** Browser-only owner actions must never accept a cross-site or public origin. */
+export function localOwnerRequest(req:Request,write=false){
+  const url=new URL(req.url);
+  return (url.hostname==='127.0.0.1'||url.hostname==='[::1]'||url.hostname==='localhost')&&
+    sameAcpOrigin(req)&&(!write||req.headers.get('origin')===url.origin);
+}
 export function webAcpCatalog(source:AcpOptionSource|undefined,owner:Principal,enrollment:AcpEnrollment|undefined,
   driver:string,clock:()=>number=Date.now){
   if(!source)return;

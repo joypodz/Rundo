@@ -1,7 +1,8 @@
-import {localRetryRequest,retryConfirmInput,type webAcpRetry} from './acp-retry.ts';
+import type {createImAssociation} from './im-association.ts';
+import {retryConfirmInput,type webAcpRetry} from './acp-retry.ts';
 import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
 import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
-import {WebAcpChoice,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
+import {WebAcpChoice,localOwnerRequest,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import type {FeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
 import {rollbackTaskEnded} from './feishu-rollback.ts';
@@ -37,9 +38,9 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{imAssociation?:NonNullable<ReturnType<typeof createImAssociation>>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
-  'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+  'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
@@ -95,18 +96,29 @@ export function makeRuntimeTaskRoutes(config:Config){
     return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&statusDelivery.sender.stillBound(task)&&
       await statusDelivery.store.view(who,task.id,'rollback')==='sent';
   }
+  if(config.imAssociation&&controls){
+    const preview=config.imAssociation;
+    app.get('/v1/runtime/tasks/:id/im-association-preview',async c=>{
+      const who=c.get('actor'),taskId=id.safeParse(c.req.param('id'));
+      if(!taskId.success)return c.json({error:'任务不存在'},404);
+      const paused=(await controls.read(who))?.pausedChannels;
+      const candidate=paused?.some(ch=>ch==='slack'||ch==='feishu')?null:
+        await preview.preview(who,taskId.data,(owner,id)=>ledger.get(owner,id));
+      return c.json({candidate});
+    });
+  }
   if(config.acpRetry){
     const retry=config.acpRetry;
     const path='/v1/runtime/tasks/:id/retry';
     // A GET can only inspect the reviewed task or recover its one durable receipt.
     app.get(path,async c=>{
-      if(!localRetryRequest(c.req.raw))return c.json({error:'仅限本机同源工作台'},403);
+      if(!localOwnerRequest(c.req.raw))return c.json({error:'仅限本机同源工作台'},403);
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       const status=task&&await retry.status(who,task.id);
       return status?c.json(status):c.json({error:'无可核对的重试'},404);
     });
     app.post('/v1/runtime/tasks/:id/retry/:step',async c=>{
-      if(!localRetryRequest(c.req.raw,true))return c.json({error:'仅限本机同源工作台'},403);
+      if(!localOwnerRequest(c.req.raw,true))return c.json({error:'仅限本机同源工作台'},403);
       const who=c.get('actor'),task=await owned(who,c.req.param('id')),step=c.req.param('step');
       if(!task||!['preview','confirm'].includes(step))return c.json({error:'无可核对的重试'},404);
       const body=await c.req.json().catch(()=>null);
@@ -311,7 +323,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
   }
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
-  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...(reviews?{feishuFollowupReviews:true}:{}),...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
+  app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...(config.imAssociation&&controls?{imAssociationPreview:true}:{}),...(reviews?{feishuFollowupReviews:true}:{}),...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
     operatorSettings:{...(config.acpCatalog?{acpModelSelection:true}:{}),agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
@@ -379,7 +391,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const receiptSummary=loginRefusal?{executionSummary:acpLoginRequiredSummary}:config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     const acpSelection=await config.acpReview?.(who,task.id);
-    const retry=task.state==='failed'&&task.driverId==='local-acp'&&localRetryRequest(c.req.raw)?await config.acpRetry?.status(who,task.id):undefined;
+    const retry=task.state==='failed'&&task.driverId==='local-acp'&&localOwnerRequest(c.req.raw)?await config.acpRetry?.status(who,task.id):undefined;
     return c.json({task:{...detail(task),...review,...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
       ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
@@ -618,7 +630,18 @@ export function makeRuntimeTaskRoutes(config:Config){
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       if(!task)return c.json({error:'任务不存在'},404);
       const plan=plans.plan(who,task.id);
-      return plan?c.json({plan}):c.json({error:'尚无计划草稿'},404);
+      const scope=plan?.state==='confirmed'&&localOwnerRequest(c.req.raw)?plans.planScopeAssessment(who,task.id,orchestration.workspace):undefined;
+      return plan?c.json({plan:scope?{...plan,scopeAssessment:scope.state}:plan}):c.json({error:'尚无计划草稿'},404);
+    });
+    app.post('/v1/runtime/tasks/:id/plan/scope-review',async c=>{
+      if(!localOwnerRequest(c.req.raw,true))return c.json({error:'仅限本机同源工作台'},403);
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task)return c.json({error:'任务不存在'},404);
+      const choice=exact.extend({assessment:z.literal('scope-increased'),action:z.literal('record-for-review-only')})
+        .safeParse(await c.req.json().catch(()=>null));
+      if(!choice.success)return c.json({error:'须明确标记原计划，不会执行接班'},400);
+      const result=plans.recordPlanScopeAssessment(who,task.id,orchestration.workspace,choice.data.revision,choice.data.digest);
+      return result?c.json({assessment:result}):c.json({error:'计划或任务已变更，请重新核对'},409);
     });
     app.put('/v1/runtime/tasks/:id/plan',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));

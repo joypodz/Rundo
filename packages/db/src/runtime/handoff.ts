@@ -26,7 +26,9 @@ const workspace=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export function validHandoffPlan(who:Principal,plan:HandoffPlan){
   const {digest,...facts}=plan;
-  return /^[a-f0-9]{64}$/.test(digest)&&createHash('sha256').update(JSON.stringify(facts)).digest('hex')===digest&&
+  // A plan annotation is not proof that a particular running Agent should be replaced.
+  // Neither production ledger presently binds complexity evidence to an execution and target.
+  return plan.reason!=='complexity'&&/^[a-f0-9]{64}$/.test(digest)&&createHash('sha256').update(JSON.stringify(facts)).digest('hex')===digest&&
     plan.scope.tenant===who.tenant&&plan.scope.owner===who.actor&&uuid.test(plan.fromSessionId)&&
     uuid.test(plan.requestId)&&objectId.test(plan.fromAttemptId)&&workspace.test(plan.scope.workspace);
 }

@@ -1,3 +1,4 @@
+import {ImAssociationWorkspace,type ObserveSignedRoot} from './im-association.ts';
 import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
@@ -17,7 +18,7 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  associationWorkspace:ImAssociationWorkspace.optional(),liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 }).refine(v=>!v.liveStatusCard||(v.intakeReceipt&&v.statusCardUrl&&v.statusToken),
     {message:'飞书动态状态卡需要先配置接单卡、工作台链接和状态令牌'})
   .refine(v=>!v.nativeThreadFollowup||(v.threadFollowup&&v.liveStatusCard),
@@ -51,10 +52,10 @@ export function acceptedRuntimeSource(task:{channel:string;installation:string},
 }
 
 /** One optional, owner-mapped installation per channel. Ingress is not execution approval. */
-export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3]){
+export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot){
   const app=new Hono(),sources:RuntimeExternalSources={};
   if(options.slack){
-    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals);
+    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe);
     sources.slack=slack.installation;app.route('/',slack.app);
   }
   if(options.feishu){
@@ -63,7 +64,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
     const parse=feishuIngress({
       scope:{tenant:owner.tenant,channel:'feishu',installation},encryptKey:config.encryptKey,verificationToken:config.verificationToken,
       appId:config.app,tenantKey:config.tenant,botOpenId:config.bot,
-      allowNativeFollowup:config.nativeThreadFollowup,allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
+      allowAssociationRoot:Boolean(observe&&config.associationWorkspace),allowNativeFollowup:config.nativeThreadFollowup,allowThreadFollowup:config.threadFollowup,allowCardActions:Boolean(config.directApproval&&config.statusCardUrl&&config.statusToken&&directApprovals),
       findActor:id=>id===config.user?owner:undefined,acceptsChat:id=>id===config.chat,
     });
     const route='/v1/runtime/channels/feishu/events';
@@ -96,7 +97,10 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
           if(id.success&&((kind==='stop'&&config.threadStop)||(kind==='rollback'&&config.threadRollback)))
             await receive(event.actor,event.event,{kind,id:id.data.toLowerCase()});
           // Use the same response for success and rejection; don't expose task existence through Feishu.
-        }else await receive(event.actor,event.event);
+        }else{
+          const receipt=await receive(event.actor,event.event);
+          if(event.associationRoot)observe?.(event.actor,event.event,receipt);
+        }
       }catch{return c.json({error:'事件未确认'},503);}
       return c.json({ok:true});
     });

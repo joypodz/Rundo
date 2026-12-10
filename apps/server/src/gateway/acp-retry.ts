@@ -3,7 +3,7 @@ import {z} from 'zod';
 import type {Principal} from '@rundo/protocol';
 import type {AcpEnrollment} from '@rundo/db';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
-import {sameAcpOrigin,type AcpOptionSource} from './acp-options.ts';
+import type {AcpOptionSource} from './acp-options.ts';
 
 type Inspection=NonNullable<ReturnType<SqliteRuntimeLedger['inspectAcpRetry']>>;
 type Store={ [K in 'inspectAcpRetry'|'createPendingAcpRetry']:(...args:Parameters<SqliteRuntimeLedger[K]>)=>
@@ -11,11 +11,6 @@ type Store={ [K in 'inspectAcpRetry'|'createPendingAcpRetry']:(...args:Parameter
 export const retryConfirmInput=z.strictObject({action:z.literal('create-pending-retry'),
   expiresAt:z.number().int().safe().positive(),digest:z.string().regex(/^[a-f0-9]{64}$/)});
 const ttl=180_000;
-export function localRetryRequest(req:Request,write=false){
-  const url=new URL(req.url);
-  return (url.hostname==='127.0.0.1'||url.hostname==='[::1]'||url.hostname==='localhost')&&
-    sameAcpOrigin(req)&&(!write||req.headers.get('origin')===url.origin);
-}
 export function webAcpRetry(store:Store,owner:Principal,source:AcpOptionSource|undefined,pin:AcpEnrollment|undefined,
   exitPin:AcpEnrollment|undefined,clock=Date.now){
   if(!source||!pin||!exitPin||source.workspace!==pin.workspace||source.configurationRevision!==pin.configurationRevision||
