@@ -1,3 +1,4 @@
+import {mountPrivateSlackReviewsJs} from './private-slack-review.ts';
 import {mountImAssociationJs} from './im-association.ts';
 import {mountAcpRetryReviewJs} from '../runtime/acp-retry-review.ts';
 import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
@@ -69,7 +70,10 @@ export const runtimeHtml=`<!doctype html>
 <div class="layout"><aside id="inbox" hidden><h2>任务收件箱</h2><section id="feishu-review" hidden aria-labelledby="feishu-review-heading"><h3 id="feishu-review-heading">待核对的飞书补充</h3>
 <p>这些消息未加入 Agent 会话。标记已阅只会将消息移出此列表，不会执行补充或更改任务。</p>
 <p id="feishu-review-status" role="status"></p><ul id="feishu-review-list"></ul></section>
-<div id="inbox-lanes"></div></aside><div class="workspace">
+<section id="private-slack-review" hidden aria-labelledby="private-slack-heading"><h3 id="private-slack-heading">Slack 私有规则审核</h3>
+<p>请在此核对 Slack 原文和将发送给本机 Agent 的完整首轮提示。此处的内容和决定不会发回 Slack。</p>
+<p id="private-slack-status" role="status"></p><ul id="private-slack-list"></ul>
+<div id="private-slack-detail" hidden></div></section><div id="inbox-lanes"></div></aside><div class="workspace">
 <form id="submit" hidden><label>任务内容<textarea id="prompt" required maxlength="12000" rows="5"></textarea></label>
 <div id="capsule-controls" hidden><button id="capsule-open" type="button">＠ 添加参考资料</button>
 <span id="capsule-selection" aria-live="polite"></span>
@@ -141,7 +145,8 @@ export const runtimeHtml=`<!doctype html>
 <div id="canvas-browser" role="tabpanel" aria-labelledby="canvas-tab-browser" hidden><p>此运行端尚未连接可接管的云浏览器。</p></div>
 </section></div></section></div></div></main></body></html>`;
 
-export const runtimeCss=`*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
+export const runtimeCss=`#private-slack-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto}
+*{box-sizing:border-box}body{margin:0;background:#f6f7f8;color:#1b2430;font:16px/1.55 system-ui,sans-serif}
 main{max-width:1450px;margin:auto;padding:32px 20px}#pulse{min-height:32px;padding:4px 10px;border-radius:8px;background:#edf2f6}
 .layout{display:grid;grid-template-columns:minmax(175px,27%) minmax(0,1fr);gap:20px;align-items:start}
 .task-grid{display:grid;grid-template-columns:minmax(0,35fr) minmax(0,65fr);gap:14px;align-items:start}.task-main{min-width:0}
@@ -210,7 +215,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const mountPrivateSlackReviews=(${mountPrivateSlackReviewsJs});\nconst mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -219,7 +224,7 @@ const followForm=find('followup'),followList=find('followup-list'),tree=find('tr
 let remoteReceipt,receiptBusy=false,approvalNotice,noticeBusy=false;
 let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=false,followSubmitting=false,followDraft;
 let features={orchestration:false,followups:false},followups=[],followLimit,nodes=[],treeRevision='',followRevision='';
-let feishuReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
+let feishuReviews,privateSlackReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
 let rollbackTask='',retryTask='',syncRetry;
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
@@ -280,6 +285,7 @@ function showExecutionAvailability(next){
 }
 function clearInbox(){
   feishuReviews?.close();feishuReviews=undefined;
+  privateSlackReviews?.close();privateSlackReviews=undefined;
   ++inboxConnection;++executionSerial;clearTimeout(inboxTimer);inboxRevision='';showExecutionAvailability(undefined);
   find('inbox').hidden=true;find('pulse').hidden=true;find('inbox-lanes').replaceChildren();
   ++spendEpoch;spendConfig=null;spendBusy=false;reportedLimitReached=false;
@@ -291,8 +297,11 @@ function startInbox(){
   const current=++inboxConnection;
   if(features.feishuFollowupReviews===true)feishuReviews=mountFeishuReviews(find('feishu-review'),
     find('feishu-review-list'),find('feishu-review-status'),call,choose,button);
+  if(features.privateSlackReviews===true)privateSlackReviews=mountPrivateSlackReviews(find('private-slack-review'),
+    find('private-slack-list'),find('private-slack-detail'),find('private-slack-status'),call,button);
   async function update(){
     if(current!==inboxConnection)return;
+    void privateSlackReviews?.refresh();
     void feishuReviews?.refresh();
     try{
       const request=executionSerial;

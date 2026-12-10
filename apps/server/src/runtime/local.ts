@@ -39,13 +39,13 @@ export async function openPrivateRuntimeDb(dir:string,databaseUrl?:string){
 /** Explicit operator entry with a fixed local Agent and one enrolled physical workspace. */
 export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegistry,databaseUrl?:string,acceptanceRedeem?:(code:unknown)=>boolean,
   devBrowser?:ReturnType<typeof createDevBrowserAccess>){
-  const enrolled=await enrollLocalRuntime(config);
+  const enrolled=await enrollLocalRuntime(config,'sqlite');
   const db=await startupStep('DATABASE_OPEN',()=>openPrivateRuntimeDb(enrolled.directory,databaseUrl))
     .catch(error=>{enrolled.close();throw error;});
   const wake=stateBusWorkerWake(memoryStateBus());
   try{
     const runtime=createRuntimeApp({db,acceptanceRedeem,devBrowser,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,acpOptionSource:enrolled.acpOptionSource,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,handoffTarget:enrolled.handoffTarget,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
-      memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
+      privateSlackRuleWorkspace:enrolled.privateSlackRuleWorkspace,memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{selectedEnrollment:enrolled.selectedEnrollment,bind:enrolled.bind,exclusiveWorkspaceReady:enrolled.exclusiveWorkspaceReady,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake).catch(error=>{
       throw new LocalStartupFailure(errorCode(error)==='EADDRINUSE'?'PORT_IN_USE':'LISTENER');

@@ -3,7 +3,7 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import {RuntimeStatusCardUrl} from './status-card-url.ts';
-import {slackIngress} from '@rundo/channels/slack-ingress';
+import {slackIngress,type SlackPrivateRuleRoot} from '@rundo/channels/slack-ingress';
 import {slackApprovalHandler} from './slack-approval.ts';
 import type {Inbound,Principal} from '@rundo/protocol';
 
@@ -17,7 +17,8 @@ export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 /** An explicitly registered installation may introduce tasks and, if enabled, receive signed owner approvals. */
 export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principal,
   receive:(owner:Principal,event:Inbound)=>unknown|Promise<unknown>,
-  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number},observe?:ObserveSignedRoot,receiveSignedRoot?:typeof receive){
+  approval?:{ledger:Parameters<typeof slackApprovalHandler>[3];store:Parameters<typeof slackApprovalHandler>[4];clock?:()=>number},observe?:ObserveSignedRoot,receiveSignedRoot?:typeof receive,
+  receivePrivateRuleRoot?:(owner:Principal,request:SlackPrivateRuleRoot)=>Promise<void>){
   const config=RuntimeSlackRegistration.parse(input),installation='slack-live-'+config.team+'-'+config.app;
   const parse=slackIngress({
     allowAssociationRoot:Boolean((observe||receiveSignedRoot)&&config.associationWorkspace),scope:{tenant:owner.tenant,channel:'slack',installation},signingSecret:config.signingSecret,
@@ -33,6 +34,13 @@ export function runtimeSlackRoutes(input:RuntimeSlackRegistration,owner:Principa
     if(signed.kind==='unauthenticated')return c.json({error:'未授权'},401);
     if(signed.kind==='invalid')return c.json({error:'事件格式无效'},400);
     if(signed.kind==='challenge')return c.text(signed.challenge);
+    if(signed.kind==='private-rule-root'){
+      // No processor by default. A configured private delivery must commit or fail;
+      // neither an absent processor nor an uncertain receipt authorizes an ordinary task.
+      if(receivePrivateRuleRoot)try{await receivePrivateRuleRoot(signed.actor,signed.request);}
+        catch{return c.json({error:'事件未确认'},503);}
+      return c.text('ok');
+    }
     if(signed.kind==='accepted'){
       // Acknowledge only after durable, idempotent intake. The worker still requires an owner approval.
       try{

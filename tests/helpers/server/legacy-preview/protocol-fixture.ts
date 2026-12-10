@@ -48,6 +48,7 @@ export function makeProtocolFixture(admit:(scope:ExternalScope,who:Principal,eve
         appId:'cli_fixture',tenantKey:'tenant_fixture',botOpenId:'ou_bot_fixture',
         findActor:id=>id==='ou_fixture'?owner:undefined,acceptsChat:id=>id==='oc_fixture'})(
         body,header('x-lark-request-timestamp'),header('x-lark-request-nonce'),header('x-lark-signature'));
+    if(decoded.kind==='private-rule-root')return {kind:'ignored'} as const;
     if(decoded.kind!=='accepted')return decoded;
     if(decoded.actor.actor!==owner.actor||decoded.actor.tenant!==owner.tenant||decoded.scope.tenant!==owner.tenant||
       decoded.event.channel!==provider||decoded.scope.installation!==decoded.event.installation)

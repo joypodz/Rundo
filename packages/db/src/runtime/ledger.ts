@@ -1,3 +1,5 @@
+import {privateSlackRegistration,privateSlackRuleDriver,privateSlackSource,restorePrivateSlackSource,sqlitePrivateSlackRuleMigration,type SlackRuleSlot,type SlackPrivateRuleRoot} from './private-slack-rules.ts';
+export {privateSlackRuleDriver} from './private-slack-rules.ts';
 import {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1} from '@rundo/core';
 import {sqliteFallbackConsentRecords} from './fallback-consent.ts';
 import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
@@ -87,7 +89,15 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   readonly #clock:()=>number;
   readonly #wake?:()=>void;
   readonly #ruleHost?:Readonly<Principal&AcpEnrollment>;
-  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void,ruleHost?:Readonly<Principal&AcpEnrollment>){
+  readonly #slackRules?:Readonly<{slot:SlackRuleSlot;registration:string;current:()=>boolean}>;
+  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void,ruleHost?:Readonly<Principal&AcpEnrollment>,
+    slackRules?:Readonly<{slot:SlackRuleSlot;current:()=>boolean}>){
+    if(slackRules){
+      const {slot,current}=slackRules;
+      if(!ruleHost||slot.tenant!==ruleHost.tenant||slot.actor!==ruleHost.actor||slot.workspace!==ruleHost.workspace||
+        slot.configurationRevision!==ruleHost.configurationRevision)throw error();
+      this.#slackRules=Object.freeze({slot:Object.freeze({...slot}),registration:privateSlackRegistration(slot),current});
+    }
     if(ruleHost){
       if(!ruleHost.actor||!ruleHost.tenant||!workspaceName.test(ruleHost.workspace)||!(/^[0-9a-f]{64}$/).test(ruleHost.configurationRevision))throw error();
       this.#ruleHost=Object.freeze({...ruleHost});
@@ -114,6 +124,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_approvals(
       id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
     ) WITHOUT ROWID;
+    ${slackRules?sqlitePrivateSlackRuleMigration:''}
     CREATE TABLE IF NOT EXISTS runtime_clock(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
     );
@@ -542,19 +553,20 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       .run(who.tenant,who.actor,workspace,id).changes===1;
   }
   receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RootSpec={workspace:'default',mode:'direct'}){
-    if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
+    if(driverId===privateSlackRuleDriver||!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000)throw error();
     if(!workspaceName.test(session.workspace)||!['direct','orchestrate'].includes(session.mode))throw error();
     return this.#tx(()=>this.#createTask(who,event,driverId,ttl,session));
   }
-  #createTask(who:Principal,event:Inbound,driverId:string,ttl:number,session:SessionSpec){
+  #createTask(who:Principal,event:Inbound,driverId:string,ttl:number,session:SessionSpec,privateInput?:Readonly<{rawText:string;inputDigest:string;registration:string}>){
       const parent='parent' in session?session.parent:undefined;
       const workspace='parent' in session?session.parent.workspace:session.workspace;
       const mode='parent' in session?'orchestrate':session.mode;
       const withMemories=!('parent' in session)&&session.applyMemories===true;
-      if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
+      if(Boolean(privateInput)!==(driverId===privateSlackRuleDriver))throw error();
+      if(withMemories&&!privateInput&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
       const sealed='parent' in session?undefined:sealAcpSelection(session.acpSelection,driverId,event,mode);
       const binding=sealed?.json;
-      const memoryInput=withMemories?hash(['memory-input',workspace,event.text]):null;
+      const memoryInput=privateInput?.inputDigest??(withMemories?hash(['memory-input',workspace,event.text]):null);
       const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
         WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
         .get(who.tenant,event.channel,event.installation,event.thread,event.messageId);
@@ -568,6 +580,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
             (parent||workspace!=='default'||mode!=='direct')))throw error();
         const task=this.get(who,String(old.id))!;
         if(JSON.stringify(this.#selectedClaim(who,task)?.selection)!==binding)throw error();
+        if(privateInput&&!this.#privateSlackView(who,task))throw error();
         return {task,duplicate:true};
       }
       const id=randomUUID(),holdId=randomUUID();
@@ -585,27 +598,75 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       }
       if(memoryInput){
         this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
-        const h=this.#ruleHost,empty=text===event.text;
-        const pinned=!empty&&h?.tenant===who.tenant&&h.actor===who.actor&&h.workspace===workspace&&driverId==='local-acp';
+        const h=this.#ruleHost,empty=!privateInput&&text===event.text;
+        const pinned=!empty&&h?.tenant===who.tenant&&h.actor===who.actor&&h.workspace===workspace&&(driverId==='local-acp'||Boolean(privateInput));
         // No rules indeed existed, or record the enrollment at creation. Never infer a historical pin on replay.
         if(empty||pinned)this.#db.prepare('INSERT INTO runtime_rule_enrollments(task_id,empty_snapshot,workspace,revision) VALUES(?,?,?,?)')
           .run(id,Number(empty),pinned?workspace:null,pinned?h.configurationRevision:null);
       }
+      if(privateInput)this.#db.prepare('INSERT INTO runtime_private_slack_rules(task_id,raw_text,registration,input_digest) VALUES(?,?,?,?)')
+        .run(id,privateInput.rawText,privateInput.registration,privateInput.inputDigest);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
       const now=this.#now();
       const digest=binding?explicitStartDigest(who,id,text,workspace,holdId,now+ttl,binding):
-        this.#ordinaryDigest(who,id,driverId,text,holdId,workspace,mode,parent?.id??null);
+        this.#ordinaryDigest(who,id,driverId,text,holdId,workspace,mode,parent?.id??null,now+ttl);
       if(sealed)this.#db.prepare('INSERT INTO runtime_acp_selections(task_id,revision,binding) VALUES(?,?,?)').run(id,sealed.revision,sealed.json);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
       if(!('parent' in session)&&session.intakeNotice)
         this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
   }
-  #ordinaryDigest(who:Principal,id:string,driver:string,text:string,gate:string,workspace:string,mode:string,parent:string|null){
+  #ordinaryDigest(who:Principal,id:string,driver:string,text:string,gate:string,workspace:string,mode:string,parent:string|null,deadline?:number){
     const fields:unknown[]=['start',who.tenant,who.actor,id,driver,text,gate,workspace,mode,parent];
     const pin=this.#db.prepare('SELECT revision FROM runtime_rule_enrollments WHERE task_id=? AND empty_snapshot=0').get(id);
     if(pin)fields.push('physical-rules/v1',pin.revision);
+    if(driver===privateSlackRuleDriver){
+      const original=this.#db.prepare('SELECT registration,input_digest FROM runtime_private_slack_rules WHERE task_id=?').get(id);
+      if(!original||!pin||!deadline)throw error();
+      fields.push('signed-slack-review/v1',original.registration,original.input_digest,deadline);
+    }
     return hash(fields);
+  }
+  #privateSlackView(who:Principal,task:Task){
+    const h=this.#slackRules,gate=task.approval;
+    if(!h||!gate||who.actor!==h.slot.actor||who.tenant!==h.slot.tenant||task.driverId!==privateSlackRuleDriver||task.channel!=='slack')return;
+    const row=this.#db.prepare(`SELECT p.raw_text,p.registration,p.input_digest,n.workspace,t.message_id
+      FROM runtime_private_slack_rules p JOIN runtime_tasks t ON t.id=p.task_id JOIN runtime_rule_enrollments r ON r.task_id=p.task_id
+      JOIN runtime_memory_submission m ON m.task_id=p.task_id AND m.input_digest=p.input_digest
+      JOIN runtime_session_nodes n ON n.task_id=p.task_id AND n.root_id=p.task_id AND n.parent_id IS NULL AND n.mode='direct'
+      WHERE p.task_id=? AND p.registration=? AND r.empty_snapshot=0 AND r.workspace=n.workspace AND n.workspace=? AND r.revision=?`)
+      .get(task.id,h.registration,h.slot.workspace,h.slot.configurationRevision);
+    if(typeof row?.raw_text!=='string')return;
+    const proof=restorePrivateSlackSource(h.slot,who,{installation:task.installation,thread:task.thread,messageId:String(row.message_id)},row.raw_text);
+    if(!proof||proof.inputDigest!==row.input_digest||gate.actionDigest!==this.#ordinaryDigest(who,task.id,task.driverId,task.text,gate.id,h.slot.workspace,'direct',null,gate.expiresAt))return;
+    // Expose only the short receipt from a confirmed terminal transition, never the provider stream or tool arguments.
+    const summary=(task.state==='succeeded'||task.state==='failed')&&task.externalId&&
+      typeof task.summary==='string'&&task.summary&&Buffer.byteLength(task.summary)<=512?task.summary:undefined;
+    return {id:task.id,state:task.state,approvalState:gate.state,rawText:row.raw_text,prompt:task.text,workspace:h.slot.workspace,...(summary?{summary}:{}),
+      approvalId:gate.id,actionDigest:gate.actionDigest,expiresAt:gate.expiresAt,canApprove:gate.state==='pending'&&task.state==='queued'&&
+        !task.cancelPending&&gate.expiresAt>this.#now()&&h.current()};
+  }
+  /** The special driver is not accepted by ordinary receive/approval/claim routes, even on the same database. */
+  openPrivateSlackRules(){
+    const h=this.#slackRules;if(!h)return;
+    const matches=(who:Principal)=>who.tenant===h.slot.tenant&&who.actor===h.slot.actor;
+    return Object.freeze({
+      receive:(who:Principal,r:SlackPrivateRuleRoot)=>this.#tx(()=>{
+        if(!matches(who)||!h.current())throw error();
+        const source=privateSlackSource(h.slot,who,r);
+        return this.#createTask(who,{channel:'slack',installation:r.installation,thread:r.thread,messageId:r.messageId,text:r.instruction},
+          privateSlackRuleDriver,900_000,{workspace:h.slot.workspace,mode:'direct',applyMemories:true},{...source,rawText:r.rawText}).task.id;
+      }),
+      list:(who:Principal)=>matches(who)?this.#db.prepare(`SELECT t.id,t.state,a.state AS approvalState FROM runtime_tasks t
+        JOIN runtime_approvals a ON a.task_id=t.id JOIN runtime_session_nodes n ON n.task_id=t.id
+        JOIN runtime_private_slack_rules p ON p.task_id=t.id WHERE t.tenant=? AND t.actor=? AND t.driver_id=? AND n.workspace=?
+        ORDER BY (t.state='queued' AND a.state='pending') DESC,a.expires_at DESC,t.id LIMIT 50`)
+        .all(who.tenant,who.actor,privateSlackRuleDriver,h.slot.workspace):[],
+      review:(who:Principal,id:string)=>{const t=this.get(who,id);return t?this.#privateSlackView(who,t):undefined;},
+      decide:(who:Principal,id:string,d:ApprovalDecision)=>this.#decideApproval(who,id,d,undefined,true),
+      begin:(who:Principal,id:string,actual:AcpEnrollment)=>this.#begin(who,id,undefined,actual,true)===true,
+      consume:(who:Principal,id:string,gate:string,digest:string,actual:AcpEnrollment)=>this.#consumeRulePrompt(who,id,gate,digest,actual,true),
+    });
   }
   #selectedClaim(who:Principal,task:Task){
     const row=this.#db.prepare('SELECT revision,binding FROM runtime_acp_selections WHERE task_id=?').get(task.id);
@@ -793,7 +854,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   decideApproval(who:Principal,id:string,decision:ApprovalDecision){
     return this.#decideApproval(who,id,decision);
   }
-  #decideApproval(who:Principal,id:string,decision:ApprovalDecision,record?:(fresh:boolean,now:number)=>void){
+  #decideApproval(who:Principal,id:string,decision:ApprovalDecision,record?:(fresh:boolean,now:number)=>void,special=false){
     let changed=false;
     const result=this.#tx(()=>{
       const task=this.get(who,id);
@@ -801,6 +862,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const gate=task.approval;
       if(!gate||gate.id!==decision.approvalId||gate.actionDigest!==decision.actionDigest||
         !['approve','reject'].includes(decision.decision))throw error();
+      if(special!==(task.driverId===privateSlackRuleDriver))throw error();
+      if(special){const view=this.#privateSlackView(who,task);
+        if(!view||decision.decision==='approve'&&gate.state==='pending'&&!view.canApprove)throw error();}
       const target=decision.decision==='approve'?'approved':'rejected';
       if(gate.state==='pending'&&target==='approved'&&this.privateRulePin(who,id)===null)throw error();
       if(target==='approved')this.#selectedClaim(who,task);
@@ -809,8 +873,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const now=this.#now();
       if(gate.expiresAt<=now)throw error();
       record?.(true,now);
+      if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET decision_permit=1 WHERE task_id=?').run(id);
       const updated=this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
-      if(record&&updated.changes!==1)throw error();
+      if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET decision_permit=0 WHERE task_id=?').run(id);
+      if((record||special)&&updated.changes!==1)throw error();
       if(target==='rejected'){
         this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
         this.#cancelDescendants(who,id);
@@ -845,7 +911,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return this.#begin(who,id,undefined,actual)===true;
   }
   consumeRulePrompt(who:Principal,id:string,approvalId:string,digest:string,actual:AcpEnrollment){
+    return this.#consumeRulePrompt(who,id,approvalId,digest,actual,false);
+  }
+  #consumeRulePrompt(who:Principal,id:string,approvalId:string,digest:string,actual:AcpEnrollment,special:boolean){
     return this.#tx(()=>{
+      const t=this.get(who,id);if(!t||special!==(t.driverId===privateSlackRuleDriver))return false;
+      if(special&&(!this.#privateSlackView(who,t)||!this.#slackRules?.current()))return false;
       const pin=this.privateRulePin(who,id);
       if(!pin||pin.workspace!==actual.workspace||pin.configurationRevision!==actual.configurationRevision)return false;
       return this.#db.prepare(`UPDATE runtime_rule_enrollments SET prompt_spent=1 WHERE task_id=? AND prompt_spent=0 AND EXISTS(
@@ -862,10 +933,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const result=this.#begin(who,id,enrollment,enrollment);
     return typeof result==='object'?result:undefined;
   }
-  #begin(who:Principal,id:string,enrollment?:AcpEnrollment,actual?:AcpEnrollment){
+  #begin(who:Principal,id:string,enrollment?:AcpEnrollment,actual?:AcpEnrollment,special=false){
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id);
-      if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
+      if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved'||special!==(task.driverId===privateSlackRuleDriver))return false;
+      if(special&&(!this.#privateSlackView(who,task)||!this.#slackRules?.current()))return false;
       const node=this.sessionNode(who,id);
       if(node?.parentId&&!this.sessionNode(who,node.parentId)?.active)return false;
       if(this.plan(who,id)?.state==='pending')return false;
@@ -883,11 +955,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         node?.workspace!==enrollment.workspace):Boolean(claim))return false;
       const pin=this.privateRulePin(who,id);
       if(pin===null||pin&&(actual?.workspace!==pin.workspace||actual.configurationRevision!==pin.configurationRevision))return false;
+      if(special&&!pin)return false;
+      if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET start_permit=1 WHERE task_id=?').run(id);
       if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=1 WHERE task_id=?').run(id);
       const changed=this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
         AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
         AND ${handoffWorkspaceFreeSql('runtime_',true)}`)
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
+      if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET start_permit=0 WHERE task_id=?').run(id);
       if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=0 WHERE task_id=?').run(id);
       if(!changed||!claim)return changed;
       const claimId=randomUUID();
@@ -1049,18 +1124,20 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   due(driverId:string,limit=16,acceptsNewRun=true,enrollment?:AcpEnrollment){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();
     const now=this.#now();
+    const special=driverId===privateSlackRuleDriver;
+    if(special&&!this.#slackRules)return [];
     // Select only claimable work. Pending approvals stay out of the pump until their deadline.
     return this.#db.prepare(`SELECT t.id,t.tenant,t.actor,
         (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
       JOIN runtime_approvals a ON a.task_id=t.id
-      WHERE t.driver_id=? AND (
+      WHERE t.driver_id=? ${special?'AND EXISTS(SELECT 1 FROM runtime_private_slack_rules p WHERE p.task_id=t.id AND p.registration=?)':''} AND (
         (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
           AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
           AND ${runnableAcpSelectionSql('runtime_')} AND ${runnableRulesSql}
           AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
         (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')} AND ${noUnattachedAcpSelectionSql('runtime_','t')})
-      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,this.#ruleHost?.tenant??null,this.#ruleHost?.actor??null,this.#ruleHost?.workspace??null,this.#ruleHost?.configurationRevision??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,...(special?[this.#slackRules!.registration]:[]),Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,this.#ruleHost?.tenant??null,this.#ruleHost?.actor??null,this.#ruleHost?.workspace??null,this.#ruleHost?.configurationRevision??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();

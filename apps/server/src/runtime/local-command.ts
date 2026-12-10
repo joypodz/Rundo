@@ -43,7 +43,7 @@ export async function startRegisteredDev(browser:ReturnType<typeof createDevBrow
 export async function diagnoseLocalWeb(){
   try{
     const {config,environment}=await readWebStartup();
-    const enrolled=await enrollLocalRuntime(config);
+    const enrolled=await enrollLocalRuntime(config,'sqlite');
     try{
       if(!enrolled.localExecutionAvailable(enrolled.owner))throw new LocalStartupFailure('AGENT_PATH');
       await inspectPrivateRuntimeDb(enrolled.directory,environment.dbUrl);

@@ -52,10 +52,10 @@ export function acceptedRuntimeSource(task:{channel:string;installation:string},
 }
 
 /** One optional, owner-mapped installation per channel. Ingress is not execution approval. */
-export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot,receiveSignedRoot?:Intake){
+export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot,receiveSignedRoot?:Intake,receivePrivateRuleRoot?:Parameters<typeof runtimeSlackRoutes>[6]){
   const app=new Hono(),sources:RuntimeExternalSources={};
   if(options.slack){
-    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe,receiveSignedRoot);
+    const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe,receiveSignedRoot,receivePrivateRuleRoot);
     sources.slack=slack.installation;app.route('/',slack.app);
   }
   if(options.feishu){

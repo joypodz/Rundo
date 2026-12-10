@@ -12,6 +12,8 @@ type LocalBinding=Readonly<{configurationRevision?:string;agent:LocalAgent;grant
 type NodeDriverOptions=ConstructorParameters<typeof AcpLocalAgentDriver>[0];
 type Hooks=Readonly<{
   selectedEnrollment?:AcpEnrollment;
+  privateLane?:Readonly<{id:string;begin:(who:Principal,id:string,actual:AcpEnrollment)=>boolean;
+    consume:(who:Principal,id:string,approvalId:string,digest:string,actual:AcpEnrollment)=>boolean}>;
   mayStartSelected?(who:Principal):Promise<boolean>;
   bind(who:Readonly<Principal>,task:Readonly<Task>):Promise<LocalBinding|undefined>;
   onText:NodeDriverOptions['text'];
@@ -38,7 +40,8 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
     async resolve(request,actor){
       if(!actor)return;
       const task=await store.get(actor,request.runId);
-      if(!task||task.tenant!==actor.tenant||task.actor!==actor.actor||task.driverId!==driverId||
+      const privateTask=Boolean(task&&hooks.privateLane&&task.driverId===hooks.privateLane.id);
+      if(!task||task.tenant!==actor.tenant||task.actor!==actor.actor||(!privateTask&&task.driverId!==driverId)||
         task.state!=='submitting'||task.cancelPending!==0||task.approval?.state!=='approved'||
         task.text!==request.prompt||request.idempotencyKey!==task.id+':start')return;
       const approval={...task.approval};
@@ -47,19 +50,20 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
       // Resolving a registered workspace is asynchronous, so re-read approval before any launch.
       const live=await store.get(actor,request.runId);
       if(!live||live.tenant!==actor.tenant||live.actor!==actor.actor||live.state!=='submitting'||live.cancelPending!==0||
-        live.driverId!==driverId||live.text!==request.prompt||live.approval?.state!=='approved'||
+        live.driverId!==task.driverId||live.text!==request.prompt||live.approval?.state!=='approved'||
         live.approval.id!==approval.id||live.approval.actionDigest!==approval.actionDigest)return;
       const {agent,grant,current}=binding;
       const pin=store.privateRulePin?.(actor,task.id);
-      if(pin===null||pin&&(pin.workspace!==grant.workspace||pin.configurationRevision!==binding.configurationRevision))return;
-      const consumeFirstPrompt=pin?()=>store.consumeRulePrompt?.(actor,task.id,approval.id,approval.actionDigest,pin)===true:undefined;
+      if((privateTask&&!pin)||pin===null||pin&&(pin.workspace!==grant.workspace||pin.configurationRevision!==binding.configurationRevision))return;
+      const consumeFirstPrompt=pin?()=>privateTask?hooks.privateLane!.consume(actor,task.id,approval.id,approval.actionDigest,pin):
+        store.consumeRulePrompt?.(actor,task.id,approval.id,approval.actionDigest,pin)===true:undefined;
       const digest=createHash('sha256').update(request.prompt).digest('hex');
       const stillGranted=()=>current({owner:actor.actor,workspace:grant.workspace,taskId:task.id,
         key:request.idempotencyKey,digest});
-      const selection=await selected.binding(actor,live,binding.configurationRevision,grant.workspace);
-      const recordLoginRequired=store.failUnsentAcpLogin&&driverId==='local-acp'?async()=>
+      const selection=privateTask?undefined:await selected.binding(actor,live,binding.configurationRevision,grant.workspace);
+      const recordLoginRequired=!privateTask&&store.failUnsentAcpLogin&&driverId==='local-acp'?async()=>
         stillGranted()&&await store.failUnsentAcpLogin!(actor,task.id,approval.id,approval.actionDigest,selection?.claimId??null):undefined;
-      return {...selection,consumeFirstPrompt,recordLoginRequired,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
+      return {...selection,consumeFirstPrompt,recordLoginRequired,agent,grant,sessionMcp:privateTask?undefined:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,
@@ -72,7 +76,11 @@ export function createLocalAcpWorker(store:ExecutionRepository&Partial<Selection
   });
   const ordinary=new ExecutionWorker(store,driver,driverId,undefined,store.beginForEnrollment&&hooks.selectedEnrollment?
     (who,id)=>store.beginForEnrollment!(who,id,hooks.selectedEnrollment!):undefined);
+  // One driver and one live-handle map: an opted-in private source must not double execution capacity.
+  const lane=hooks.privateLane,enrollment=hooks.selectedEnrollment;
+  const privateWorker=lane&&enrollment?new ExecutionWorker(store,driver,lane.id,undefined,(who,id)=>lane.begin(who,id,enrollment)):undefined;
   const worker={async tick(who:Principal,id:string){
+    if(privateWorker&&(await store.get(who,id))?.driverId===lane?.id)return privateWorker.tick(who,id);
     if(selected.enrollment&&await selected.handle(who,await store.get(who,id),driver,()=>driver.acceptsNewRun))return store.get(who,id);
     return ordinary.tick(who,id);
   },cancel:(who:Principal,id:string)=>ordinary.cancel(who,id)};

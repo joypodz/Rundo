@@ -18,11 +18,25 @@ export type SlackIngressConfig={
   findActor:(slackUserId:string)=>Principal|undefined;
   acceptsChannel:(channelId:string)=>boolean;
 };
+export type SlackPrivateRuleRoot=Readonly<{installation:string;thread:string;messageId:string;rawText:string;instruction:string}>;
+
+/** undefined: ordinary mention; null: reserved but malformed. Preserve the signed source text separately. */
+export function slackRuleInstruction(rawText:string,bot:string):string|null|undefined{
+  const head='<@'+bot+'>';
+  if(!rawText.startsWith(head))return;
+  const tail=rawText.slice(head.length);
+  if(!/^[ \t\r\n]/.test(tail))return;
+  const body=tail.trimStart();
+  if(!/^\/review-rules(?:\s|$)/i.test(body))return;
+  const instruction=/^\/review-rules[ \t]+([\s\S]+)$/.exec(body)?.[1]?.trim();
+  return instruction&&Buffer.byteLength(rawText)<=12_100&&Buffer.byteLength(instruction)<=12_000?instruction:null;
+}
 export type SlackIngress=
   |{kind:'challenge';challenge:string}
   |{kind:'ignored'}
   |{kind:'unauthenticated'}
   |{kind:'invalid'}
+  |{kind:'private-rule-root';actor:Principal;request:SlackPrivateRuleRoot}
   |{kind:'accepted';associationRoot?:true;scope:ExternalScope;actor:Principal;event:Inbound};
 
 export function slackIngress(config:SlackIngressConfig,clock=Date.now){
@@ -59,6 +73,14 @@ export function slackIngress(config:SlackIngressConfig,clock=Date.now){
     const actor=Principal.safeParse(config.findActor(user));
     if(!actor.success||actor.data.tenant!==scope.tenant||!config.acceptsChannel(channel)||!prefix.test(text))
       return {kind:'ignored'};
+    const instruction=slackRuleInstruction(text,bot);
+    if(instruction!==undefined){
+      // This explicit command must not fall through to ordinary intake or thread association,
+      // including when no private workspace is enrolled or the mention is a thread reply.
+      if(!instruction||thread_ts!==undefined)return {kind:'ignored'};
+      return {kind:'private-rule-root',actor:actor.data,request:{installation:scope.installation,thread:channel+':'+ts,
+        messageId:payload.event_id,rawText:text,instruction}};
+    }
     const event=Inbound.safeParse({channel:'slack',installation:scope.installation,
       thread:channel+':'+(thread_ts??ts),messageId:payload.event_id,text:text.replace(prefix,'')});
     return event.success?{kind:'accepted',scope,actor:actor.data,event:event.data,...(config.allowAssociationRoot&&!thread_ts?{associationRoot:true}:{})}:{kind:'invalid'};

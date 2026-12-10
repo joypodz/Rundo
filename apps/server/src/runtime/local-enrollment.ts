@@ -24,7 +24,7 @@ const localLaunch=z.strictObject({
   searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional(),
 });
 const definitions=z.strictObject({
-  directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
+  directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),privateSlackRuleWorkspace:identifier.optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:localLaunch.extend({workspace:identifier,root:localPath,
     maxFollowupTurns:z.number().int().min(localAcpFollowupTurns.min).max(localAcpFollowupTurns.max).optional(),
@@ -33,7 +33,7 @@ const definitions=z.strictObject({
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
-export async function enrollLocalRuntime(config:unknown){
+export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
   const parsed=definitions.safeParse(config);
   if(!parsed.success){
     const path=parsed.error.issues[0]?.path;
@@ -45,6 +45,9 @@ export async function enrollLocalRuntime(config:unknown){
   if(process.getuid===undefined||parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))
     throw new LocalStartupFailure('CONFIG_FIELDS');
   const {directory,owner,tenant,port,agent:entry}=parsed.data;
+  const privateSlackRuleWorkspace=parsed.data.privateSlackRuleWorkspace;
+  if(privateSlackRuleWorkspace!==undefined&&(backend!=='sqlite'||!parsed.data.slack||!parsed.data.memories||
+    privateSlackRuleWorkspace!==entry.workspace||entry.workspace==='default'))throw new LocalStartupFailure('CONFIG_FIELDS');
   const rootIdentity=await startupStep('WORKSPACE_PATH',async()=>{
     if(await realpath(entry.root)!==entry.root)throw invalid();
     const stat=await lstat(entry.root,{bigint:true});
@@ -168,7 +171,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
+  return Object.freeze({directory,owner:identity,port,privateSlackRuleWorkspace,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});
