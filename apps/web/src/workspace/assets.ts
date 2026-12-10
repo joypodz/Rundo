@@ -1,3 +1,4 @@
+import {mountAcpRetryReviewJs} from '../runtime/acp-retry-review.ts';
 import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 import {acpSelectionReviewJs} from '../chat/assets.ts';
@@ -77,7 +78,7 @@ export const runtimeHtml=`<!doctype html>
 <button id="capsule-close" type="button">关闭</button></fieldset></div>
 <label>执行模式<select id="task-mode"><option value="direct">单兵直连</option><option id="orchestrate-option" value="orchestrate" disabled>智能分派</option></select></label>
 <button id="submit-button">提交任务</button></form>
-<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-start" hidden>发起 Agent 接班</button><button type="button" id="handoff-next" hidden>查看接班任务</button><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
+<section id="task" hidden><div class="task-grid"><div class="task-main"><h2>当前任务</h2><p id="phase"></p><button type="button" id="handoff-start" hidden>发起 Agent 接班</button><button type="button" id="handoff-next" hidden>查看接班任务</button><section id="acp-retry-review" hidden></section><pre id="execution-summary" hidden aria-label="扩展执行回执"></pre><pre id="external-request" hidden></pre>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
@@ -204,7 +205,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -215,7 +216,7 @@ let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=
 let features={orchestration:false,followups:false},followups=[],nodes=[],treeRevision='',followRevision='';
 let feishuReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
-let rollbackTask='';
+let rollbackTask='',retryTask='',syncRetry;
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
 let notes=[],noteSelection=null,noteDraft=null,notePending=false,notesKey='';
 function clearNotes(){
@@ -246,6 +247,7 @@ async function call(path,body,method='POST',signal){
 }
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定'};
 function choose(id){
+  retryTask='';syncRetry=undefined;find('acp-retry-review').replaceChildren();
   rollbackTask='';find('rollback-review').replaceChildren();
   resetWorkerEvidence();clearDeviceTaskStatus();closeCapsules();remoteReceipt=approvalNotice=undefined;taskId=id;task=currentRead=followDraft=undefined;followups=[];nodes=[];cursor=0;output.textContent='';
   plan=null;planSteps=[];planDirty=false;planKey='';artifactItems=[];artifactKey='';selectedArtifact=null;++artifactView;clearNotes();clearDiff();timelineItems=[];toolSummary=[];
@@ -664,6 +666,14 @@ function render(){
   find('handoff-start').hidden=task?.manualHandoff!==true;
   next.hidden=!successor;
   next.textContent='查看接班任务'+(successor?' · '+(states[successor.state]??'状态未确认'):'');
+  const retryBox=find('acp-retry-review'),retryState=task?.retry;
+  retryBox.hidden=!retryState;
+  if(!retryState){retryTask='';syncRetry=undefined;retryBox.replaceChildren();}
+  else if(retryTask!==taskId){
+    retryTask=taskId;const own=taskId,key=token;
+    syncRetry=mountAcpRetryReview(retryBox,retryState,(suffix,body)=>call('/v1/runtime/tasks/'+own+'/retry'+suffix,body),
+      ()=>taskId===own&&token===key&&!!task?.retry,choose);
+  }else syncRetry?.(retryState);
   const receiptSummary=find('execution-summary');
   receiptSummary.textContent=task?.executionSummary??'';
   receiptSummary.hidden=!receiptSummary.textContent;

@@ -1,3 +1,5 @@
+import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
+import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import {unsentAcpLoginSql,acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
@@ -92,6 +94,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     ) WITHOUT ROWID;
     ${intakeReceiptsMigration('runtime_')}
     ${acpSelectionMigration('runtime_')}
+    ${acpRetryMigration('runtime_')}
     ${feishuReviewsMigration('runtime_')}
     ${sqliteHandoffMigration}
     ${acpRetirementMigration('runtime_')}
@@ -272,6 +275,35 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       ...(typeof row.observed_at==='number'?{rateLimitedAt:row.observed_at}:{})};
   }
 
+  failedAcpAttempt(who:Principal,id:string,enrollment:AcpEnrollment){
+    const params=failedAttemptKey(who,id,enrollment);
+    if(!params)return;
+    return projectFailedAcpAttempt(this.#db.prepare(failedAttemptSql('runtime_')).get(...params));
+  }
+  inspectAcpRetry(who:Principal,id:string,enrollment:AcpEnrollment):AcpRetryInspection|undefined{
+      const proof=this.failedAcpAttempt(who,id,enrollment);
+      if(!proof)return;
+      const old=this.#db.prepare(existingRetrySql('runtime_')).get(id,id);
+      if(old){const receipt=replayRetry(old,proof);return receipt?{kind:'existing',proof,receipt}:undefined;}
+      // A supplement or child changes the intent. Never synthesize a compound prompt by
+      // re-reading history, and never silently omit these instructions from a "retry".
+      if(this.#db.prepare('SELECT 1 FROM runtime_session_nodes WHERE parent_id=? LIMIT 1').get(id)||
+        this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_followups'").get()&&
+        this.#db.prepare('SELECT 1 FROM runtime_followups WHERE task_id=? LIMIT 1').get(id))return;
+      const task=this.get(who,id),pin=task&&this.#selectedClaim(who,task);
+      if(!task||!pin||pin.selection.configurationRevision!==proof.configurationRevision)return;
+      return {kind:'ready',proof,text:task.text,selection:pin.selection};
+  }
+  createPendingAcpRetry(who:Principal,id:string,enrollment:AcpEnrollment,review:AcpRetryReview){
+    return this.#tx(()=>{
+      const item=this.inspectAcpRetry(who,id,enrollment);
+      if(!item||!matchesRetryReview(item.proof,review))return;
+      if(item.kind==='existing')return item.receipt;
+      const {writes,receipt}=retryWrites('runtime_',item.proof,item.text,item.selection,this.#now());
+      for(const [sql,params] of writes)this.#db.prepare(sql).run(...params);
+      return receipt;
+    });
+  }
   recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
     return this.#db.prepare(recentRateLimitSql('runtime_',due)).all(who.tenant,who.actor,driver,revision,since)
       .map(row=>String(row.id));
@@ -290,6 +322,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const who=Object.freeze({...principal});
     const sourceFor=(plan:HandoffPlan)=>{
       if(!validHandoffPlan(who,plan))return;
+      if(this.#db.prepare('SELECT 1 FROM runtime_acp_retry_links WHERE source_id=?').get(plan.fromSessionId))return;
       const source=this.get(who,plan.fromSessionId),node=this.sessionNode(who,plan.fromSessionId),approval=source?.approval;
       if(!source||!node||node.workspace!==plan.scope.workspace||source.thread!==plan.scope.threadId||
         source.externalId!==plan.fromAttemptId||approval?.state!=='approved')return;

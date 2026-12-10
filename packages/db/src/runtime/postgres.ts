@@ -1,3 +1,5 @@
+import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
+import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import {unsentAcpLoginSql,acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
 ${intakeReceiptsMigration('rundo_runtime_')}
 ${acpSelectionMigration('rundo_runtime_')}
+    ${acpRetryMigration('rundo_runtime_')}
     ${feishuReviewsMigration('rundo_runtime_')}
 ${postgresHandoffMigration}
 ${acpRetirementMigration('rundo_runtime_')}
@@ -243,6 +246,40 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       ...(row.observedAt===null?{}:{rateLimitedAt:Number(row.observedAt)})};
   }
 
+  async failedAcpAttempt(who:Principal,id:string,enrollment:AcpEnrollment){
+    const params=failedAttemptKey(who,id,enrollment);
+    if(!params)return;
+    const result=await this.#db.query<Record<string,unknown>>(failedAttemptSql('rundo_runtime_'),[...params]);
+    return projectFailedAcpAttempt(result.rows[0]);
+  }
+  async #inspectRetry(tx:Query,owner:Principal,id:string,scope:AcpEnrollment,lock=false):Promise<AcpRetryInspection|undefined>{
+      const key=failedAttemptKey(owner,id,scope);
+      if(!key)return;
+      const task=await this.#get(tx,owner,id,lock);
+      if(!task)return;
+      const proof=projectFailedAcpAttempt((await tx.query<Record<string,unknown>>(
+        failedAttemptSql('rundo_runtime_'),[...key])).rows[0]);
+      if(!proof)return;
+      const old=(await tx.query(existingRetrySql('rundo_runtime_'),[id])).rows[0];
+      if(old){const receipt=replayRetry(old,proof);return receipt?{kind:'existing',proof,receipt}:undefined;}
+      const pin=await this.#selectedClaim(tx,owner,task);
+      if(!pin||pin.claim.selection.configurationRevision!==proof.configurationRevision)return;
+      return {kind:'ready',proof,text:task.text,selection:pin.claim.selection};
+  }
+  inspectAcpRetry(who:Principal,id:string,enrollment:AcpEnrollment){
+    return this.#inspectRetry(this.#db,Object.freeze({...who}),id,Object.freeze({...enrollment}));
+  }
+  createPendingAcpRetry(who:Principal,id:string,enrollment:AcpEnrollment,review:AcpRetryReview){
+    const owner=Object.freeze({...who}),scope=Object.freeze({...enrollment}),confirmation=Object.freeze({...review});
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),item=await this.#inspectRetry(tx,owner,id,scope,true);
+      if(!item||!matchesRetryReview(item.proof,confirmation))return;
+      if(item.kind==='existing')return item.receipt;
+      const {writes,receipt}=retryWrites('rundo_runtime_',item.proof,item.text,item.selection,now);
+      for(const [sql,params] of writes)await tx.query(sql,params);
+      return receipt;
+    });
+  }
   async recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
     return (await this.#db.query<{id:string}>(recentRateLimitSql('rundo_runtime_',due),
       [who.tenant,who.actor,driver,revision,since])).rows.map(row=>row.id);
@@ -261,6 +298,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
     const sourceFor=async(tx:Query,plan:HandoffPlan,lock=false)=>{
       if(!validHandoffPlan(who,plan))return;
       const source=await this.#get(tx,who,plan.fromSessionId,lock);
+      if((await tx.query('SELECT 1 FROM rundo_runtime_acp_retry_links WHERE source_id=$1',[plan.fromSessionId])).rows.length)return;
       if(!source||source.thread!==plan.scope.threadId||source.externalId!==plan.fromAttemptId||
         source.approval.state!=='approved')return;
       const workspace=(await tx.query<{workspace:string}>(

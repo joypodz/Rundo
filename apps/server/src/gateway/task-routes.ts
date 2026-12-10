@@ -1,3 +1,4 @@
+import {localRetryRequest,retryConfirmInput,type webAcpRetry} from './acp-retry.ts';
 import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
 import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
 import {WebAcpChoice,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
@@ -36,7 +37,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -93,6 +94,32 @@ export function makeRuntimeTaskRoutes(config:Config){
     // authenticate here and separately elect to apply the normal worktree-bound preview.
     return task.channel==='feishu'&&statusDelivery?.sender.rollbackAvailable()===true&&statusDelivery.sender.stillBound(task)&&
       await statusDelivery.store.view(who,task.id,'rollback')==='sent';
+  }
+  if(config.acpRetry){
+    const retry=config.acpRetry;
+    const path='/v1/runtime/tasks/:id/retry';
+    // A GET can only inspect the reviewed task or recover its one durable receipt.
+    app.get(path,async c=>{
+      if(!localRetryRequest(c.req.raw))return c.json({error:'仅限本机同源工作台'},403);
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      const status=task&&await retry.status(who,task.id);
+      return status?c.json(status):c.json({error:'无可核对的重试'},404);
+    });
+    app.post('/v1/runtime/tasks/:id/retry/:step',async c=>{
+      if(!localRetryRequest(c.req.raw,true))return c.json({error:'仅限本机同源工作台'},403);
+      const who=c.get('actor'),task=await owned(who,c.req.param('id')),step=c.req.param('step');
+      if(!task||!['preview','confirm'].includes(step))return c.json({error:'无可核对的重试'},404);
+      const body=await c.req.json().catch(()=>null);
+      if(step==='preview'){
+        if(!z.strictObject({}).safeParse(body).success)return c.json({error:'预览请求无效'},400);
+        const review=await retry.preview(who,task.id);
+        return review?c.json(review):c.json({error:'当前任务无法安全重试'},409);
+      }
+      const input=retryConfirmInput.safeParse(body);
+      if(!input.success)return c.json({error:'重试确认无效'},400);
+      const receipt=await retry.submit(who,task.id,input.data,c.req.raw.signal);
+      return receipt?c.json({state:receipt.state,taskId:receipt.taskId},receipt.created?201:200):c.json({error:'预览过期或已变更，请重新核对'},409);
+    });
   }
   if(manualHandoff){
     app.get('/v1/runtime/tasks/:id/handoff-options',async c=>{
@@ -351,7 +378,8 @@ export function makeRuntimeTaskRoutes(config:Config){
     const receiptSummary=loginRefusal?{executionSummary:acpLoginRequiredSummary}:config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     const acpSelection=await config.acpReview?.(who,task.id);
-    return c.json({task:{...detail(task),...review,...receiptSummary,...(acpSelection?{acpSelection}:{}),
+    const retry=task.state==='failed'&&task.driverId==='local-acp'&&localRetryRequest(c.req.raw)?await config.acpRetry?.status(who,task.id):undefined;
+    return c.json({task:{...detail(task),...review,...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
       ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   async function longResult(who:Principal,task:Task){
