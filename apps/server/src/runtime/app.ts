@@ -84,7 +84,8 @@ export function createRuntimeApp(options:Options){
   }
   const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
-  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db)}:undefined;
+  const receiptStore=sqliteIntakeReceipts(db);
+  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
   const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
@@ -104,7 +105,7 @@ export function createRuntimeApp(options:Options){
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
-  const notices=intakeReceiptPump(sender,sqliteIntakeReceipts(db),owner,intake.sources,async()=>
+  const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   const backend=options.hostedPlugin?

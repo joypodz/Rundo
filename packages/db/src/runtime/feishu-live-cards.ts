@@ -5,10 +5,11 @@ import type {IntakeReceipt} from './intake-receipts.ts';
 
 type Maybe<T>=T|Promise<T>;
 export const liveCardInterval=400;
-export type LiveCardClaim={id:string;installation:string;thread:string;child:string;binding:string;version:number;target:Exclude<RunState,'queued'>};
+export type LiveCardClaim={id:string;installation:string;thread:string;child:string;binding:string;version:number;longResult?:true;target:Exclude<RunState,'queued'>};
 export type LiveCards={
   bind(who:Principal,receipt:IntakeReceipt,child:string,binding:string,now:number):Maybe<void>;
   take(who:Principal,installation:string,binding:string,now:number):Maybe<LiveCardClaim|undefined>;
+  result(who:Principal,id:string,installation:string,binding:string):Maybe<string|undefined>;
   settle(who:Principal,card:LiveCardClaim,confirmed:boolean,now:number):Maybe<void>;
 };
 type Prefix='runtime_'|'rundo_runtime_';
@@ -24,7 +25,23 @@ export const liveCardsMigration=(p:Prefix)=>`
 type Rows=(sql:string,params:(string|number)[])=>Promise<Record<string,unknown>[]>;
 function liveCards(p:Prefix,rows:Rows):LiveCards{
   const t=p+'tasks',c=p+'feishu_live_cards',n=p+'intake_receipts';
+  async function retained(who:Principal,id:string,installation:string,binding:string,phase:'done'|'reserved'){
+    // Reuse only the same visible frames the owner can already read, for the currently attached run.
+    // Never substitute task text, provider diagnostics, tool arguments, or another run's output.
+    const frames=await rows(`SELECT o.body FROM ${t} t JOIN ${c} c ON c.id=t.id
+      JOIN ${p}output o ON o.task_id=t.id AND o.external_id=t.external_id
+      WHERE t.id=$1 AND t.tenant=$2 AND t.actor=$3 AND t.channel='feishu' AND t.installation=$4
+      AND c.installation=t.installation AND c.thread=t.thread AND c.binding=$5
+      AND c.phase=$6 AND c.target=t.state AND t.state IN ('succeeded','failed','cancelled')
+      ORDER BY o.seq LIMIT 129`,[id,who.tenant,who.actor,installation,binding,phase]);
+    if(frames.length>128||frames.some(frame=>typeof frame.body!=='string'))return;
+    const text=frames.map(frame=>frame.body as string).join('');
+    if(Buffer.byteLength(text,'utf8')>32_000)return;
+    // String iteration counts Unicode code points, rather than UTF-16 halves or UTF-8 bytes.
+    let count=0;for(const _ of text)if(++count>4000)return text;
+  }
   return {
+    result:(who,id,installation,binding)=>retained(who,id,installation,binding,'done'),
     async bind(who,r,child,binding,now){
       const [,root]=/^[-\w]{2,100}:(om_[-\w]{2,96})$/.exec(r.thread)??[];
       if(!root||r.channel!=='feishu'||r.tenant!==who.tenant||!/^om_[-\w]{2,96}$/.test(child)||child===root||
@@ -48,7 +65,10 @@ function liveCards(p:Prefix,rows:Rows):LiveCards{
       ) UPDATE ${c} SET phase='reserved',version=version+1,target=(SELECT state FROM candidate)
         WHERE id=(SELECT id FROM candidate) AND phase='ready' RETURNING id,installation,thread,child,binding,version,target`,
         [who.tenant,who.actor,installation,binding,now]);
-      return found[0] as LiveCardClaim|undefined;
+      const claim=found[0] as LiveCardClaim|undefined;
+      if(claim&&['succeeded','failed','cancelled'].includes(claim.target)&&
+        await retained(who,claim.id,installation,binding,'reserved'))return {...claim,longResult:true};
+      return claim;
     },
     async settle(who,r,confirmed,now){
       const phase=!confirmed?'review':['succeeded','failed','cancelled'].includes(r.target)?'done':'ready';

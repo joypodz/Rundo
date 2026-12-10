@@ -11,6 +11,7 @@ export const runtimeHtml=`<!doctype html>
 <form id="connect"><label>本机运行令牌<input id="token" type="password" autocomplete="off" minlength="64" maxlength="64" required></label>
 <button>连接</button></form>
 <p id="status" role="status" aria-live="polite">未连接</p>
+<button type="button" id="feishu-result-file" hidden>下载飞书任务的已保留输出（TXT）</button><span id="feishu-result-note" aria-live="polite"></span>
 <p id="execution-notice" role="status" aria-live="polite" hidden></p>
 <button type="button" id="preferences-open" hidden>工作台设置</button>
 <dialog id="preferences-dialog" aria-labelledby="preferences-title"><h2 id="preferences-title">工作台设置</h2>
@@ -1241,8 +1242,29 @@ find('preferences-dialog').addEventListener('change',async event=>{
     field.textContent='未确认保存，已显示当前设置。';
   }finally{if(epoch===preferencesEpoch){preferencesBusy=false;showPreferences();}}
 });
+const resultTask=()=>/^#rundo-result=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(location.hash)?.[1];
+const resultButton=find('feishu-result-file'),resultNote=find('feishu-result-note');
+resultButton.addEventListener('click',async()=>{
+  const requested=resultTask(),key=token,epoch=cycle;
+  if(!requested||!key||resultButton.hidden||resultButton.disabled)return;
+  resultButton.disabled=true;resultNote.textContent='正在核对任务权限…';
+  try{
+    // The UUID grants nothing. Fetch only from this origin, with the current tab's verified owner credential.
+    const response=await fetch('/v1/runtime/tasks/'+requested+'/feishu-result',{method:'GET',mode:'same-origin',
+      redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:auth+key}});
+    if(!response.ok||response.headers.get('content-type')?.split(';')[0]!=='text/plain')throw Error();
+    const file=await response.blob();
+    if(!file.size||file.size>32000||key!==token||epoch!==cycle||resultTask()!==requested)throw Error();
+    const url=URL.createObjectURL(file),link=document.createElement('a');
+    try{link.href=url;link.download='rundo-result.txt';document.body.append(link);link.click();}
+    finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    resultNote.textContent='已准备纯文本下载。';
+  }catch{if(key===token&&epoch===cycle)resultNote.textContent='没有可下载的输出，或当前账号无权访问。';}
+  finally{resultButton.disabled=false;}
+});
 find('connect').addEventListener('submit',async event=>{
   event.preventDefault();
+  resultButton.hidden=true;resultNote.textContent='';
   const value=find('token').value;
   if(!/^[a-f0-9]{64}$/.test(value)){status.textContent='请输入有效的本机令牌。';return;}
   ++preferencesEpoch;preferencesBusy=false;ownerPreferences=null;clearDevices();
@@ -1271,6 +1293,7 @@ find('connect').addEventListener('submit',async event=>{
       }
     }
     submit.hidden=false;status.textContent='已连接';startInbox();
+    resultButton.hidden=!resultTask();
     // Deep links only pick a task after this browser authenticated. They contain no credential.
     const linked=/^#rundo-task=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(location.hash)?.[1];
     if(linked){

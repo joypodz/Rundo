@@ -72,3 +72,14 @@ SQLite 和 PostgreSQL 的生产运行端支持可选的 `handoffTarget` 主机�
 - 确认后让该主 Agent 冷却 60 秒。对最近 15 分钟内的 Web 任务，同一线程只为该执行尝试生成一条待审批接班任务。暂停派发时不生成；失效的配置或工作区也不会生成。
 - 备选 Agent 只收到新任务的明确指令和已核对摘要，不自动复制旧指令、文件或补充消息。用户独立审批后才允许启动。冷却结束也不会重投原任务。 原执行已认领但没有插入回执的排队消息，仍在原任务里显示为未确认，不会随接班重投。
 - SQLite 与 PostgreSQL 使用同一退出回执约束保存限流证据；重启不会仅凭错误文本、取消回执或遗留请求再启动一次。本路径已用仿真 ACP 验证，未用真实 Codex 账号制造限流。欠费、认证、其他失败以及复杂度升档不走该触发器。
+
+### 为什么本地 Codex 不会弹出「欠费，请续费」
+
+当前核对的是 [codex-acp v2.13.0 的故障分类源码](https://github.com/agentclientprotocol/codex-acp/blob/71ac83e8f1cef0ebf2d9d4187c534c8005ac2dd2/src/CodexEventHandler.ts#L1379-L1408)，不是关于所有适配器或所有版本的推断。该版本区分 401 和 429，但没有把 HTTP 402 作为独立、可验证的账户事件传给本地 ACP 客户端。具体来说：
+
+- `usageLimitExceeded` 在协商的 AIR 记录中是 `limit` 且没有建议动作；额度用尽不等于未付款。用量、余额估算和预算上限也不能成为续费要求。
+- 带 HTTP 状态的连接异常和未识别的供应商故障可以分别只剩下宽泛的连接或服务分类。[适配器的 v2 终态转换](https://github.com/agentclientprotocol/codex-acp/blob/71ac83e8f1cef0ebf2d9d4187c534c8005ac2dd2/src/AcpV2Prompt.ts#L129-L164) 不保留任意原始错误数据。诊断文字即使写了“402”，也不是可信的账单凭证。
+
+因此，当前执行已确认失败且后台活动已结束时，Rundo 只报告本任务失败；结束状态未经确认时仍留待核对。两种情况都不因这些信息摘除 Agent、生成续费卡或把原审批交给备选。需要核对订阅或额度时，请自行查看该账号的供应商页面；Rundo 不读取账单，也不代为付费。另有明确登记的 HTTPS 驱动：它能根据实际 HTTP 402 停止新的派发，但既有任务仍可查状态。它不是本地 Codex 的备用探测通道，也不会替 ACP 推断账单原因。
+
+回归入口：`pnpm exec vitest run --project integration tests/smoke/acp-manual-handoff.test.ts tests/smoke/https-agent-driver.test.ts`。测试用本机仿真 stdio 和网络拦截，对比缺少欠费证据的 ACP 故障与明确 HTTP 402，没有调用真实付费账号。

@@ -19,7 +19,7 @@ const skip=!['linux','darwin'].includes(process.platform);
 type Row={id:string;state:string;manualHandoff?:boolean;handoffPhase?:string;handoffNext?:{id:string;state:string};
   handoffReview?:{artifactCount:number;access:string;automaticProviderReview?:boolean};approval:{id:string;actionDigest:string;state:string}};
 
-type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel'|'rate-limit-confirmed'|'rate-limit-unnegotiated'|'rate-limit-warning'|'rate-limit-busy'|'rate-limit-queued'|'rate-limit-queued-busy';
+type SourceMode='proved-terminal'|'handoff-cancel'|'handoff-background-cancel'|'rate-limit-confirmed'|'rate-limit-unnegotiated'|'rate-limit-warning'|'rate-limit-busy'|'rate-limit-queued'|'rate-limit-queued-busy'|'rate-limit-usage-only'|'rate-limit-generic-provider'|'rate-limit-connection';
 async function withConfig(test:(config:Awaited<ReturnType<typeof setup>>)=>Promise<void>,mode:SourceMode='proved-terminal'){
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-manual-handoff-')));
   try{await test(await setup(root,mode));}finally{await rm(root,{recursive:true,force:true});}
@@ -234,6 +234,22 @@ it.skipIf(skip).each(['rate-limit-unnegotiated','rate-limit-warning','rate-limit
     expect((await read(source.id)).handoffNext).toBeUndefined();
     await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
   },mode),20000);
+
+it.skipIf(skip).each(['rate-limit-usage-only','rate-limit-generic-provider','rate-limit-connection'] as const)
+  ('does not declare billing, block new approvals or transfer the old one on an ambiguous ACP failure (%s)',mode=>
+    withServer(async({source,read,send,approve,signal,log})=>{
+      const next=await send('',{messageId:crypto.randomUUID(),text:instruction});
+      const {task}=await next.json() as {task:Row};
+      expect((await read(task.id)).approval.state).toBe('pending');
+      expect((await approve(task)).status).toBe(200);
+      while((await read(task.id)).state!=='failed')await delay(50,undefined,{signal}); // No inferred offline/cooldown.
+      for(const id of [source.id,task.id]){
+        const row=await read(id);
+        expect(row.state).toBe('failed');expect(row.handoffNext).toBeUndefined();
+        expect(JSON.stringify(row)).not.toMatch(/payment required|insufficient_quota|欠费|未付款|续费|本机 Agent 要求登录|synthetic private/i);
+      }
+      await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
+    },mode),20000);
 
 if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
   const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;

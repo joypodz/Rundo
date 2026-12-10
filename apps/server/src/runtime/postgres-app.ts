@@ -63,7 +63,8 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
-  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store)}:undefined;
+  const receiptStore=postgresIntakeReceipts(options.store);
+  const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:pgStatusDelivery(options.store),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId);
   const feishuFollowupReviews=reviewBinding?pgFeishuFollowupReviews(options.store,reviewBinding):undefined;
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
@@ -84,7 +85,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined);
   app.route('/',intake.app);
-  const notices=intakeReceiptPump(sender,postgresIntakeReceipts(options.store),owner,intake.sources,async()=>
+  const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
     (await controls?.read(owner))?.pausedChannels,clock);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   const tunnel=options.enableTunnel?new PostgresTunnelStore(options.store,clock):undefined;

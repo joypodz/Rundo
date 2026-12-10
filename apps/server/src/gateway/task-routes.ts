@@ -1,3 +1,4 @@
+import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
 import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
 import {WebAcpChoice,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
@@ -36,7 +37,7 @@ export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Read
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
 type Config=Readonly<{acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
-  statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
+  statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -353,6 +354,20 @@ export function makeRuntimeTaskRoutes(config:Config){
     return c.json({task:{...detail(task),...review,...receiptSummary,...(acpSelection?{acpSelection}:{}),
       ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
+  async function longResult(who:Principal,task:Task){
+    const sender=statusDelivery?.sender;
+    if(task.channel!=='feishu'||!sender?.liveBinding||!sender.stillBound(task))return;
+    return statusDelivery?.cards?.result(who,task.id,task.installation,sender.liveBinding);
+  }
+  if(statusDelivery?.sender.liveBinding)app.get('/v1/runtime/tasks/:id/feishu-result',async c=>{
+    const site=c.req.header('sec-fetch-site'),origin=c.req.header('origin');
+    if(site!==undefined&&site!=='same-origin'||origin!==undefined&&origin!==new URL(c.req.url).origin&&
+      origin!==statusDelivery.sender.resultOrigin())return c.json({error:'仅允许同源读取'},403);
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    const text=task?await longResult(who,task):undefined;
+    if(!text)return c.json({error:'没有可下载的任务输出'},404);
+    return c.body(text,200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="rundo-result.txt"'});
+  });
   if(statusDelivery)app.post('/v1/runtime/tasks/:id/send-status',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'));
     if(!task||!statusDelivery.sender.available(task.channel)||!statusDelivery.sender.stillBound(task))return c.json({error:'回执不可用'},404);
@@ -361,7 +376,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!await statusDelivery.store.reserve(who,task))
       return c.json({statusDelivery:await statusDelivery.store.view(who,task.id)??'review'},409);
     try{
-      await statusDelivery.sender.send(task);
+      await statusDelivery.sender.send(task,Boolean(await longResult(who,task)));
       await statusDelivery.store.settle(who,task.id,'sent');
       return c.json({statusDelivery:'sent'});
     }catch{

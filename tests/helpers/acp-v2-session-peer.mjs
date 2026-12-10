@@ -59,11 +59,19 @@ for await(const line of lines){
       content:{type:'text',text:'synthetic private thought marker'}});
     update({sessionUpdate:'agent_message_chunk',messageId:'fixture-agent',content:{type:'text',text:'fixture output'}});
     if(rateMode){
-      const failure={id:'turn-1:error',revision:1,severity:mode==='rate-limit-warning'?'warning':'error',category:'limit',
-        actions:['retry'],title:'Synthetic private vendor diagnostic'};
+      // ACP v2.13.0 AIR projects Codex errors to broad groups. A spending cap,
+      // exhausted usage, and a connection error do not identify an unpaid invoice.
+      const billingBoundary={
+        'rate-limit-usage-only':['limit',[]],
+        'rate-limit-generic-provider':['service',['retry']],
+        'rate-limit-connection':['connection',['retry','new_session']],
+      }[mode];
+      const [category,actions]=billingBoundary??['limit',['retry']];
+      const diagnostic=billingBoundary?'synthetic private 402 payment required / insufficient_quota':'Synthetic private vendor diagnostic';
+      const failure={id:'turn-1:error',revision:1,severity:mode==='rate-limit-warning'?'warning':'error',category,actions,title:diagnostic};
       const fail=()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'error',
         background:mode.endsWith('-busy')?[{type:'terminal',terminalId:'fixture-bg'}]:[],
-        error:{code:-32603,message:'Synthetic private vendor diagnostic'},
+        error:{code:-32603,message:diagnostic},
         _meta:{jetbrains:{air:{version:1,sessionFailure:failure}}}});
       if(waitForQueue){
         const timer=setInterval(()=>{

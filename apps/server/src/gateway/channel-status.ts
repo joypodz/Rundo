@@ -92,7 +92,14 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
   const f=config.feishu;
   const liveBinding=f?.liveStatusCard&&f.intakeReceipt&&cardUrls.feishu&&tokens.feishu?
     createHash('sha256').update(JSON.stringify(['feishu-live-card-v1',f.installation,f.app,f.tenant,f.user,f.bot,f.chat,cardUrls.feishu])).digest('hex'):undefined;
+  function resultLink(id:string){
+    if(!liveBinding||!cardUrls.feishu||!z.uuid().safeParse(id).success)throw rejected();
+    const link=new URL(cardUrls.feishu);
+    link.hash='rundo-result='+id; // Selector only. The destination still requires an independent owner credential.
+    return link.href;
+  }
   return Object.freeze({available,reviewAvailable,intakeAvailable,rollbackAvailable,stillBound,liveBinding,
+    resultOrigin:()=>liveBinding?new URL(cardUrls.feishu!).origin:undefined,
     async patchLiveCard(card:LiveCardClaim){
       const root=card.thread.split(':')[1];
       if(!liveBinding||!f||!tokens.feishu||card.binding!==liveBinding||card.child===root||
@@ -100,9 +107,10 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       const labels={submitting:'正在启动',running:'执行中',cancel_requested:'正在取消',succeeded:'已完成',failed:'未完成',cancelled:'已取消'} as const;
       if(!Object.hasOwn(labels,card.target))throw rejected();
       // Deliberately compose from the task id and public state only: never forward output, tool arguments or thoughts.
+      const ready=card.longResult===true&&['succeeded','failed','cancelled'].includes(card.target);
       const content=JSON.stringify({schema:'2.0',header:{title:{tag:'plain_text',content:'Rundo 任务 '+card.id+'：'+labels[card.target]+'。'}},
-        body:{elements:[{tag:'button',text:{tag:'plain_text',content:'打开 Rundo 工作台'},type:'default',
-          behaviors:[{type:'open_url',default_url:cardUrls.feishu}]}]}});
+        body:{elements:[{tag:'button',text:{tag:'plain_text',content:ready?'登录工作台下载已保留输出（TXT）':'打开 Rundo 工作台'},type:'default',
+          behaviors:[{type:'open_url',default_url:ready?resultLink(card.id):cardUrls.feishu}]}]}});
       const {patchFeishuSdkCard}=await import('./feishu-sdk.ts');
       return patchFeishuSdkCard(f.app,tokens.feishu,card.child,content,(url,headers,data)=>writeJson('PATCH',url,headers,data));
     },
@@ -120,9 +128,9 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       return deliver(receipt,formatIntakeReceipt({...receipt,id:receipt.id+':intake',taskId:receipt.id},
         receipt.availability==='local_unavailable',cardUrls[receipt.channel]));
     },
-    send(task:Task){
+    send(task:Task,longResult=false){
       return deliver(task,formatStatusCard({...scoped(task,'terminal'),taskState:TerminalRunState.parse(task.state)},
-        cardUrls[task.channel as keyof typeof cardUrls]));
+        longResult&&task.channel==='feishu'?resultLink(task.id):cardUrls[task.channel as keyof typeof cardUrls]));
     },
     async sendReview(task:Task){
       const url=cardUrls[task.channel as keyof typeof cardUrls];
