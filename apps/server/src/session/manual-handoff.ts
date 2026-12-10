@@ -76,6 +76,19 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
     if(!old||await store.handoffLink(who,id,registration.driverId,'next'))return [];
     return targets.filter(t=>t.id!==old.source.agentId&&approvedTarget(old.proof.scope,t.id)).map(t=>({id:t.id,label:t.label}));
   }
+  // A review hint requires the current physical source and a distinct enrolled target with matching
+  // enforced access. This read does not select a target, prepare a draft, or authorize an action.
+  async function scopeReviewRevision(who:Principal,id:string,workspace:string){
+    if(!live||workspace!==live.workspace||ordinaryDriver!=='local-acp'||registration.driverId!=='local-acp-handoff')return;
+    const old=await retired(who,id);
+    if(!old||old.task.state!=='failed'||old.task.cancelPending!==0||old.proof.rateLimitedAt!==undefined||
+      old.proof.scope.workspace!==workspace||old.configurationRevision!==live.configurationRevision)return;
+    const available=targets.some(t=>{
+      const target=t.id!==old.source.agentId?approvedTarget(old.proof.scope,t.id)?.enrolled:undefined;
+      return target&&target.revision!==old.configurationRevision&&target.enforcedAccess===old.source.access;
+    });
+    return available?old.configurationRevision:undefined;
+  }
   async function stoppable(who:Principal,id:string){
     if(closed||!live)return;
     const task=await store.get(who,id);
@@ -229,5 +242,5 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       return undefined;
     }
   }
-  return Object.freeze({phase,stop,catalog,preview,submit,coolingDown,proposeRateLimitHandoffs,proposeRepeatedFailureHandoffs,close(){closed=true;drafts.clear();}});
+  return Object.freeze({phase,stop,catalog,scopeReviewRevision,preview,submit,coolingDown,proposeRateLimitHandoffs,proposeRepeatedFailureHandoffs,close(){closed=true;drafts.clear();}});
 }

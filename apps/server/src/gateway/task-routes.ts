@@ -40,7 +40,7 @@ export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Read
 }>;
 type Config=Readonly<{fallbackLaunch?:boolean;privateSlackReviews?:boolean;privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;nativeTurns?:ReturnType<typeof sqliteFeishuReviewedTurns>;nativeOrigin?:()=>string|undefined;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
-  'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
+  'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'|'hasSettledScopeEvidence'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
@@ -646,7 +646,10 @@ export function makeRuntimeTaskRoutes(config:Config){
       if(!task)return c.json({error:'任务不存在'},404);
       const plan=plans.plan(who,task.id);
       const scope=plan?.state==='confirmed'&&localOwnerRequest(c.req.raw)?plans.planScopeAssessment(who,task.id,orchestration.workspace):undefined;
-      return plan?c.json({plan:scope?{...plan,scopeAssessment:scope.state}:plan}):c.json({error:'尚无计划草稿'},404);
+      const revision=scope?.state==='recorded'&&task.state==='failed'&&manualHandoff?
+        await manualHandoff.scopeReviewRevision(who,task.id,orchestration.workspace):undefined;
+      const review=revision&&plans.hasSettledScopeEvidence(who,task.id,orchestration.workspace,revision);
+      return plan?c.json({plan:scope?{...plan,scopeAssessment:scope.state,...(review?{reviewAgentSwitch:true}:{})}:plan}):c.json({error:'尚无计划草稿'},404);
     });
     app.post('/v1/runtime/tasks/:id/plan/scope-review',async c=>{
       if(!localOwnerRequest(c.req.raw,true))return c.json({error:'仅限本机同源工作台'},403);

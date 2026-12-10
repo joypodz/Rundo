@@ -5,6 +5,7 @@ export {fallbackLaunchDigest} from './fallback-launch.ts';
 import {fallbackLaunchDigest,sqliteFallbackLaunches,type FallbackRegistrationCheck} from './fallback-launch.ts';
 import {sqliteFallbackConsentRecords} from './fallback-consent.ts';
 import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
+import {planScopeEvidence} from './plan-scope-evidence.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
 import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
@@ -851,6 +852,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         Number(this.#db.prepare('SELECT watermark FROM runtime_clock WHERE singleton=1').get()?.watermark)):
         !!task.externalId&&task.approval?.state==='approved');
     return recorded||live?{state:recorded?'recorded' as const:'available' as const,revision:plan.revision,digest:plan.digest}:undefined;
+  }
+  hasSettledScopeEvidence(who:Principal,id:string,workspace:string,sourceRevision:string){
+    const plan=this.plan(who,id);
+    if(!plan||plan.state!=='confirmed'||plan.digest!==hash(['plan',who.tenant,who.actor,id,workspace,plan.revision,plan.steps]))return false;
+    return planScopeEvidence(this.#db,who,id,workspace,sourceRevision,plan,this.#clock(),
+      (taskId,text,gate,parent,digest)=>digest===this.#ordinaryDigest(who,taskId,'local-acp',text,gate,workspace,'orchestrate',parent));
   }
   recordPlanScopeAssessment(who:Principal,id:string,workspace:string,revision:number,digest:string){
     return this.#tx(()=>{

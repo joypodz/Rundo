@@ -405,7 +405,8 @@ function renderPlan(){
   find('plan-scope-assess').hidden=scopeReview!=='available';
   find('plan-scope-assess').disabled=planBusy;
   find('plan-scope-state').hidden=!scopeReview;
-  find('plan-scope-state').textContent=scopeReview==='recorded'?'你已标记本版计划范围扩大。父任务和各子任务仍按原计划处理；没有停止、切换或启动 Agent。':
+  find('plan-scope-state').textContent=scopeReview==='recorded'&&plan.reviewAgentSwitch===true?
+    '复核是否换 Agent：你已标记范围扩大，计划子任务已执行并退出，父任务失败后也已退出。可用「发起 Agent 接班」自行选择；尚未改派。':scopeReview==='recorded'?'你已标记本版计划范围扩大。父任务和各子任务仍按原计划处理；没有停止、切换或启动 Agent。':
     '只有你确认任务范围扩大时才标记；此操作只保存判断，不批准接班。';
   const root=find('plan-steps');
   const signature=JSON.stringify([taskId,editable,confirmed,planSteps.map(step=>step.id)]);
