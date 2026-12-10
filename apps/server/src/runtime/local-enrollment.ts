@@ -29,7 +29,7 @@ const definitions=z.strictObject({
   agent:localLaunch.extend({workspace:identifier,root:localPath,
     maxFollowupTurns:z.number().int().min(localAcpFollowupTurns.min).max(localAcpFollowupTurns.max).optional(),
     gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
-  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
+  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),recordRateLimitConsent:z.literal(true).optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -54,7 +54,7 @@ export async function enrollLocalRuntime(config:unknown){
   const identity=Object.freeze({tenant,actor:owner});
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const targetEntry=parsed.data.handoff;
-  if(Boolean(targetEntry?.onRateLimit)!==Boolean(entry.codexFailureSignal)||
+  if(targetEntry?.recordRateLimitConsent&&!targetEntry.onRateLimit||Boolean(targetEntry?.onRateLimit)!==Boolean(entry.codexFailureSignal)||
     targetEntry&&(!entry.handoffExitProof||entry.gitRollback||targetEntry.agentId==='local-acp'||
     targetEntry.executable===entry.executable&&JSON.stringify(targetEntry.args)===JSON.stringify(entry.args)))
     throw new LocalStartupFailure('CONFIG_FIELDS');
@@ -123,6 +123,7 @@ export async function enrollLocalRuntime(config:unknown){
     handoffTarget=Object.freeze<HandoffRuntimeRegistration>({driverId:target.driverId,dispatchApproved:true,
       lookupTarget:(scope,id)=>sameScope(scope)&&id===target.agentId&&pinned.current()?target:undefined,
       manual:Object.freeze({...(targetEntry.onRateLimit?{rateLimitTarget:target.agentId}:{}),
+        ...(targetEntry.recordRateLimitConsent?{recordRateLimitConsent:true as const}:{}),
         ...(targetEntry.onRepeatedFailure?{repeatedFailureTarget:target.agentId}:{}),targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
         source:(scope,version)=>sameScope(scope)&&version===configurationRevision&&current()?
           {agentId:'local-acp',access:'unrestricted' as const}:undefined})});

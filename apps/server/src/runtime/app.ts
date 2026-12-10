@@ -1,4 +1,5 @@
 import {createImAssociation} from '../gateway/im-association.ts';
+import {fallbackRecordRoutes} from '../gateway/fallback-record.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
@@ -122,6 +123,14 @@ export function createRuntimeApp(options:Options){
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
     artifacts?async(who,id)=>artifacts.store.list(who,id):undefined,liveSource):undefined;
   const sourceRevision=handoffSource?.configurationRevision;
+  if(options.handoffTarget?.manual?.recordRateLimitConsent){
+    if(options.devBrowser||options.acceptanceRedeem||!handoffSource||!registered||
+      registered.workspace!==handoffSource.workspace||registered.configurationRevision!==handoffSource.configurationRevision||
+      !options.handoffTarget.manual.rateLimitTarget||driverId!=='local-acp'||options.handoffTarget.driverId!=='local-acp-handoff')
+      throw Error('本机备用单据配置无效');
+    app.route('/v1/runtime/tasks/:id/fallback-record',fallbackRecordRoutes(ledger.openFallbackConsentRecords(),
+      owner,authenticate,handoffSource,options.handoffTarget,clock));
+  }
   const queueHandoffReviews=async()=>{
     if(!handoffSource||!manualHandoff)return;
     const admit=async(task:Task)=>!(closed)&&task.channel==='web'&&acceptedRuntimeSource(task,intake.sources)&&

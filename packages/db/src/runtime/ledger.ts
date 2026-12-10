@@ -1,3 +1,5 @@
+import {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1} from '@rundo/core';
+import {sqliteFallbackConsentRecords} from './fallback-consent.ts';
 import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
@@ -751,7 +753,47 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         task.driverId,900_000,{parent});
     });
   }
+  /** Explicit local composition only; constructing the ordinary ledger creates no consent table. */
+  openFallbackConsentRecords(){
+    const store=sqliteFallbackConsentRecords(this.#db);
+    return Object.freeze({
+      pending:(who:Principal,id:string)=>{
+        const s=store.source(who,id);
+        if(!s||s.state!=='queued'||s.approvalState!=='pending'||s.cancelled!==0||
+          s.expiresAt<=this.#clock()||this.privateRulePin(who,id)===null)return;
+        const t=this.get(who,id);
+        if(!t||this.#selectedClaim(who,t))return;
+        return s;
+      },
+      receipt:store.receipt,
+      approve:async(who:Principal,recipe:RateLimitFallbackIntentV1,digest:string,current:(ledgerNow:number)=>boolean)=>{
+        const prepared=await prepareRateLimitFallbackIntent(recipe),i=prepared.intent;
+        if(prepared.digest!==digest||who.tenant!==i.tenant||who.actor!==i.owner)throw error();
+        const original=this.#decideApproval(who,i.sourceTaskId,{approvalId:i.sourceApprovalId,actionDigest:i.sourceActionDigest,decision:'approve'},
+          (fresh,now)=>{
+            if(!fresh){
+              // A normal approval cannot be enlarged by a later replay. Revoked never re-arms.
+              if(store.receipt(who,i.sourceTaskId)?.digest!==digest)throw error();
+              return;
+            }
+            const s=store.source(who,i.sourceTaskId);
+            if(!s||s.cancelled!==0||s.workspace!==i.workspace||s.expiresAt!==i.expiresAt||
+              now>=i.expiresAt||s.approvalState!=='pending'||s.state!=='queued'||current(now)!==true)throw error();
+            store.record(who,i,digest,now);
+          });
+        return original?store.receipt(who,i.sourceTaskId):undefined;
+      },
+      revoke:(who:Principal,id:string,digest:string)=>this.#tx(()=>{
+        const record=store.receipt(who,id);
+        if(!record||record.digest!==digest)return;
+        store.revoke(who,id,digest);return store.receipt(who,id);
+      })
+    });
+  }
   decideApproval(who:Principal,id:string,decision:ApprovalDecision){
+    return this.#decideApproval(who,id,decision);
+  }
+  #decideApproval(who:Principal,id:string,decision:ApprovalDecision,record?:(fresh:boolean,now:number)=>void){
     let changed=false;
     const result=this.#tx(()=>{
       const task=this.get(who,id);
@@ -762,9 +804,13 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const target=decision.decision==='approve'?'approved':'rejected';
       if(gate.state==='pending'&&target==='approved'&&this.privateRulePin(who,id)===null)throw error();
       if(target==='approved')this.#selectedClaim(who,task);
-      if(gate.state===target)return task;
-      if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
-      this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
+      if(gate.state===target){if(record)record(false,this.#now());return task;}
+      if(gate.state!=='pending'||task.state!=='queued')throw error();
+      const now=this.#now();
+      if(gate.expiresAt<=now)throw error();
+      record?.(true,now);
+      const updated=this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
+      if(record&&updated.changes!==1)throw error();
       if(target==='rejected'){
         this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
         this.#cancelDescendants(who,id);

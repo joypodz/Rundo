@@ -9,6 +9,7 @@ type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handof
 type Store={ [K in keyof Methods]:(...args:Parameters<Methods[K]>)=>ReturnType<Methods[K]>|Promise<ReturnType<Methods[K]>> };
 export type ManualHandoffRegistration=Readonly<{
   rateLimitTarget?:string;
+  recordRateLimitConsent?:true;
   repeatedFailureTarget?:string;
   targets:readonly Readonly<{id:string;label:string}>[];
   /** Current attested policy for the old configuration, never inferred from the user request. */

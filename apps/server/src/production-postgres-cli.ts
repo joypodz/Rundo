@@ -43,6 +43,7 @@ async function run(path:string,hosted:boolean){
     {type:'local' as const,runtime:await enrollLocalRuntime(localConfig),plugins:await inspectPluginInventory(env)};
   // Explicitly reject rather than silently downgrading features in this adapter.
   const enrolled=selection.type==='local'?selection.runtime:undefined;
+  if(enrolled?.handoffTarget?.manual?.recordRateLimitConsent)throw Error('备用同意单据仅供本机 SQLite，不能启用自动接班');
   if(enrolled?.orchestration)
     throw Error('此 PostgreSQL 入口不支持会话编排');
   const pool=await Promise.resolve().then(()=>openPostgresPool({kind:'postgres',schema:postgres.schema,url})).catch(async error=>{
