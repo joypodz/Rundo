@@ -166,7 +166,7 @@ button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;mar
 #feishu-review-list{padding-inline-start:1.25rem}#feishu-review-list p{white-space:pre-wrap;overflow-wrap:anywhere}#feishu-review-list button{margin:0 .4rem .5rem 0}
 #prompt-review-text{max-block-size:16rem;overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px;background:#eef1f5;padding:12px;border-radius:6px}#diff-hunks input{display:inline;width:auto;margin-right:8px}#read-path{overflow-wrap:anywhere}#tree button,#followup-list button{margin-right:8px}#followup-list p,#artifact-notes blockquote,#artifact-notes li{white-space:pre-wrap;overflow-wrap:anywhere}`;
 
-// Owner-scoped attention, not an approval queue: no action here can dispatch a prompt.
+// Reading or dismissing never forwards a message. A separate explicit owner review can authorize one live turn.
 export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section,list,status,request,choose,button){
   let alive=true,reading=false,writing=false,serial=0,revision='';
   const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -174,7 +174,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
   function draw(items){
     const key=JSON.stringify(items);if(key===revision)return;
     revision=key;list.replaceChildren();
-    for(const {id,taskId,text} of items){
+    for(const {id,taskId,text,canForward,forwardState} of items){
       const row=document.createElement('li'),detail=document.createElement('details');
       const label=document.createElement('summary'),body=document.createElement('p');
       label.textContent='任务 '+taskId.slice(0,8)+' · 查看补充';
@@ -195,6 +195,36 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
         finally{if(alive){writing=false;revision='';void refresh();}}
       });
       dismiss.dataset.dismiss='';
+      const labels={authorized:'已单独授权，尚未收到插入回执',expired:'本次授权已过期或失效',inserted:'原 Agent 已确认插入这条补充',uncertain:'插入结果未确认，不会自动重发',claimed:'正在核实发送结果',unavailable:'原会话不再可用'};
+      if(Object.hasOwn(labels,forwardState)){const state=document.createElement('p');state.textContent=labels[forwardState];detail.append(state);}
+      if(canForward===true){
+        const pane=document.createElement('div'),receipt=document.createElement('p');
+        const path='/v1/runtime/tasks/'+taskId+'/feishu-followup-reviews/'+id+'/turn';
+        let generation=0;
+        function inspect(mode){return async()=>{
+          if(!active()||writing)return;
+          const n=++generation;pane.replaceChildren();receipt.textContent='正在核对此次会话，只预览不发送。';
+          try{
+            const t=await request(path+'/preview',{mode});
+            if(!active()||n!==generation)return;
+            if(t?.id!==id||t.taskId!==taskId||t.text!==text||t.mode!==mode||typeof t.digest!=='string'||!/^[0-9a-f]{64}$/.test(t.digest)||
+              typeof t.runId!=='string'||!uuid.test(t.runId)||typeof t.workspace!=='string'||!Number.isSafeInteger(t.expiresAt)||Date.now()>=t.expiresAt)throw Error();
+            const exact=document.createElement('pre');exact.textContent=t.text;
+            receipt.textContent='工作区 '+t.workspace+' · 会话 '+t.runId.slice(0,8)+' · '+(mode==='queue'?'等待本轮正常结束':'安全时请求中断本轮，再发送')+'。仅以下原文，确认后不自动重试。';
+            const confirm=button('确认发送这条原文一次',async()=>{
+              if(!active()||n!==generation||writing||Date.now()>=t.expiresAt){pane.replaceChildren();receipt.textContent='预览失效，请重新核对。';return;}
+              ++generation;writing=true;++serial;reading=false;pane.replaceChildren();receipt.textContent='正在确认授权…';
+              try{const result=await request(path+'/confirm',{action:'send-reviewed-feishu-turn-once',digest:t.digest});
+                if(active()){if(result?.authorized!==true||result.digest!==t.digest)throw Error();
+                  announce('已授权一次，不代表 Agent 已收到。不会自动重发。');}}
+              catch{if(active())announce('授权结果未确认，不会自动重发。');}
+              finally{if(alive){writing=false;revision='';void refresh();}}
+            });
+            pane.append(exact,confirm);
+          }catch{if(active()&&n===generation)receipt.textContent='无法核实原会话，未发送。';}
+        };}
+        detail.append(button('预览：下轮补充',inspect('queue')),button('预览：插话纠偏',inspect('steer')),receipt,pane);
+      }
       row.append(detail,button('查看原任务',()=>{if(active())choose(taskId);}),dismiss);
       list.append(row);
     }

@@ -6,7 +6,8 @@ import {fallbackRecordRoutes} from '../gateway/fallback-record.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
-import {sqliteFeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
+import {feishuReviewedTurnRoutes} from '../gateway/feishu-reviewed-turn.ts';
+import {sqliteFeishuFollowupReviews,sqliteFeishuReviewedTurns} from '@rundo/db/feishu-followup-reviews';
 import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
@@ -109,7 +110,16 @@ export function createRuntimeApp(options:Options){
   const receiptStore=sqliteIntakeReceipts(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
-  const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding):undefined;
+  const turnWorkspace=options.feishu?.reviewedTurnWorkspace;
+  if(turnWorkspace&&(!reviewBinding?.nativeCardBinding||options.devBrowser||options.acceptanceRedeem||!registered||
+    registered.workspace!==turnWorkspace||turnWorkspace==='default'||(handoffSource?.workspace??options.orchestration?.workspace)!==turnWorkspace||
+    !options.localExecutionAvailable||driverId!=='local-acp'||options.hostedPlugin))throw Error('飞书补充未绑定本机工作区');
+  const nativeTurns=turnWorkspace&&reviewBinding&&registered?sqliteFeishuReviewedTurns(db,reviewBinding,{...registered,
+    live:(who,id):boolean=>!closed&&!devPaused&&options.localExecutionAvailable?.(who)===true&&
+      'localHandles' in backend&&backend.localHandles().includes(id)},clock):undefined;
+  const feishuFollowupReviews=reviewBinding?sqliteFeishuFollowupReviews(db,reviewBinding,nativeTurns?.capture):undefined;
+  if(nativeTurns)app.route('/v1/runtime/tasks/:task/feishu-followup-reviews/:review/turn',
+    feishuReviewedTurnRoutes(nativeTurns,owner,authenticate,()=>localOrigin,clock));
   const imAssociation=createImAssociation(options,handoffSource?.workspace??options.orchestration?.workspace,owner,driverId,clock);
   const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
     const provider=OperatorChannel.safeParse(event.channel);
@@ -164,7 +174,7 @@ export function createRuntimeApp(options:Options){
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({fallbackLaunch:Boolean(tryAuthorized),privateSlackReviews:Boolean(privateRules),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({fallbackLaunch:Boolean(tryAuthorized),privateSlackReviews:Boolean(privateRules),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,nativeTurns,nativeOrigin:()=>localOrigin,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,{get(who,id){
@@ -194,9 +204,12 @@ export function createRuntimeApp(options:Options){
     followups:(run,externalId,actor,maximum)=>{
       if(!actor||ledger.get(actor,run.runId)?.driverId===privateSlackRuleDriver)return;
       if(maximum!==undefined)followups.pinLimit(actor,run.runId,externalId,maximum);
+      const native=ledger.get(actor,run.runId)?.channel==='feishu'?nativeTurns:undefined;
       return {
-        claim:()=>followups.claim(actor,run.runId,externalId),
-        beforeSend:maximum===undefined?undefined:id=>followups.beforeSend(actor,run.runId,externalId,id),
+        trackNativeTools:Boolean(native),
+        claim:()=>followups.claim(actor,run.runId,externalId,native?at=>native.claim(actor,run.runId,externalId,at):undefined),
+        beforeSend:maximum===undefined&&!native?undefined:(id,stage,reviewedNative)=>maximum===undefined&&!reviewedNative?'valid':followups.beforeSend(actor,run.runId,externalId,id,
+          native?at=>native.spend(actor,id,run.runId,externalId,at,stage):undefined),
         settle:(id,insertedId)=>{
           if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
         },

@@ -47,6 +47,8 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
   if(process.getuid===undefined||parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))
     throw new LocalStartupFailure('CONFIG_FIELDS');
   const {directory,owner,tenant,port,agent:entry}=parsed.data;
+  if(parsed.data.feishu?.reviewedTurnWorkspace&&(backend!=='sqlite'||parsed.data.feishu.reviewedTurnWorkspace!==entry.workspace||
+    (!entry.handoffExitProof&&!parsed.data.orchestration)))throw new LocalStartupFailure('CONFIG_FIELDS');
   if(parsed.data.modelChat&&backend!=='sqlite')throw new LocalStartupFailure('CONFIG_FIELDS');
   const privateSlackRuleWorkspace=parsed.data.privateSlackRuleWorkspace;
   if(privateSlackRuleWorkspace!==undefined&&(backend!=='sqlite'||!parsed.data.slack||!parsed.data.memories||

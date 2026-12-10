@@ -4,7 +4,7 @@ import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
 import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
 import {WebAcpChoice,localOwnerRequest,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
-import type {FeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
+import type {FeishuFollowupReviews,sqliteFeishuReviewedTurns} from '@rundo/db/feishu-followup-reviews';
 import {rollbackTaskEnded} from './feishu-rollback.ts';
 import {localExecutionStatus,type LocalExecutionAvailable} from '../runtime/execution-availability.ts';
 import {ownerGlobalRuleScope} from '@rundo/core';
@@ -38,7 +38,7 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{fallbackLaunch?:boolean;privateSlackReviews?:boolean;privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{fallbackLaunch?:boolean;privateSlackReviews?:boolean;privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;nativeTurns?:ReturnType<typeof sqliteFeishuReviewedTurns>;nativeOrigin?:()=>string|undefined;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
@@ -317,7 +317,10 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   const reviews=config.feishuFollowupReviews;
   if(reviews){
-    app.get('/v1/runtime/tasks/feishu-followup-reviews',async c=>c.json({items:await reviews.pending(c.get('actor'))}));
+    app.get('/v1/runtime/tasks/feishu-followup-reviews',async c=>{
+      const who=c.get('actor'),items=await reviews.pending(who);
+      return c.json({items:config.nativeTurns&&config.nativeOrigin?.()===new URL(c.req.url).origin&&sameAcpOrigin(c.req.raw)?items.map(x=>({...x,...config.nativeTurns!.describe(who,x.id,x.taskId)})):items});
+    });
     app.post('/v1/runtime/tasks/:id/feishu-followup-reviews/:reviewId/dismiss',async c=>{
       if(c.req.header('sec-fetch-site')==='cross-site'||c.req.header('origin')!==undefined&&
         c.req.header('origin')!==new URL(c.req.url).origin)return c.json({error:'仅允许同站操作'},403);

@@ -182,3 +182,117 @@ it('binds an opt-in UUID-free marked reply to one confirmed provider card, never
     expect(new SqliteRuntimeLedger(db).get(owner,id)).toMatchObject({state:'succeeded',summary:'original only',approval:{id:approval.id,state:'approved'}});
   }finally{await r.close();db.close();rmSync(dir,{recursive:true,force:true});restore();intercepted.close();}
 });
+
+import {readFileSync,writeFileSync,mkdirSync,realpathSync,renameSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
+import {SqliteRuntimeFollowups} from '../../packages/db/src/runtime/followups.ts';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {enrollLocalRuntime} from '../../apps/server/src/runtime/local-enrollment.ts';
+import {initLocalToken} from '../../packages/protocol/src/local/token.ts';
+
+const browserTool=process.env.RUNDO_BROWSER_TOOL,executable=process.env.RUNDO_BROWSER_EXECUTABLE;
+it.skipIf(!['linux','darwin'].includes(process.platform)).each(['queue','steer','expired','changed','uncertain','refusal','operator',
+    ...(browserTool&&executable?['browser' as const]:[])] as const)(
+  'independently authorizes native signed Feishu review on the attached original ACP run: %s',async scenario=>{
+  const root='om_signed_root',parent='om_sent_child',group={root,parent,group:true,mention:true};
+  const config={...feishu,liveStatusCard:true,intakeReceipt:true,nativeThreadFollowup:true,reviewedTurnWorkspace:'work',
+    statusCardUrl:'https://rundo.example.test/',statusToken:'preissued_fixture_only'};
+  const msw=setupServer(http.post('http://127.0.0.1:19319/open-apis/im/v1/messages/'+root+'/reply',()=>
+    HttpResponse.json({code:0,data:{root_id:root,message_id:parent,chat_id:feishu.chat}})),
+    http.patch('http://127.0.0.1:19319/open-apis/im/v1/messages/'+parent,()=>HttpResponse.json({code:0,data:{}})));
+  msw.listen({onUnhandledFrame:'error'});
+  const restore=mapFixtureOrigins(new Map([['https://open.feishu.cn','http://127.0.0.1:19319']]));
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'rundo-reviewed-turn-'))),home=join(dir,'state'),work=join(dir,'work');
+  mkdirSync(work);await initLocalToken(home);
+  const init=await enrollLocalRuntime({tenant:owner.tenant,owner:owner.actor,directory:home,port:0,feishu:config,
+    agent:{root:work,workspace:'work',executable:realpathSync(process.execPath),args:[fileURLToPath(new URL('../helpers/acp-feishu-reviewed-turn-peer.mjs',import.meta.url)),dir],handoffExitProof:true}},'sqlite');
+  let at=Date.now();
+  const db=new DatabaseSync(':memory:'),r=createRuntimeApp({db,driverId:'local-acp',owner,ownerToken,clock:()=>at,
+    localExecutionAvailable:init.localExecutionAvailable,feishu:config,handoffSource:init.handoffSource,
+    hooks:{bind:init.bind,selectedEnrollment:init.selectedEnrollment,reconcileResult:init.reconcileResult,onText(){}}});
+  const listener=scenario==='browser'?await listenRuntimeLoopback(r):undefined;
+  const origin=listener?.url??'http://127.0.0.1:18412';if(!listener)r.bindLoopback(origin);
+  const post=(route:string,body:object,extra?:Record<string,string>)=>r.app.request(origin+route,{method:'POST',headers:{...headers,origin,...extra},body:JSON.stringify(body)});
+  const ledger=new SqliteRuntimeLedger(db);
+  const touch=(name:string)=>writeFileSync(join(dir,name),'1');
+  const written=()=>readFileSync(join(dir,'wire.jsonl'),'utf8').trim().split('\n').map(x=>JSON.parse(x));
+  const waiting={timeout:4000,interval:20},text='exact signed correction';
+  try{
+    await send(r,1,'initial work',{group:true,mention:true,messageId:root});
+    const [{id}]=await tasks(r),gate=ledger.get(owner,id)!.approval!;
+    await r.pump();await vi.waitFor(()=>expect(db.prepare('SELECT child FROM runtime_feishu_live_cards WHERE id=?').get(id)?.child).toBe(parent),waiting);
+    await send(r,2,'/follow --here before start',group);
+    const [before]=await inbox(r);
+    const pathFor=(review:string)=>base+'/'+id+'/feishu-followup-reviews/'+review+'/turn';
+    expect((await post(pathFor(before!.id)+'/preview',{mode:'queue'})).status).toBe(409);
+    if(scenario==='steer'||scenario==='expired'||scenario==='operator')touch('tool');
+    if(scenario==='uncertain')touch('lose');
+    ledger.decideApproval(owner,id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    await r.pump();await vi.waitFor(()=>expect(ledger.get(owner,id)?.state).toBe('running'),waiting);
+    await send(r,2,'/follow --here amended',{...group,messageId:'om_replay'});
+    await send(r,3,'/follow '+id+' explicitly named',{...group});
+    await send(r,4,'/follow --here '+text,group);
+    const items=(await (await r.app.request(origin+path,{headers})).json()).items as {id:string;taskId:string;text:string}[],live=items.find(x=>x.text===text)!;
+    expect(live).toMatchObject({canForward:true});
+    for(const x of items.filter(x=>x.id!==live.id))expect((await post(pathFor(x.id)+'/preview',{mode:'queue'})).status).toBe(409);
+    const url=pathFor(live.id),mode=scenario==='steer'||scenario==='expired'||scenario==='operator'?'steer':'queue';
+    const otherHeaders:Record<string,string>[]=[{origin:'https://elsewhere.invalid'},{authorization:'Bearer lease-secret'}];
+    for(const ext of otherHeaders)expect((await post(url+'/preview',{mode},ext)).ok).toBe(false);
+    expect((await post(url+'/preview',{mode,text:'changed'})).status).toBe(400);
+    const t=await(await post(url+'/preview',{mode})).json();
+    expect(t).toMatchObject({text,id:live.id,taskId:id,mode,runId:ledger.get(owner,id)?.externalId});
+    expect(written()).toHaveLength(1);expect(db.prepare('SELECT count(*) AS n FROM runtime_followups').get()?.n).toBe(0);
+    const cmd={action:'send-reviewed-feishu-turn-once',digest:t.digest};
+    expect((await post(url+'/confirm',{...cmd,digest:'e'.repeat(64)})).status).toBe(409);
+    if(scenario==='browser'){
+      const {chromium}=createRequire(join(browserTool!,'proof.cjs'))('playwright-core');
+      const browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
+      try{
+        const context=await browser.newContext({serviceWorkers:'block'}),page=await context.newPage();
+        const writes:string[]=[];page.setDefaultTimeout(4500);
+        await context.route('**/*',async(w:{request():{url():string;method():string};abort():Promise<void>;continue():Promise<void>})=>{
+          const u=new URL(w.request().url());if(u.origin!==origin)return w.abort();
+          if(w.request().method()==='POST')writes.push(u.pathname);return w.continue();
+        });
+        await page.goto(origin);await page.locator('#token').fill(ownerToken);await page.locator('#connect button').click();
+        const row=page.locator('#feishu-review-list li').filter({hasText:text});await row.locator('summary').click();
+        await row.getByRole('button',{name:'预览：下轮补充'}).click();await row.locator('pre').waitFor();
+        expect(await row.locator('pre').textContent()).toBe(text);expect(writes).toEqual([url+'/preview']);
+        await row.getByRole('button',{name:'确认发送这条原文一次'}).click();
+        await vi.waitFor(()=>expect(writes).toEqual([url+'/preview',url+'/confirm']));
+        await vi.waitFor(()=>expect(db.prepare('SELECT digest FROM runtime_feishu_turn_pins WHERE id=?').get(live.id)?.digest).toBe(t.digest));
+      }finally{await browser.close();}
+    }else{
+      expect((await post(url+'/confirm',cmd)).status).toBe(200);
+      expect((await post(url+'/confirm',cmd)).status).toBe(200);
+    }
+    // An old/default SqliteRuntimeFollowups only claims ordinary 'approved' rows, never this grant.
+    const plain=new SqliteRuntimeFollowups(db,ledger,()=>at);
+    expect(plain.claim(owner,id,t.runId)).toBeUndefined();
+    expect(db.prepare("SELECT count(*) AS n FROM runtime_followups WHERE state='approved'").get()?.n).toBe(0);
+    await vi.waitFor(()=>expect(db.prepare('SELECT state FROM runtime_followups WHERE id=?').get(live.id)?.state).toBe('claimed'),waiting);
+    expect(written()).toHaveLength(1);
+    if(scenario==='operator'){await post(base+'/'+id+'/cancel',{});await r.pump();}
+    else if(scenario==='expired'){at+=31_000;touch('finished-tool');await delay(180);touch('end');}
+    else if(scenario==='changed'){renameSync(work,work+'-old');mkdirSync(work);touch('end');}
+    else if(scenario==='steer'){await delay(160);expect(written()).toHaveLength(1);touch('finished-tool');}
+    else touch(scenario==='refusal'?'error':'end');
+    if(scenario==='expired'||scenario==='changed'||scenario==='refusal'||scenario==='operator'){
+      await vi.waitFor(()=>expect(['expired','uncertain']).toContain(db.prepare('SELECT state FROM runtime_followups WHERE id=?').get(live.id)?.state),waiting);
+      expect(written().filter(x=>x.prompt)).toHaveLength(1);
+      expect(written().filter(x=>x.cancel)).toHaveLength(scenario==='operator'?1:0);
+      if(scenario==='operator'||scenario==='expired')await vi.waitFor(async()=>{await r.pump();expect(ledger.get(owner,id)?.state).toBe(scenario==='operator'?'cancelled':'succeeded');},waiting);
+      if(scenario==='refusal')await vi.waitFor(async()=>{await r.pump();expect(ledger.get(owner,id)?.state).toBe('failed');},waiting);
+    }else{
+      await vi.waitFor(()=>expect(db.prepare('SELECT state FROM runtime_followups WHERE id=?').get(live.id)?.state)
+        .toBe(scenario==='uncertain'?'uncertain':'inserted'),waiting);
+      expect(written().filter(x=>x.cancel)).toHaveLength(scenario==='steer'?1:0);
+      expect(written().filter(x=>x.idempotencyKey===live.id)).toEqual([{idempotencyKey:live.id,prompt:[{type:'text',text}]}]);
+    }
+    await r.pump();await send(r,5,'/follow --here different',{...group,messageId:'om_4'});
+    expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_feishu_turn_pins').get()?.n).toBe(1);
+    expect((await inbox(r)).find(x=>x.id===live.id)?.text).toBe(text); // result/receipt never silently dismisses human input
+  }finally{if(listener)await listener.close();else await r.close();init.close();db.close();restore();msw.close();rmSync(dir,{recursive:true,force:true});}
+});

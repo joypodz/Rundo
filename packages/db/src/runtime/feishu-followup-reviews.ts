@@ -1,3 +1,4 @@
+export {sqliteFeishuReviewedTurns} from './feishu-reviewed-turn.ts';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from '@rundo/protocol/ingress-contract';
@@ -27,8 +28,10 @@ export function feishuReviewsMigration(p:Prefix){
     );
     CREATE INDEX IF NOT EXISTS ${p}feishu_pending_reviews ON ${p}feishu_reviews(tenant,installation,seq DESC) WHERE body IS NOT NULL;`;
 }
-type Query=(sql:string,params:string[])=>Promise<Record<string,unknown>[]>;
-function reviewStore(p:Prefix,run:Query,bound:Bound):FeishuFollowupReviews{
+type Rows=Record<string,unknown>[];
+type Capture=(who:Principal,reviewId:string,taskId:string,parentCard:string)=>void;
+type Query=(sql:string,params:string[],onInsert?:(rows:Rows)=>void)=>Promise<Rows>;
+function reviewStore(p:Prefix,run:Query,bound:Bound,capture?:Capture):FeishuFollowupReviews{
   const {registration,installation,driverId,chat}=bound;
   const join=`${p}tasks t JOIN ${p}feishu_review_bindings b ON b.task_id=t.id`;
   // The registration identity was pinned atomically on original intake. Merely reusing an
@@ -58,7 +61,8 @@ function reviewStore(p:Prefix,run:Query,bound:Bound):FeishuFollowupReviews{
           SELECT 1 FROM ${p}feishu_reviews live WHERE live.task_id=t.id AND live.slot=n))
         FROM ${join} WHERE ${scope} AND ${exact} AND t.thread=? AND NOT EXISTS(
           SELECT 1 FROM ${p}feishu_reviews old WHERE old.tenant=t.tenant AND old.installation=t.installation
-            AND (old.event_id=? OR old.message_id=?))`,[randomUUID(),eventId,messageId,text,...args(who),...targetArgs,thread,eventId,messageId]);
+            AND (old.event_id=? OR old.message_id=?)) RETURNING id,task_id`,[randomUUID(),eventId,messageId,text,...args(who),...targetArgs,thread,eventId,messageId],
+        capture&&typeof target!=='string'?rows=>{for(const r of rows)capture(who,String(r.id),String(r.task_id),target.parentCard);}:undefined);
     },
     async pending(who){
       return (await run(`SELECT r.id,r.task_id AS "taskId",r.body AS text FROM ${join}
@@ -71,7 +75,12 @@ function reviewStore(p:Prefix,run:Query,bound:Bound):FeishuFollowupReviews{
     },
   };
 }
-export const sqliteFeishuFollowupReviews=(db:DatabaseSync,bound:Bound)=>reviewStore('runtime_',
-  async(sql,params)=>db.prepare(sql).all(...params),bound);
+export const sqliteFeishuFollowupReviews=(db:DatabaseSync,bound:Bound,capture?:Capture)=>reviewStore('runtime_',
+  async(sql,params,after)=>{
+    if(!after)return db.prepare(sql).all(...params);
+    // Only the successful initial native-card insert can capture a live run. Redelivery never backfills a pin.
+    db.exec('BEGIN IMMEDIATE');try{const rows=db.prepare(sql).all(...params);after(rows);db.exec('COMMIT');return rows;}
+    catch(e){db.exec('ROLLBACK');throw e;}
+  },bound,capture);
 export const pgFeishuFollowupReviews=(db:RuntimePostgres,bound:Bound)=>reviewStore('rundo_runtime_',
   async(sql,params)=>{let n=0;return (await db.query(sql.replace(/\?/g,()=>'$'+(++n)),params)).rows;},bound);

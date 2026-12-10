@@ -18,9 +18,10 @@ const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
   installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
-  associationWorkspace:ImAssociationWorkspace.optional(),liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
+  associationWorkspace:ImAssociationWorkspace.optional(),liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),reviewedTurnWorkspace:ImAssociationWorkspace.optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
 }).refine(v=>!v.liveStatusCard||(v.intakeReceipt&&v.statusCardUrl&&v.statusToken),
     {message:'飞书动态状态卡需要先配置接单卡、工作台链接和状态令牌'})
+  .refine(v=>!v.reviewedTurnWorkspace||v.nativeThreadFollowup,{message:'飞书补充发送需要已绑定的原生回复卡片'})
   .refine(v=>!v.nativeThreadFollowup||(v.threadFollowup&&v.liveStatusCard),
     {message:'飞书原生回复补充需要先开启线程补充和动态状态卡'});
 export const RuntimeTelegramRegistration=z.strictObject({

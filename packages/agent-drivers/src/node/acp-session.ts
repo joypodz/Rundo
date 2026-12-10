@@ -18,10 +18,11 @@ function mcpServers(binding:AcpSessionMcp|undefined):McpServer[]{
   return [{type:'http',name:'Rundo Session',url:binding.url,headers:[{name:'Authorization',value:'Bearer '+binding.bearer}]}];
 }
 
-export type ApprovedLiveFollowUp=Readonly<{id:string;mode:'steer'|'queue';text:string}>;
+export type ApprovedLiveFollowUp=Readonly<{id:string;mode:'steer'|'queue';text:string;reviewedNative?:true}>;
 export type LiveFollowUpPort=Readonly<{
   claim():ApprovedLiveFollowUp|undefined;
-  beforeSend?(id:string):'valid'|'expired';
+  trackNativeTools?:boolean;
+  beforeSend?(id:string,stage:'cancel'|'prompt',reviewedNative?:true):'valid'|'expired';
   settle(id:string,insertedId?:string):void;
 }>;
 
@@ -113,7 +114,8 @@ export async function runApprovedAcpTurn(
       onInserted?.(messageId);
       // One real session, one approved writer. Do not infer completion from insertion or an old idle.
       let echoed=false,running=false,streamed=0,assistantTextSeen=false,operatorCancel=false,steerSignalled=false,retirementActivityIncomplete=false,turns=0;
-      const capped=agent.maxFollowupTurns!==undefined;
+      const capped=agent.maxFollowupTurns!==undefined,track=Boolean(capped||followups?.trackNativeTools);
+      let confirmedNoBackground=false;
       const activity=new Map<string,{kind?:AcpToolActivity['kind'];closed:boolean}>();
       const knownToolsDrained=()=>[...activity.values()].every(item=>item.closed)&&(!capped||!retirementActivityIncomplete);
       let pending:ApprovedLiveFollowUp|undefined;
@@ -127,11 +129,12 @@ export async function runApprovedAcpTurn(
         if(!keyPattern.test(item.id)||!['steer','queue'].includes(item.mode)||!item.text.trim()||
           Buffer.byteLength(item.text)>3000)throw stopUnsafe();
       };
-      const expiresBeforeWrite=(item:ApprovedLiveFollowUp)=>followups?.beforeSend?.(item.id)==='expired';
+      const expiresBeforeWrite=(item:ApprovedLiveFollowUp,stage:'cancel'|'prompt')=>(item.reviewedNative&&!followups?.beforeSend)||followups?.beforeSend?.(item.id,stage,item.reviewedNative)==='expired';
       const notifyCancel=async(item?:ApprovedLiveFollowUp)=>{
         await guard.assertRoot();
         stop.throwIfAborted();
-        if(item&&expiresBeforeWrite(item)){pending=undefined;return;}
+        if(item&&operatorCancel)return;
+        if(item&&expiresBeforeWrite(item,'cancel')){pending=undefined;return;}
         if(item)steerSignalled=true;
         await ctx.notify(methods.agent.session.cancel,{sessionId:session.sessionId});
       };
@@ -146,7 +149,8 @@ export async function runApprovedAcpTurn(
           if(next.kind==='check'){
             const previous=pending;
             claim();
-            if(!previous&&pending?.mode==='steer')await notifyCancel(pending);
+            const safeSteer=pending?.reviewedNative?confirmedNoBackground&&knownToolsDrained()&&!retirementActivityIncomplete:!previous;
+            if(!operatorCancel&&pending?.mode==='steer'&&!steerSignalled&&safeSteer)await notifyCancel(pending);
             continue;
           }
           waiting=undefined;++i;
@@ -156,10 +160,11 @@ export async function runApprovedAcpTurn(
             if(update.messageId!==messageId||running)throw Error('ACP 提示归属无法确认');
             echoed=true;
           }else if(update.sessionUpdate==='state_update'&&echoed){
+            confirmedNoBackground=update.state==='running'&&Array.isArray(update.background)&&update.background.length===0;
             if(update.state==='running'&&!running){
               running=true;foregroundLive=true;
               onForeground?.(async()=>{
-                if(!foregroundLive||!active()||pending?.mode==='steer')throw stopUnsafe();
+                if(!foregroundLive||!active()||pending?.mode==='steer'&&(!pending.reviewedNative||steerSignalled))throw stopUnsafe();
                 operatorCancel=true;
                 // ACP cancellation delivery alone is not terminal evidence.
                 await notifyCancel();
@@ -173,15 +178,16 @@ export async function runApprovedAcpTurn(
               // A queued follow-up was never sent. Keep the original turn's fault and exit
               // evidence independent of this item; finally settles it without an insertion ID.
               const retireFailedQueue=pending?.mode==='queue'&&!steerSignalled&&confirmedRateLimit;
-              if(!operatorCancel&&pending&&!retireFailedQueue){
+              const settledWithoutInsertion=pending?.reviewedNative&&!steerSignalled&&reason!=='end_turn';
+              if(!operatorCancel&&pending&&!retireFailedQueue&&!settledWithoutInsertion){
                 // Queue waits for normal completion; steer waits for an acknowledged cancel.
                 // Never reuse a foreground snapshot while background work may still be active.
                 const expected=steerSignalled?'cancelled':'end_turn';
-                if(reason!==expected||!Array.isArray(update.background)||update.background.length!==0||capped&&!knownToolsDrained())throw stopUnsafe();
+                if(reason!==expected||!Array.isArray(update.background)||update.background.length!==0||(capped||pending.reviewedNative)&&!knownToolsDrained()||pending.reviewedNative&&retirementActivityIncomplete)throw stopUnsafe();
                 await guard.assertRoot();
                 const latestAdmission=AbortSignal.any([stop,AbortSignal.timeout(acpAdmissionMs)]);
                 if(intent.selected)assertEffectiveAcpSelection(session.configOptions,intent.selected.selection);
-                if(expiresBeforeWrite(pending))pending=undefined;
+                if(expiresBeforeWrite(pending,'prompt'))pending=undefined;
                 else{
                   const receipt=await session.prompt(pending.text,{...options,idempotencyKey:pending.id,cancellationSignal:latestAdmission});
                   latestAdmission.throwIfAborted();
@@ -206,19 +212,19 @@ export async function runApprovedAcpTurn(
                 backgroundClear:true as const,assistantTextSeen,
               }}:{})};
             }
-          }else if(update.sessionUpdate==='tool_call_content_chunk'&&capped&&echoed&&foregroundLive){
+          }else if(update.sessionUpdate==='tool_call_content_chunk'&&track&&echoed&&foregroundLive){
             // A content-only notification is not a completion receipt. Do not inspect its payload.
             const id=update.toolCallId;
             if(typeof id!=='string'||!keyPattern.test(id)||!activity.has(id)&&activity.size>=32)retirementActivityIncomplete=true;
             else if(!activity.has(id))activity.set(id,{closed:false});
-          }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&(onTool||proveWorkerExit||capped)){
+          }else if(update.sessionUpdate==='tool_call_update'&&echoed&&foregroundLive&&(onTool||proveWorkerExit||track)){
             const {toolCallId,kind,status}=update;
             if(typeof toolCallId!=='string'||!keyPattern.test(toolCallId)){
               retirementActivityIncomplete=true;continue;
             }
             const prior=activity.get(toolCallId);
             if(prior?.closed){
-              if(capped&&status!==undefined&&status!=='completed'&&status!=='failed'&&status!=='cancelled')retirementActivityIncomplete=true;
+              if(track&&status!==undefined&&status!=='completed'&&status!=='failed'&&status!=='cancelled')retirementActivityIncomplete=true;
               continue;
             }
             if(!prior&&activity.size>=32){retirementActivityIncomplete=true;continue;}

@@ -80,7 +80,7 @@ export class SqliteRuntimeFollowups{
     return !!limit&&limit.confirmed>=limit.maximum;
   }
   offer(who:Principal,taskId:string,intent:Intent){
-    if(!idGrammar.test(intent.requestId)||!['steer','queue'].includes(intent.mode)||typeof intent.text!=='string'||
+    if(typeof intent.requestId!=='string'||!idGrammar.test(intent.requestId)||intent.requestId.startsWith('feishu-native:')||!['steer','queue'].includes(intent.mode)||typeof intent.text!=='string'||
       !intent.text.trim()||Buffer.byteLength(intent.text)>3000)throw rejected();
     return this.#tx(()=>{
       const task=this.#task(who,taskId);
@@ -112,7 +112,7 @@ export class SqliteRuntimeFollowups{
       const now=this.#now();
       this.#db.prepare("UPDATE runtime_followups SET state='expired' WHERE task_id=? AND expires_at<=? AND state IN ('pending','approved')")
         .run(taskId,now);
-      return this.#db.prepare('SELECT '+scopedFields+' FROM runtime_followups WHERE task_id=? ORDER BY sequence')
+      return this.#db.prepare('SELECT '+scopedFields+' FROM runtime_followups WHERE task_id=? AND request_id <> (\'feishu-native:\' || id) ORDER BY sequence')
         .all(taskId) as unknown as Item[];
     });
   }
@@ -128,7 +128,7 @@ export class SqliteRuntimeFollowups{
       return this.#existing(taskId,id);
     });
   }
-  claim(who:Principal,taskId:string,runId:string){
+  claim(who:Principal,taskId:string,runId:string,native?:(now:number)=>{id:string;mode:Mode;text:string;reviewedNative:true}|undefined){
     return this.#tx(()=>{
       if(!this.#task(who,taskId,runId)||this.#exhausted(taskId,runId))return undefined;
       const now=this.#now();
@@ -138,16 +138,17 @@ export class SqliteRuntimeFollowups{
       const item=this.#db.prepare(`SELECT ${scopedFields} FROM runtime_followups
         WHERE task_id=? AND run_id=? AND state='approved' AND expires_at>?
         ORDER BY CASE mode WHEN 'steer' THEN 0 ELSE 1 END,sequence LIMIT 1`).get(taskId,runId,now) as unknown as Item|undefined;
-      if(!item)return undefined;
+      if(!item)return native?.(now);
       this.#db.prepare("UPDATE runtime_followups SET state='claimed' WHERE id=?").run(item.id);
       return this.#existing(taskId,item.id);
     });
   }
-  beforeSend(who:Principal,taskId:string,runId:string,id:string):'valid'|'expired'{
+  beforeSend(who:Principal,taskId:string,runId:string,id:string,spend?:(at:number)=>boolean):'valid'|'expired'{
     return this.#tx(()=>{
       const item=this.#existing(taskId,id);
       if(!this.#task(who,taskId,runId)||item?.runId!==runId||item.state!=='claimed'||this.#exhausted(taskId,runId))throw rejected();
-      if(this.#now()<item.expiresAt)return 'valid';
+      const now=this.#now();
+      if(now<item.expiresAt&&(item.requestId!=='feishu-native:'+item.id||spend?.(now)===true))return 'valid';
       // This check runs strictly before the relevant wire write, never after a missing receipt.
       this.#db.prepare("UPDATE runtime_followups SET state='expired' WHERE id=? AND state='claimed'").run(id);
       return 'expired';
