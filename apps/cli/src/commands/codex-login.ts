@@ -4,7 +4,7 @@ import {lstat,readFile,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename,delimiter,dirname,join,sep} from 'node:path';
 import {trustedAdapterAncestors} from './codex-adapter-install.ts';
-import {findInstalledCodexAdapter} from './try-codex.ts';
+import {verifiedAdapterEntry} from './try-codex.ts';
 
 const suffix=sep+join('node_modules','@agentclientprotocol','codex-acp');
 const codexSuffix=sep+join('node_modules','@openai','codex');
@@ -14,7 +14,7 @@ const codexSuffix=sep+join('node_modules','@openai','codex');
 export async function findBundledCodex(adapter:string){
   let root=dirname(adapter);
   while(root!==dirname(root)&&!root.endsWith(suffix))root=dirname(root);
-  if(!root.endsWith(suffix))return;
+  if(!root.endsWith(suffix)||await verifiedAdapterEntry(root)!==adapter)return;
   const modulesDir=dirname(dirname(root));
   const store=dirname(dirname(modulesDir));
   for(const modules of [join(root,'node_modules'),modulesDir]){
@@ -34,11 +34,10 @@ export async function findBundledCodex(adapter:string){
   }
 }
 
-export async function loginBundledCodex(statusOnly:boolean){
+export async function loginBundledCodex(statusOnly:boolean,installed:string){
   if(!statusOnly&&(!process.stdin.isTTY||!process.stdout.isTTY))
     throw Error('请在交互终端运行 pnpm dev --login，由你在浏览器完成登录。');
-  const installed=await findInstalledCodexAdapter();
-  const entry=installed&&await findBundledCodex(installed);
+  const entry=await findBundledCodex(installed);
   if(!entry)throw Error('未找到适配器自带的 Codex。请先运行 pnpm install --frozen-lockfile，或使用已安装的 codex login。');
   const node=await realpath(process.execPath);
   const child=spawn(node,[entry,'login',...(statusOnly?['status']:[])],{shell:false,stdio:'inherit',

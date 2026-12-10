@@ -53,9 +53,9 @@ async function supervise(){
 }
 
 try{
-  if(argv.length===1&&(argv[0]==='--login'||argv[0]==='--login-status')){
-    const {loginBundledCodex}=await import('../apps/cli/src/commands/codex-login.ts');
-    process.exitCode=await loginBundledCodex(argv[0]==='--login-status');
+  if(argv.includes('--login')||argv.includes('--login-status')){
+    const {devLogin}=await import('./dev-options.ts');
+    process.exitCode=await devLogin(argv);
   }else if(argv.includes('--doctor')||argv.length===1&&argv[0]==='--help'){
     const {devDoctor,devHelp}=await import('./dev-options.ts');
     if(argv.includes('--doctor'))await devDoctor(argv);else console.log(devHelp);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,readFile,readdir,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
@@ -23,14 +23,8 @@ try{
   await writeFile(join(preserved,'server.json'),'must not be read or replaced');
   await writeFile(adapter,'process.argv.push("authenticated",'+JSON.stringify(log)+'); await import('+JSON.stringify(peer)+');',{flag:'wx',mode:0o600});
   if(dev){
-    // Exercise actual first-run discovery with no RUNDO_HOME or prior registration.
-    const modules=join(root,'.rundo-adapters','codex','node_modules');
-    const pkg=join(modules,'@agentclientprotocol','codex-acp'),bin=join(modules,'.bin');
-    await mkdir(pkg,{recursive:true,mode:0o700});await mkdir(bin,{mode:0o700});
-    await writeFile(join(pkg,'start.mjs'),await readFile(adapter,'utf8'),{mode:0o600});
-    await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'start.mjs'}}),{mode:0o600});
-    await symlink(join(pkg,'start.mjs'),join(bin,'codex-acp'));
-    child=spawn('pnpm',['--silent','dev'],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
+    // Run only the synthetic peer; automatic workspace discovery is tested without executing a vendor program.
+    child=spawn('pnpm',['--silent','dev','--driver=codex','--adapter',adapter],{env:{HOME:root,TMPDIR:scratch,LANG:'C.UTF-8',PATH:process.env.PATH},
       cwd:fileURLToPath(files('../')),detached:true,stdio:['ignore','pipe','inherit']});
   }else{
     child=spawn(process.execPath,[fileURLToPath(files('../apps/cli/src/production-cli.ts')),'try','--codex','--adapter',adapter],{

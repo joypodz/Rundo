@@ -11,9 +11,11 @@
 | 1 | `--driver`、`--adapter`、`--codex-path` | 命令行优先。支持 `--key=value`、`--key value`，以及兼容的 `pnpm dev -- --driver=codex`。 |
 | 2 | `RUNDO_DEV_DRIVER`、`RUNDO_DEV_ADAPTER`、`RUNDO_DEV_CODEX_PATH` | 只给本地开发启动器，不作生产配置。显式切换到不同 driver 不继承另一个 driver 的路径；不传 driver 而只指定路径，默认 Codex。 |
 | 3 | 现有私有登记 | 未选 driver 时，检查 `RUNDO_HOME`（或 `RUNDO_DAEMON_DIR`，默认 `~/.rundo`）内的 `server.json`。发现损坏配置或不兼容的部署设置时报告具体错误，不掩盖生产配置问题。 |
-| 4 | 已安装的 Codex ACP | 在 Rundo 私有适配器目录或可信 PATH 中按包清单解析实际 JS 入口；不试运行同名 shim。独立的 `codex` 不等于 ACP 适配器。仅显式 `--driver=fake` 或终端选择才进入测试模式。 |
+| 4 | 已安装的 Codex ACP | 正常 `pnpm dev` 先取项目 `package.json` 精确锁定且已安装的版本，而非旧 `~/.rundo-adapters/codex`。项目适配器和入口均缺席（或直接运行 Node 且 PATH 不含项目的 `node_modules/.bin`）才查旧私有安装与其他可信 PATH。项目安装损坏或版本不符时，提示重新执行冻结安装，不悄悄回退。不会运行同名 shell shim，也不会删除或迁移旧安装。独立的 `codex` 不等于 ACP 适配器。仅显式 `--driver=fake` 或终端选择才进入测试模式。 |
 
 `--select` 是终端人工选模式，覆盖环境变量；不能与显式 driver/adapter 或 doctor 混用。非 TTY 请使用参数或环境变量。显式提供不可用入口、重复参数或不适用于所选模式的参数时失败，不尝试别的 Agent。自检不启动监听、Agent、登录或任务；缺适配器时退出非零，提示运行冻结安装或使用已有入口。启动器不会安装依赖或登录。
+
+自检会标明来源。开发时的 `--doctor`、`--login` 和 `--login-status` 与所选 Codex 开发入口遵循相同的适配器优先级。例如 `pnpm dev --login-status --adapter /绝对路径/入口.js`，或用 `RUNDO_DEV_ADAPTER`；账号命令只调用该适配器经包清单验证的配套 Codex，不会转向另一份安装。生产 `rundo try` / `init` / `up` 的策略不变。
 
 ## 我要用哪一份 Codex？
 

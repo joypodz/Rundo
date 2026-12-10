@@ -7,14 +7,15 @@ import {codexAcpPackage,offerCodexAdapterInstall,selectCodexAdapter,trustedAdapt
 
 const packageSuffix=['node_modules','@agentclientprotocol','codex-acp'].join(sep);
 
-async function manifestEntry(candidate:string){
+export async function verifiedAdapterEntry(candidate:string,requiredVersion?:string){
   try{
     const base=await realpath(candidate);
     if(!base.endsWith(sep+packageSuffix)||!await trustedAdapterAncestors(base))return;
     const file=join(base,'package.json'),manifestStat=await lstat(file);
-    if(!manifestStat.isFile()||(manifestStat.mode&0o022)!==0||manifestStat.size>32_768)return;
-    const manifest=JSON.parse(await readFile(file,'utf8')) as {name?:string;bin?:{'codex-acp'?:string}};
-    if(manifest.name!==codexAcpPackage||typeof manifest.bin?.['codex-acp']!=='string')return;
+    if(!manifestStat.isFile()||(manifestStat.mode&0o022)!==0||manifestStat.size>32_768||
+      (requiredVersion!==undefined&&manifestStat.uid!==0&&manifestStat.uid!==process.getuid?.()))return;
+    const manifest=JSON.parse(await readFile(file,'utf8')) as {name?:string;version?:string;bin?:{'codex-acp'?:string}};
+    if(manifest.name!==codexAcpPackage||(requiredVersion!==undefined&&manifest.version!==requiredVersion)||typeof manifest.bin?.['codex-acp']!=='string')return;
     const declared=manifest.bin['codex-acp'].replace(/^\.\//,'');
     if(!/^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:mjs|js|cjs)$/.test(declared)||
       declared.split('/').some(p=>p==='.'||p==='..'))return;
@@ -28,7 +29,7 @@ export async function findInstalledCodexAdapter(path=process.env.PATH??'',home=h
   // pnpm's executable shim can be a shell wrapper. Run only the verified
   // declaration in the actual package, never that wrapper.
   if(isAbsolute(home)){
-    const installed=await manifestEntry(join(home,'.rundo-adapters','codex',packageSuffix));
+    const installed=await verifiedAdapterEntry(join(home,'.rundo-adapters','codex',packageSuffix));
     if(installed)return installed;
   }
   for(const dir of path.split(delimiter).slice(0,64)){
@@ -36,12 +37,12 @@ export async function findInstalledCodexAdapter(path=process.env.PATH??'',home=h
     try{
       const physical=await realpath(dir);
       if(!await trustedAdapterAncestors(physical))continue;
-      const adjacent=physical.endsWith(sep+'.bin')?await manifestEntry(join(dirname(physical),'@agentclientprotocol','codex-acp')):undefined;
+      const adjacent=physical.endsWith(sep+'.bin')?await verifiedAdapterEntry(join(dirname(physical),'@agentclientprotocol','codex-acp')):undefined;
       if(adjacent)return adjacent;
       const entry=await realpath(join(physical,'codex-acp'));
       for(let base=dirname(entry);base!==dirname(base);base=dirname(base)){
         if(!base.endsWith(sep+packageSuffix))continue;
-        if(await manifestEntry(base)===entry)return entry;
+        if(await verifiedAdapterEntry(base)===entry)return entry;
         break;
       }
     }catch{/* An invalid or missing installation is not a fallback executable. */}
@@ -54,7 +55,7 @@ export async function resolveLocalCodexAdapter(argument?:string){
     find:()=>findInstalledCodexAdapter(),
     async confirm(){
       install=await offerCodexAdapterInstall(async directory=>Boolean(
-        await manifestEntry(join(directory,packageSuffix))));
+        await verifiedAdapterEntry(join(directory,packageSuffix))));
       return Boolean(install);
     },
     async install(){if(!install)throw Error('安装尚未得到确认');await install();},

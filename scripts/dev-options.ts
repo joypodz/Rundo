@@ -5,7 +5,7 @@ import {constants} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter,dirname,isAbsolute,join} from 'node:path';
 import {CodexPathError,pinCodexFile,type CodexLaunch} from '../packages/agent-drivers/src/node/codex-launch.ts';
-import {findInstalledCodexAdapter} from '../apps/cli/src/commands/try-codex.ts';
+import {resolveDevCodexAdapter,WorkspaceAdapterError} from './dev-codex-adapter.ts';
 import {trustedAdapterAncestors} from '../apps/cli/src/commands/codex-adapter-install.ts';
 import {LocalModelChat} from '../apps/server/src/gateway/model-chat.ts';
 
@@ -84,11 +84,14 @@ export async function probeDevCodex(entry?:string,native?:string,env=process.env
     }
   };
   const nativePin=native===undefined?undefined:pin(native,'native');
-  const found=entry??await findInstalledCodexAdapter(env.PATH??'',home);
+  let selected;
+  try{selected=entry===undefined?await resolveDevCodexAdapter(env.PATH??'',home):{entry,source:'explicit' as const};}
+  catch(error){if(error instanceof WorkspaceAdapterError)throw new DevUsage(error.message);throw error;}
+  const found=selected?.entry;
   if(!found)return {reason:(nativePin||await hasNativeCodex(env.PATH??'')?'检测到本机 codex，但它不是 Codex ACP 适配器。':'未检测到可用的 Codex ACP 适配器。')+
     ' 不需要 server.json。在项目根目录执行 pnpm install --frozen-lockfile，再运行 pnpm dev。若已有适配器，也可用 --adapter /绝对路径/入口.js。只测界面可显式运行 pnpm dev --driver=fake。'};
   const files:CodexLaunch={adapter:pin(found,'adapter'),...(nativePin?{native:nativePin}:{})};
-  return {files};
+  return {files,source:selected?.source,version:selected&&'version' in selected?selected.version:undefined};
 }
 
 export async function devDoctor(args:string[]){
@@ -96,11 +99,24 @@ export async function devDoctor(args:string[]){
   if(kind==='registered'){const {diagnoseLocalWeb}=await import('../apps/server/src/runtime/local-command.ts');await diagnoseLocalWeb();return;}
   if(kind==='codex'){
     const r=await probeDevCodex(flags.entry,flags.native);if(!r.files)throw new DevUsage(r.reason!);
-    console.log('开发自检通过：已找到 Codex ACP 入口。'+(r.files.native?'将通过 CODEX_PATH 将本机 Codex 指定给适配器。':'未指定本机 codex 命令；官方适配器默认使用其自带的 Codex。'));
+    console.log('开发自检通过：已找到 Codex ACP 入口（'+(r.source==='workspace'?'项目锁定版本 '+r.version:r.source==='explicit'?'显式指定':'私有目录或 PATH')+'）。'+(r.files.native?'将通过 CODEX_PATH 将本机 Codex 指定给适配器。':'未指定本机 codex 命令；官方适配器默认使用其自带的 Codex。'));
   }else if(kind==='fake')console.log('开发自检通过：显式选择 Fake，不会调用真实 Agent。');
   else{
     if(!flags.entry)throw new DevUsage('请通过 --adapter 或 RUNDO_DEV_ADAPTER 指定已安装的 ACP 可执行文件。');
     await physicalExecutable(flags.entry,kind==='custom');console.log('开发自检通过：已找到 '+kind+' 可执行入口。');
   }
   console.log('临时模式不需要 server.json。未启动服务或 Agent，未握手、未检查登录、未发送任务。');
+}
+
+/** A bundled account command must use the same adapter as this dev selection, never a second PATH search. */
+export async function devLogin(args:string[]){
+  const commands=args.filter(arg=>arg==='--login'||arg==='--login-status');
+  if(commands.length!==1)throw new DevUsage('登录和登录状态不能同时请求。');
+  const rest=args.filter(arg=>arg!==commands[0]);
+  const flags=parseDevArgs(rest);
+  if(flags.select||flags.doctor||flags.modelChat||(flags.kind&&flags.kind!=='codex')||flags.native)
+    throw new DevUsage('此命令只适用于 Codex ACP 自带的 Codex。显式选择本机 Codex 时，请通过该执行文件自己的 login 或 login status 完成操作。');
+  const r=await probeDevCodex(flags.entry);if(!r.files)throw new DevUsage(r.reason!);
+  const {loginBundledCodex}=await import('../apps/cli/src/commands/codex-login.ts');
+  return loginBundledCodex(commands[0]==='--login-status',r.files.adapter.path);
 }

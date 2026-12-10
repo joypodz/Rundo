@@ -4,7 +4,7 @@ import {execFile,spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createReadStream} from 'node:fs';
-import {lstat,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,sep} from 'node:path';
@@ -44,15 +44,10 @@ async function start(mode,dir,challenge){
   await writeFile(adapter,shim,{flag:'wx',mode:0o600});
   let command,args,token,cwd;
   if(mode==='source'){
-    // No configured server, no explicit driver flag: pnpm dev must discover the enrolled local fixture.
-    const modules=join(home,'.rundo-adapters','codex','node_modules'),pkg=join(modules,'@agentclientprotocol','codex-acp');
-    await mkdir(pkg,{recursive:true,mode:0o700});await mkdir(join(modules,'.bin'),{mode:0o700});
-    await writeFile(join(pkg,'start.mjs'),shim,{mode:0o600});
-    await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'start.mjs'}}),{mode:0o600});
-    await symlink(join(pkg,'start.mjs'),join(modules,'.bin','codex-acp'));
+    // Run only the synthetic peer; automatic workspace discovery is tested without executing a vendor program.
     // The release verifier already performed a frozen install. A fresh HOME must not
     // cause pnpm 11 to replace that verified node_modules because its default store differs.
-    command='pnpm';args=['--silent','dev'];env.PATH=process.env.PATH;env.pnpm_config_verify_deps_before_run='warn';
+    command='pnpm';args=['--silent','dev','--driver=codex','--adapter',adapter];env.PATH=process.env.PATH;env.pnpm_config_verify_deps_before_run='warn';
     env.npm_config_offline='true';cwd=repo;
   }else{
     command=process.execPath;args=[bundle,'up','--web'];env.RUNDO_HOME=state;cwd=workspace;
