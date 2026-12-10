@@ -31,6 +31,21 @@ RUNDO_PLUGINS_DIR=/absolute/physical/directory \
 - `example.mjs` 默认导出 `{ id: 'example', apiVersion: 1, setup(context) { … } }`。注册项采用 `插件名:能力名`，不会覆盖内置名称。检查输出仅含已注册名称与类别，不会自动执行能力、改变身份验证或放行任务。
 - 内网包可由运营方在自有薄包装项目中配置 npm 作用域路由并固定可信版本。内核不写入 `.npmrc`、不读取注册表密钥、不代装或发布 npm 包。工作区 SDK 仍为私有包；本仓库不自动向 npm 发行。
 
+### 在 Linux 上单次预检可信 ChannelProvider
+
+审核过某个自包含的 `.mjs` 后，可用**预先固定的完整 SHA-256** 和注册名验证它能否接收一条合成请求。不要从未经审核的当前文件自动计算并信任哈希。示例中 `ENTRY_SHA256` 是部署者已审核的 64 位小写十六进制摘要：
+
+```sh
+printf '%s\n' '{"v":1,"provider":"example:inbound","channel":"slack","sample":1}' | \
+  RUNDO_PLUGINS_DIR=/absolute/physical/plugins \
+  node apps/server/src/production-plugin-cli.ts --verify-channel example:inbound "$ENTRY_SHA256"
+```
+
+- 输入是最多 512 字节的固定夹具描述，不接受自定义 URL、请求头、自由正文、真实签名或凭据。注册名必须与参数一致；`channel` 选择 `github`、`feishu`、`slack` 或 `telegram`，`sample` 为 1–9999 的整数。
+- 预检在本机用内存构造 `POST https://rundo.invalid/channel-preflight`（仅 `Content-Type: application/json`）。请求 JSON 含 `provider`、`principal` 和 `event`。例如样本 1 的 tenant/actor/installation/thread/messageId 分别为 `synthetic-1-tenant`、`synthetic-1-actor`、`synthetic-1-installation`、`synthetic-1-thread`、`synthetic-1-message`；正文固定为 `Rundo synthetic channel preflight`。所选 provider 的 `receive` 最多调用一次。输出只有 `pass`（退出 0）、`mismatch`（返回的身份或事件与预期不符）或 `refused`（未接受或不能安全验证）；后二者非零退出，不打印插件日志。
+- 仅装入所选入口的已验证字节，不挂载插件目录，不解析本地相对依赖。需要支持用户/网络/PID 命名空间的 Linux、系统 `/usr/bin/unshare`、`/usr/bin/bwrap`、标准系统库及本项目的 Node。这是已运行 `pnpm install --frozen-lockfile` 的源码检出中的管理员命令，不是独立 CLI 归档内的入口。隔离根不挂载工作区、插件目录、HOME 或 /run，也不转交父进程的环境变量；Node 文件读取仅开放两个可信模块。隔离不可用、插件挂起或提前退出都拒绝，无非隔离回退。
+- 这是给**已有信任**的扩展检查输入输出契约，不是运行不可信插件的通用沙盒。要求供应商专有格式或真实签名的实现可以合法地拒绝此夹具。成功不代表签名验证、真实渠道接入、身份认证或任务派发已经接通；它不调用 AuthProvider，不向 IM 发消息，不写生产数据。
+
 ### 独立内网扩展开发
 
 安装锁定依赖后，运行 `node scripts/stage-private-sdk.ts /absolute/output/directory` 可生成 `@rundo/sdk` 根入口的私有 ESM 与类型声明归档。它把 Rundo 的契约编入声明，不要求消费者安装其他 Rundo 工作区包；只声明锁定版本的公开 Zod 类型依赖。用于开发扩展的入口是 `@rundo/sdk`，不是运行端内部的 `@rundo/sdk/node`。

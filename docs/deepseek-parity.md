@@ -4,14 +4,14 @@
 
 ## Master Spec 对照：生产路径、合成验收和真实账号分开记
 
-当前证据基线为 [Rundo 7d584f4](https://github.com/joypodz/Rundo/commit/7d584f42e639a6949eaa3e67ad6098d679b14025)。下表中的「生产路径」指正式代码经合成输入验证，不表示接通过真实账号。总体缺口见 [交付检查表](v22-acceptance-checklist.md)。
+当前证据基线为 [Rundo 2da90e2](https://github.com/joypodz/Rundo/commit/2da90e259791d2d4119396b3071f075b66d671cd)。下表中的「生产路径」指正式代码经合成输入验证，不表示接通过真实账号。总体缺口见 [交付检查表](v22-acceptance-checklist.md)。
 
 | 用户能做什么 | DeepSeek 公开原型 | Rundo 当前证据 | 尚未证实 |
 |---|---|---|---|
 | 在后台执行时继续接单，断连后找回原任务 | [监督面板](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/005-panel.md)区分人工待办、运行状态和历史。 | [生产聊天页的合成浏览器验收](https://github.com/joypodz/Rundo/commit/ef9021d4f5f26c96df3f08b5dbcf8eed1caf7a26)：回执丢失后，同一已授权标签页可刷新并核对原任务，不自动重提。 | 不把回执当作执行结果；真实账号和主会话时延目标未验收。 |
 | 补充要求时不丢消息，也不重复执行 | [执行规范](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/003-execution.md#L98-L116)把进入执行步骤与随后报告或结束作为处理证据；仅投递不代表已处理。 | [生产 ACP 合成回归](https://github.com/joypodz/Rundo/commit/4d2a56a7d153e7acd95068b310e683c6a35643d7)：排队补充遇限流时保持未确认，旧批准不能用于接班任务；接班须另行审批。 | 尚无跨 IM 原线程补充与终态结算并发的持久化验收；ACP 插入回执不表示 Worker 已考虑该消息。 |
-| 从 IM 发起工作，在原线程收到结果 | 公开原型可接 GitHub 和飞书，并把结果带回原会话。 | [飞书合成验收](https://github.com/joypodz/Rundo/commit/ed4a0c3e4e97e1a79c90e80c6c6e32294750f5f2)：渠道确认新回复属于原线程后才记投递成功。 | 原线程出站约束不等于跨 IM 入站合流；官方飞书 SDK 接线、卡片合并刷新、超限附件和真实账户仍需分别验收。 |
-| 选择本机 Agent | 原型与 DeepSeek Harness 集成；Rundo 把任务账本和执行协议分开。 | [Qoder 启动验收](https://github.com/joypodz/Rundo/commit/7d584f42e639a6949eaa3e67ad6098d679b14025)：统一开发入口附加 `--acp`；合成 UI 验证版本不符不会当作登录失败或静默降级。 | 固定版本实机隔离探测未收到握手；真实 Qoder 会话及生产模型、推理档位选择未验收。 |
+| 从 IM 发起工作，在原线程收到结果 | 公开原型可接 GitHub 和飞书，并把结果带回原会话。 | [飞书合成验收](https://github.com/joypodz/Rundo/commit/ed4a0c3e4e97e1a79c90e80c6c6e32294750f5f2)：渠道确认新回复属于原线程后才记投递成功。 | 追加验收已有[飞书 SDK 的固定出站调用](../tests/integration/feishu-sdk-status.test.ts)、[400 ms 卡片合并](../tests/integration/feishu-live-card.test.ts)和[超 4000 字符时的登录下载链接](../tests/integration/feishu-result-file.test.ts)覆盖。仍缺真实飞书账号和自然语言跨 IM 合流验收。 |
+| 选择本机 Agent | 原型与 DeepSeek Harness 集成；Rundo 把任务账本和执行协议分开。 | [Qoder 启动验收](https://github.com/joypodz/Rundo/commit/7d584f42e639a6949eaa3e67ad6098d679b14025)：统一开发入口附加 `--acp`；合成 UI 验证版本不符不会当作登录失败或静默降级。 | 固定版本实机隔离探测未收到握手；真实 Qoder 会话及真实账号上的模型/推理档位仍待验收；[本机直连 Web 选择](v22-acceptance-checklist.md#本机-acp-模型与推理选择)已有生产接线和合成覆盖。 |
 
 ### 下一项验收：结算边界上的同线程补充
 
