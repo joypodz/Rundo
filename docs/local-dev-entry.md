@@ -19,6 +19,7 @@
 
 - 仅需通过适配器运行：`pnpm dev --driver=codex`。由适配器选择其运行端；官方安装默认使用其依赖的 Codex。
 - 已有自己的 Codex：`pnpm dev --driver=codex --codex-path "$(command -v codex)"`。该文件必须已安装且可执行。启动器将物理路径和文件身份绑定到本次私有登记，只向所选 ACP 子进程设置 `CODEX_PATH`；不会继承整个 shell 环境。更新/替换该文件后须重新启动和核对，不降级使用其他版本。
+- Homebrew 等安装方式可能通过符号链接提供 `codex`。Rundo 检查链接的实际目标，也检查其上级目录；若报告目录允许组内或其他用户写入，不用为了 Rundo 修改 Homebrew 权限。只验收网页流程时，去掉 `--codex-path`，并取消 `RUNDO_DEV_CODEX_PATH`（若已设置），运行 `pnpm dev --driver=codex`。这让适配器选择版本，并不验证指定的 Homebrew Codex。
 - 适配器在自定义位置：`pnpm dev --driver=codex --adapter /absolute/path/to/dist/index.js`；可与 `--codex-path` 并用。显式选择的 JS 是你信任的入口；第三方代码是否遵循 CODEX_PATH 由该适配器决定，Rundo 不会将其当作官方实现。普通 ACP 进程用 `--driver=custom --adapter /absolute/path/to/program`，Qoder 使用 `--driver=qoder` 加 `--adapter` 自动附加 `--acp`。
 - 自动发现、只读自检、登录与执行分别是四个动作。没有真实账号的 CI 使用 Fake/仿真 stdio；Web 取得单次登录链接也不代表真实 Agent 已授权、已运行或可计费。只有用户批准任务后收到归属于这次任务的真实回复，才算真实接入。
 - 无登记且未找到可信适配器时，交互终端里的默认 `pnpm dev` 打印 127.0.0.1 的只读接入指南（`o` 打开、`q` 或 Ctrl+C 退出）。页面只提供通用说明，不含主机路径、令牌、输入框或执行接口；不创建临时工作区/账本，不监听安装状态。配置好后重新运行 `pnpm dev`。无 TTY 的默认模式报告缺失并退出；显式 `pnpm dev --guide` 可在同一台机器预览指南，以 `ready:false` 输出链接，Ctrl+C/SIGTERM 停止。明确选择 Fake 仅用于界面测试。

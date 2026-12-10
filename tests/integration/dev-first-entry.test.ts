@@ -1,6 +1,6 @@
 import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {lstat,mkdir,mkdtemp,readFile,readdir,realpath,rm,symlink,writeFile} from 'node:fs/promises';
+import {chmod,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -27,6 +27,25 @@ it.skipIf(!process.getuid)('clean checkout, native-only, no-TTY and broken regis
     await mkdir(join(home,'.rundo'),{mode:0o700});await writeFile(join(home,'.rundo','server.json'),'broken',{mode:0o600});
     await expect(run('--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('CONFIG_JSON')});
     expect((await run('--driver=fake','--doctor')).stdout).toContain('显式选择 Fake');
+  }finally{await rm(home,{recursive:true,force:true});}
+},24000);
+
+it.skipIf(!process.getuid)('distinguishes a shared writable real parent from a broken link or non-executable Codex',async()=>{
+  const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-codex-path-')));
+  try{
+    const bin=join(home,'bin'),prefix=join(home,'prefix'),cask=join(prefix,'Caskroom');
+    await mkdir(bin);await mkdir(cask,{recursive:true});
+    const codex=join(cask,'codex'),alias=join(bin,'codex');
+    await writeFile(codex,'exit 99',{mode:0o700});await symlink(codex,alias);
+    const check=(...flags:string[])=>exec(process.execPath,[entry,'--driver=codex','--codex-path',alias,...flags],
+      {env:{PATH:bin,HOME:home,TMPDIR:home,LANG:'C.UTF-8'},timeout:8000});
+    await chmod(prefix,0o775);
+    for(const flags of [[],['--doctor']])await expect(check(...flags)).rejects.toMatchObject({code:1,
+      stderr:expect.stringMatching(/上级目录允许组内或其他用户写入.*没有回退到内置 Codex/)});
+    await chmod(prefix,0o755);await chmod(codex,0o600);
+    await expect(check('--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('无权执行')});
+    await rm(codex);
+    await expect(check('--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('符号链接的目标不存在')});
   }finally{await rm(home,{recursive:true,force:true});}
 },24000);
 

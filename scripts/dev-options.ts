@@ -4,7 +4,7 @@ import {access, lstat, realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter,dirname,isAbsolute,join} from 'node:path';
-import {pinCodexFile,type CodexLaunch} from '../packages/agent-drivers/src/node/codex-launch.ts';
+import {CodexPathError,pinCodexFile,type CodexLaunch} from '../packages/agent-drivers/src/node/codex-launch.ts';
 import {findInstalledCodexAdapter} from '../apps/cli/src/commands/try-codex.ts';
 import {trustedAdapterAncestors} from '../apps/cli/src/commands/codex-adapter-install.ts';
 import {LocalModelChat} from '../apps/server/src/gateway/model-chat.ts';
@@ -77,8 +77,11 @@ async function hasNativeCodex(path:string){
 }
 export async function probeDevCodex(entry?:string,native?:string,env=process.env,home=homedir()){
   const pin=(path:string,role:'adapter'|'native')=>{
-    try{return pinCodexFile(path,role);}catch{throw new DevUsage(role==='native'?'指定的 Codex 可执行文件无效。请检查 --codex-path 或 RUNDO_DEV_CODEX_PATH；没有回退到内置 Codex。':
-      '指定的 Codex ACP 入口无效。--adapter 应指向可信的已安装适配器 JS 入口，不是 codex 命令；没有改选其他适配器。');}
+    try{return pinCodexFile(path,role);}catch(error){
+      const reason=error instanceof CodexPathError?error.message:'未能验证文件';
+      throw new DevUsage(role==='native'?`指定的 Codex 未通过检查：${reason}。没有回退到内置 Codex。若只想验证网页流程，请移除 --codex-path 和 RUNDO_DEV_CODEX_PATH，再运行 pnpm dev --driver=codex。`:
+        `指定的 Codex ACP 入口未通过检查：${reason}。--adapter 应指向可信的已安装适配器 JS 入口，不是 codex 命令；没有改选其他适配器。`);
+    }
   };
   const nativePin=native===undefined?undefined:pin(native,'native');
   const found=entry??await findInstalledCodexAdapter(env.PATH??'',home);
