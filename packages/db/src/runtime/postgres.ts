@@ -1,3 +1,4 @@
+import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
 import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
@@ -280,6 +281,14 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       return receipt;
     });
   }
+  async recentFailedRetries(who:Principal,scope:AcpEnrollment,after:string){
+    return this.#db.transaction(async tx=>(await tx.query<{id:string}>(retryCandidatesSql('rundo_runtime_'),
+      [who.tenant,who.actor,scope.workspace,scope.configurationRevision,after,await this.#now(tx)])).rows.map(r=>r.id));
+  }
+  async #hasRepeatedFailure(tx:Query,who:Principal,id:string,scope:AcpEnrollment){
+    const params=failedAttemptKey(who,id,scope);
+    return !!params&&verifiedFailurePair((await tx.query(repeatedFailureSql('rundo_runtime_'),[...params])).rows,this.#clock());
+  }
   async recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
     return (await this.#db.query<{id:string}>(recentRateLimitSql('rundo_runtime_',due),
       [who.tenant,who.actor,driver,revision,since])).rows.map(row=>row.id);
@@ -299,6 +308,8 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       if(!validHandoffPlan(who,plan))return;
       const source=await this.#get(tx,who,plan.fromSessionId,lock);
       if((await tx.query('SELECT 1 FROM rundo_runtime_acp_retry_links WHERE source_id=$1',[plan.fromSessionId])).rows.length)return;
+      if(plan.reason==='repeated-failure'&&(!authority.retiredOnly||!await this.#hasRepeatedFailure(tx,who,plan.fromSessionId,
+        {workspace:plan.scope.workspace,configurationRevision:plan.sourceConfigurationRevision})))return;
       if(!source||source.thread!==plan.scope.threadId||source.externalId!==plan.fromAttemptId||
         source.approval.state!=='approved')return;
       const workspace=(await tx.query<{workspace:string}>(

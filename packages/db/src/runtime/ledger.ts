@@ -1,3 +1,4 @@
+import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
 import {acpRetryMigration,existingRetrySql,matchesRetryReview,replayRetry,retryWrites,type AcpRetryInspection,type AcpRetryReview} from './acp-retry.ts';
 import {failedAttemptKey,failedAttemptSql,projectFailedAcpAttempt} from './failed-acp-attempt.ts';
 import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
@@ -304,6 +305,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       return receipt;
     });
   }
+  recentFailedRetries(who:Principal,scope:AcpEnrollment,after:string){
+    return this.#tx(()=>this.#db.prepare(retryCandidatesSql('runtime_'))
+      .all(who.tenant,who.actor,scope.workspace,scope.configurationRevision,after,this.#now()).map(r=>String(r.id)));
+  }
+  #hasRepeatedFailure(who:Principal,id:string,scope:AcpEnrollment){
+    const params=failedAttemptKey(who,id,scope);
+    if(!params)return false;
+    const followups=!!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runtime_followups'").get();
+    return verifiedFailurePair(this.#db.prepare(repeatedFailureSql('runtime_',followups)).all(...params),this.#clock());
+  }
   recentAcpRateLimits(who:Principal,driver:string,revision:string,since:number,due:boolean){
     return this.#db.prepare(recentRateLimitSql('runtime_',due)).all(who.tenant,who.actor,driver,revision,since)
       .map(row=>String(row.id));
@@ -321,7 +332,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   handoffPort(principal:Principal,authority:HandoffAuthority):HandoffPort{
     const who=Object.freeze({...principal});
     const sourceFor=(plan:HandoffPlan)=>{
-      if(!validHandoffPlan(who,plan))return;
+      if(!validHandoffPlan(who,plan)||plan.reason==='repeated-failure'&&(!authority.retiredOnly||
+        !this.#hasRepeatedFailure(who,plan.fromSessionId,{workspace:plan.scope.workspace,
+          configurationRevision:plan.sourceConfigurationRevision})))return;
       if(this.#db.prepare('SELECT 1 FROM runtime_acp_retry_links WHERE source_id=?').get(plan.fromSessionId))return;
       const source=this.get(who,plan.fromSessionId),node=this.sessionNode(who,plan.fromSessionId),approval=source?.approval;
       if(!source||!node||node.workspace!==plan.scope.workspace||source.thread!==plan.scope.threadId||

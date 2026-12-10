@@ -5,6 +5,7 @@ import type {FailedAcpAttempt} from './failed-acp-attempt.ts';
 
 export type AcpRetryInspection=Readonly<{proof:FailedAcpAttempt}&(
   {kind:'existing';receipt:AcpRetryReceipt}|{kind:'ready';text:string;selection:AcpSelectionV1})>;
+export const retryApprovalMs=180_000;
 type Prefix='runtime_'|'rundo_runtime_';
 export type AcpRetryReview=Readonly<{
   action:'prepare-new-approval';approvalId:string;actionDigest:string;externalId:string;retirementId:string;
@@ -44,7 +45,7 @@ export function replayRetry(row:Record<string,unknown>,proof:FailedAcpAttempt):A
 /** Called in the same write transaction as the scoped failure re-read. Reuse the *effective* approved
  * prompt, not a fresh expansion of rules. The new model pin and approval use the normal launch digest. */
 export function retryWrites(p:Prefix,proof:FailedAcpAttempt,text:string,selection:AcpSelectionV1,now:number){
-  const taskId=randomUUID(),approvalId=randomUUID(),expiresAt=now+180_000;
+  const taskId=randomUUID(),approvalId=randomUUID(),expiresAt=now+retryApprovalMs;
   const who={tenant:proof.tenant,actor:proof.owner},binding=JSON.stringify(selection);
   const digest=explicitStartDigest(who,taskId,text,proof.workspace,approvalId,expiresAt,binding);
   type Statement=readonly [string,(string|number)[]];

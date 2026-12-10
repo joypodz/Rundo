@@ -5,10 +5,11 @@ import type {Task} from '@rundo/db';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
 import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from '../runtime/handoff-acp-worker.ts';
 
-type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'|'flagCancel'|'recentAcpRateLimits'>;
+type Methods=Pick<SqliteRuntimeLedger,'get'|'acpRetirement'|'readOutput'|'handoffRevision'|'handoffLink'|'handoffPort'|'flagCancel'|'recentAcpRateLimits'|'recentFailedRetries'>;
 type Store={ [K in keyof Methods]:(...args:Parameters<Methods[K]>)=>ReturnType<Methods[K]>|Promise<ReturnType<Methods[K]>> };
 export type ManualHandoffRegistration=Readonly<{
   rateLimitTarget?:string;
+  repeatedFailureTarget?:string;
   targets:readonly Readonly<{id:string;label:string}>[];
   /** Current attested policy for the old configuration, never inferred from the user request. */
   source(scope:HandoffScope,revision:string):Readonly<{agentId:string;access:HandoffAccess}>|undefined;
@@ -39,8 +40,9 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       !profileId.test(t.id)||typeof t.label!=='string'||t.label.length<1||t.label.length>64||
       /[\x00-\x1f\x7f]/.test(t.label))||typeof manual.source!=='function')throw Error('接班登记配置无效');
   const targets=configured.map(t=>Object.freeze({id:t.id,label:t.label}));
-  const autoTarget=manual.rateLimitTarget;
-  if(autoTarget&&!targets.some(t=>t.id===autoTarget))throw Error('自动接班目标未登记');
+  const autoTarget=manual.rateLimitTarget,repeatedTarget=manual.repeatedFailureTarget;
+  let failureCursor='';
+  if([autoTarget,repeatedTarget].some(id=>id!==undefined&&!targets.some(t=>t.id===id)))throw Error('自动接班目标未登记');
   const drafts=new Map<string,Draft>();
   const sourcePolicy=manual.source;
   let closed=false;
@@ -111,10 +113,12 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
     return old.task.state==='failed'&&old.task.cancelPending===0&&typeof at==='number'&&
       at<=now&&at>now-rateLimitReviewMs;
   }
-  async function draftFor(who:Principal,id:string,requested:Selection,automatic=false){
+  async function draftFor(who:Principal,id:string,requested:Selection,reason:'manual'|'repeated-failure'|'provider-unavailable'='manual'){
     const old=await retired(who,id);
     if(!old||await store.handoffLink(who,id,registration.driverId,'next')||requested.targetAgentId===old.source.agentId)return;
-    if(automatic&&(!hasFreshRateLimit(old)||requested.targetAgentId!==autoTarget))return;
+    if(reason==='provider-unavailable'&&(!hasFreshRateLimit(old)||requested.targetAgentId!==autoTarget))return;
+    if(reason==='repeated-failure'&&(requested.targetAgentId!==repeatedTarget||old.task.state!=='failed'||
+      old.task.cancelPending!==0||old.proof.rateLimitedAt!==undefined))return;
     const selected=approvedTarget(old.proof.scope,requested.targetAgentId),sourceRevision=await store.handoffRevision(who,id);
     if(!selected||sourceRevision===undefined)return;
     const ids=requested.artifactIds??[];
@@ -125,8 +129,9 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
     const references=chosen.filter(item=>item!==undefined);
     // Only acknowledged user-visible output. Never import the old prompt, raw tools, or private files.
     const chunks=await store.readOutput(who,id,0);
-    const publicSummary=chunks.length?chunks.map(chunk=>chunk.text).join('').slice(0,2400):old.task.summary??'';
-    const request:HandoffRequest={requestId:randomUUID(),reason:automatic?'provider-unavailable':'manual',source:{scope:old.proof.scope,sessionId:id,
+    const publicSummary=chunks.length?chunks.map(chunk=>chunk.text).join('').slice(0,2400):
+      reason==='repeated-failure'?'原任务及单独审批的重试均已失败并退出，没有已确认的会话输出。':old.task.summary??'';
+    const request:HandoffRequest={requestId:randomUUID(),reason,source:{scope:old.proof.scope,sessionId:id,
       agentId:old.source.agentId,configurationRevision:old.configurationRevision,attemptId:old.proof.attemptId,
       revision:sourceRevision,access:old.source.access,publicSummary,artifacts:references.map(({id,sha256})=>({id,sha256}))},target:{
       scope:old.proof.scope,agentId:selected.enrolled.agentId,configurationRevision:selected.enrolled.revision,
@@ -168,6 +173,7 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
           enforcedAccess:selected.enrolled.enforcedAccess}};
       },
       async retire(){
+        if(admit&&!await admit(old.task))return;
         const proof=await store.acpRetirement(who,id);
         return proof?.receiptId===draft.receiptId?proof:undefined;
       },
@@ -184,8 +190,23 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       if(closed)break;
       const task=await store.get(who,id);
       if(!task||!await admit(task))continue;
-      const prepared=await draftFor(who,id,{targetAgentId:autoTarget,nextInstruction:continueUnfinished},true);
+      const prepared=await draftFor(who,id,{targetAgentId:autoTarget,nextInstruction:continueUnfinished},'provider-unavailable');
       // This is a proposal, not a dispatch. No generic claim or source approval can start it.
+      if(prepared)await commitDraft(who,id,prepared.draft,admit);
+    }
+  }
+  async function proposeRepeatedFailureHandoffs(who:Principal,enrollment:{workspace:string;configurationRevision:string},
+    admit:(task:Task)=>Promise<boolean>){
+    if(closed||!repeatedTarget||ordinaryDriver!=='local-acp')return;
+    const candidates=await store.recentFailedRetries(who,enrollment,failureCursor);
+    failureCursor=candidates.length===8?candidates[candidates.length-1]!:'';
+    for(const id of candidates){
+      if(closed)break;
+      const task=await store.get(who,id);
+      if(!task||!await admit(task))continue;
+      const prepared=await draftFor(who,id,{targetAgentId:repeatedTarget,nextInstruction:continueUnfinished},'repeated-failure');
+      // The owner opted into a *proposal*, not an alternate prompt. The DB checks both
+      // linked approvals and both process exits again in the successor-creation transaction.
       if(prepared)await commitDraft(who,id,prepared.draft,admit);
     }
   }
@@ -205,5 +226,5 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
       return undefined;
     }
   }
-  return Object.freeze({phase,stop,catalog,preview,submit,coolingDown,proposeRateLimitHandoffs,close(){closed=true;drafts.clear();}});
+  return Object.freeze({phase,stop,catalog,preview,submit,coolingDown,proposeRateLimitHandoffs,proposeRepeatedFailureHandoffs,close(){closed=true;drafts.clear();}});
 }

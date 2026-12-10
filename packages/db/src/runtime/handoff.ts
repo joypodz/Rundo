@@ -179,7 +179,7 @@ export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLau
 }
 
 export type HandoffLaunchInput=Readonly<{
-  pin:HandoffLaunchPin;instruction:string;automaticProviderReview?:true;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
+  pin:HandoffLaunchPin;instruction:string;automaticProviderReview?:true;repeatedFailureReview?:true;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
 }>;
 
 /** Worker-only read of the sealed payload. Artifact content and paths never enter this envelope. */
@@ -196,7 +196,8 @@ export function approvedLaunchInput(row:LaunchRow|undefined,now:number):HandoffL
     refs.push(Object.freeze({id:ref.id,sha256:ref.sha256}));
   }
   return Object.freeze({pin,instruction:row.instruction,
-    ...(reason==='provider-unavailable'?{automaticProviderReview:true as const}:{}),context:Object.freeze({summary,artifacts:Object.freeze(refs)})});
+    ...(reason==='provider-unavailable'?{automaticProviderReview:true as const}:{}),
+    ...(reason==='repeated-failure'?{repeatedFailureReview:true as const}:{}),context:Object.freeze({summary,artifacts:Object.freeze(refs)})});
 }
 
 export type {LaunchRow};

@@ -82,6 +82,11 @@ it.skipIf(skip)('opts in one distinct native target without accepting a guessed 
   const setup=await enrollLocalRuntime(config);
   try{
     expect(setup.handoffTarget?.manual?.targets).toEqual([{id:'alternate',label:'Alternate ACP'}]);
+    expect(setup.handoffTarget?.manual?.repeatedFailureTarget).toBeUndefined();
+    const enabled=await enrollLocalRuntime({...config,handoff:{...config.handoff,onRepeatedFailure:'review'}});
+    try{expect(enabled.handoffTarget?.manual?.repeatedFailureTarget).toBe('alternate');}
+    finally{enabled.close();}
+    await expect(enrollLocalRuntime({...config,handoff:{...config.handoff,onRepeatedFailure:'start'}})).rejects.toMatchObject({code:'CONFIG_FIELDS'});
     const scope={tenant:config.tenant,owner:config.owner,workspace:config.agent.workspace,threadId:'direct'};
     const revision=setup.handoffSource!.configurationRevision;
     expect(setup.handoffTarget?.manual?.source(scope,revision)).toEqual({agentId:'local-acp',access:'unrestricted'});

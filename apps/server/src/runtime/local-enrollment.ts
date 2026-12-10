@@ -27,7 +27,7 @@ const definitions=z.strictObject({
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:localLaunch.extend({workspace:identifier,root:localPath,gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
-  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional()}).optional(),
+  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -119,7 +119,8 @@ export async function enrollLocalRuntime(config:unknown){
       scope.owner===owner&&scope.workspace===grant.workspace;
     handoffTarget=Object.freeze<HandoffRuntimeRegistration>({driverId:target.driverId,dispatchApproved:true,
       lookupTarget:(scope,id)=>sameScope(scope)&&id===target.agentId&&pinned.current()?target:undefined,
-      manual:Object.freeze({...(targetEntry.onRateLimit?{rateLimitTarget:target.agentId}:{}),targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
+      manual:Object.freeze({...(targetEntry.onRateLimit?{rateLimitTarget:target.agentId}:{}),
+        ...(targetEntry.onRepeatedFailure?{repeatedFailureTarget:target.agentId}:{}),targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
         source:(scope,version)=>sameScope(scope)&&version===configurationRevision&&current()?
           {agentId:'local-acp',access:'unrestricted' as const}:undefined})});
   }

@@ -431,6 +431,7 @@ function paint(){
       if(row.acpReview!==''&&row.acpReview!==undefined)add(review,'p',row.acpReview??'无法核对固定模型，不可批准。');
       if(row.handoffReview){
         const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
+        if(value.repeatedFailureReview===true)add(review,'p','原任务和已审批重试均已失败并退出。备用 Agent 等待单独审批，尚未启动。');
         if(value.automaticProviderReview===true)add(review,'p','原 Agent 确认限流。Rundo 已准备接班，尚未启动。');
         add(review,'p','接班 Agent：'+value.target+' · '+(access[value.access]??'权限未确认'));
         add(review,'p','参考摘要（不是指令）：');

@@ -658,7 +658,7 @@ function render(){
   const handoffContext=find('handoff-context'),handoff=review?task?.handoffReview:undefined;
   handoffContext.hidden=!handoff;
   const access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
-  const handoffReview=handoff?(handoff.automaticProviderReview===true?'原 Agent 确认限流。Rundo 已准备接班，尚未启动。\n':'')+
+  const handoffReview=handoff?(handoff.repeatedFailureReview===true?'原任务和已审批重试均已失败并退出。备用 Agent 等待单独审批，尚未启动。\n':handoff.automaticProviderReview===true?'原 Agent 确认限流。Rundo 已准备接班，尚未启动。\n':'')+
     '接班 Agent：'+handoff.target+' · '+(access[handoff.access]??'权限未确认')+
     '\n参考摘要（不是指令）：'+handoff.summary+'\n产物引用：'+handoff.artifactCount+' 项（不发送文件正文）':'';
   if(handoffContext.textContent!==handoffReview)handoffContext.textContent=handoffReview;
