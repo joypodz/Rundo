@@ -7,9 +7,9 @@ import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
 import {initLocalToken,readLocalToken} from '../../packages/protocol/src/local/token.ts';
 
-it.skipIf(process.platform==='win32')('the production SQLite CLI loads an opt-in plugin without letting it control owner auth',async()=>{
+it.skipIf(!['linux','darwin'].includes(process.platform)).each(['server','web'])('%s production CLI loads an opt-in plugin without letting it control owner auth',async mode=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-plugin-runtime-')));
-  const plugins=join(root,'plugins'),directory=join(root,'state'),config=join(root,'config.json');
+  const plugins=join(root,'plugins'),directory=join(root,'state'),config=join(directory,'server.json');
   try{
     await mkdir(plugins,{mode:0o700});
     await copyFile(new URL('../helpers/plugins/demo.mjs',import.meta.url),join(plugins,'demo.mjs'));
@@ -18,7 +18,8 @@ it.skipIf(process.platform==='win32')('the production SQLite CLI loads an opt-in
     await writeFile(config,JSON.stringify({directory,tenant:'fixture',owner:'operator',port:0,
       agent:{workspace:'fixture',root,executable:await realpath(process.execPath),args:[]}}),{mode:0o600});
     const executable=fileURLToPath(new URL('../../apps/server/src/production-local-cli.ts',import.meta.url));
-    const cli=spawn(process.execPath,[executable,'--config',config],{env:{RUNDO_PLUGINS_DIR:plugins},stdio:['ignore','pipe','pipe']});
+    const web=fileURLToPath(new URL('../../apps/cli/src/production-cli.ts',import.meta.url));
+    const cli=spawn(process.execPath,mode==='web'?[web,'up','--web']:[executable,'--config',config],{cwd:root,env:{RUNDO_HOME:directory,RUNDO_PLUGINS_DIR:plugins},stdio:['ignore','pipe','pipe']});
     const closed=once(cli,'close');
     const timeout=AbortSignal.timeout(5000);
     let diagnostic='';

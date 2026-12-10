@@ -2,7 +2,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {loadLocalRuntimeConfig} from '@rundo/protocol/runtime-config-file';
 import {parseRuntimeEnvironment} from '@rundo/protocol/runtime-environment';
-import {loadRundoPlugins} from '@rundo/sdk/node';
+import {inspectPluginInventory} from './plugin-inventory.ts';
 import {startHostedPluginRuntime} from './hosted-plugin.ts';
 import {inspectPrivateRuntimeDb,startLocalRuntime} from './local.ts';
 import {enrollLocalRuntime} from './local-enrollment.ts';
@@ -36,7 +36,7 @@ export async function readWebStartup(path?:string){
 export async function startRegisteredDev(browser:ReturnType<typeof createDevBrowserAccess>,port?:number){
   const {config,environment,env}=await readWebStartup();
   return startLocalRuntime(port===undefined?config:{...config,port},
-    await startupStep('PLUGINS',()=>loadRundoPlugins(env)),environment.dbUrl,undefined,browser);
+    await startupStep('PLUGINS',()=>inspectPluginInventory(env)),environment.dbUrl,undefined,browser);
 }
 
 /** Read only the registered setup and SQLite metadata. No Agent probe or listener. */
@@ -58,7 +58,7 @@ export async function runLocalWebCommand(command:
   try{
     const {config,env,environment}=await readWebStartup(command.path);
     const handle=command.kind==='plugin'?await startHostedPluginRuntime(config,environment.dbUrl,env):
-      await startLocalRuntime(config,await startupStep('PLUGINS',()=>loadRundoPlugins(env)),environment.dbUrl);
+      await startLocalRuntime(config,await startupStep('PLUGINS',()=>inspectPluginInventory(env)),environment.dbUrl);
     try{
       // Report only loopback URLs. The credential and registered paths never leave the host.
       const chat=command.kind==='registered'&&command.chat?{chat:handle.url+'/chat'}:{};
