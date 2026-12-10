@@ -1,3 +1,5 @@
+import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
+import {acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,type HandoffPlan,type HandoffRetirement,type HandoffPort} from '@rundo/core';
 import {postgresRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
@@ -28,7 +30,7 @@ const key=(who:Principal,id:string)=>[who.tenant,who.actor,id];
 const delay=2000;
 const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type RuntimeRoot=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_tasks (
 );
 CREATE INDEX IF NOT EXISTS rundo_runtime_due ON rundo_runtime_tasks(driver_id,retry_at);
 ${intakeReceiptsMigration('rundo_runtime_')}
+${acpSelectionMigration('rundo_runtime_')}
     ${feishuReviewsMigration('rundo_runtime_')}
 ${postgresHandoffMigration}
 ${acpRetirementMigration('rundo_runtime_')}
@@ -463,6 +466,28 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         AND thread='direct' AND message_id=$3 AND driver_id=$4`,[who.tenant,who.actor,messageId,driverId])).rows[0]?.id;
   }
   get(who:Principal,id:string){return this.#get(this.#db,who,id);}
+  async #selectedClaim(tx:Query,who:Principal,task:Task){
+    const {rows}=await tx.query<{workspace:string|null;revision:string|null;binding:string|null;successor:string|null}>(`
+      SELECT w.workspace,s.revision,s.binding,h.successor_id AS successor FROM rundo_runtime_tasks t
+      LEFT JOIN rundo_runtime_task_workspaces w ON w.task_id=t.id
+      LEFT JOIN rundo_runtime_acp_selections s ON s.task_id=t.id
+      LEFT JOIN rundo_runtime_handoffs h ON h.successor_id=t.id
+      WHERE t.tenant=$1 AND t.actor=$2 AND t.id=$3`,key(who,task.id));
+    const row=rows[0];
+    if(!row)throw invalid();
+    if(row.binding===null&&!directLocalAcp(task.driverId,task))return;
+    if(row.binding!==null){
+      if(row.successor||row.workspace===null)throw invalid();
+      return {claim:readSelectedClaim(who,task,row.workspace,row.binding,row.revision),workspace:row.workspace};
+    }
+    // Preserve legacy default approvals, but never silently downgrade a lost explicit selection.
+    if(!row.successor&&task.approval&&task.approval.actionDigest!==createHash('sha256').update(JSON.stringify([
+      task.id+'-start',who.tenant,who.actor,task.driverId,task.text,task.approval.id])).digest('hex'))throw invalid();
+  }
+  async acpSelectionForReview(who:Principal,id:string){
+    const task=await this.get(who,id);
+    return task?(await this.#selectedClaim(this.#db,who,task))?.claim.selection:undefined;
+  }
   async #memoryRules(tx:Query,who:Principal,workspace:string){
     if((workspace!==ownerGlobalRuleScope&&!workspaceName.test(workspace)))throw invalid();
     return (await tx.query<{id:string;body:string}>(`SELECT id,body FROM rundo_runtime_memories
@@ -493,6 +518,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   }
   receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RuntimeRoot={workspace:'default',mode:'direct'}){
     if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000||!workspaceName.test(session.workspace)||session.mode!=='direct')throw invalid();
+    // Capture caller-owned fields before the first asynchronous database operation.
+    who={...who};event={...event};session={...session};
+    const sealed=sealAcpSelection(session.acpSelection,driverId,event,session.mode),binding=sealed?.json;
     const withMemories=session.applyMemories===true;
     if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw invalid();
     const memoryInput=withMemories?createHash('sha256').update(JSON.stringify(['memory-input',session.workspace,event.text])).digest('hex'):null;
@@ -511,7 +539,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         if(old.actor!==who.actor||!sameInput||old.driverId!==driverId||
           old.workspace!==null&&old.workspace!==session.workspace)throw invalid();
         const task=await this.#get(tx,who,old.id);
-        if(!task)throw invalid();
+        if(!task||JSON.stringify((await this.#selectedClaim(tx,who,task))?.claim.selection)!==binding)throw invalid();
         return {task,duplicate:true};
       };
       // Reuse a receipt without reselecting mutable preferences. An exact replay can
@@ -538,7 +566,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       }
       if(memoryInput)await tx.query('INSERT INTO rundo_runtime_memory_submission VALUES($1,$2)',[id,memoryInput]);
       const approvalId=randomUUID();
-      const digest=createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
+      const digest=binding?explicitStartDigest(who,id,text,session.workspace,approvalId,now+ttl,binding):
+        createHash('sha256').update(JSON.stringify([hold,who.tenant,who.actor,driverId,text,approvalId])).digest('hex');
+      if(sealed)await tx.query('INSERT INTO rundo_runtime_acp_selections(task_id,revision,binding) VALUES($1,$2,$3)',[id,sealed.revision,sealed.json]);
       await tx.query("INSERT INTO rundo_runtime_approvals VALUES($1,$2,$3,$4,'pending')",[approvalId,id,digest,now+ttl]);
       if(session.intakeNotice)await tx.query("INSERT INTO rundo_runtime_intake_receipts VALUES($1,$2,$3,'pending')",
         [id,session.intakeNotice,now+intakeReceiptTtl]);
@@ -555,6 +585,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const gate=task.approval;
       if(!['approve','reject'].includes(input.decision)||gate.id!==input.approvalId||gate.actionDigest!==input.actionDigest)throw invalid();
       const desired=input.decision==='approve'?'approved':'rejected';
+      if(desired==='approved')await this.#selectedClaim(tx,who,task);
       if(gate.state===desired)return task;
       if(task.state!=='queued'||gate.state!=='pending'||gate.expiresAt<=now)throw invalid();
       await tx.query('UPDATE rundo_runtime_approvals SET state=$2 WHERE task_id=$1',[id,desired]);
@@ -576,20 +607,35 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       await this.#expire(tx,who,id);return true;
     });
   }
-  begin(who:Principal,id:string){
+  async begin(who:Principal,id:string){
+    return await this.#begin(who,id)===true;
+  }
+  async beginSelectedAcp(who:Principal,id:string,enrollment:AcpEnrollment){
+    if(!enrollment)return;
+    const result=await this.#begin(who,id,{...enrollment});
+    return typeof result==='object'?result:undefined;
+  }
+  #begin(who:Principal,id:string,enrollment?:AcpEnrollment){
+    who={...who};
     return this.#db.transaction(async tx=>{
       const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
       if(task?.state!=='queued'||task.cancelPending||task.approval.state!=='approved')return false;
       if(task.approval.expiresAt<=now){await this.#expire(tx,who,id);return false;}
+      const pin=await this.#selectedClaim(tx,who,task);
+      if(enrollment?(!pin||pin.claim.selection.configurationRevision!==enrollment.configurationRevision||
+        pin.workspace!==enrollment.workspace):Boolean(pin))return false;
       const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET state='submitting' WHERE ${scope}
         AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=rundo_runtime_tasks.id)
         AND ${spendAllowsStartSql('rundo_runtime_tasks.tenant','rundo_runtime_tasks.actor','$4')}
         AND ${handoffWorkspaceFreeSql('rundo_runtime_',true)} RETURNING id`,
         [...key(who,id),Math.floor(now/86_400_000)]);
-      return rows.length===1;
+      if(!rows.length||!pin)return rows.length===1;
+      const claimId=randomUUID();
+      if(!(await tx.query('UPDATE rundo_runtime_acp_selections SET claim_id=$1 WHERE task_id=$2 AND claim_id IS NULL RETURNING task_id',[claimId,id])).rows.length)throw invalid();
+      return Object.freeze({...pin.claim,claimId});
     });
   }
-  due(driverId:string,limit=16,acceptsNewRun=true,execution?:Readonly<{owner:Principal;localHandles?:readonly string[]}>){
+  due(driverId:string,limit=16,acceptsNewRun=true,execution?:Readonly<{owner:Principal;localHandles?:readonly string[];enrollment?:AcpEnrollment}>){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw invalid();
     return this.#db.transaction(async tx=>{
       const now=await this.#now(tx);
@@ -600,12 +646,13 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         WHERE t.driver_id=$1 AND ($6::text IS NULL OR (t.tenant=$6 AND t.actor=$7)) AND (
           (t.state='queued' AND ((a.state='approved' AND (($3 AND ${spendAllowsStartSql('t.tenant','t.actor','$5')}
             AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoffs h WHERE h.successor_id=t.id)
+            AND ${runnableAcpSelectionSql('rundo_runtime_')}
             AND ${handoffWorkspaceFreeSql('rundo_runtime_',true,'t')}) OR a.expires_at<=$2)) OR
             (a.state='pending' AND a.expires_at<=$2))) OR
-          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND ${notUnattachedHandoffSql('rundo_runtime_','t')} AND
+          (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=$2 AND ${notUnattachedHandoffSql('rundo_runtime_','t')} AND ${noUnattachedAcpSelectionSql('rundo_runtime_','t')} AND
             ($8::text[] IS NULL OR t.external_id=ANY($8::text[])))
         ) ORDER BY starts,t.retry_at,t.id LIMIT $4`,[driverId,now,acceptsNewRun,limit,Math.floor(now/86_400_000),
-          execution?.owner.tenant??null,execution?.owner.actor??null,execution?.localHandles??null])).rows;
+          execution?.owner.tenant??null,execution?.owner.actor??null,execution?.localHandles??null,execution?.enrollment?.configurationRevision??null,execution?.enrollment?.workspace??null])).rows;
     });
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
@@ -718,7 +765,37 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   async attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
     return externalKey.test(externalId)&&await this.#attach(who,id,externalId,claimId);
   }
-  #attach(who:Principal,id:string,externalId:string,claimId:string|null){
+  failUnsentSelectedAcp(who:Principal,id:string,claimId:string){
+    return this.#db.transaction(async tx=>{
+      // Take the same clock → task locks as prompt admission. The permit check must run in
+      // a new READ COMMITTED statement after waiting, not a snapshot from before the lock.
+      await this.#now(tx);
+      if((await this.#get(tx,who,id,true))?.state!=='submitting')return false;
+      return (await tx.query(`UPDATE rundo_runtime_tasks SET state=CASE WHEN cancel_pending THEN 'cancelled' ELSE 'failed' END,
+        summary='未发送任务提示：启动授权或已选设置未确认，请重新提交。' WHERE ${scope} AND state='submitting' AND external_id IS NULL
+        AND EXISTS(SELECT 1 FROM rundo_runtime_acp_selections s WHERE s.task_id=rundo_runtime_tasks.id AND s.claim_id=$4)
+        AND NOT EXISTS(SELECT 1 FROM rundo_runtime_acp_prompt_permits p WHERE p.task_id=rundo_runtime_tasks.id) RETURNING id`,[...key(who,id),claimId])).rows.length===1;
+    });
+  }
+  selectedAcpAdmission(who:Principal,id:string,claimId:string,enrollment:AcpEnrollment,consumePrompt:boolean){
+    return this.#db.transaction(async tx=>{
+      const now=await this.#now(tx),task=await this.#get(tx,who,id,true);
+      if(!task||task.state!=='submitting'||task.cancelPending!==0||task.externalId!==null||task.approval.state!=='approved'||
+        task.approval.expiresAt<=now)return false;
+      const pin=await this.#selectedClaim(tx,who,task);
+      if(!pin||pin.workspace!==enrollment.workspace||pin.claim.selection.configurationRevision!==enrollment.configurationRevision)return false;
+      const {rows}=await tx.query(`SELECT 1 FROM rundo_runtime_acp_selections s WHERE s.task_id=$1 AND s.claim_id=$2
+        AND NOT EXISTS(SELECT 1 FROM rundo_runtime_acp_prompt_permits p WHERE p.task_id=s.task_id)
+        AND ${spendAllowsStartSql('$3','$4','$5')}`,[id,claimId,who.tenant,who.actor,Math.floor(now/86_400_000)]);
+      if(!rows.length||task.approval.expiresAt<=this.#clock())return false;
+      if(consumePrompt)await tx.query('INSERT INTO rundo_runtime_acp_prompt_permits VALUES($1,$2)',[id,claimId]);
+      return true;
+    });
+  }
+  async attachSelectedAcp(who:Principal,id:string,claimId:string,externalId:string){
+    return typeof claimId==='string'&&/^[0-9a-f-]{36}$/.test(claimId)&&externalKey.test(externalId)&&await this.#attach(who,id,externalId,null,claimId);
+  }
+  #attach(who:Principal,id:string,externalId:string,claimId:string|null,selectedId:string|null=null){
     return this.#db.transaction(async tx=>{
       const {rows}=await tx.query<{cancelPending:boolean}>(`UPDATE rundo_runtime_tasks SET external_id=$4,retry_at=0,
         state=CASE WHEN cancel_pending THEN 'cancel_requested' ELSE 'running' END
@@ -726,7 +803,9 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         AND NOT EXISTS(SELECT 1 FROM rundo_runtime_handoff_launch_claims h WHERE h.successor_id=rundo_runtime_tasks.id
           AND ($5::text IS NULL OR h.claim_id<>$5 OR h.admitted=0))
         AND ($5::text IS NULL OR EXISTS(SELECT 1 FROM rundo_runtime_handoff_launch_claims h WHERE h.successor_id=rundo_runtime_tasks.id))
-        RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId,claimId]);
+        AND (($6::text IS NULL AND NOT EXISTS(SELECT 1 FROM rundo_runtime_acp_selections s WHERE s.task_id=rundo_runtime_tasks.id)) OR
+          EXISTS(SELECT 1 FROM rundo_runtime_acp_prompt_permits p WHERE p.task_id=rundo_runtime_tasks.id AND p.claim_id=$6))
+        RETURNING cancel_pending AS "cancelPending"`,[...key(who,id),externalId,claimId,selectedId]);
       if(!rows[0])return false;
       // A fast ACP turn can report before its start acknowledgement is attached.
       // Unmatched receipts cannot finalize a different execution or replace its result.
@@ -762,7 +841,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
       const now=await this.#now(tx);
       const {rows}=await tx.query(`UPDATE rundo_runtime_tasks SET retry_at=$4 WHERE ${scope} AND retry_at<=$5
         AND state IN ('submitting','running','cancel_requested')
-        AND ${notUnattachedHandoffSql('rundo_runtime_','rundo_runtime_tasks')} RETURNING id`,[...key(who,id),now+delay,now]);
+        AND ${notUnattachedHandoffSql('rundo_runtime_','rundo_runtime_tasks')} AND ${noUnattachedAcpSelectionSql('rundo_runtime_','rundo_runtime_tasks')} RETURNING id`,[...key(who,id),now+delay,now]);
       return rows.length===1;
     });
   }

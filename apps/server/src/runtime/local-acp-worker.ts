@@ -2,13 +2,17 @@ import {createHash} from 'node:crypto';
 import {AcpLocalAgentDriver,type LocalAgent,type WorkspaceGrant,type Authorization,type AcpSessionMcpBinding} from '@rundo/agent-drivers/node';
 import type {ExecutionRepository,Task} from '@rundo/db';
 import type {Principal} from '@rundo/protocol';
+import type {AcpEnrollment} from '@rundo/db';
+import {selectedAcpStarts,type SelectionStore} from './selected-acp-start.ts';
 import {ExecutionWorker} from './execution-worker.ts';
 
-type LocalBinding=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;
+type LocalBinding=Readonly<{configurationRevision?:string;agent:LocalAgent;grant:WorkspaceGrant;
   // Only a trusted configuration and an active workspace grant may authorize this.
   current:Authorization}>;
 type NodeDriverOptions=ConstructorParameters<typeof AcpLocalAgentDriver>[0];
 type Hooks=Readonly<{
+  selectedEnrollment?:AcpEnrollment;
+  mayStartSelected?(who:Principal):Promise<boolean>;
   bind(who:Readonly<Principal>,task:Readonly<Task>):Promise<LocalBinding|undefined>;
   onText:NodeDriverOptions['text'];
   onTool?:NodeDriverOptions['tool'];
@@ -22,7 +26,8 @@ type Hooks=Readonly<{
   exclusiveWorkspaceReady?:NodeDriverOptions['exclusiveWorkspaceReady'];
 }>;
 
-export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,hooks:Hooks){
+export function createLocalAcpWorker(store:ExecutionRepository&Partial<SelectionStore>,driverId:string,hooks:Hooks,clock:()=>number=Date.now){
+  const selected=selectedAcpStarts(store,hooks.selectedEnrollment,clock,hooks.mayStartSelected??(async()=>true));
   const driver=new AcpLocalAgentDriver({
     exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
     async resolve(request,actor){
@@ -43,7 +48,8 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
       const digest=createHash('sha256').update(request.prompt).digest('hex');
       const stillGranted=()=>current({owner:actor.actor,workspace:grant.workspace,taskId:task.id,
         key:request.idempotencyKey,digest});
-      return {agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
+      const selection=await selected.binding(actor,live,binding.configurationRevision,grant.workspace);
+      return {...selection,agent,grant,sessionMcp:hooks.bindSessionMcp?.(actor,task.id,stillGranted),authorize:admission=>admission.owner===actor.actor&&admission.workspace===grant.workspace&&
         admission.taskId===task.id&&admission.key===request.idempotencyKey&&admission.digest===digest&&current(admission)};
     },
     text:hooks.onText,
@@ -54,6 +60,12 @@ export function createLocalAcpWorker(store:ExecutionRepository,driverId:string,h
     reconcileResult:hooks.reconcileResult,
     finalReceipt:hooks.finalReceipt,retirementReceipt:hooks.retirementReceipt,
   });
-  const worker=new ExecutionWorker(store,driver,driverId);
-  return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,localHandles:()=>driver.localHandles(),close:()=>driver.close()});
+  const ordinary=new ExecutionWorker(store,driver,driverId);
+  const worker={async tick(who:Principal,id:string){
+    if(selected.enrollment&&await selected.handle(who,await store.get(who,id),driver,()=>driver.acceptsNewRun))return store.get(who,id);
+    return ordinary.tick(who,id);
+  },cancel:(who:Principal,id:string)=>ordinary.cancel(who,id)};
+  return Object.freeze({worker,acceptsNewRun:()=>driver.acceptsNewRun,localHandles:()=>driver.localHandles(),
+    close(){selected.close();return driver.close();}});
+
 }

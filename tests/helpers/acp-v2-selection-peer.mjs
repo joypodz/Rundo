@@ -1,5 +1,6 @@
 import {appendFileSync,existsSync} from 'node:fs';
 import {createInterface} from 'node:readline';
+import {setTimeout as pause} from 'node:timers/promises';
 
 const [scenario,log]=process.argv.slice(2),sessionId='fixture-owned-session';
 const send=fields=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...fields})+'\n');
@@ -35,7 +36,19 @@ for await(const line of createInterface({input:process.stdin})){
       if(scenario!=='clamp')effort='heavy';
       if(scenario==='revert-model'){model='fixture/a';effort='regular';}
     }else{send({id,error:{code:-32602,message:'unexpected request'}});continue;}
+    if(scenario==='flow-wait'&&params.configId==='depth')
+      while(!existsSync(log+'.release'))await pause(5);
     send({id,result:{configOptions:catalog(model,effort,scenario==='removed'?'replacement':'depth')}});
+  }else if(method==='session/prompt'&&scenario.startsWith('flow')&&params.sessionId===sessionId&&
+    /^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)&&params.prompt[0]?.text==='synthetic'){
+    if(scenario==='flow-lose-ack')process.exit(0);
+    const messageId='fixture-insertion';
+    send({id,result:{messageId}});
+    const update=update=>send({method:'session/update',params:{sessionId,update}});
+    update({sessionUpdate:'user_message',messageId});
+    update({sessionUpdate:'state_update',state:'running'});
+    update({sessionUpdate:'agent_message_chunk',messageId:'fixture-reply',content:{type:'text',text:'fixture selection accepted'}});
+    update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
   }else if(method==='session/prompt'&&params.sessionId===sessionId&&params.idempotencyKey==='selection:first'&&params.prompt[0]?.text==='synthetic'){
     send({id,result:{messageId:'fixture-insertion'}});
   }else{send({id,error:{code:-32601,message:'unexpected fixture method'}});}

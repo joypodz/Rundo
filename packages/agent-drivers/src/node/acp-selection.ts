@@ -10,6 +10,7 @@ type Gate=Readonly<{
   idempotencyKey:string;signal:AbortSignal;
   authorized():boolean;
   assertReady():Promise<void>;
+  consumePrompt?():Promise<boolean>;
 }>;
 export class AcpSelectionUnconfirmed extends Error{
   constructor(){super('未确认此会话使用已批准的模型和推理设置，未发送提示。');}
@@ -18,6 +19,13 @@ const deny=()=>new AcpSelectionUnconfirmed();
 function choice(setting:Setting,category:AcpModelChoice['category']):AcpModelChoice{
   if(!setting||typeof setting.configId!=='string'||typeof setting.value!=='string')throw deny();
   return {category,configId:setting.configId,value:setting.value};
+}
+
+/** A separately approved supplement must not silently move to a different model mid-task. */
+export function assertEffectiveAcpSelection(raw:unknown,selection:ApprovedAcpSelection){
+  const catalog=projectAcpV2ModelOptions(raw,false);
+  for(const wanted of [choice(selection.model,'model'),...(selection.effort?[choice(selection.effort,'thought_level')]:[])])
+    if(permittedAcpModelChoice(catalog,wanted)?.currentValue!==wanted.value)throw deny();
 }
 
 /** For the first prompt on an exclusively owned, already admitted session. The caller
@@ -65,5 +73,12 @@ export async function promptWithApprovedAcpSelection(session:ActiveSession,selec
   await gate.assertReady();
   checkGrant();
   checkEffective(wanted,session.configOptions);
+  if(gate.consumePrompt){
+    // A durable ticket may be used once. A lost acknowledgement is not permission to retry.
+    if(await gate.consumePrompt()!==true)throw deny();
+    await gate.assertReady();
+    checkGrant();
+    checkEffective(wanted,session.configOptions);
+  }
   return session.prompt(prompt,{...rpc,idempotencyKey});
 }

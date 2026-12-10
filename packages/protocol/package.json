@@ -9,6 +9,7 @@
     "./local-token": "./src/local/token.ts",
     "./local-workspaces": "./src/local/workspaces.ts",
     "./sandbox": "./src/sandbox.ts",
+    "./acp-selection": "./src/agent/acp-selection.ts",
     "./agent-catalog": "./src/agent/catalog.ts",
     "./agent": "./src/agent/manifest.ts",
     "./ingress-contract": "./src/channel/ingress.ts",

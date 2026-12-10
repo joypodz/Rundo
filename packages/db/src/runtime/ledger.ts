@@ -1,3 +1,5 @@
+import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
+import {acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
 import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
@@ -18,7 +20,7 @@ const outputBytes=32_000;
 const outputFrames=128;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -89,6 +91,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       UNIQUE(tenant,channel,installation,thread,message_id)
     ) WITHOUT ROWID;
     ${intakeReceiptsMigration('runtime_')}
+    ${acpSelectionMigration('runtime_')}
     ${feishuReviewsMigration('runtime_')}
     ${sqliteHandoffMigration}
     ${acpRetirementMigration('runtime_')}
@@ -490,6 +493,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const mode='parent' in session?'orchestrate':session.mode;
       const withMemories=!('parent' in session)&&session.applyMemories===true;
       if(withMemories&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
+      const sealed='parent' in session?undefined:sealAcpSelection(session.acpSelection,driverId,event,mode);
+      const binding=sealed?.json;
       const memoryInput=withMemories?hash(['memory-input',workspace,event.text]):null;
       const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
         WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
@@ -502,7 +507,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(old.actor!==who.actor||!sameInput||old.driverId!==driverId||
           (node?(node.workspace!==workspace||node.mode!==mode||node.parentId!==(parent?.id??null)):
             (parent||workspace!=='default'||mode!=='direct')))throw error();
-        return {task:this.get(who,String(old.id))!,duplicate:true};
+        const task=this.get(who,String(old.id))!;
+        if(JSON.stringify(this.#selectedClaim(who,task)?.selection)!==binding)throw error();
+        return {task,duplicate:true};
       }
       const id=randomUUID(),holdId=randomUUID();
       // Snapshot owner-authored preferences in the same transaction as the durable receipt.
@@ -519,12 +526,33 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       }
       if(memoryInput)this.#db.prepare('INSERT INTO runtime_memory_submission VALUES(?,?)').run(id,memoryInput);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
-      const digest=hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
       const now=this.#now();
+      const digest=binding?explicitStartDigest(who,id,text,workspace,holdId,now+ttl,binding):
+        hash(['start',who.tenant,who.actor,id,driverId,text,holdId,workspace,mode,parent?.id??null]);
+      if(sealed)this.#db.prepare('INSERT INTO runtime_acp_selections(task_id,revision,binding) VALUES(?,?,?)').run(id,sealed.revision,sealed.json);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
       if(!('parent' in session)&&session.intakeNotice)
         this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
+  }
+  #selectedClaim(who:Principal,task:Task){
+    const row=this.#db.prepare('SELECT revision,binding FROM runtime_acp_selections WHERE task_id=?').get(task.id);
+    if(!row&&!directLocalAcp(task.driverId,task))return;
+    const node=this.sessionNode(who,task.id);
+    if(row){
+      if(!node||node.mode!=='direct'||node.parentId!==null)throw error();
+      return readSelectedClaim(who,task,node.workspace,row.binding,row.revision);
+    }
+    // A missing binding for an explicitly approved task must not become an approval for
+    // the Agent default. Check the original digest for ordinary direct roots only.
+    const gate=task.approval;
+    if(gate&&node&&node.parentId===null&&node.mode==='direct'&&
+      !this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(task.id)&&
+      gate.actionDigest!==hash(['start',who.tenant,who.actor,task.id,task.driverId,task.text,gate.id,node.workspace,node.mode,null]))throw error();
+  }
+  acpSelectionForReview(who:Principal,id:string){
+    const task=this.get(who,id);
+    return task?this.#selectedClaim(who,task)?.selection:undefined;
   }
   sessionNode(who:Principal,id:string){
     const row=this.#db.prepare(`SELECT t.id,t.tenant,t.actor AS owner,
@@ -633,6 +661,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(!gate||gate.id!==decision.approvalId||gate.actionDigest!==decision.actionDigest||
         !['approve','reject'].includes(decision.decision))throw error();
       const target=decision.decision==='approve'?'approved':'rejected';
+      if(target==='approved')this.#selectedClaim(who,task);
       if(gate.state===target)return task;
       if(gate.state!=='pending'||task.state!=='queued'||gate.expiresAt<=this.#now())throw error();
       this.#db.prepare("UPDATE runtime_approvals SET state=? WHERE task_id=? AND state='pending'").run(target,id);
@@ -657,6 +686,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     });
   }
   begin(who:Principal,id:string){
+    return this.#begin(who,id)===true;
+  }
+  beginSelectedAcp(who:Principal,id:string,enrollment:AcpEnrollment){
+    if(!enrollment)return;
+    const result=this.#begin(who,id,enrollment);
+    return typeof result==='object'?result:undefined;
+  }
+  #begin(who:Principal,id:string,enrollment?:AcpEnrollment){
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id);
       if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved')return false;
@@ -672,10 +709,18 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       }
       // This queue can store successors, but the current worker cannot enforce a pinned handoff grant.
       if(this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(id))return false;
-      return this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
+      const claim=this.#selectedClaim(who,task);
+      if(enrollment?(!claim||claim.selection.configurationRevision!==enrollment.configurationRevision||
+        node?.workspace!==enrollment.workspace):Boolean(claim))return false;
+      const changed=this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
         AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
         AND ${handoffWorkspaceFreeSql('runtime_',true)}`)
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
+      if(!changed||!claim)return changed;
+      const claimId=randomUUID();
+      if(this.#db.prepare('UPDATE runtime_acp_selections SET claim_id=? WHERE task_id=? AND claim_id IS NULL')
+        .run(claimId,id).changes!==1)throw error();
+      return Object.freeze({...claim,claimId});
     });
   }
   attach(who:Principal,id:string,externalId:string){
@@ -684,14 +729,41 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   attachHandoff(who:Principal,id:string,claimId:string,externalId:string){
     return outputId.test(externalId)&&this.#attach(who,id,externalId,claimId);
   }
-  #attach(who:Principal,id:string,externalId:string,claimId:string|null){
+  // Preflight before spawning; the final call consumes the ticket before the first ACP prompt.
+  failUnsentSelectedAcp(who:Principal,id:string,claimId:string){
+    return this.#db.prepare(`UPDATE runtime_tasks SET state=CASE WHEN cancel_pending=1 THEN 'cancelled' ELSE 'failed' END,
+      summary='未发送任务提示：启动授权或已选设置未确认，请重新提交。' WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
+      AND EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=runtime_tasks.id AND s.claim_id=?)
+      AND NOT EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=runtime_tasks.id)`).run(...whoKey(who,id),claimId).changes===1;
+  }
+  selectedAcpAdmission(who:Principal,id:string,claimId:string,enrollment:AcpEnrollment,consumePrompt:boolean){
+    return this.#tx(()=>{
+      const now=this.#now(),task=this.get(who,id),node=this.sessionNode(who,id);
+      if(!task||task.state!=='submitting'||task.cancelPending!==0||task.externalId!==null||
+        task.approval?.state!=='approved'||task.approval.expiresAt<=now||node?.workspace!==enrollment.workspace)return false;
+      const pin=this.#selectedClaim(who,task);
+      if(!pin||pin.selection.configurationRevision!==enrollment.configurationRevision)return false;
+      const ready=this.#db.prepare(`SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=? AND s.claim_id=?
+        AND NOT EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=s.task_id)
+        AND ${spendAllowsStartSql(':tenant',':actor',':day')}`).get({tenant:who.tenant,actor:who.actor,day:Math.floor(now/utcDayMs)},id,claimId);
+      if(!ready)return false;
+      if(consumePrompt)this.#db.prepare('INSERT INTO runtime_acp_prompt_permits VALUES(?,?)').run(id,claimId);
+      return true;
+    });
+  }
+  attachSelectedAcp(who:Principal,id:string,claimId:string,externalId:string){
+    return typeof claimId==='string'&&runtimeUuid.test(claimId)&&outputId.test(externalId)&&this.#attach(who,id,externalId,null,claimId);
+  }
+  #attach(who:Principal,id:string,externalId:string,claimId:string|null,selectedId:string|null=null){
     return this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id
         AND (? IS NULL OR h.claim_id<>? OR h.admitted=0))
       AND (? IS NULL OR EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id))
-      `).run(externalId,...whoKey(who,id),claimId,claimId,claimId).changes===1;
+      AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=runtime_tasks.id)) OR
+        EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=runtime_tasks.id AND p.claim_id=?))
+      `).run(externalId,...whoKey(who,id),claimId,claimId,claimId,selectedId,selectedId).changes===1;
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
     if(!outputId.test(externalId)||!validRuntimeToolActivity(event))return false;
@@ -797,7 +869,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       return true;
     });
   }
-  due(driverId:string,limit=16,acceptsNewRun=true){
+  due(driverId:string,limit=16,acceptsNewRun=true,enrollment?:AcpEnrollment){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();
     const now=this.#now();
     // Select only claimable work. Pending approvals stay out of the pump until their deadline.
@@ -807,15 +879,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       WHERE t.driver_id=? AND (
         (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
           AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
+          AND ${runnableAcpSelectionSql('runtime_')}
           AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}) OR a.expires_at<=?)) OR
           (a.state='pending' AND a.expires_at<=?))) OR
-        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')})
-      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')} AND ${noUnattachedAcpSelectionSql('runtime_','t')})
+      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();
     return this.#db.prepare(`UPDATE runtime_tasks SET retry_at=? WHERE ${ownerFilter} AND retry_at<=?
-      AND state IN ('submitting','running','cancel_requested') AND ${notUnattachedHandoffSql('runtime_','runtime_tasks')}`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
+      AND state IN ('submitting','running','cancel_requested') AND ${notUnattachedHandoffSql('runtime_','runtime_tasks')} AND ${noUnattachedAcpSelectionSql('runtime_','runtime_tasks')}`).run(now+recoverMs,...whoKey(who,id),now).changes===1;
   }
   deferRecovery(who:Principal,id:string){
     this.#db.prepare('UPDATE runtime_tasks SET retry_at=? WHERE '+ownerFilter).run(this.#now()+recoverMs,...whoKey(who,id));

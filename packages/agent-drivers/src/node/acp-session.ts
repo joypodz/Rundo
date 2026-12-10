@@ -3,6 +3,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {methods} from '@agentclientprotocol/sdk/experimental/v2';
 import type {McpServer} from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import {acpAdmissionMs,allowsAcpSession,localAcpRunMinutes,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {assertEffectiveAcpSelection,promptWithApprovedAcpSelection,type ApprovedAcpSelection} from './acp-selection.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import {codexFailureWasNegotiated,isConfirmedCodexRateLimit} from './codex-failure.ts';
 import {readPermissionGate,type ReviewAcpReadPermission} from './read-permission.ts';
@@ -23,7 +24,8 @@ export type LiveFollowUpPort=Readonly<{
 }>;
 
 export type AcpHandoffContext=Readonly<{summary:string;artifacts:readonly Readonly<{id:string;sha256:string}>[]}>;
-type Intent=Readonly<{taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
+export type AcpSelectedPrompt=Readonly<{canPrompt:()=>boolean;selection:ApprovedAcpSelection;consumePrompt:(signal:AbortSignal)=>Promise<boolean>}>;
+type Intent=Readonly<{selected?:AcpSelectedPrompt;taskId:string;key:string;prompt:string;handoffContext?:AcpHandoffContext}>;
 
 function firstPrompt(prompt:string,context:AcpHandoffContext|undefined){
   if(!context)return prompt;
@@ -84,7 +86,10 @@ export async function runApprovedAcpTurn(
     scope=session.sessionId;
     try{
       await guard.assertRoot();
-      let {messageId}=await session.prompt(openingPrompt,{...options,idempotencyKey:key,cancellationSignal:admissionSignal});
+      let {messageId}=intent.selected?await promptWithApprovedAcpSelection(session,intent.selected.selection,openingPrompt,{
+        idempotencyKey:key,signal:admissionSignal,authorized:()=>active()&&intent.selected!.canPrompt(),assertReady:()=>guard.assertRoot(),
+        consumePrompt:()=>intent.selected!.consumePrompt(admissionSignal),
+      }):await session.prompt(openingPrompt,{...options,idempotencyKey:key,cancellationSignal:admissionSignal});
       admissionSignal.throwIfAborted();
       if(!keyPattern.test(messageId)||!active())throw Error('ACP 提示确认无效');
       onInserted?.(messageId);
@@ -151,6 +156,7 @@ export async function runApprovedAcpTurn(
                 if(reason!==expected||!Array.isArray(update.background)||update.background.length!==0)throw stopUnsafe();
                 await guard.assertRoot();
                 const latestAdmission=AbortSignal.any([stop,AbortSignal.timeout(acpAdmissionMs)]);
+                if(intent.selected)assertEffectiveAcpSelection(session.configOptions,intent.selected.selection);
                 const receipt=await session.prompt(pending.text,{...options,idempotencyKey:pending.id,cancellationSignal:latestAdmission});
                 latestAdmission.throwIfAborted();
                 if(!keyPattern.test(receipt.messageId)||receipt.messageId===messageId||!active())throw stopUnsafe();

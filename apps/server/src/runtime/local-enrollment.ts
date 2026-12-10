@@ -135,7 +135,7 @@ export async function enrollLocalRuntime(config:unknown){
     return who.tenant===tenant&&who.actor===owner&&current();
   }
   async function bind(who:Principal){
-    return localExecutionAvailable(who)?{agent,grant,current}:undefined;
+    return localExecutionAvailable(who)?{agent,grant,current,configurationRevision}:undefined;
   }
   async function agentReadiness(who:Principal,signal:AbortSignal){
     const profile=await bind(who);
@@ -158,7 +158,7 @@ export async function enrollLocalRuntime(config:unknown){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
+  return Object.freeze({directory,owner:identity,port,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

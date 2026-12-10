@@ -135,7 +135,9 @@ export function createRuntimeApp(options:Options){
     }):undefined;
   // Private composition hook. There is deliberately no HTTP endpoint to enroll or directly start a Runner.
   const startHandoff=(id:string)=>handoff?.start(owner,id)??Promise.resolve('not-started' as const);
-  function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{...hooks,
+  function localWorker(hooks:Hooks):ReturnType<typeof createLocalAcpWorker>{return createLocalAcpWorker(ledger,driverId,{...hooks,
+    mayStartSelected:async(who):Promise<boolean>=>!closed&&!devPaused&&who.tenant===owner.tenant&&who.actor===owner.actor&&
+      canStartLocalExecution(options.localExecutionAvailable,who)&&!await primaryCoolingDown()&&!(await controls?.read(who))?.pauseStarts,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
@@ -162,7 +164,7 @@ export function createRuntimeApp(options:Options){
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
     return hooks.finalReceipt?.(run,externalId,status,actor);
-  }});}
+  }},clock);}
   function pump(){
     if(closed||devPaused)return Promise.resolve(0);
     notices.kick();
@@ -171,7 +173,7 @@ export function createRuntimeApp(options:Options){
       await queueRateLimitReviews();
       if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let processed=0;
-      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts)){
+      for(const {tenant,actor,id,starts} of ledger.due(driverId,16,acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts,options.hooks?.selectedEnrollment)){
         if(closed)break;
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
         if(starts&&(!acceptsNewRun()||await primaryCoolingDown()||(await controls?.read({tenant,actor}))?.pauseStarts||

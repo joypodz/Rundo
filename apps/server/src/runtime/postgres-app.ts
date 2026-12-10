@@ -118,7 +118,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
       return !ending&&!writeFailed&&!!task&&acceptedRuntimeSource(task,intake.sources)&&!(await controls?.read(who))?.pauseStarts;
     }):undefined;
   const startHandoff=(id:string)=>handoff?.start(owner,id)??Promise.resolve('not-started' as const);
-  function localWorker(hooks:Hooks){return createLocalAcpWorker(ledger,driverId,{
+  function localWorker(hooks:Hooks):ReturnType<typeof createLocalAcpWorker>{return createLocalAcpWorker(ledger,driverId,{
+    selectedEnrollment:hooks.selectedEnrollment,
+    mayStartSelected:async(who):Promise<boolean>=>!ending&&!writeFailed&&who.tenant===owner.tenant&&who.actor===owner.actor&&
+      canStartLocalExecution(options.localExecutionAvailable,who)&&!await primaryCoolingDown()&&!(await controls?.read(who))?.pauseStarts,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
@@ -156,7 +159,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
       await persist;
       await hooks.finalReceipt?.(run,externalId,status,actor);
     },
-  });}
+  },clock);}
   let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
   function pump(){
     if(ending||writeFailed)return Promise.resolve(0);
@@ -170,7 +173,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
       const canStart=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts;
       // Local stdio handles never belong to a sibling. Hosted drivers retain their recovery lookup.
       const localHandles='localHandles' in backend?backend.localHandles():undefined;
-      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,canStart,{owner,localHandles})){
+      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,canStart,{owner,localHandles,enrollment:options.hooks?.selectedEnrollment})){
         if(ending||writeFailed)break;
         if(starts&&(!acceptsNewRun()||await primaryCoolingDown()||(await controls?.read({tenant,actor}))?.pauseStarts||
           !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;

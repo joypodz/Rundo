@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {RemoteStatus} from '@rundo/protocol/execution';
 import type {Principal} from '@rundo/protocol';
 import type {Driver,DriverCapabilities,StartRequest} from '../index.ts';
-import {runApprovedAcpTurn,type AcpContextUsage,type AcpHandoffContext,type AcpExitEvidence,type AcpToolActivity,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
+import {runApprovedAcpTurn,type AcpContextUsage,type AcpSelectedPrompt,type AcpHandoffContext,type AcpExitEvidence,type AcpToolActivity,type Authorization,type AcpSessionMcpBinding,type LiveFollowUpPort} from './acp-session.ts';
 import {beginGitRollback} from './git-rollback.ts';
 import type {LocalAgent} from './acp-stdio.ts';
 import type {WorkspaceGrant} from './safety-fuse.ts';
@@ -10,7 +10,7 @@ import type {ReviewAcpReadPermission} from './read-permission.ts';
 
 type ResolvedRun=Readonly<{agent:LocalAgent;grant:WorkspaceGrant;authorize:Authorization;sessionMcp?:AcpSessionMcpBinding;
   // Private execution bindings only. A queue claim or client label never supplies this grant.
-  commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
+  selected?:AcpSelectedPrompt;commitLaunch?:(signal:AbortSignal)=>Promise<boolean>;handoffContext?:AcpHandoffContext}>;
 type FinalResult=Exclude<RemoteStatus,{state:'running'}>;
 type TerminalEvidence=Awaited<ReturnType<typeof runApprovedAcpTurn>>;
 export type AcpRetirementReceipt=Readonly<AcpExitEvidence & {
@@ -107,7 +107,7 @@ export class AcpLocalAgentDriver implements Driver {
         let rollback:ReturnType<typeof beginGitRollback>|undefined;
         // No automatic rollback. Only a turn with confirmed background completion yields a sealed preview.
         const outcome=await runApprovedAcpTurn(binding.agent,binding.grant,
-          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,...(binding.handoffContext?{handoffContext:binding.handoffContext}:{})},binding.authorize,
+          {taskId:entry.request.runId,key:entry.request.idempotencyKey,prompt:entry.request.prompt,selected:binding.selected,...(binding.handoffContext?{handoffContext:binding.handoffContext}:{})},binding.authorize,
           event=>this.#hooks.text({...event,runId:entry.request.runId,externalId:id}),controller.signal,()=>{
             controller.signal.throwIfAborted();
             entry.observed=true;this.#handles.set(id,entry);start.resolve({externalId:id});
