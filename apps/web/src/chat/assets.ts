@@ -4,7 +4,7 @@ import {answerRundoQuestion} from './guide.ts';
 
 /** The chat shell is shared by the demo and the production owner UI. Only the server chooses the adapter. */
 export type ChatSurface=Readonly<{
-  assetBase:string;workspacePath:string;taskPath:string;listPath:string;authorizationPrefix:string;runtimeDetails:boolean;
+  modelChat?:boolean;assetBase:string;workspacePath:string;taskPath:string;listPath:string;authorizationPrefix:string;runtimeDetails:boolean;
   badge:string;tokenLabel:string;connectionLabel:string;note:string;executorName:string;executorStatus:string;
   source?:Readonly<{channel:string;installation:string;thread:string}>;
 }>;
@@ -55,10 +55,12 @@ export function agentChatHtml(surface:ChatSurface){
 </section>
 <p id="chat-executor-model" class="muted">${surface.runtimeDetails?'仅显示原生上报的选项，不猜测模型或推理档位。':''}</p></div></details>
 </div>
-<div class="tools"><span>Enter 本机问答 · Shift + Enter 换行</span><div class="send-actions">
+<section id="chat-model-panel" hidden><button type="button" id="chat-model-mode" aria-pressed="false"></button>
+<p id="chat-model-notice" class="note"></p></section>
+<div class="tools"><span id="chat-enter-hint">Enter 本机问答 · Shift + Enter 换行</span><div class="send-actions">
 <button type="submit" id="chat-send">发送 · 本机问答<span aria-hidden="true"> ↑</span></button>
 <button type="submit" id="chat-delegate">交给 Agent</button></div></div></form>
-<p class="note">${surface.note}</p></div></main>
+<p class="note">${surface.modelChat?'普通问答和模型聊天均不会创建任务；只在选择模型聊天后才会向模型发送问题。':surface.note}</p></div></main>
 </body></html>`;
 }
 
@@ -212,6 +214,27 @@ const statusText={queued:'任务已保存，等待执行。',submitting:'任务�
 const rows=new Map();
 let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
 let talks=[],topic,talkIndex=0;
+let chatModel,modelMode=false,modelHistory=[],modelTurn;
+function clearModel(){
+  modelMode=false;modelHistory=[];modelTurn?.abort();modelTurn=undefined;
+}
+function modelUi(){
+  if(!surface.modelChat)return;
+  const available=Boolean(who&&chatModel);
+  $('model-panel').hidden=!available;
+  $('model-mode').disabled=!available||sending||Boolean(draft||checking||pendingId);
+  $('model-mode').setAttribute('aria-pressed',String(modelMode));
+  $('model-mode').textContent=modelMode?'切回本机问答':'使用模型聊天 · '+(chatModel||'');
+  $('model-notice').textContent=available?'模型服务：Ollama · 127.0.0.1:11434。仅在模型模式发送输入和最近两轮模型对话，不发送任务信息。':'';
+  $('enter-hint').textContent=(modelMode?'Enter 模型聊天':'Enter 本机问答')+' · Shift + Enter 换行';
+  $('send').firstChild.textContent=modelMode?'发送给模型':'发送 · 本机问答';
+}
+if(surface.modelChat)$('model-mode').addEventListener('click',()=>{
+  if(!who||!chatModel||sending||draft||checking||pendingId)return;
+  if(modelMode){clearModel();showStatus('已切回本机问答，模型上下文已清空。');}
+  else{modelMode=true;showStatus('已选择 '+chatModel+'；点击发送才会向本机 Ollama 发出问题。');}
+  ui();$('message').focus();
+});
 let executorGeneration=0;
 const acp=mountAcpChooser($,session=>request(session,tasks+'/acp-options',{},15000),
   ()=>({session:who,generation:executorGeneration}),view=>Boolean(view.session)&&activeExecutor(view.session,view.generation),
@@ -228,19 +251,20 @@ function ui(){
   $('recovery').hidden=!who||!pendingId||sending;
   $('recover').disabled=checking;$('forget').disabled=checking;
   $('delegate').disabled=!who||sending||checking||Boolean(pendingId&&!draft);$('delegate').textContent=draft?'重试委派':'交给 Agent';
-  $('message').readOnly=sending||Boolean(draft);acp.sync();
+  if(modelMode)$('delegate').disabled=true;
+  $('message').readOnly=sending||Boolean(draft);acp.sync();modelUi();
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
   tabDevToken(null);clearPending();checking=false;who?.abort();who=undefined;connecting?.abort();connecting=undefined;clearTimeout(ticker);ticker=undefined;
   rows.clear();selected=draft=polling=undefined;sending=false;lastHistory=0;++focusTicket;viewSignature='';lastItems=[];threadIds=[];renderHistory.last='';
-  talks=[];topic=undefined;talkIndex=0;
+  talks=[];topic=undefined;talkIndex=0;chatModel=undefined;clearModel();
   acp.reset();closeCapsules();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
   $('recent').replaceChildren();$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
 }
-async function request(session,path,body,timeout=4500){
-  const sign=AbortSignal.any([session.signal,AbortSignal.timeout(timeout)]);
+async function request(session,path,body,timeout=4500,extra){
+  const sign=AbortSignal.any([session.signal,AbortSignal.timeout(timeout),...(extra?[extra]:[])]);
   const response=await fetch(path,{method:body===undefined?'GET':'POST',signal:sign,cache:'no-store',
     redirect:'error',credentials:'omit',headers:{authorization:surface.authorizationPrefix+session.key,
     ...(body===undefined?{}:{'content-type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
@@ -396,7 +420,7 @@ function paint(){
     while(next<talks.length&&talks[next].index<=until){
       const talk=talks[next++],card=add($('thread'),'article',undefined,'exchange');
       const user=add(card,'div',undefined,'bubble you');add(user,'strong','你');const question=add(user,'p',talk.question);
-      const assistant=add(card,'div',undefined,'bubble agent');add(assistant,'strong','Rundo 操作问答');add(assistant,'p',talk.answer);
+      const assistant=add(card,'div',undefined,'bubble agent');add(assistant,'strong',talk.model?'模型 · '+talk.model:'Rundo 操作问答');add(assistant,'p',talk.answer);
       if(talk.unsupported){
         const button=action(assistant,'带入委派草稿',()=>{
           // Restoring local text is not delegation. Never replace an unconfirmed request or an edited draft.
@@ -406,7 +430,7 @@ function paint(){
           if(input.value!==''&&input.value!==talk.question){
             showStatus('输入框已有草稿，已保留。请先处理当前草稿，等输入框清空后再带入这个问题。');
           }else{
-            input.value=talk.question;showStatus('原问题已带入，尚未提交。可以先编辑，再点「交给 Agent」；Enter 仍是本机问答。');
+            clearModel();ui();input.value=talk.question;showStatus('原问题已带入，尚未提交。可以先编辑，再点「交给 Agent」；Enter 仍是本机问答。');
           }
           input.focus();
         });
@@ -534,7 +558,7 @@ async function schedule(session){
 async function open(id,append=false){
   if(!who||!uuid.test(id))return;
   clearReply();
-  if(!append){talks=[];topic=undefined;talkIndex=0;}
+  if(!append){talks=[];topic=undefined;talkIndex=0;clearModel();ui();}
   threadIds=append?[...threadIds.filter(key=>key!==id),id].slice(-8):[id];
   selected=id;++focusTicket;polling=undefined;
   const row=remember(id);if(!append)row.afterTalk=0;
@@ -593,6 +617,15 @@ async function connect(key,{sample=false,fake=false,dev=false,resume=false}={}){
     const retained=dev&&resume?tabPending():null;
     if(typeof retained==='string'&&uuid.test(retained))pendingId=retained;
     ui();updateHistory(value);
+    if(production&&surface.modelChat&&!fake){
+      // Discovery only reads the local registration: no prompts, provider calls, or optional fallback.
+      void request(session,'/v1/runtime/model-chat').then(info=>{
+        if(same(session)&&info?.provider==='ollama'&&info.destination==='http://127.0.0.1:11434'&&
+          typeof info.model==='string'&&/^[a-z0-9][a-z0-9._-]{0,47}:[a-z0-9][a-z0-9._-]{0,47}$/.test(info.model)){
+          chatModel=info.model;ui();
+        }
+      }).catch(()=>{});
+    }
     if(sample){
       $('acceptance').hidden=false;
       $('acceptance-result').textContent='可以检查 ACP 握手与 Codex 登录。';
@@ -665,7 +698,7 @@ async function openDevBrowser(){
 $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock();$('token').focus();});
 $('new').addEventListener('click',()=>{
   if(sending||draft||!who)return;
-  clearReply();
+  clearModel();ui();clearReply();
   closeCapsules();
   threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
   showStatus('新的对话不会打断正在后台运行的任务。');
@@ -682,6 +715,28 @@ $('form').addEventListener('submit',async event=>{
   if(new TextEncoder().encode(text).byteLength>12000){showStatus('内容太长，请缩短后重试。');return;}
   if(event.submitter!==$('delegate')){
     if(draft)return;
+    if(modelMode){
+      if(!chatModel||checking||pendingId)return;
+      const size=s=>new TextEncoder().encode(s).byteLength;
+      if(size(text)>4096){showStatus('模型问题最长 4096 字节，请缩短后重试。');return;}
+      const registered=chatModel,turn=new AbortController();modelTurn=turn;
+      const history=modelHistory.slice(-2);
+      while(history.length&&history.reduce((s,p)=>s+size(p.question)+size(p.answer),size(text))>16384)history.shift();
+      sending=true;ui();showStatus('正在等模型回答；没有创建任务。');
+      try{
+        const value=await request(session,'/v1/runtime/model-chat',{model:registered,history,question:text},33000,turn.signal);
+        if(!same(session)||modelTurn!==turn)return;
+        if(value?.model!==registered||typeof value.answer!=='string'||!value.answer.trim()||size(value.answer)>8192)throw Error('model');
+        modelHistory=[...history,{question:text,answer:value.answer}].slice(-2);
+        talks=[...talks,{index:++talkIndex,question:text,answer:value.answer,model:registered}].slice(-12);
+        $('message').value='';paint();showStatus('模型已回答，未创建任务。');
+      }catch(e){
+        if(same(session)&&modelTurn===turn)recover(session,e,'未收到可确认的模型回答；输入已保留，不会自动重发或委派。');
+      }finally{
+        if(same(session)){if(modelTurn===turn)modelTurn=undefined;sending=false;ui();$('message').focus();}
+      }
+      return;
+    }
     // Local questions only use task metadata already loaded. They cannot submit a task or invoke its Worker.
     const scoped=new Map(lastItems.map(item=>[item.id,item]));
     for(const id of threadIds)if(!scoped.has(id)&&rows.has(id))scoped.set(id,rows.get(id));
@@ -694,7 +749,8 @@ $('form').addEventListener('submit',async event=>{
       else counts.other++;
     }
     const result=localReply(text,topic,counts);
-    topic=result.topic;talks=[...talks,{index:++talkIndex,question:text,answer:result.answer,unsupported:result.topic===undefined}].slice(-12);
+    const answer=chatModel&&result.topic===undefined?'本机操作问答无法回答这个问题。可以选择模型聊天并重新输入；这条问题没有发送给模型。':result.answer;
+    topic=result.topic;talks=[...talks,{index:++talkIndex,question:text,answer,unsupported:result.topic===undefined}].slice(-12);
     $('message').value='';paint();showStatus('只回答问题，未提交任务。');$('message').focus();return;
   }
   // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.

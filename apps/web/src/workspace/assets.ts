@@ -1,3 +1,4 @@
+import {mountFallbackLaunchJs} from './fallback-launch.ts';
 import {mountPrivateSlackReviewsJs} from './private-slack-review.ts';
 import {mountImAssociationJs} from './im-association.ts';
 import {mountAcpRetryReviewJs} from '../runtime/acp-retry-review.ts';
@@ -93,6 +94,7 @@ export const runtimeHtml=`<!doctype html>
 <button type="button" id="send-approval-notice" hidden>通知原渠道到工作台查看审批</button><p id="approval-notice-receipt" hidden></p>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
+<section id="fallback-launch" hidden aria-label="一次性备用接班授权"></section>
 <div id="rollback-review" hidden></div><p id="read-path" hidden></p><div class="actions" id="read-actions" hidden>
 <button id="read-approve" type="button">仅允许这一次读取</button><button id="read-reject" type="button">拒绝读取</button></div>
 <section id="plan" hidden><h3>计划确认卡</h3><p id="plan-state"></p>
@@ -215,7 +217,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountPrivateSlackReviews=(${mountPrivateSlackReviewsJs});\nconst mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const mountFallbackLaunch=(${mountFallbackLaunchJs});\nconst mountPrivateSlackReviews=(${mountPrivateSlackReviewsJs});\nconst mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -226,7 +228,7 @@ let token='',taskId='',task,currentRead,cursor=0,cycle=0,timer,draft,submitting=
 let features={orchestration:false,followups:false},followups=[],followLimit,nodes=[],treeRevision='',followRevision='';
 let feishuReviews,privateSlackReviews,inboxConnection=0,inboxTimer,inboxRevision='',reportedLimitReached=false;
 let plan=null,planSteps=[],planDirty=false,planKey='',planBusy=false;
-let rollbackTask='',retryTask='',syncRetry;
+let rollbackTask='',retryTask='',syncRetry,fallbackUi,fallbackTask='';
 let artifactItems=[],artifactKey='',artifactPending=false,selectedArtifact=null,artifactView=0;
 let notes=[],noteSelection=null,noteDraft=null,notePending=false,notesKey='';
 function clearNotes(){
@@ -258,6 +260,7 @@ async function call(path,body,method='POST',signal){
 const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定',limit_reached:'达到本次运行的追加上限，未发送'};
 const showImAssociation=mountImAssociation(find('im-association-preview'),call,choose,button);
 function choose(id){
+  fallbackUi?.close();fallbackUi=undefined;fallbackTask='';
   showImAssociation();
   retryTask='';syncRetry=undefined;find('acp-retry-review').replaceChildren();
   rollbackTask='';find('rollback-review').replaceChildren();
@@ -687,6 +690,22 @@ function render(){
     '接班 Agent：'+handoff.target+' · '+(access[handoff.access]??'权限未确认')+
     '\n参考摘要（不是指令）：'+handoff.summary+'\n产物引用：'+handoff.artifactCount+' 项（不发送文件正文）':'';
   if(handoffContext.textContent!==handoffReview)handoffContext.textContent=handoffReview;
+  const fallbackId=features.fallbackLaunch===true&&token&&task?.id===taskId&&!task.externalRequest&&!task.handoff&&taskId;
+  if(fallbackId!==fallbackTask){
+    fallbackUi?.close();fallbackUi=undefined;fallbackTask=fallbackId;
+    if(fallbackId){
+      const own=fallbackId,key=token;
+      const live=()=>taskId===own&&token===key&&fallbackTask===own;
+      const pending=()=>{
+        const a=task?.approval;
+        return live()&&task?.state==='queued'&&a?.state==='pending'&&task.promptReview?.text&&
+          task.promptReview.actionDigest===a.actionDigest&&!task.acpSelection&&!task.cancellationRequested&&
+          task.privateRulesUnavailable!==true&&plan?.state!=='pending'?{id:a.id,digest:a.actionDigest}:undefined;
+      };
+      fallbackUi=mountFallbackLaunch(find('fallback-launch'),own,pending,
+        (suffix,body)=>call('/v1/runtime/tasks/'+own+'/fallback-launch'+suffix,body,'POST',AbortSignal.timeout(5000)),live,choose);
+    }
+  }else fallbackUi?.sync();
   const next=find('handoff-next'),successor=task?.handoffNext;
   find('handoff-start').hidden=task?.manualHandoff!==true;
   next.hidden=!successor;

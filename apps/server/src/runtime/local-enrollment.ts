@@ -1,3 +1,4 @@
+import {LocalModelChat} from '../gateway/model-chat.ts';
 import {createHash} from 'node:crypto';
 import {accessSync,constants,lstatSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
@@ -24,12 +25,13 @@ const localLaunch=z.strictObject({
   searchPath:z.array(localPath.refine(path=>!path.includes(delimiter))).max(8).optional(),
 });
 const definitions=z.strictObject({
+  modelChat:LocalModelChat.optional(),
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),privateSlackRuleWorkspace:identifier.optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
   slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:localLaunch.extend({workspace:identifier,root:localPath,
     maxFollowupTurns:z.number().int().min(localAcpFollowupTurns.min).max(localAcpFollowupTurns.max).optional(),
     gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
-  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),recordRateLimitConsent:z.literal(true).optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
+  handoff:localLaunch.extend({agentId:identifier,policy:z.literal('same-host-unrestricted'),onRateLimit:z.literal('review').optional(),recordRateLimitConsent:z.literal(true).optional(),authorizeRateLimitFallback:z.literal(true).optional(),onRepeatedFailure:z.literal('review').optional()}).optional(),
 });
 export type LocalRuntimeConfig=z.input<typeof definitions>;
 
@@ -45,6 +47,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
   if(process.getuid===undefined||parsed.data.agent.handoffExitProof===true&&!['linux','darwin'].includes(process.platform))
     throw new LocalStartupFailure('CONFIG_FIELDS');
   const {directory,owner,tenant,port,agent:entry}=parsed.data;
+  if(parsed.data.modelChat&&backend!=='sqlite')throw new LocalStartupFailure('CONFIG_FIELDS');
   const privateSlackRuleWorkspace=parsed.data.privateSlackRuleWorkspace;
   if(privateSlackRuleWorkspace!==undefined&&(backend!=='sqlite'||!parsed.data.slack||!parsed.data.memories||
     privateSlackRuleWorkspace!==entry.workspace||entry.workspace==='default'))throw new LocalStartupFailure('CONFIG_FIELDS');
@@ -57,7 +60,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
   const identity=Object.freeze({tenant,actor:owner});
   const grant:WorkspaceGrant=Object.freeze({owner,workspace:entry.workspace,root:entry.root});
   const targetEntry=parsed.data.handoff;
-  if(targetEntry?.recordRateLimitConsent&&!targetEntry.onRateLimit||Boolean(targetEntry?.onRateLimit)!==Boolean(entry.codexFailureSignal)||
+  if(targetEntry?.authorizeRateLimitFallback&&(backend!=='sqlite'||!targetEntry.onRateLimit)||targetEntry?.recordRateLimitConsent&&!targetEntry.onRateLimit||Boolean(targetEntry?.onRateLimit)!==Boolean(entry.codexFailureSignal)||
     targetEntry&&(!entry.handoffExitProof||entry.gitRollback||targetEntry.agentId==='local-acp'||
     targetEntry.executable===entry.executable&&JSON.stringify(targetEntry.args)===JSON.stringify(entry.args)))
     throw new LocalStartupFailure('CONFIG_FIELDS');
@@ -126,6 +129,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
     handoffTarget=Object.freeze<HandoffRuntimeRegistration>({driverId:target.driverId,dispatchApproved:true,
       lookupTarget:(scope,id)=>sameScope(scope)&&id===target.agentId&&pinned.current()?target:undefined,
       manual:Object.freeze({...(targetEntry.onRateLimit?{rateLimitTarget:target.agentId}:{}),
+        ...(targetEntry.authorizeRateLimitFallback?{authorizeRateLimitFallback:true as const}:{}),
         ...(targetEntry.recordRateLimitConsent?{recordRateLimitConsent:true as const}:{}),
         ...(targetEntry.onRepeatedFailure?{repeatedFailureTarget:target.agentId}:{}),targets:[Object.freeze({id:target.agentId,label:targetEntry.label??target.agentId})],
         source:(scope,version)=>sameScope(scope)&&version===configurationRevision&&current()?
@@ -171,7 +175,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,privateSlackRuleWorkspace,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
+  return Object.freeze({directory,owner:identity,port,modelChat:parsed.data.modelChat,privateSlackRuleWorkspace,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

@@ -9,6 +9,7 @@ import {ExecutionWorker} from './execution-worker.ts';
 type Result<T>=T|Promise<T>;
 type Terminal=Exclude<RemoteStatus,{state:'running'}>;
 type Store=ExecutionRepository&Readonly<{
+  consumeFallbackPrompt?(who:Principal,id:string,claimId:string):boolean;
   expireHandoffApprovals(who:Principal,driverId:string):Result<number>;
   dueHandoffStarts(who:Principal,driverId:string,after:string,limit:number):Result<string[]>;
   handoffLaunchInput(who:Principal,id:string):Result<HandoffLaunchInput|undefined>;
@@ -58,7 +59,9 @@ export function createHandoffAcpWorker(store:Store,driverId:string,lookupTarget:
       if(!found||run.prompt!==found.input.instruction||run.idempotencyKey!==run.runId+':start'||!found.observe())return;
       const {target,input,claimId,observe}=found;
       const {pin}=input;
-      return {agent:target.agent,grant:target.grant,handoffContext:input.context,
+      return {agent:target.agent,grant:target.grant,...(input.exactFallback?{
+        consumeFirstPrompt:()=>!!observe()&&store.consumeFallbackPrompt?.(actor,run.runId,claimId)===true,
+      }:{handoffContext:input.context}),
         authorize:admission=>admission.owner===actor.actor&&admission.workspace===pin.scope.workspace&&
           admission.taskId===run.runId&&admission.key===run.idempotencyKey&&admission.digest===pin.instructionDigest&&!!observe(),
         async commitLaunch(signal){

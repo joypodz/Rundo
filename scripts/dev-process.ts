@@ -1,3 +1,4 @@
+import {LocalModelChat} from '../apps/server/src/gateway/model-chat.ts';
 import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile} from 'node:fs/promises';
@@ -21,11 +22,12 @@ const peer=fileURLToPath(new URL('../tests/helpers/acp-dev-peer.ts',import.meta.
 const tty=!!(process.stdin.isTTY&&process.stdout.isTTY);
 let question:AbortController|undefined;
 const flags={select:false,kind:undefined as Kind|undefined,entry:undefined as string|undefined,scenario:undefined as string|undefined};
+let modelChat:LocalModelChat|undefined;
 const scenarios=['stream','approval','artifact','failure','timeout'];
 const snapshotName='local-dev.json';
 const tempName=/^session-[A-Za-z0-9]{6}$/;
 const kinds:Kind[]=['registered','codex','custom','fake','qoder'];
-const help='pnpm dev [--select | --driver=codex|custom|fake|qoder] [--adapter <绝对路径>] [--scenario=stream|approval|artifact|failure|timeout] | --login | --login-status | --doctor';
+const help='pnpm dev [--select | --driver=codex|custom|fake|qoder] [--adapter <绝对路径>] [--chat-model=本机名称:标签] [--scenario=stream|approval|artifact|failure|timeout] | --login | --login-status | --doctor';
 
 async function noFile(path:string){
   try{await lstat(path);return false;}
@@ -36,10 +38,16 @@ function parse(){
     const arg=args[i];
     if(arg==='--select'&&!flags.select)flags.select=true;
     else if(arg?.startsWith('--driver=')&&!flags.kind&&['codex','custom','fake','qoder'].includes(arg.slice(9)))flags.kind=arg.slice(9) as Kind;
+    else if(arg?.startsWith('--chat-model=')&&!modelChat){
+      const result=LocalModelChat.safeParse({provider:'ollama',model:arg.slice('--chat-model='.length)});
+      if(!result.success)throw Error('模型聊天需要已安装的本机模型及显式标签，例如 gemma3:4b；不接受 cloud 型号。');
+      modelChat=result.data;
+    }
     else if(arg==='--adapter'&&!flags.entry&&args[i+1])flags.entry=args[++i];
     else if(arg?.startsWith('--scenario=')&&!flags.scenario&&scenarios.includes(arg.slice(11)))flags.scenario=arg.slice(11);
     else throw Error('用法：'+help);
   }
+  if(modelChat&&flags.kind==='fake')throw Error('Fake 模式不调用模型。请去掉 --chat-model 或选择非 Fake 运行端。');
   if(flags.select&&(flags.kind||flags.entry)||flags.kind==='fake'&&flags.entry||flags.entry&&!isAbsolute(flags.entry)||
     flags.scenario&&flags.kind!=='fake')
     throw Error('用法：'+help);
@@ -70,7 +78,7 @@ async function choose():Promise<Kind|'reset'|undefined>{
 }
 
 function devError(prefix:string,error:unknown){
-  if(error instanceof Error&&/^(?:用法：|需要交互式终端|未找到 Codex ACP|未找到可信的 pnpm|ACP 路径必须)/.test(error.message)){
+  if(error instanceof Error&&/^(?:用法：|模型聊天需要|Fake 模式不调用模型|需要交互式终端|未找到 Codex ACP|未找到可信的 pnpm|ACP 路径必须)/.test(error.message)){
     process.exitCode=1;console.error(prefix+'：'+error.message);
   }else reportStartup(prefix,error);
 }
@@ -137,14 +145,15 @@ async function run(){
     await rm(dir,{recursive:true,force:true});
   }
   async function open(choice:Choice,port?:number){
+    if(modelChat&&choice.kind==='fake')console.log('Fake 模式不调用真实模型；模型聊天已关闭。');
     const access=createDevBrowserAccess(choice.kind==='codex',undefined,choice.kind==='fake');
     let handle:Awaited<ReturnType<typeof startLocalRuntime>>;
-    if(choice.kind==='registered')handle=await startRegisteredDev(access,port);
+    if(choice.kind==='registered')handle=await startRegisteredDev(access,port,modelChat);
     else{
       if(!choice.temp||!tempName.test(choice.temp))throw Error('临时工作区未确认。');
       const dir=join(root,choice.temp);await confirmedDir(dir);
       const raw=JSON.parse(await readFile(join(dir,'state','server.json'),'utf8'));
-      handle=await startLocalRuntime({...raw,...(port===undefined?{}:{port})},undefined,undefined,undefined,access);
+      handle=await startLocalRuntime({...raw,...(choice.kind!=='fake'&&modelChat?{modelChat}:{}),...(port===undefined?{}:{port})},undefined,undefined,undefined,access);
     }
     return {handle,choice,link:()=>handle.url+'/chat#rundo-dev='+access.issue()};
   }

@@ -1,12 +1,14 @@
 import {spawn} from 'node:child_process';
 import {appendFileSync,existsSync} from 'node:fs';
+import {setTimeout as pause} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 
 // This fixture is synthetic and only implements a single allowlisted conversation.
 const mode=process.argv[2], approvedKey=process.argv[3],lines=createInterface({input:process.stdin,crlfDelay:Infinity});
 const rateMode=mode?.startsWith('rate-limit-');
 const waitForQueue=mode?.startsWith('rate-limit-queued');
-const handoff=['handoff-rate-target','handoff-proof','handoff-cancel','handoff-background-cancel','handoff-lose-ack'].includes(mode);
+const oneFallback=['one-fallback-proof','one-fallback-lose-ack'].includes(mode);
+const handoff=oneFallback||['handoff-rate-target','handoff-proof','handoff-cancel','handoff-background-cancel','handoff-lose-ack'].includes(mode);
 const handoffLog=process.argv[4];
 if(handoff)appendFileSync(handoffLog,JSON.stringify({event:'spawn'})+'\n');
 const sessionId='fixture-session',messageId='fixture-user';
@@ -26,14 +28,18 @@ for await(const line of lines){
       ...(negotiated?{_meta:{jetbrains:{air:{version:1,capabilities:['sessionFailure']}}}}:{})}});
   }else if(stage===1&&method==='session/new'&&params.cwd===process.cwd()&&
     params.additionalDirectories.length===0&&params.mcpServers.length===0){
+    if(oneFallback&&existsSync(handoffLog+'.hold')){
+      appendFileSync(handoffLog,JSON.stringify({event:'handshake'})+'\n');
+      while(existsSync(handoffLog+'.hold'))await pause(10);
+    }
     send({id,result:{sessionId}});
   }else if(stage===2&&method==='session/prompt'&&params.sessionId===sessionId&&
-    (mode==='handoff-rate-target'?params.prompt?.[0]?.text?.startsWith('请根据已核对的交接摘要'):params.prompt?.[0]?.text==='synthetic approved text')&&
+    (oneFallback?params.prompt?.length===1&&params.prompt[0]?.text==='Only report the synthetic verification result; do not change files.':mode==='handoff-rate-target'?params.prompt?.[0]?.text?.startsWith('请根据已核对的交接摘要'):params.prompt?.[0]?.text==='synthetic approved text')&&
     (['fixture-turn','fixture-task:start',approvedKey].filter(Boolean).includes(params.idempotencyKey)||
       ((['proved-terminal','busy-terminal','long-terminal','rollback-clear'].includes(mode)||(handoff||rateMode)&&approvedKey==='durable-fixture')&&/^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)))){
     if(handoff){
       appendFileSync(handoffLog,JSON.stringify({event:'prompt',prompt:params.prompt})+'\n');
-      if(mode==='handoff-lose-ack')process.exit(0);
+      if(mode==='handoff-lose-ack'||mode==='one-fallback-lose-ack')process.exit(0);
     }
     send({id,result:{messageId}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn'});
@@ -100,7 +106,7 @@ for await(const line of lines){
       }
       if(mode==='retirement-open-tool')update({sessionUpdate:'tool_call_update',toolCallId:'still-running',kind:'edit',status:'in_progress'});
       update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
-    }else if(mode==='proved-terminal'||mode==='handoff-proof'||mode==='handoff-rate-target')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
+    }else if(oneFallback||mode==='proved-terminal'||mode==='handoff-proof'||mode==='handoff-rate-target')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
     else if(mode==='long-terminal')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),31_250);
     else if(mode==='chat-lane')setTimeout(()=>update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]}),4000);
     else if(mode==='busy-terminal')update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[{type:'terminal',terminalId:'fixture-background'}]});

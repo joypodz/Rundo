@@ -181,7 +181,7 @@ export function approvedLaunchPin(row:LaunchRow|undefined,now:number):HandoffLau
 }
 
 export type HandoffLaunchInput=Readonly<{
-  pin:HandoffLaunchPin;instruction:string;automaticProviderReview?:true;repeatedFailureReview?:true;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
+  pin:HandoffLaunchPin;instruction:string;exactFallback?:true;automaticProviderReview?:true;repeatedFailureReview?:true;context:Readonly<{summary:string;artifacts:readonly HandoffArtifact[]}>;
 }>;
 
 /** Worker-only read of the sealed payload. Artifact content and paths never enter this envelope. */

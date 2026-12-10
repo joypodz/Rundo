@@ -13,6 +13,8 @@ pnpm dev
 
 打开终端打印的本机地址。`/chat` 是聊天界面，`/` 是完整工作台。已有 `server.json` 时先校验并沿用配置；没有配置时，启动器会探测已安装的 Codex ACP，并为当前会话创建临时工作区和 SQLite 账本，不需要手写配置。找不到可信适配器时，交互终端会先展示安装选项，由你确认。若已有配置启动失败，可用 `pnpm dev --doctor` 诊断。
 
+已安装本机 Ollama 模型？可选用[纯文本模型聊天](docs/local-model-chat.md)，不创建任务，也不调用 Codex。
+
 ## 在浏览器验证真实 Codex
 
 1. 用 `pnpm dev -- --driver=codex` 显式选择 Codex，或用 `pnpm dev -- --select` 在终端切换模式。其他可信 ACP 适配器可直接指定：`pnpm dev -- --driver=custom --adapter /absolute/path`。临时模式不是操作系统沙盒。

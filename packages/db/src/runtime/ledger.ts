@@ -1,6 +1,8 @@
 import {privateSlackRegistration,privateSlackRuleDriver,privateSlackSource,restorePrivateSlackSource,sqlitePrivateSlackRuleMigration,type SlackRuleSlot,type SlackPrivateRuleRoot} from './private-slack-rules.ts';
 export {privateSlackRuleDriver} from './private-slack-rules.ts';
 import {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1} from '@rundo/core';
+export {fallbackLaunchDigest} from './fallback-launch.ts';
+import {fallbackLaunchDigest,sqliteFallbackLaunches,type FallbackRegistrationCheck} from './fallback-launch.ts';
 import {sqliteFallbackConsentRecords} from './fallback-consent.ts';
 import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
@@ -85,6 +87,7 @@ const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 
 /** Isolated SQLite production ledger. It does not create the legacy preview schema. */
 export class SqliteRuntimeLedger implements ExecutionRepository{
+  #fallback?:ReturnType<typeof sqliteFallbackLaunches>;
   readonly #db:DatabaseSync;
   readonly #clock:()=>number;
   readonly #wake?:()=>void;
@@ -353,7 +356,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
    * Durable queue adapter only. The server must supply permission/pinned enrollment and real
    * retirement evidence. Successors are approval tasks, not a direct Worker launch.
    */
-  handoffPort(principal:Principal,authority:HandoffAuthority):HandoffPort{
+  handoffPort(principal:Principal,authority:HandoffAuthority,grant?:Awaited<ReturnType<typeof prepareRateLimitFallbackIntent>>):HandoffPort{
     const who=Object.freeze({...principal});
     const sourceFor=(plan:HandoffPlan)=>{
       if(!validHandoffPlan(who,plan)||plan.reason==='repeated-failure'&&(!authority.retiredOnly||
@@ -420,6 +423,28 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
           const find=this.#db.prepare('SELECT 1 FROM runtime_artifacts WHERE task_id=? AND id=? AND sha256=?');
           if(plan.artifacts.some(a=>!find.get(plan.fromSessionId,a.id,a.sha256)))return;
         }
+        const active=grant&&this.#fallback;
+        if(grant){
+          const i=grant.intent,now=this.#now(),source=this.get(who,i.sourceTaskId);
+          const row=active?.one(who,i.sourceTaskId,'primary_id'),s=active?.source(who,i.sourceTaskId);
+          if(!active||!row||row.state!=='armed'||row.digest!==fallbackLaunchDigest(grant.digest)||
+            !active.current(who,i)||!active.quiet(i.sourceTaskId)||!this.#fallbackPolicy(who,now)||
+            !s||s.approvalId!==i.sourceApprovalId||s.actionDigest!==i.sourceActionDigest||!source?.externalId||
+            plan.reason!=='provider-unavailable'||plan.previousSummary!==''||plan.artifacts.length||
+            plan.nextInstruction!==i.instruction||s.workspace!==plan.scope.workspace||
+            plan.targetAgentId!==i.targetAgentId||plan.fromAgentId!==i.sourceAgentId||plan.fromSessionId!==i.sourceTaskId||
+            plan.sourceConfigurationRevision!==i.sourceRevision||plan.targetConfigurationRevision!==i.targetRevision||
+            plan.effectiveAccess!==i.access||retirement.rateLimitedAt===undefined||
+            !grant.matches({consent:{state:'unused',digest:grant.digest,approvedAt:row.approved_at},
+              source:{scope:plan.scope,driverId:source.driverId,agentId:plan.fromAgentId,revision:plan.sourceConfigurationRevision,
+                access:plan.effectiveAccess,modelSelection:null,origin:'web-direct-root',taskId:source.id,approvalId:s.approvalId,
+                actionDigest:s.actionDigest,approvalState:s.approvalState,approvalExpiresAt:s.expiresAt,state:s.state,
+                cancelPending:s.cancelled!==0,externalId:source.externalId},
+              target:{scope:plan.scope,driverId:permitted.binding.targetDriverId,agentId:plan.targetAgentId,
+                revision:plan.targetConfigurationRevision,access:plan.effectiveAccess,modelSelection:null},
+              exit:{kind:'sealed-429',taskId:retirement.sessionId,externalId:retirement.attemptId,retirementId:retirement.receiptId,
+                scope:retirement.scope,revision:retirement.sourceConfigurationRevision,observedAt:retirement.rateLimitedAt}},now))return;
+        }
         // Read-only retirement does not need a durable preflight lock. Publish the fence and
         // successor in this transaction, so a transient competing writer cannot strand a draft.
         if(!prior)this.#db.prepare('INSERT INTO runtime_handoffs(source_id,source_attempt,plan_digest,fence,target_driver) VALUES(?,?,?,?,?)')
@@ -434,12 +459,21 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         const actionDigest=handoffStartDigest({tenant:who.tenant,actor:who.actor,workspace:plan.scope.workspace,
           thread:permitted.source.thread,channel:permitted.source.channel,installation:permitted.source.installation,
           id:created.task.id,driverId:permitted.binding.targetDriverId,instruction:created.task.text,
-          approvalId:gate.id,expiresAt:gate.expiresAt,sourceId:plan.fromSessionId,sourceAttempt:plan.fromAttemptId,
+          approvalId:gate.id,expiresAt:grant?.intent.expiresAt??gate.expiresAt,sourceId:plan.fromSessionId,sourceAttempt:plan.fromAttemptId,
           retirementReceipt:proof.receiptId,planDigest:plan.digest,context});
         this.#db.prepare('UPDATE runtime_approvals SET action_digest=? WHERE id=?').run(actionDigest,gate.id);
         if(this.#db.prepare(`UPDATE runtime_handoffs SET successor_id=?,retirement_receipt=?,context_json=?
           WHERE source_id=? AND fence=? AND successor_id IS NULL`)
           .run(created.task.id,proof.receiptId,context,plan.fromSessionId,fence).changes!==1)throw error();
+        if(grant){
+          // Bind the independently reviewed bytes to one exact successor. The existing
+          // approval/claim checks still apply. No source approval can ever be enlarged.
+          if(this.#db.prepare(`UPDATE runtime_fallback_launches SET state='assigned',successor=?
+            WHERE primary_id=? AND state='armed' AND successor IS NULL AND digest=?`)
+            .run(created.task.id,plan.fromSessionId,fallbackLaunchDigest(grant.digest)).changes!==1||
+            this.#db.prepare("UPDATE runtime_approvals SET state='approved',expires_at=? WHERE id=? AND state='pending' AND action_digest=?")
+            .run(grant.intent.expiresAt,gate.id,actionDigest).changes!==1)throw error();
+        }
         this.#db.prepare(`INSERT INTO runtime_timeline
           SELECT ?,1+COALESCE(MAX(seq),0),'handoff','queued',? FROM runtime_timeline WHERE task_id=?`)
           .run(plan.fromSessionId,this.#now(),plan.fromSessionId);
@@ -477,7 +511,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   }
   handoffLaunchInput(who:Principal,id:string){
     const row=this.#db.prepare(launchPinSql('runtime_','claim')).get(...whoKey(who,id)) as LaunchRow|undefined;
-    return approvedLaunchInput(row,this.#clock());
+    const input=approvedLaunchInput(row,this.#clock());
+    if(!input||!this.#fallback?.one(who,id,'successor'))return input;
+    if(!this.#fallback.allowAssigned(who,id,this.#clock(),'assigned'))return;
+    return {...input,exactFallback:true as const};
   }
   /** Dedicated one-shot claim. No Web or generic queue caller can start this task. */
   beginHandoff(who:Principal,id:string,observe:ObserveHandoffLaunch){
@@ -486,9 +523,14 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const row=this.#db.prepare(launchPinSql('runtime_','claim')).get(...whoKey(who,id)) as LaunchRow|undefined;
       const pin=approvedLaunchPin(row,now);
       if(!pin||!confirmHandoffLaunch(pin,observe,()=>Math.max(this.#clock(),now)))return;
-      if(this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
+      const special=!!this.#fallback?.one(who,id,'successor');
+      if(special&&!this.#fallback?.allowAssigned(who,id,now,'assigned'))return;
+      if(special)this.#db.prepare('UPDATE runtime_fallback_launches SET permit=1 WHERE successor=?').run(id);
+      const started=this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
         AND ${spendAllowsStartSql('runtime_tasks.tenant','runtime_tasks.actor','?')}
-        AND ${handoffWorkspaceFreeSql('runtime_',false)}`).run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes!==1)return;
+        AND ${handoffWorkspaceFreeSql('runtime_',false)}`).run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
+      if(special)this.#db.prepare('UPDATE runtime_fallback_launches SET permit=0 WHERE successor=?').run(id);
+      if(!started)return;
       const claimId=randomUUID();
       this.#db.prepare('INSERT INTO runtime_handoff_launch_claims(successor_id,claim_id,action_digest) VALUES (?,?,?)').run(id,claimId,pin.actionDigest);
       return claimId;
@@ -501,10 +543,31 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const row=this.#db.prepare(launchPinSql('runtime_','verify')).get(...whoKey(who,id),claimId) as LaunchRow|undefined;
       const pin=approvedLaunchPin(row,now);
       if(!pin||!confirmHandoffLaunch(pin,observe,()=>Math.max(this.#clock(),now)))return false;
-      return this.#db.prepare(`UPDATE runtime_handoff_launch_claims SET admitted=1 WHERE successor_id=? AND claim_id=?
+      const special=!!this.#fallback?.one(who,id,'successor');
+      if(special&&(!this.#fallback?.allowAssigned(who,id,now,'assigned')||!this.#fallbackPolicy(who,now)))return false;
+      if(special)this.#db.prepare('UPDATE runtime_fallback_launches SET permit=1 WHERE successor=?').run(id);
+      const admitted=this.#db.prepare(`UPDATE runtime_handoff_launch_claims SET admitted=1 WHERE successor_id=? AND claim_id=?
         AND admitted=0 AND ${spendAllowsStartSql(':tenant',':actor',':day')}`)
         .run({tenant:who.tenant,actor:who.actor,day:Math.floor(now/utcDayMs)},id,claimId).changes===1;
+      if(special)this.#db.prepare("UPDATE runtime_fallback_launches SET permit=0,state=? WHERE successor=?").run(admitted?'spent':'assigned',id);
+      return admitted;
     });
+  }
+  consumeFallbackPrompt(who:Principal,id:string,claimId:string){
+    return this.#tx(()=>{
+      const now=this.#now();
+      if(!this.#fallback?.allowAssigned(who,id,now,'spent')||!this.#fallbackPolicy(who,now))return false;
+      return this.#db.prepare(`UPDATE runtime_fallback_launches SET prompt_spent=1 WHERE successor=? AND prompt_spent=0 AND
+        EXISTS(SELECT 1 FROM runtime_handoff_launch_claims c JOIN runtime_tasks t ON t.id=c.successor_id JOIN runtime_approvals a
+          ON a.task_id=t.id AND a.action_digest=c.action_digest AND a.state='approved' AND a.expires_at>?
+          WHERE c.successor_id=? AND c.claim_id=? AND c.admitted=1 AND t.state='submitting' AND t.cancel_pending=0)`)
+        .run(id,now,id,claimId).changes===1;
+    });
+  }
+  #fallbackPolicy(who:Principal,now:number){
+    return !!this.#db.prepare(`SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM runtime_operator_controls
+      WHERE tenant=:tenant AND actor=:actor AND pause_starts<>0) AND ${spendAllowsStartSql(':tenant',':actor',':day')}`)
+      .get({tenant:who.tenant,actor:who.actor,day:Math.floor(now/utcDayMs)});
   }
   #tx<T>(work:()=>T){
     this.#db.exec('BEGIN IMMEDIATE');
@@ -815,6 +878,46 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     });
   }
   /** Explicit local composition only; constructing the ordinary ledger creates no consent table. */
+  openFallbackLaunches(current:FallbackRegistrationCheck){
+    if(this.#fallback)throw error();
+    const store=this.#fallback=sqliteFallbackLaunches(this.#db,current);
+    const pending=(who:Principal,id:string)=>{
+      const s=store.source(who,id);
+      if(!s||s.cancelled!==0||s.state!=='queued'||s.approvalState!=='pending'||s.expiresAt<=this.#clock()||
+        this.privateRulePin(who,id)===null||this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE source_id=?').get(id))return;
+      return s;
+    };
+    return {pending,receipt:store.receipt,
+      approve:async(who:Principal,recipe:RateLimitFallbackIntentV1,hash:string,review:(now:number)=>boolean)=>{
+        const p=await prepareRateLimitFallbackIntent(recipe),i=p.intent;
+        if(fallbackLaunchDigest(p.digest)!==hash||who.actor!==i.owner||who.tenant!==i.tenant)throw error();
+        const result=this.#decideApproval(who,i.sourceTaskId,{approvalId:i.sourceApprovalId,actionDigest:i.sourceActionDigest,decision:'approve'},
+          (fresh,now)=>{
+            if(!fresh){if(store.receipt(who,i.sourceTaskId)?.digest!==hash)throw error();return;}
+            const s=pending(who,i.sourceTaskId);
+            if(!s||s.workspace!==i.workspace||s.expiresAt!==i.expiresAt||now>=i.expiresAt||
+              !store.current(who,i)||!review(now))throw error();
+            store.record(who,i,hash,now);
+          });
+        return result?store.receipt(who,i.sourceTaskId):undefined;
+      },
+      armed:async(who:Principal,id:string)=>{
+        const r=store.one(who,id,'primary_id');
+        if(!r||r.state!=='armed')return;
+        const p=await prepareRateLimitFallbackIntent(store.intent(r));
+        return fallbackLaunchDigest(p.digest)===r.digest?p:undefined;
+      },
+      revoke:(who:Principal,id:string,hash:string)=>this.#tx(()=>{
+        const r=store.one(who,id,'primary_id');
+        if(!r||r.digest!==hash)return;
+        if(r.state==='spent')return 'too-late' as const;
+        this.#db.prepare("UPDATE runtime_fallback_launches SET state='revoked' WHERE primary_id=? AND state IN ('armed','assigned')").run(id);
+        // A not-yet-spawned successor must not stay as an approved ordinary task.
+        if(r.successor)this.#db.prepare("UPDATE runtime_tasks SET state='cancelled',cancel_pending=1 WHERE id=? AND state IN ('queued','submitting') AND external_id IS NULL").run(r.successor);
+        return store.receipt(who,id);
+      })
+    };
+  }
   openFallbackConsentRecords(){
     const store=sqliteFallbackConsentRecords(this.#db);
     return Object.freeze({

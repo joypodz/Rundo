@@ -42,7 +42,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
-    !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
+    !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||options.handoffTarget?.manual?.authorizeRateLimitFallback||
     (options.hostedPlugin&&(options.imAssociationGeneration!==undefined||options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');

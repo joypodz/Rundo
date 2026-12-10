@@ -1,4 +1,7 @@
+import {LocalModelChat,localModelChatRoutes} from '../gateway/model-chat.ts';
 import {createImAssociation} from '../gateway/im-association.ts';
+import {fallbackLaunchRoutes} from '../gateway/fallback-launch.ts';
+import {authorizedFallbackPump,sameFallbackProfiles} from '../session/authorized-fallback.ts';
 import {fallbackRecordRoutes} from '../gateway/fallback-record.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
@@ -38,7 +41,7 @@ import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {createRuntimeSessionMcp} from '../session/mcp.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;devBrowser?:ReturnType<typeof createDevBrowserAccess>;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+type Options=Readonly<{modelChat?:LocalModelChat;db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;devBrowser?:ReturnType<typeof createDevBrowserAccess>;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   privateSlackRuleWorkspace?:string;memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -47,6 +50,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest();
 /** Production composition root; the host owns the DB, listener and wake schedule. */
 export function createRuntimeApp(options:Options){
   const {ownerToken,driverId,db,clock}=options;
+  if(options.modelChat&&(options.hostedPlugin||options.acceptanceRedeem||driverId!=='local-acp'))throw Error('模型聊天需要私有本机运行端');
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||options.acceptanceRedeem&&options.handoffTarget||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
     (options.hostedPlugin&&(options.handoffTarget||options.acceptanceRedeem||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
@@ -87,7 +91,7 @@ export function createRuntimeApp(options:Options){
     try{await next();}finally{requests--;}
   });
   app.get('/healthz',c=>c.json({ok:true}));
-  mountRuntimeAssets(app);
+  mountRuntimeAssets(app,Boolean(options.modelChat));
   if(options.acceptanceRedeem)mountLocalAcceptance(app,options.acceptanceRedeem,ownerToken,()=>localOrigin);
   if(options.devBrowser)mountDevBrowserAccess(app,options.devBrowser,()=>localOrigin);
   async function authenticate(request:Request){
@@ -97,6 +101,8 @@ export function createRuntimeApp(options:Options){
     if(!options.devBrowser?.accepts(present,request,localOrigin)&&(!hex.test(present)||!timingSafeEqual(expected,digest(present))))return undefined;
     return owner;
   }
+  const chat=options.modelChat?localModelChatRoutes(options.modelChat,owner,authenticate,()=>localOrigin):undefined;
+  if(chat)app.route('/v1/runtime/model-chat',chat.app);
   if(privateRules)app.route('/v1/runtime/private-slack-rules',privateSlackRuleRoutes(privateRules,authenticate));
   const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
   const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
@@ -134,23 +140,31 @@ export function createRuntimeApp(options:Options){
   const manualHandoff=options.handoffTarget?createManualHandoff(ledger,options.handoffTarget,driverId,clock,
     artifacts?async(who,id)=>artifacts.store.list(who,id):undefined,liveSource):undefined;
   const sourceRevision=handoffSource?.configurationRevision;
-  if(options.handoffTarget?.manual?.recordRateLimitConsent){
+  let tryAuthorized:ReturnType<typeof authorizedFallbackPump>|undefined;
+  if(options.handoffTarget?.manual?.recordRateLimitConsent||options.handoffTarget?.manual?.authorizeRateLimitFallback){
     if(options.devBrowser||options.acceptanceRedeem||!handoffSource||!registered||
       registered.workspace!==handoffSource.workspace||registered.configurationRevision!==handoffSource.configurationRevision||
       !options.handoffTarget.manual.rateLimitTarget||driverId!=='local-acp'||options.handoffTarget.driverId!=='local-acp-handoff')
       throw Error('本机备用单据配置无效');
-    app.route('/v1/runtime/tasks/:id/fallback-record',fallbackRecordRoutes(ledger.openFallbackConsentRecords(),
+    if(options.handoffTarget.manual.authorizeRateLimitFallback){
+      const reg=options.handoffTarget;
+      if(reg.dispatchApproved!==true)throw Error('备用 Agent 未登记为可执行');
+      const grants=ledger.openFallbackLaunches((who,i)=>!closed&&sameFallbackProfiles(who,i,handoffSource,reg));
+      tryAuthorized=authorizedFallbackPump(ledger,grants,owner,handoffSource,reg,()=>closed);
+      app.route('/v1/runtime/tasks/:id/fallback-launch',fallbackLaunchRoutes(grants,owner,authenticate,handoffSource,reg,clock));
+    }
+    if(options.handoffTarget.manual.recordRateLimitConsent)app.route('/v1/runtime/tasks/:id/fallback-record',fallbackRecordRoutes(ledger.openFallbackConsentRecords(),
       owner,authenticate,handoffSource,options.handoffTarget,clock));
   }
   const queueHandoffReviews=async()=>{
     if(!handoffSource||!manualHandoff)return;
     const admit=async(task:Task)=>!(closed)&&task.channel==='web'&&acceptedRuntimeSource(task,intake.sources)&&
         !(await controls?.read(owner))?.pauseStarts;
-    await manualHandoff.proposeRateLimitHandoffs(owner,handoffSource.configurationRevision,admit);
+    await manualHandoff.proposeRateLimitHandoffs(owner,handoffSource.configurationRevision,admit,tryAuthorized);
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({privateSlackReviews:Boolean(privateRules),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  app.route('/',makeRuntimeTaskRoutes({fallbackLaunch:Boolean(tryAuthorized),privateSlackReviews:Boolean(privateRules),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,{get(who,id){
@@ -239,7 +253,7 @@ export function createRuntimeApp(options:Options){
     if(cleanup)return cleanup;
     // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
     closed=true;acpCatalog?.close();manualHandoff?.close();
-    readApprovals?.close();sessions?.close();
+    chat?.close();readApprovals?.close();sessions?.close();
     return cleanup=(async()=>{
       const noticeClose=notices.close();
       try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await noticeClose;}

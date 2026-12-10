@@ -1,3 +1,4 @@
+import type {LocalModelChat} from '../gateway/model-chat.ts';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {loadLocalRuntimeConfig} from '@rundo/protocol/runtime-config-file';
@@ -33,9 +34,9 @@ export async function readWebStartup(path?:string){
   return {config,env,environment};
 }
 
-export async function startRegisteredDev(browser:ReturnType<typeof createDevBrowserAccess>,port?:number){
+export async function startRegisteredDev(browser:ReturnType<typeof createDevBrowserAccess>,port?:number,modelChat?:LocalModelChat){
   const {config,environment,env}=await readWebStartup();
-  return startLocalRuntime(port===undefined?config:{...config,port},
+  return startLocalRuntime({...config,...(port===undefined?{}:{port}),...(modelChat?{modelChat}:{})},
     await startupStep('PLUGINS',()=>inspectPluginInventory(env)),environment.dbUrl,undefined,browser);
 }
 

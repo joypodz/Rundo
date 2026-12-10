@@ -10,6 +10,7 @@ type Store={ [K in keyof Methods]:(...args:Parameters<Methods[K]>)=>ReturnType<M
 export type ManualHandoffRegistration=Readonly<{
   rateLimitTarget?:string;
   recordRateLimitConsent?:true;
+  authorizeRateLimitFallback?:true;
   repeatedFailureTarget?:string;
   targets:readonly Readonly<{id:string;label:string}>[];
   /** Current attested policy for the old configuration, never inferred from the user request. */
@@ -184,13 +185,14 @@ export function createManualHandoff(store:Store,registration:HandoffRuntimeRegis
   async function coolingDown(who:Principal,sourceRevision:string){
     return !!autoTarget&&(await store.recentAcpRateLimits(who,ordinaryDriver,sourceRevision,clock()-providerCooldownMs,false)).length>0;
   }
-  async function proposeRateLimitHandoffs(who:Principal,sourceRevision:string,admit:(task:Task)=>Promise<boolean>){
+  async function proposeRateLimitHandoffs(who:Principal,sourceRevision:string,admit:(task:Task)=>Promise<boolean>,tryAuthorized?:(id:string)=>Promise<boolean>){
     if(closed||!autoTarget)return;
     const candidates=await store.recentAcpRateLimits(who,ordinaryDriver,sourceRevision,clock()-rateLimitReviewMs,true);
     for(const id of candidates){
       if(closed)break;
       const task=await store.get(who,id);
       if(!task||!await admit(task))continue;
+      if(tryAuthorized&&await tryAuthorized(id))continue;
       const prepared=await draftFor(who,id,{targetAgentId:autoTarget,nextInstruction:continueUnfinished},'provider-unavailable');
       // This is a proposal, not a dispatch. No generic claim or source approval can start it.
       if(prepared)await commitDraft(who,id,prepared.draft,admit);
