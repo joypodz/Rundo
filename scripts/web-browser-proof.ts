@@ -258,6 +258,10 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
     page.setDefaultTimeout(6500);
     const loc=(selector:string)=>page.locator(selector);
     if(chatMode){
+      // Playwright and the runtime update these counters asynchronously between checkpoints.
+      const checkChatCounts=(writes:number,starts:number)=>{
+        if(chatWrites.length!==writes||chatLaunches!==starts)throw Error();
+      };
       step='生产聊天连接和审批快照';
       if(!(await page.goto(origin+'/chat'))?.ok())throw Error();
       await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
@@ -274,10 +278,22 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         document.querySelector('#chat-executor-status')?.textContent?.includes('模型和推理档位未上报')===true,null);
       await loc('#chat-executor-pill summary').press('Escape');
       await page.waitForFunction(()=>document.querySelector('#chat-executor-name')?.textContent==='查看接入',null);
-      if(chatWrites.length||chatLaunches)throw Error();
+      checkChatCounts(0,0);
+      step='未识别问答只回填草稿，不覆盖新编辑，也不提交任务';
+      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-message').press('Enter');
+      const reuse=loc('#chat-thread button:has-text("带入委派草稿")');
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('尚未连接通用对话模型')===true,null);
+      await loc('#chat-message').fill('尚未发送的新编辑');await reuse.press('Enter');
+      await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value==='尚未发送的新编辑'&&
+        document.querySelector('#chat-status')?.textContent?.includes('已保留')===true,null);
+      await loc('#chat-message').fill('');await reuse.press('Enter');
+      await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value==='synthetic approved text'&&
+        document.activeElement?.id==='chat-message'&&document.querySelector('#chat-status')?.textContent?.includes('尚未提交')===true,null);
+      checkChatCounts(0,0);
       step='核对任务审批快照';
-      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-delegate').click();
+      await loc('#chat-delegate').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='synthetic approved text',null);
+      checkChatCounts(1,0);
       await loc('#chat-thread button:has-text("批准执行")').click();
       await page.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('已记录批准')===true,null);
       await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('Agent 正在后台处理')===true,null);
@@ -286,10 +302,10 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('共 1 项')===true,null);
       await loc('#chat-message').fill('那还有几个在跑？');await loc('#chat-message').press('Enter');
       await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('其中有 1 项')===true,null);
-      if(chatWrites.length!==2||chatLaunches!==1)throw Error();
+      checkChatCounts(2,1);
       await loc('#chat-message').fill('另一条明确委派任务');await loc('#chat-delegate').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='另一条明确委派任务',null);
-      if(Number(chatWrites.length)!==3||chatLaunches!==1)throw Error();
+      checkChatCounts(3,1);
       step='离开聊天不影响后台完成，也不自动读取 Worker 正文';
       await loc('#chat-new').click();
       await page.waitForFunction(()=>document.querySelector('#chat-recent')?.textContent?.includes('已完成')===true,null);
@@ -301,7 +317,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#chat-new').click();
       await page.waitForFunction(()=>!document.querySelector('#chat-thread pre')&&localStorage.length===0&&sessionStorage.length===0,null);
       if(blocked||!outputDetailObserved||outputStreamObserved)throw Error();
-      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,readOnlyFollowUp:true,explicitDelegation:true,permissionAndExecutorCapsules:true,
+      console.log(JSON.stringify({v:1,backend:'production-sqlite-synthetic-acp',chat:true,exactApproval:true,backgroundCompletion:true,readOnlyFollowUp:true,localDraftOnly:true,existingDraftPreserved:true,explicitDelegation:true,permissionAndExecutorCapsules:true,
         explicitReply:true,workerStreamNotRequested:true,credentialsNotStored:true,realAgent:false}));
       return;
     }

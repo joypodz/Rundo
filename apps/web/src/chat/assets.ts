@@ -26,7 +26,7 @@ export function agentChatHtml(surface:ChatSurface){
 <button id="chat-lock" type="button" hidden>断开连接</button></header>
 <div class="flow"><section id="chat-welcome">
 <div class="mark" aria-hidden="true">R</div><h1>先聊一聊，或交给 Agent 执行</h1>
-<p>直接询问任务状态和用法，不需要审批。只有明确委派的任务才进入审批并在后台运行。</p>
+<p>「本机问答」只查任务状态、解释 Rundo 用法，不调用 Agent。「交给 Agent」才会创建任务，等你批准后执行。</p>
 </section>
 <form id="chat-connect" autocomplete="off"><label for="chat-token">${surface.tokenLabel}</label>
 <div class="field"><input id="chat-token" type="password" required minlength="64" maxlength="64" autocomplete="off"><button>连接</button></div></form>
@@ -55,8 +55,8 @@ export function agentChatHtml(surface:ChatSurface){
 </section>
 <p id="chat-executor-model" class="muted">${surface.runtimeDetails?'仅显示原生上报的选项，不猜测模型或推理档位。':''}</p></div></details>
 </div>
-<div class="tools"><span>Enter 问答 · Shift + Enter 换行</span><div class="send-actions">
-<button type="submit" id="chat-send">发送<span aria-hidden="true"> ↑</span></button>
+<div class="tools"><span>Enter 本机问答 · Shift + Enter 换行</span><div class="send-actions">
+<button type="submit" id="chat-send">发送 · 本机问答<span aria-hidden="true"> ↑</span></button>
 <button type="submit" id="chat-delegate">交给 Agent</button></div></div></form>
 <p class="note">${surface.note}</p></div></main>
 </body></html>`;
@@ -395,8 +395,24 @@ function paint(){
   const renderTalks=until=>{
     while(next<talks.length&&talks[next].index<=until){
       const talk=talks[next++],card=add($('thread'),'article',undefined,'exchange');
-      const user=add(card,'div',undefined,'bubble you');add(user,'strong','你');add(user,'p',talk.question);
+      const user=add(card,'div',undefined,'bubble you');add(user,'strong','你');const question=add(user,'p',talk.question);
       const assistant=add(card,'div',undefined,'bubble agent');add(assistant,'strong','Rundo 操作问答');add(assistant,'p',talk.answer);
+      if(talk.unsupported){
+        const button=action(assistant,'带入委派草稿',()=>{
+          // Restoring local text is not delegation. Never replace an unconfirmed request or an edited draft.
+          if(!who||!talks.includes(talk))return;
+          if(sending||draft||checking||pendingId){showStatus('请先核对当前委派，再带入这个问题。未改动输入框。');return;}
+          const input=$('message');
+          if(input.value!==''&&input.value!==talk.question){
+            showStatus('输入框已有草稿，已保留。请先处理当前草稿，等输入框清空后再带入这个问题。');
+          }else{
+            input.value=talk.question;showStatus('原问题已带入，尚未提交。可以先编辑，再点「交给 Agent」；Enter 仍是本机问答。');
+          }
+          input.focus();
+        });
+        question.id='chat-question-'+talk.index;button.setAttribute('aria-describedby',question.id);
+        button.setAttribute('aria-controls','chat-message');
+      }
     }
   };
   if(!row){renderTalks(Infinity);return;}
@@ -677,7 +693,7 @@ $('form').addEventListener('submit',async event=>{
       else counts.other++;
     }
     const result=localReply(text,topic,counts);
-    topic=result.topic;talks=[...talks,{index:++talkIndex,question:text,answer:result.answer}].slice(-12);
+    topic=result.topic;talks=[...talks,{index:++talkIndex,question:text,answer:result.answer,unsupported:result.topic===undefined}].slice(-12);
     $('message').value='';paint();showStatus('只回答问题，未提交任务。');$('message').focus();return;
   }
   // Reuse the exact request if acknowledgement is lost. Never launch a second task on retry.

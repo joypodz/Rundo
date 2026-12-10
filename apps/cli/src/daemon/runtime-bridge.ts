@@ -85,7 +85,7 @@ export function daemonRuntimeLaunch(port:string,token:string){
   const target=runtimeTarget(port,token);
   return async(id:string,grant:LocalLaunchGrant):Promise<'accepted'|'refused'|undefined>=>{
     if(!localTaskId(id)||!localLaunchGrant(grant))return 'refused';
-    const result=await localRequest(target,'/v1/runtime/tasks/'+id+'/approval',
+    const result=await localRequest(target,'/v1/runtime/tasks/'+id+'/approval?view=launch-receipt',
       {approvalId:grant.approvalId,actionDigest:grant.actionDigest,decision:'approve'});
     if(result?.status===404||result?.status===409)return 'refused';
     if(result?.status!==200)return undefined;

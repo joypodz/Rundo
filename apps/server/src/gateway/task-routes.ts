@@ -756,7 +756,14 @@ export function makeRuntimeTaskRoutes(config:Config){
     }
     try{
       const updated=await ledger.decideApproval(who,task.id,action.data);
-      return updated?c.json({task:detail(updated)}):c.json({error:'任务不存在'},404);
+      if(!updated)return c.json({error:'任务不存在'},404);
+      if(c.req.query('view')==='launch-receipt'){
+        // Project only the committed approval. The device must independently match it
+        // against the pinned grant; a long IM request must never travel in this receipt.
+        const gate=updated.approval;
+        return c.json({task:{...taskStatus(updated),...(gate?{approval:{id:gate.id,actionDigest:gate.actionDigest,state:gate.state}}:{})}});
+      }
+      return c.json({task:detail(updated)});
     }catch{return c.json({error:'审批状态未确认'},409);}
   });
   app.post('/v1/runtime/tasks/:id/cancel',async c=>{

@@ -77,3 +77,30 @@ it('submits only bounded text with the caller request ID and leaves the task pen
     expect(daemonFrame(frame,Buffer.from(token))).toEqual({op:'task-submit',id:task,text:'synthetic task\n'});
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
+
+it('matches the fixed device launch receipt to its exact grant and never replays an uncertain approval',async()=>{
+  const {daemonRuntimeLaunch}=await import('../../apps/cli/src/daemon/runtime-bridge.ts');
+  const grant={approvalId:'e60236d8-b2a0-4730-a508-c5b4bad18055',actionDigest:'1'.repeat(64)};
+  const approval={id:grant.approvalId,actionDigest:grant.actionDigest,state:'approved'};
+  const row={id:task,state:'queued',cancellationRequested:false,approval};
+  const replies=[row,{...row,id:grant.approvalId},{...row,approval:{...approval,id:task}},
+    {...row,approval:{...approval,actionDigest:'2'.repeat(64)}},{...row,approval:{...approval,state:'pending'}},
+    {...row,excess:'x'.repeat(4096)},{...row,state:'cancelled',cancellationRequested:true}];
+  let requests=0;
+  const server=createServer(async(req,res)=>{
+    expect(req.method).toBe('POST');expect(req.url).toBe('/v1/runtime/tasks/'+task+'/approval?view=launch-receipt');
+    expect(req.headers.authorization).toBe('Bearer rundo-owner-'+token);
+    const bytes:Buffer[]=[];for await(const c of req)bytes.push(Buffer.from(c));
+    expect(JSON.parse(Buffer.concat(bytes).toString())).toEqual({...grant,decision:'approve'});
+    const result=replies[requests++];
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({task:result}));
+  });
+  try{
+    const ready=once(server,'listening');server.listen(0,'127.0.0.1');await ready;
+    const bound=server.address();if(!bound||typeof bound==='string')throw Error('missing fixture port');
+    const launch=daemonRuntimeLaunch(String(bound.port),token);
+    for(const [index,outcome] of ['accepted',undefined,undefined,undefined,undefined,undefined,'refused'].entries()){
+      expect(await launch(task,grant)).toBe(outcome);expect(requests).toBe(index+1);
+    }
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
