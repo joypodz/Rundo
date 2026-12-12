@@ -1,7 +1,7 @@
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtemp,readFile,realpath,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {initLocalToken} from '../../packages/protocol/src/local/token.ts';
@@ -21,11 +21,11 @@ async function fixture(){
     await initLocalToken(directory);
     const host=await enrollLocalRuntime({directory,owner:'owner',tenant:'fixture',port:0,agent:{
       workspace:'browser',root:cwd,label:'Fixture ACP',executable:await realpath(process.execPath),
-      args:[fileURLToPath(new URL('../helpers/acp-v2-selection-peer.mjs',import.meta.url)),'api-flow',log]}});
+      args:[fileURLToPath(new URL('../helpers/acp-v2-selection-peer.mjs',import.meta.url)),'api-browser-flow',log]}});
     const runtime=createRuntimeApp({db,ownerToken:host.ownerToken,owner:host.owner,driverId:'local-acp',
       acpOptionSource:host.acpOptionSource,localExecutionAvailable:host.localExecutionAvailable,agentReadiness:host.agentReadiness,
       hooks:{selectedEnrollment:host.selectedEnrollment,bind:host.bind,onText(){},reconcileResult:host.reconcileResult}});
-    return {...runtime,token:host.ownerToken,
+    return {...runtime,token:host.ownerToken,releaseReply:()=>writeFile(log+'.release',''),
       async frames(){return (await readFile(log,'utf8').catch(()=>'')).split('\n').filter(Boolean).map(row=>JSON.parse(row));},
       async close(){try{await runtime.close();}finally{host.close();db.close();await rm(cwd,{recursive:true,force:true});}}};
   }catch(error){db.close();await rm(cwd,{recursive:true,force:true});throw error;}
@@ -55,7 +55,7 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
   const s=await fixture();
   try{
     const context=await browser.newContext({serviceWorkers:'block'}),page=await context.newPage();
-    let taskId='',approvals=0,probes=0,drop=true,holdProbe=false,release:(()=>void)|undefined;
+    let taskId='',approvals=0,outputReads=0,probes=0,drop=true,holdProbe=false,release:(()=>void)|undefined;
     const submissions:Record<string,unknown>[]=[];
     const pageErrors:string[]=[];page.on('pageerror',(err:Error)=>pageErrors.push(err.message));
     await context.route('**/*',async(route:Route)=>{
@@ -66,6 +66,7 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
         if(holdProbe)await new Promise<void>(r=>{release=r;});
       }
       if(path===base&&req.method()==='POST')submissions.push(req.postDataJSON());
+      if(path.endsWith('/output'))outputReads++;
       const res=await s.app.request(req.url(),{method:req.method(),headers:req.headers(),body:req.postData()??undefined});
       if(path===base&&req.method()==='POST'&&drop){
         // Deliver to the real route (including the DB write), then lose only the browser's reply.
@@ -100,13 +101,30 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
     await preview.locator('#inbox').getByRole('button',{name:new RegExp(taskId.slice(0,8))}).click();
     await preview.getByText('已固定模型：engine = fixture/a；推理程度：depth = light。').waitFor();
     await preview.close();expect((await s.frames()).map(x=>x.method)).toEqual(['initialize','auth/status','session/new']);
+    expect(outputReads).toBe(0);
     await page.getByRole('button',{name:'批准执行'}).click();await page.getByText(/已记录批准/).waitFor();expect(approvals).toBe(1);
     await vi.waitFor(async()=>{
       await s.pump();expect((await s.frames()).filter(x=>x.method==='session/prompt')).toMatchObject([
         {model:model.value,effort:effort.value,key:taskId+':start'}]);
     },{timeout:3000});
-    await page.getByRole('button',{name:'查看 Agent 回复'}).click();
-    await page.getByText('fixture selection accepted',{exact:true}).waitFor();
+    await expect.poll(()=>page.getByRole('button',{name:'查看 Agent 回复'}).count()).toBe(0);
+    const firstReply=page.getByText('fixture selection accepted',{exact:true});
+    expect(await firstReply.isVisible()).toBe(false);
+    expect(await page.locator('#chat-thread').getByText('任务已完成。',{exact:true}).count()).toBe(0);
+    // Insertion has happened, but the held first task must not read as completed.
+    await page.locator('#chat-message').fill('second fixture turn');
+    await page.locator('#chat-delegate').click();
+    await page.getByRole('button',{name:'批准执行'}).waitFor();
+    expect(await firstReply.isVisible()).toBe(false);
+    expect((await s.frames()).filter(x=>x.method==='session/prompt')).toHaveLength(1);
+    await s.releaseReply();
+    await vi.waitFor(async()=>{await s.pump();expect(await firstReply.isVisible()).toBe(true);},{timeout:6000});
+    await page.getByRole('button',{name:'批准执行'}).click();
+    const secondReply=page.getByText('second inline fixture answer',{exact:true});
+    await vi.waitFor(async()=>{await s.pump();expect(await secondReply.isVisible()).toBe(true);},{timeout:6000});
+    expect(await firstReply.isVisible()).toBe(true);
+    expect(approvals).toBe(2);
+    expect((await s.frames()).filter(x=>x.method==='session/prompt')).toHaveLength(2);
     // Closing the owner session while discovery is in flight discards its result and all labels.
     holdProbe=true;await menu.click();await probe.click();
     await expect.poll(()=>probes).toBe(2);
@@ -115,4 +133,4 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
     expect(await page.locator('#chat-executor-name').textContent()).toBe(surface.executorName);
     expect(pageErrors).toEqual([]);
   }finally{try{await browser.close();}finally{await s.close();}}
-},20000);
+},30000);

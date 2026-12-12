@@ -416,7 +416,7 @@ function paint(){
   const hasMessages=Boolean(row||talks.length);
   $('welcome').hidden=hasMessages;$('thread').hidden=!hasMessages;
   const prior=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
-  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.acpReview,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded,row?.rollbackReview]);
+  const signature=JSON.stringify([talks,prior.map(item=>[item.id,item.text,item.state,item.summary,item.inlineReply?item.output:undefined]),row?.id,row?.text,row?.state,row?.summary,row?.gate,row?.review,row?.acpReview,row?.output,row?.revealed,row?.acting,row?.availability,row?.loaded,row?.rollbackReview]);
   if(signature===viewSignature)return;
   viewSignature=signature;$('thread').replaceChildren();
   let next=0;
@@ -448,7 +448,9 @@ function paint(){
     renderTalks(earlier.afterTalk??0);
     const old=add($('thread'),'article',undefined,'exchange');
     if(earlier.text){const user=add(old,'div',undefined,'bubble you');add(user,'strong','你');add(user,'p',earlier.text);}
-    const agent=add(old,'div',undefined,'bubble agent');add(agent,'strong','Agent');add(agent,'p',earlier.summary||statusText[earlier.state]);
+    const agent=add(old,'div',undefined,'bubble agent');add(agent,'strong','Agent');
+    if(earlier.inlineReply&&earlier.output)add(agent,'pre',earlier.output);
+    else add(agent,'p',earlier.summary||statusText[earlier.state]);
     action(agent,'查看这条任务',()=>void open(earlier.id));
   }
   renderTalks(row.afterTalk??0);
@@ -490,7 +492,9 @@ function paint(){
     action(reply,'请求取消',()=>void cancel(row),row.acting);
   }
   if(production&&row.loaded&&!row.gate&&row.state!=='queued'){
-    if(!row.revealed)action(reply,'查看 Agent 回复',()=>{row.revealed=true;paint();void refreshSelected();});
+    if(row.inlineReply){
+      if(row.output)add(reply,'pre',row.output);
+    }else if(!row.revealed)action(reply,'查看 Agent 回复',()=>{row.revealed=true;paint();void refreshSelected();});
     else{
       add(reply,'pre',row.output||'尚无已确认的输出。');
       action(reply,'收起回复',()=>{row.revealed=false;row.after=0;row.output='';paint();});
@@ -504,9 +508,11 @@ function paint(){
   exchange.setAttribute('aria-label','任务 '+row.id.slice(0,8));
   renderTalks(Infinity);
 }
-async function inspect(session,row,ticket=focusTicket){
+async function inspect(session,row,ticket=focusTicket,prior=false){
+  const inView=()=>same(session)&&rows.get(row.id)===row&&ticket===focusTicket&&
+    (prior?row.inlineReply&&threadIds.includes(row.id):selected===row.id);
   const value=await request(session,tasks+'/'+row.id);
-  if(!same(session)||rows.get(row.id)!==row||selected!==row.id||ticket!==focusTicket)return;
+  if(!inView())return;
   const task=record(value,row.id),a=task.approval,p=task.promptReview;
   row.state=task.state;row.loaded=true;row.rollbackReview=task.rollbackReview===true;
   row.manualHandoff=task.manualHandoff===true;
@@ -524,13 +530,15 @@ async function inspect(session,row,ticket=focusTicket){
   row.gate=task.privateRulesUnavailable!==true&&task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
     {approvalId:a.id,actionDigest:a.actionDigest}:undefined;
   paint();renderHistory(lastItems);
-  // Reading user-visible response is explicit. Never subscribe to Worker diagnostics from the chat.
-  if(production&&row.revealed){
+  // Only a submitted chat turn opts in to inline output. Browsing older tasks remains explicit.
+  const inline=row.inlineReply&&!row.gate&&!runningStates.has(row.state)&&(!row.inlineRead||row.moreOutput);
+  if(production&&(row.revealed||inline)){
     const after=row.after;
     const pages=await request(session,tasks+'/'+row.id+'/output?after='+after);
-    if(!same(session)||selected!==row.id||ticket!==focusTicket||!row.revealed||row.after!==after)return;
+    if(!inView()||(!row.revealed&&!inline)||row.after!==after)return;
     if(!Array.isArray(pages?.chunks)||pages.chunks.length>32||!pages.chunks.every((chunk,i)=>chunk?.seq===after+i+1&&typeof chunk.text==='string'&&chunk.text.length<=32000)||
       pages.nextAfter!==after+pages.chunks.length||pages.nextAfter>128)throw Error('output cursor');
+    if(inline)row.inlineRead=true;
     row.after=pages.nextAfter;row.moreOutput=pages.chunks.length===32&&row.after<128;
     row.output=(row.output+pages.chunks.map(chunk=>chunk.text).join('')).slice(0,32000);
     paint();
@@ -549,10 +557,16 @@ async function refreshSelected(){
   catch(e){if(ticket===focusTicket)recover(session,e,'暂时无法读取任务；会继续尝试，不会重新发送。');}
   finally{if(polling===marker)polling=undefined;}
 }
+function needsInlineRead(row){return row.inlineReply&&!row.gate&&(!row.inlineRead||row.moreOutput);}
 async function schedule(session){
   if(!same(session))return;
   const row=selected&&rows.get(selected);
-  if(row&&(!row.loaded||runningStates.has(row.state)||(row.revealed&&row.moreOutput)))await refreshSelected();
+  if(row&&(!row.loaded||runningStates.has(row.state)||(row.revealed&&row.moreOutput)||needsInlineRead(row)))await refreshSelected();
+  // A turn can finish after the user sends another. Only poll turns from the open conversation.
+  if(same(session)){
+    const earlier=threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(r=>r?.inlineReply&&(!r.loaded||needsInlineRead(r)));
+    await Promise.all(earlier.map(r=>inspect(session,r,focusTicket,true).catch(()=>{})));
+  }
   if(same(session)&&Date.now()-lastHistory>3000){
     try{const value=await request(session,listPath);if(same(session))updateHistory(value);}
     catch(e){recover(session,e,'最近任务暂时无法更新。');}
@@ -561,16 +575,28 @@ async function schedule(session){
 }
 async function open(id,append=false){
   if(!who||!uuid.test(id))return;
-  clearReply();
+  const previous=selected&&rows.get(selected);
+  if(!append)clearThreadReplies();
+  else if(!previous?.inlineReply)clearReply();
   if(!append){talks=[];topic=undefined;talkIndex=0;clearModel();ui();}
-  threadIds=append?[...threadIds.filter(key=>key!==id),id].slice(-8):[id];
+  const nextIds=append?[...threadIds.filter(key=>key!==id),id].slice(-8):[id];
+  for(const key of threadIds)if(!nextIds.includes(key)){
+    const retired=rows.get(key);
+    if(retired){clearReply(retired);retired.inlineReply=false;}
+  }
+  threadIds=nextIds;
   selected=id;++focusTicket;polling=undefined;
   const row=remember(id);if(!append)row.afterTalk=0;
   paint();renderHistory(lastItems);await refreshSelected();
 }
-function clearReply(){
-  const previous=selected&&rows.get(selected);
-  if(previous){previous.revealed=false;previous.after=0;previous.output='';previous.moreOutput=false;}
+function clearReply(row=selected&&rows.get(selected)){
+  if(row){row.revealed=false;row.after=0;row.output='';row.moreOutput=false;row.inlineRead=false;}
+}
+function clearThreadReplies(){
+  for(const id of threadIds){
+    const row=rows.get(id);
+    if(row){clearReply(row);row.inlineReply=false;}
+  }
 }
 async function mutate(row,suffix,body,pendingText){
   const session=who;
@@ -596,7 +622,9 @@ async function checkPending(){
     const {taskId}=await request(session,tasks+'/submission-receipt?messageId='+encodeURIComponent(prior));
     if(!same(session)||pendingId!==prior)return;
     if(typeof taskId!=='string'||!uuid.test(taskId))throw Error('invalid receipt');
-    if(draft?.acpChoice)remember(taskId).expectedAcp=draft.acpChoice;
+    const recovered=remember(taskId);
+    recovered.inlineReply=true;
+    if(draft?.acpChoice)recovered.expectedAcp=draft.acpChoice;
     clearPending();draft=undefined;acp.reset();closeCapsules();
     showStatus('找到了上次委派，没有重复提交。');
     void open(taskId,true);
@@ -702,7 +730,7 @@ async function openDevBrowser(){
 $('lock').addEventListener('click',()=>{lastItems=[];renderHistory.last='';lock();$('token').focus();});
 $('new').addEventListener('click',()=>{
   if(sending||draft||!who)return;
-  clearModel();ui();clearReply();
+  clearModel();ui();clearThreadReplies();
   closeCapsules();
   threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
   showStatus('新的对话不会打断正在后台运行的任务。');
@@ -775,7 +803,7 @@ $('form').addEventListener('submit',async event=>{
     const value=await request(session,tasks,{...surface.source,...submitted});
     if(!same(session))return;
     const task=record(value),row=remember(task.id);
-    row.expectedAcp=submitted.acpChoice;
+    row.expectedAcp=submitted.acpChoice;row.inlineReply=true;
     row.text=submitted.text;row.afterTalk=talkIndex;row.state=task.state;row.availability=value.executionAvailability;
     if(pendingId===submitted.messageId)clearPending();
     draft=undefined;acp.reset();closeCapsules();$('message').value='';showStatus('已接单。此页面不会阻塞后台执行。');

@@ -42,15 +42,17 @@ for await(const line of createInterface({input:process.stdin})){
     if(scenario==='flow-wait'&&params.configId==='depth')
       while(!existsSync(log+'.release'))await pause(5);
     send({id,result:{configOptions:catalog(model,effort,scenario==='removed'?'replacement':'depth')}});
-  }else if(method==='session/prompt'&&(scenario.startsWith('flow')||scenario==='api-flow')&&params.sessionId===sessionId&&
-    /^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)&&params.prompt[0]?.text==='synthetic'){
+  }else if(method==='session/prompt'&&(scenario.startsWith('flow')||scenario==='api-flow'||scenario==='api-browser-flow')&&params.sessionId===sessionId&&
+    /^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)&&(params.prompt[0]?.text==='synthetic'||scenario==='api-browser-flow'&&params.prompt[0]?.text==='second fixture turn')){
     if(scenario==='flow-lose-ack')process.exit(0);
     const messageId='fixture-insertion';
     send({id,result:{messageId}});
     const update=update=>send({method:'session/update',params:{sessionId,update}});
     update({sessionUpdate:'user_message',messageId});
     update({sessionUpdate:'state_update',state:'running'});
-    update({sessionUpdate:'agent_message_chunk',messageId:'fixture-reply',content:{type:'text',text:'fixture selection accepted'}});
+    if(scenario==='api-browser-flow'&&params.prompt[0]?.text==='synthetic')
+      while(!existsSync(log+'.release'))await pause(5);
+    update({sessionUpdate:'agent_message_chunk',messageId:'fixture-reply',content:{type:'text',text:params.prompt[0]?.text==='second fixture turn'?'second inline fixture answer':'fixture selection accepted'}});
     update({sessionUpdate:'state_update',state:'idle',stopReason:'end_turn',background:[]});
   }else if(method==='session/prompt'&&params.sessionId===sessionId&&params.idempotencyKey==='selection:first'&&params.prompt[0]?.text==='synthetic'){
     send({id,result:{messageId:'fixture-insertion'}});
