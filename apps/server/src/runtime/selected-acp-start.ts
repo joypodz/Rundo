@@ -25,16 +25,16 @@ export function selectedAcpStarts(store:Partial<SelectionStore>,profile:AcpEnrol
     !store.selectedAcpAdmission||!store.failUnsentSelectedAcp||!store.attachSelectedAcp))throw Error('未登记模型选择执行器');
   let closed=false;
   const starting=new Map<string,Attempt>();
-  async function handle(who:Principal,task:Task|undefined,driver:Driver,available:()=>boolean){
-    if(!enrollment||!task||task.driverId!=='local-acp'||task.tenant!==who.tenant||task.actor!==who.actor||
+  async function handle(who:Principal,task:Task|undefined,driver:Driver,available:()=>boolean,target=enrollment){
+    if(!target||!task||task.driverId!=='local-acp'||task.tenant!==who.tenant||task.actor!==who.actor||
       task.state!=='queued'||task.approval?.state!=='approved'||task.cancelPending!==0)return false;
     if(!await store.acpSelectionForReview!(who,task.id))return false;
     if(closed||!available()||!await mayStart(who))return true;
-    const claim=await store.beginSelectedAcp!(who,task.id,enrollment);
+    const claim=await store.beginSelectedAcp!(who,task.id,target);
     if(!claim)return true;
     if(closed||!available()){await store.failUnsentSelectedAcp!(who,task.id,claim.claimId);return true;}
     const id=task.id,k=key(who,id);
-    starting.set(k,Object.freeze({claim,enrollment}));
+    starting.set(k,Object.freeze({claim,enrollment:target}));
     try{
       const {externalId}=await driver.start({runId:id,idempotencyKey:id+':start',prompt:task.text},who);
       await store.attachSelectedAcp!(who,id,claim.claimId,externalId);

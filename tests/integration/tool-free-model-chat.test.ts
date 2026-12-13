@@ -113,14 +113,18 @@ if(tool&&exe)it('Chromium /chat: mode is explicit; only model turns enter contex
     });
     const login=async(p:typeof page)=>{
       p.setDefaultTimeout(5000);await p.goto(base+'/chat');await p.locator('#chat-token').fill(ownerToken);
-      await p.locator('#chat-connect button').click();await p.locator('#chat-model-mode').waitFor();
+      await p.locator('#chat-connect button').click();await p.locator('#chat-options').click();await p.locator('#chat-model-mode').waitFor();
       expect(await p.locator('#chat-model-mode').getAttribute('aria-pressed')).toBe('false');
     };
     await login(page);
     const box=page.locator('#chat-message'),toggle=page.locator('#chat-model-mode');
     await box.fill('最近有几个任务？');await box.press('Enter');await page.getByText('只回答问题，未提交任务。').waitFor();
     expect(calls).toEqual([]);
-    await toggle.click();expect(await page.locator('#chat-delegate').isDisabled()).toBe(true);
+    await page.locator('#chat-options').click();await toggle.click();
+    expect(await page.locator('#chat-send').getAttribute('aria-label')).toBe('发送给模型');
+    expect(await page.locator('#chat-form button[type=submit]').count()).toBe(1);
+    expect(await page.locator('#chat-executor').isVisible()).toBe(false);
+    expect(await page.locator('#chat-model-notice').textContent()).toContain(model);
     await box.fill('第一问');await box.press('Enter');await page.getByText('地轴倾斜。',{exact:true}).waitFor();
     expect((calls[0]!.body as {messages:unknown[]}).messages).toEqual([{role:'user',content:'第一问'}]);
     await box.fill('第二问');await box.press('Enter');await page.getByText('第二问',{exact:true}).waitFor();
@@ -132,8 +136,63 @@ if(tool&&exe)it('Chromium /chat: mode is explicit; only model turns enter contex
     await page2.getByText('地轴倾斜。',{exact:true}).waitFor();
     expect((calls[2]!.body as {messages:unknown[]}).messages).toEqual([{role:'user',content:'另一个标签页'}]);
     await page.locator('#chat-new').click();expect(await toggle.getAttribute('aria-pressed')).toBe('false');
-    await toggle.click();await box.fill('重新开始');await box.press('Enter');await page.getByText('重新开始',{exact:true}).waitFor();
+    await page.locator('#chat-options').click();await toggle.click();await box.fill('重新开始');await box.press('Enter');await page.getByText('重新开始',{exact:true}).waitFor();
     expect((calls[3]!.body as {messages:unknown[]}).messages).toEqual([{role:'user',content:'重新开始'}]);
     expect(s.bind).not.toHaveBeenCalled();expect(s.db.prepare('SELECT count(*) AS n FROM runtime_tasks').get()?.n).toBe(0);
   }finally{await s.close();await browser.close();}
+});
+
+if(tool&&exe)it('Chromium /chat: keep main conversations separate from an explicit one-task handoff and reload the choice',async()=>{
+  const {createRequire}=await import('node:module'),{join}=await import('node:path');
+  const {directoryLab}=await import('../helpers/runtime-proof/directory.ts');
+  const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime/loopback.ts');
+  const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
+  const browser=await chromium.launch({executablePath:exe,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
+  const lab=await directoryLab(),s=await lab.start({...lab.config,modelChat:config});
+  const listener=await listenRuntimeLoopback(s.runtime);
+  try{
+    const page=await browser.newPage({serviceWorkers:'block'}),errors:string[]=[];
+    page.on('pageerror',(err:Error)=>errors.push(err.message));
+    page.setDefaultTimeout(6000);
+    const l=(key:string)=>page.locator('#chat-'+key),message=l('message'),picker=l('executor');
+    const send=async(text:string)=>{await message.fill(text);await message.press('Enter');};
+    await page.goto(listener.url+'/chat#rundo-dev='+s.devBrowser.issue());
+    await message.waitFor();
+    await picker.click();await l('choose-model').click();await l('main-model').click();
+    expect(await picker.textContent()).toContain(model);
+    expect(await l('mode').isVisible()).toBe(false);
+    await send('/status');
+    await page.getByText(/从当前载入的 Web 任务来看/).waitFor();
+    expect(calls).toHaveLength(0);
+    await send('synthetic');
+    const delegate=page.getByRole('button',{name:'交办这个问题'});
+    await delegate.waitFor();
+    expect((calls[0]!.body as {messages:unknown[]}).messages).toEqual([{role:'user',content:'synthetic'}]);
+    expect(lab.db.prepare('SELECT count(*) AS n FROM runtime_tasks').get()?.n).toBe(0);
+    await delegate.click();
+    expect(await message.inputValue()).toBe('synthetic');
+    expect(await picker.textContent()).toContain('First ACP');
+    expect(await l('mode').isVisible()).toBe(true);
+    await message.press('Enter');
+    const approve=page.getByRole('button',{name:'批准执行',exact:true});
+    await approve.waitFor();
+    expect(lab.db.prepare('SELECT text FROM runtime_tasks').get()?.text).toBe('synthetic');
+    expect(await picker.textContent()).toContain(model);
+    await approve.click();
+    await page.getByText('fixture selection accepted',{exact:true}).waitFor();
+    expect((await lab.primary()).filter(m=>m.method==='session/prompt')).toHaveLength(1);
+    await send('还想知道什么？');
+    await page.getByText('地轴倾斜。',{exact:true}).nth(1).waitFor();
+    expect((calls[1]!.body as {messages:unknown[]}).messages).toEqual([
+      {role:'user',content:'synthetic'},{role:'assistant',content:'地轴倾斜。'},{role:'user',content:'还想知道什么？'}]);
+    await page.reload();
+    await expect.poll(()=>picker.textContent()).toContain(model);
+    await send('清空上下文');
+    await page.getByText('地轴倾斜。',{exact:true}).waitFor();
+    expect((calls[2]!.body as {messages:unknown[]}).messages).toEqual([{role:'user',content:'清空上下文'}]);
+    await picker.click();await l('choose-model').click();await l('acp-models button').first().click();
+    expect(await picker.textContent()).toContain('Worker A');
+    expect(await l('mode').isVisible()).toBe(true);
+    expect(errors).toEqual([]);
+  }finally{await browser.close();await listener.close();await s.close();await lab.close();}
 });

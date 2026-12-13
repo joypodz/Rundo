@@ -1,22 +1,25 @@
 import {LocalModelChat,localModelChatRoutes} from '../gateway/model-chat.ts';
+import {createOutputHints} from '../session/output-stream.ts';
 import {createImAssociation} from '../gateway/im-association.ts';
 import {fallbackLaunchRoutes} from '../gateway/fallback-launch.ts';
 import {authorizedFallbackPump,sameFallbackProfiles} from '../session/authorized-fallback.ts';
 import {fallbackRecordRoutes} from '../gateway/fallback-record.ts';
 import type {Task} from '@rundo/db';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
+import {createAgentDirectory,type RegisteredAgent} from './agent-directory.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
 import {feishuReviewedTurnRoutes} from '../gateway/feishu-reviewed-turn.ts';
 import {sqliteFeishuFollowupReviews,sqliteFeishuReviewedTurns} from '@rundo/db/feishu-followup-reviews';
 import {sendFeishuRollbackLink} from '../gateway/feishu-rollback.ts';
+import {sqliteReplyReviews,sqliteWebExtensions,webActivityPage} from '@rundo/db/runtime-web';
 import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-availability.ts';
 import type {Driver} from '@rundo/agent-drivers';
 import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
-import {createHash,timingSafeEqual} from 'node:crypto';
+import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {Hono} from 'hono';
-import {mountRuntimeAssets} from '../gateway/assets-routes.ts';
+import {mountRuntimeAssets,type AssetPreview} from '../gateway/assets-routes.ts';
 import type {Principal} from '@rundo/protocol';
 import {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
 import type {RuntimeReadArtifact} from './artifact-reader.ts';
@@ -37,12 +40,14 @@ import {channelStatusSender} from '../gateway/channel-status.ts';
 import {acceptedRuntimeSource,feishuFollowupBinding,runtimeChannelIntake,type RuntimeChannelRegistration} from '../gateway/channel-intake.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
 import {makeSqliteTunnelRoutes} from '../gateway/tunnel-sqlite.ts';
-import {mountLocalAcceptance,mountDevBrowserAccess,type createDevBrowserAccess} from '../security/local-acceptance.ts';
+import {mountLocalAcceptance,mountBrowserAccess,type createDevBrowserAccess} from '../security/local-acceptance.ts';
 import {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 import {createRuntimeSessionMcp} from '../session/mcp.ts';
+import {needsSessionTools,waitingForLocalReceipt,operationReviews,maxLocalRuns} from '@rundo/core';
+import {notifyCommitted} from './receipt-observers.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
-type Options=Readonly<{modelChat?:LocalModelChat;db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;devBrowser?:ReturnType<typeof createDevBrowserAccess>;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
+type Options=Readonly<{registeredAgents?:readonly RegisteredAgent[];modelChat?:LocalModelChat;db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;browserAccess?:ReturnType<typeof createDevBrowserAccess>;devPreview?:AssetPreview;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
   privateSlackRuleWorkspace?:string;memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
@@ -67,20 +72,29 @@ export function createRuntimeApp(options:Options){
   const owner=Object.freeze({tenant:options.owner.tenant,actor:options.owner.actor});
   const expected=digest(ownerToken);
   const registered=options.hooks?.selectedEnrollment;
+  if(options.registeredAgents?.length&&(driverId!=='local-acp'||!registered||!options.acpOptionSource||!options.agentReadiness||
+    options.rollback||options.handoffTarget||options.handoffSource||options.hostedPlugin))throw Error('本机 Agent 目录与当前运行模式不兼容');
+  const directory=createAgentDirectory(options.registeredAgents,owner,registered,options.acpOptionSource?.agentLabel??'本机 Agent',clock);
   if(options.memoryWorkspace&&registered&&registered.workspace!==options.memoryWorkspace)throw Error('记忆工作区登记不匹配');
   const requested=options.privateSlackRuleWorkspace,slack=options.slack;
   if(requested!==undefined&&(!slack||!registered||requested!==options.memoryWorkspace||requested!==registered.workspace||requested==='default'||
-    driverId!=='local-acp'||!options.localExecutionAvailable||options.acceptanceRedeem||options.devBrowser))throw Error('Slack 私有规则审核未绑定 SQLite 本机工作区');
+    driverId!=='local-acp'||!options.localExecutionAvailable||options.acceptanceRedeem||options.browserAccess))throw Error('Slack 私有规则审核未绑定 SQLite 本机工作区');
   // Pin source IDs, never Slack signing credentials. Source and process/workspace identity must both match on restart.
   const slackHost=requested&&slack&&registered?{slot:{...owner,...registered,team:slack.team,app:slack.app,user:slack.user,bot:slack.bot,channel:slack.channel},
     current:()=>options.localExecutionAvailable?.(owner)===true}:undefined;
+  const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
+  const promptHost=registered&&driverId==='local-acp'?{...owner,...registered,profiles:directory?.profiles,
+    // An offline workspace may park an exact approval. Replacing the adapter invalidates it.
+    registered:()=>options.acpOptionSource?.adapterCurrent?.()??true,
+    current:()=>!closed&&!devPaused&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!controls?.read(owner).pauseStarts}:undefined;
   const ledger=new SqliteRuntimeLedger(db,clock,options.onCommittedWork,
-    options.memoryWorkspace&&registered?{...owner,...registered}:undefined,slackHost);
+    options.memoryWorkspace&&registered?{...owner,...registered}:undefined,slackHost,promptHost);
   const privateRules=ledger.openPrivateSlackRules();
   const followups=new SqliteRuntimeFollowups(db,ledger,clock);
   const artifacts=options.readArtifact?{store:new SqliteRuntimeArtifacts(db,ledger),read:options.readArtifact}:undefined;
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
-  const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups):undefined;
+  const operations=operationReviews(owner,randomUUID,clock);
+  const sessions=options.orchestration?createRuntimeSessionMcp(ledger,undefined,followups,{renewWhileRunning:true,onStop:dispatchStop}):undefined;
   const app=new Hono();
   let localOrigin:string|undefined;
   let closed=false,devPaused=false,requests=0,privateFirst=false;
@@ -92,26 +106,25 @@ export function createRuntimeApp(options:Options){
     try{await next();}finally{requests--;}
   });
   app.get('/healthz',c=>c.json({ok:true}));
-  mountRuntimeAssets(app,Boolean(options.modelChat));
+  mountRuntimeAssets(app,Boolean(options.modelChat),options.browserAccess?.mode==='dev'?options.devPreview:undefined);
   if(options.acceptanceRedeem)mountLocalAcceptance(app,options.acceptanceRedeem,ownerToken,()=>localOrigin);
-  if(options.devBrowser)mountDevBrowserAccess(app,options.devBrowser,()=>localOrigin);
+  if(options.browserAccess)mountBrowserAccess(app,options.browserAccess,()=>localOrigin);
   async function authenticate(request:Request){
     // Owner requests and device leases use distinct credential formats and cannot be confused.
     const header=request.headers.get('authorization')??'';
     const present=header.startsWith(ownerHeaderPrefix)?header.slice(ownerHeaderPrefix.length):'';
-    if(!options.devBrowser?.accepts(present,request,localOrigin)&&(!hex.test(present)||!timingSafeEqual(expected,digest(present))))return undefined;
+    if(!options.browserAccess?.accepts(present,request,localOrigin)&&(!hex.test(present)||!timingSafeEqual(expected,digest(present))))return undefined;
     return owner;
   }
   const chat=options.modelChat?localModelChatRoutes(options.modelChat,owner,authenticate,()=>localOrigin):undefined;
   if(chat)app.route('/v1/runtime/model-chat',chat.app);
   if(privateRules)app.route('/v1/runtime/private-slack-rules',privateSlackRuleRoutes(privateRules,authenticate));
   const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
-  const controls=options.hostedPlugin?undefined:sqliteOperatorControls(db);
   const receiptStore=sqliteIntakeReceipts(db);
   const sender=channelStatusSender(options),statusDelivery=sender?{sender,store:sqliteStatusDelivery(db),cards:receiptStore.liveCards}:undefined;
   const reviewBinding=feishuFollowupBinding(options.feishu,driverId,sender?.liveBinding);
   const turnWorkspace=options.feishu?.reviewedTurnWorkspace;
-  if(turnWorkspace&&(!reviewBinding?.nativeCardBinding||options.devBrowser||options.acceptanceRedeem||!registered||
+  if(turnWorkspace&&(!reviewBinding?.nativeCardBinding||options.browserAccess||options.acceptanceRedeem||!registered||
     registered.workspace!==turnWorkspace||turnWorkspace==='default'||(handoffSource?.workspace??options.orchestration?.workspace)!==turnWorkspace||
     !options.localExecutionAvailable||driverId!=='local-acp'||options.hostedPlugin))throw Error('飞书补充未绑定本机工作区');
   const nativeTurns=turnWorkspace&&reviewBinding&&registered?sqliteFeishuReviewedTurns(db,reviewBinding,{...registered,
@@ -126,7 +139,11 @@ export function createRuntimeApp(options:Options){
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
       return feishuFollowupReviews?.offer(who,command.target,event.thread,event.messageId,command.messageId,command.text);
-    if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='stop'){
+      const stopped=ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+      if(stopped)dispatchStop(who,stopped);
+      return stopped;
+    }
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
         task:await ledger.get(who,command.id),...statusDelivery});
@@ -152,7 +169,7 @@ export function createRuntimeApp(options:Options){
   const sourceRevision=handoffSource?.configurationRevision;
   let tryAuthorized:ReturnType<typeof authorizedFallbackPump>|undefined;
   if(options.handoffTarget?.manual?.recordRateLimitConsent||options.handoffTarget?.manual?.authorizeRateLimitFallback){
-    if(options.devBrowser||options.acceptanceRedeem||!handoffSource||!registered||
+    if(options.browserAccess||options.acceptanceRedeem||!handoffSource||!registered||
       registered.workspace!==handoffSource.workspace||registered.configurationRevision!==handoffSource.configurationRevision||
       !options.handoffTarget.manual.rateLimitTarget||driverId!=='local-acp'||options.handoffTarget.driverId!=='local-acp-handoff')
       throw Error('本机备用单据配置无效');
@@ -174,7 +191,31 @@ export function createRuntimeApp(options:Options){
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({fallbackLaunch:Boolean(tryAuthorized),privateSlackReviews:Boolean(privateRules),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,nativeTurns,nativeOrigin:()=>localOrigin,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
+  // This ephemeral identity only names the default registration shown in
+  // the local composer. It cannot authorize a task or survive a restart.
+  const sendTarget=promptHost&&options.acpOptionSource&&options.localExecutionAvailable&&!options.acceptanceRedeem&&!manualHandoff
+    ?Object.freeze({id:randomUUID(),workspace:promptHost.workspace,label:options.acpOptionSource.agentLabel}):undefined;
+  const outputHints=createOutputHints();
+  app.route('/',makeRuntimeTaskRoutes({
+    outputHints,operations,
+    sendTarget:sendTarget&&promptHost?(who)=>who.actor===owner.actor&&who.tenant===owner.tenant&&
+      promptHost.current()&&promptHost.registered()?sendTarget:undefined:undefined,
+    preview:promptHost&&'preview' in backend?backend.preview:undefined,
+    localPhase:promptHost&&'phase' in backend?(who,id,externalId)=>{
+      const phase=backend.phase(who,id,externalId);
+      if(phase||!externalId||backend.localHandles().includes(externalId))return phase;
+      // A restored ledger can still say running after the stdio connection
+      // disappeared. Do not mislabel an already committed final receipt.
+      const observation=ledger.localObservation(who,id);
+      if(observation?.externalId===externalId&&!observation.hasFinal)return 'unconfirmed';
+    }:undefined,
+    activity:promptHost?(who,lane,cursor,titles)=>webActivityPage(db,who,driverId,promptHost.workspace,lane,
+      (clock??Date.now)(),[...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns),cursor,titles):undefined,
+    webExtensions:promptHost?sqliteWebExtensions(db,promptHost):undefined,
+    replyReviews:promptHost?sqliteReplyReviews(db,promptHost,clock):undefined,
+    inWorkspace:promptHost?(who,id)=>ledger.sessionNode(who,id)?.workspace===promptHost.workspace:undefined,
+    directory,agentTarget:(who,id)=>ledger.agentTarget(who,id),
+    dispatchStop,outputIncomplete:(who,id)=>ledger.outputIncomplete(who,id),fallbackLaunch:Boolean(tryAuthorized),privateSlackReviews:Boolean(privateRules),registrationUnavailable:(who,id)=>ledger.registrationUnavailable(who,id),privateRulesUnavailable:(who,id)=>ledger.privateRulePin(who,id)===null,imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,nativeTurns,nativeOrigin:()=>localOrigin,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace??promptHost?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,deviceTunnel:Boolean(tunnel),statusDelivery,readApprovals,followups:options.hostedPlugin?undefined:followups,artifacts,plans:ledger,timeline:ledger,preferences:ledger,orchestration:options.orchestration,authenticate}));
   if(tunnel){
     app.route('/',makeSqliteTunnelRoutes(tunnel));
     app.route('/',deviceOwnerRoutes(tunnel,{get(who,id){
@@ -197,8 +238,14 @@ export function createRuntimeApp(options:Options){
     privateLane:privateRules?{id:privateSlackRuleDriver,begin:privateRules.begin,consume:privateRules.consume}:undefined,
     mayStartSelected:async(who):Promise<boolean>=>!closed&&!devPaused&&who.tenant===owner.tenant&&who.actor===owner.actor&&
       canStartLocalExecution(options.localExecutionAvailable,who)&&!await primaryCoolingDown()&&!(await controls?.read(who))?.pauseStarts,
+    namedEnrollment:directory&&registered?(who,id)=>{
+      const target=ledger.agentTarget(who,id);
+      return target?{workspace:registered.workspace,configurationRevision:target.revision}:undefined;
+    }:undefined,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
+      const target=ledger.agentTarget(who,task.id);
+      if(target)return directory?.resolve(who,target)?.bind(who);
       return hooks.bind(who,task);
     },
     followups:(run,externalId,actor,maximum)=>{
@@ -207,15 +254,20 @@ export function createRuntimeApp(options:Options){
       const native=ledger.get(actor,run.runId)?.channel==='feishu'?nativeTurns:undefined;
       return {
         trackNativeTools:Boolean(native),
-        claim:()=>followups.claim(actor,run.runId,externalId,native?at=>native.claim(actor,run.runId,externalId,at):undefined),
-        beforeSend:maximum===undefined&&!native?undefined:(id,stage,reviewedNative)=>maximum===undefined&&!reviewedNative?'valid':followups.beforeSend(actor,run.runId,externalId,id,
+        claim:atTurnEnd=>followups.claim(actor,run.runId,externalId,native?at=>native.claim(actor,run.runId,externalId,at):undefined,atTurnEnd),
+        beforeSend:(id,stage)=>followups.beforeSend(actor,run.runId,externalId,id,
           native?at=>native.spend(actor,id,run.runId,externalId,at,stage):undefined),
         settle:(id,insertedId)=>{
           if(!followups.settle(actor,run.runId,externalId,id,insertedId))throw Error('后续消息回执未确认');
         },
       };
     },
-    bindSessionMcp:(actor,id,stillGranted)=>localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined,
+    requiredSessionMcp(actor,id,stillGranted){
+      const node=ledger.sessionNode(actor,id);
+      if(!node||!needsSessionTools(node))return;
+      return {binding:localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined};
+    },
+    reviewCommand:operations.review,
     reviewReadPermission:readApprovals||hooks.reviewReadPermission?async(request,signal)=>
       ledger.get(owner,request.taskId)?.driverId===privateSlackRuleDriver?false:(readApprovals?.review??hooks.reviewReadPermission)!(request,signal):undefined,
     retirementReceipt:handoffSource?async(receipt,actor)=>{
@@ -223,18 +275,35 @@ export function createRuntimeApp(options:Options){
       if(!actor||receipt.workspace!==handoffSource.workspace||!ledger.recordAcpRetirement(actor,{...receipt,sourceConfigurationRevision:handoffSource.configurationRevision}))
         throw Error('退出回执未确认');
     }:undefined,
+    onTruncation:({runId,externalId})=>{ledger.markOutputIncomplete(owner,runId,externalId);},
     onText(event){
-    ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text);
-    if(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver)hooks.onText(event);
+      if(!ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))return;
+      outputHints.publish(event.runId);
+      if(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver)notifyCommitted(hooks.onText,event);
   },onTool(event){
-    if(ledger.recordTool(owner,event.runId,event.externalId,event)&&(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver))hooks.onTool?.(event);
+    if(ledger.recordTool(owner,event.runId,event.externalId,event)&&(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver))notifyCommitted(hooks.onTool,event);
   },onUsage(event){
-    if(ledger.recordUsage(owner,event.runId,event.externalId,event)&&(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver))hooks.onUsage?.(event);
+    if(ledger.recordUsage(owner,event.runId,event.externalId,event)&&(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver))notifyCommitted(hooks.onUsage,event);
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
+    try{options.onCommittedWork?.();}catch{/* Recovery polls also project durable final receipts. */}
     if(!privateRules||ledger.get(actor,run.runId)?.driverId!==privateSlackRuleDriver)return hooks.finalReceipt?.(run,externalId,status,actor);
   }},clock);}
-  function pump(){
+  // A slow session/new in the main pump must not queue a stop for a different
+  // attached attempt. This path only polls a durable stop, never claims a start.
+  const stopping=new Map<string,Promise<void>>();
+  function dispatchStop(who:Principal,task:Task){
+    if(closed||devPaused||options.hostedPlugin||task.driverId!==driverId||task.state!=='cancel_requested'||
+      task.cancelPending!==1||!task.externalId||stopping.has(task.id)||!acceptedRuntimeSource(task,intake.sources))return;
+    const operation=Promise.resolve().then(async()=>{
+      if(closed)return;
+      if(ledger.applyFinal(who,task.id))outputHints.publish(task.id);
+      else await worker.tick(who,task.id);
+    }).catch(()=>{/* The durable stop remains scheduled for ordinary recovery. */})
+      .finally(()=>stopping.delete(task.id));
+    stopping.set(task.id,operation);
+  }
+  function pump(loop?:{onDeferredFault:()=>void}){
     if(closed||devPaused)return Promise.resolve(0);
     notices.kick();
     pumping??=(async()=>{
@@ -243,18 +312,24 @@ export function createRuntimeApp(options:Options){
       if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
       let processed=0;
       const allowed=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts;
-      const due=ledger.due(driverId,16,allowed,options.hooks?.selectedEnrollment);
+      const due=ledger.nextBatch(driverId,16,allowed,options.hooks?.selectedEnrollment);
       // Merge bounded lanes rather than scanning through unrelated old/rebound Slack rows.
-      const scoped=privateRules?ledger.due(privateSlackRuleDriver,4,allowed,options.hooks?.selectedEnrollment):[];
+      const scoped=privateRules?ledger.nextBatch(privateSlackRuleDriver,4,allowed,options.hooks?.selectedEnrollment):[];
       const batch=privateFirst?[...scoped.slice(0,1),...due,...scoped.slice(1)]:[...due,...scoped];
       if(allowed&&scoped.some(t=>t.starts)&&due.some(t=>t.starts))privateFirst=!privateFirst;
-      for(const {tenant,actor,id,starts} of batch){
+      for(const {tenant,actor,id,starts,expire} of batch){
         if(closed)break;
+        if(expire){ledger.expireApproval({tenant,actor},id);++processed;continue;}
         // Capacity can change during a batch. Avoid a durable start claim the driver cannot accept.
         if(starts&&(!acceptsNewRun()||await primaryCoolingDown()||(await controls?.read({tenant,actor}))?.pauseStarts||
           !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;
         const scope={tenant,actor};
-        if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
+        if('pending' in backend&&backend.pending(scope,id))continue;
+        if(!starts&&registered&&'localHandles' in backend&&
+          waitingForLocalReceipt(ledger.localObservation(scope,id),backend.localHandles()))continue;
+        if(starts&&registered&&loop&&'dispatch' in backend)await backend.dispatch(scope,id,loop.onDeferredFault);
+        else if(ledger.applyFinal(scope,id))outputHints.publish(id);
+        else await worker.tick(scope,id);
         ++processed;
       }
       return processed;
@@ -265,11 +340,11 @@ export function createRuntimeApp(options:Options){
   function close(){
     if(cleanup)return cleanup;
     // Stop taking work before terminating the driver; the host closes SQLite after this resolves.
-    closed=true;acpCatalog?.close();manualHandoff?.close();
-    chat?.close();readApprovals?.close();sessions?.close();
+    closed=true;directory?.close();acpCatalog?.close();manualHandoff?.close();
+    chat?.close();readApprovals?.close();operations.close();sessions?.close();
     return cleanup=(async()=>{
       const noticeClose=notices.close();
-      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await noticeClose;}
+      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await Promise.all(stopping.values());await noticeClose;}
     })();
   }
   function bindLoopback(origin:string){
@@ -277,7 +352,7 @@ export function createRuntimeApp(options:Options){
     localOrigin=origin;
   }
   function pauseDev(intent:'switch'|'reset'|'reload'='switch'){
-    if(!options.devBrowser||closed||devPaused||requests||pumping)return false;
+    if(options.browserAccess?.mode!=='dev'||closed||devPaused||requests||pumping||stopping.size)return false;
     // Never transfer an old approval to a new configuration, or abandon an
     // attached/uncertain execution. Reset may drop only unstarted temp tasks.
     const busy=db.prepare(`SELECT 1 FROM runtime_tasks t LEFT JOIN runtime_approvals a ON a.task_id=t.id
@@ -288,5 +363,17 @@ export function createRuntimeApp(options:Options){
     devPaused=true;
     return true;
   }
-  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev});
+  // No HTTP endpoint. This closure is present only on an interactive local instance with a pinned workspace.
+  const desktopActivity=options.browserAccess&&registered&&driverId==='local-acp'?(targetFor?:(id:string)=>string)=>{
+    if(closed||devPaused||options.localExecutionAvailable?.(owner)!==true)throw Error('当前工作区不可用');
+    const tasks=ledger.desktopActivity(owner,registered.workspace,driverId);
+    const pending=followups.pendingIds(owner,tasks.filter(t=>t.state==='running'&&!t.cancelPending).map(t=>t.id));
+    return tasks.map(t=>({
+      ref:t.id.slice(0,8),state:t.state,stopping:Boolean(t.cancelPending),
+      ...(targetFor?{target:targetFor(t.id)}:{}),
+      attention:t.state==='queued'&&t.approvalState==='pending'?'task':
+        t.state==='running'?(readApprovals?.view(t.id)?'read':pending.has(t.id)?'followup':null):null,
+    }));
+  }:undefined;
+  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev,desktopActivity});
 }

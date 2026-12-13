@@ -1,8 +1,9 @@
+import {matchAcpEcho} from './acp-echo.ts';
 import {createHash} from 'node:crypto';
 import {AcpV2FollowUpGate} from '@rundo/core';
 import {methods} from '@agentclientprotocol/sdk/experimental/v2';
 import type {ClientContext} from '@agentclientprotocol/sdk/experimental/v2/unstable';
-import {allowsAcpSession,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
+import {allowsAcpSession,prepareAcpEcho,withLocalAcpV2,type LocalAgent} from './acp-stdio.ts';
 import {workspaceSafetyFuse,type WorkspaceGrant} from './safety-fuse.ts';
 import type {Authorization} from './acp-session.ts';
 
@@ -41,7 +42,7 @@ export async function runApprovedAcpFollowUp(
     await guard.assertRoot();
     const session=await ctx.buildSession({cwd:root,additionalDirectories:[],mcpServers:[]}).start(options);
     const scope={sessionId:session.sessionId,epoch:1};
-    let sequence=0;
+    let sequence=0,codex=false;
     let gate:AcpV2FollowUpGate|undefined;
     const run=async(session:Session,entry:Prompt,cancel:boolean,priorMessageId?:string)=>{
       await guard.assertRoot();
@@ -53,15 +54,15 @@ export async function runApprovedAcpFollowUp(
       }else if(!gate.inserted({...scope,messageId:receipt.messageId,seq:++sequence,receiptKey:entry.key}))throw deny();
       const decision=gate;
       // Wait for this prompt's receipt and running state before accepting an idle update.
-      let seen=false,running=false,notified=false;
+      const echo=matchAcpEcho(receipt.messageId,entry.text,codex);
+      let running=false,notified=false;
       let bytes=0;
       for(let i=0;i<256;i++){
-        const {notification,update}=await session.nextUpdate(stop);
+        const {notification,update:incoming}=await session.nextUpdate(stop);
         if(!verifyAll()||notification.sessionId!==session.sessionId)throw deny();
-        if(update.sessionUpdate==='user_message'){
-          if(running||update.messageId!==receipt.messageId)throw deny();
-          seen=true;
-        }else if(seen&&update.sessionUpdate==='state_update'){
+        const update=echo(incoming,running);
+        if(!update)continue;
+        if(update.sessionUpdate==='state_update'){
           if(update.state==='running'){
             running=true;
             decision.observe({...scope,seq:++sequence,foreground:'running'});
@@ -93,6 +94,7 @@ export async function runApprovedAcpFollowUp(
       throw deny();
     };
     try{
+      codex=await prepareAcpEcho(agent,ctx,init,session.sessionId,admission);
       const previous=await run(session,original,later.mode==='steer');
       const effect=gate?.take();
       if(effect?.kind!=='next-prompt'||effect.items.length!==1||effect.receiptKey!==later.key)throw deny();

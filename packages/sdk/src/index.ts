@@ -93,3 +93,5 @@ export async function registerRundoPlugins(modules:readonly PluginModule[]):Prom
     },
   });
 }
+/** A Web IM contribution has no access to provider APIs or runtime credentials. */
+export type {WebExtensionV1} from '@rundo/protocol';

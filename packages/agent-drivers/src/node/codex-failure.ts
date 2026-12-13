@@ -12,6 +12,12 @@ export function codexFailureWasNegotiated(meta:unknown){
   return value?.version===1&&Array.isArray(list)&&list.length<=32&&list.includes(capability);
 }
 
+/** The standard bridge reports a transient retry in session_info_update.
+ * Never interpret diagnostic text or treat it as a terminal outcome. */
+export function isCodexRetry(meta:unknown){
+  return fields(fields(fields(meta)?.codex)?.error)?.willRetry===true;
+}
+
 /** Codex AIR v1 maps only rate-limit/429 terminal failures to limit + retry.
  * Never interpret error text, warning records, context budgets or policy refusals. */
 export function isConfirmedCodexRateLimit(meta:unknown){

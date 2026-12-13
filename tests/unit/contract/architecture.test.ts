@@ -225,6 +225,13 @@ test('opt-in production HTTP listener imports no preview fixtures or mandatory R
   assert.ok(visited.has(resolve(root,'packages/db/src/runtime/ledger.ts')));
   assert.ok(visited.has(resolve(root,'packages/protocol/src/execution.ts')));
   await walk(resolve(server.dir,'src/production-local-cli.ts'));
+  // The standalone npm app must satisfy the same production constraints, including
+  // its own browser grant, terminal onboarding, and the desktop bridge.
+  const terminal=resolve(server.dir,'src/terminal');
+  assert.ok(!visited.has(resolve(terminal,'local-onboarding.ts')));
+  await walk(resolve(terminal,'installed.ts'));
+  assert.ok(visited.has(resolve(terminal,'desktop.ts')));
+  assert.ok(visited.has(resolve(root,'packages/protocol/src/local/codex.ts')));
 });
 
 

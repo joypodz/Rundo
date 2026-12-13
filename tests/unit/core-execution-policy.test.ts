@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'vitest';
-import {decideExecutionTick} from '../../packages/core/src/index.ts';
+import {decideExecutionTick,waitingForLocalReceipt} from '../../packages/core/src/index.ts';
+
+test('only a running local writer with no stop or final receipt can skip its recovery poll',()=>{
+  const live={state:'running',cancelPending:0,externalId:'attached',hasFinal:0},handles=['attached'];
+  assert.ok(waitingForLocalReceipt(live,handles));
+  assert.equal(waitingForLocalReceipt(undefined,handles),false);
+  assert.equal(waitingForLocalReceipt(live,[]),false);
+  for(const change of [{state:'submitting'},{state:'cancel_requested'},{cancelPending:1},{hasFinal:1},
+    {externalId:null},{externalId:'detached'}]){
+    assert.equal(waitingForLocalReceipt({...live,...change},handles),false);
+  }
+});
 
 const task={pendingApproval:false,recoveryLookup:false};
 test('core separates queued approval expiry, atomic start, and uncertain attempt recovery',()=>{

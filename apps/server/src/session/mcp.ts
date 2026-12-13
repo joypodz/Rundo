@@ -3,7 +3,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
-import {permitsSessionTool,sessionTools} from '@rundo/core';
+import {ChildLifetimeMs,discoverSessionTools,permitsSessionTool} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 import type {SqliteRuntimeFollowups} from '@rundo/db/runtime-followups';
 import type {SqliteRuntimeLedger} from '@rundo/db/runtime-ledger';
@@ -21,50 +21,70 @@ const initialize=z.object({protocolVersion:z.string().max(30),clientInfo:z.objec
 }),capabilities:z.record(z.string(),z.unknown())});
 const call=z.object({name:z.string().max(64),arguments:z.record(z.string(),z.unknown()).optional()});
 const target=z.strictObject({id:uuid});
-const waitArgs=z.strictObject({ids:z.array(uuid).min(1).max(8),seconds:z.number().int().min(1).max(10)});
+const waitArgs=z.strictObject({ids:z.array(uuid).min(1).max(8).refine(ids=>new Set(ids).size===ids.length),seconds:z.number().int().min(1).max(10)});
 const send=z.strictObject({id:uuid,requestId:uuid,prompt:z.string().trim().min(1).max(3000),mode:z.enum(['steer','queue'])});
 const spawn=z.strictObject({requestId:uuid,prompt:z.string().trim().min(1).max(12_000)});
+const identifier={type:'string',format:'uuid'} as const;
+const promptSchema=(maxLength:number)=>({type:'string',minLength:1,maxLength,pattern:'\\S',description:'Nonblank text, at most '+maxLength+' UTF-8 bytes.'});
 const tools=[
   {name:'session_read',description:'Read permitted task metadata in the current workspace tree',
-    inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}},
+    inputSchema:{type:'object',properties:{id:identifier},required:['id'],additionalProperties:false}},
   {name:'session_spawn',description:'Request a child task that requires its own owner approval',
-    inputSchema:{type:'object',properties:{requestId:{type:'string'},prompt:{type:'string'}},
+    inputSchema:{type:'object',properties:{requestId:identifier,prompt:promptSchema(12000)},
       required:['requestId','prompt'],additionalProperties:false}},
   {name:'session_await',description:'Wait for up to ten seconds on selected descendants in this session',
-    inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'string'},maxItems:8},
+    inputSchema:{type:'object',properties:{ids:{type:'array',items:identifier,minItems:1,maxItems:8,uniqueItems:true},
       seconds:{type:'integer',minimum:1,maximum:10}},required:['ids','seconds'],additionalProperties:false}},
   {name:'session_close',description:'Request cancellation of a permitted active descendant',
-    inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}},
+    inputSchema:{type:'object',properties:{id:identifier},required:['id'],additionalProperties:false}},
 ] as const;
 
 const sendTool={name:'session_send',description:'Request a follow-up on an active child; it requires explicit owner approval',
-  inputSchema:{type:'object',properties:{id:{type:'string'},requestId:{type:'string'},prompt:{type:'string'},
+  inputSchema:{type:'object',properties:{id:identifier,requestId:identifier,prompt:promptSchema(3000),
     mode:{type:'string',enum:['steer','queue']}},required:['id','requestId','prompt','mode'],additionalProperties:false}};
 
-type Lease={who:Principal;taskId:string;expires:number;initialized:boolean;ready:boolean;waits:number;stillGranted:()=>boolean};
+type Lease={who:Principal;taskId:string;expires:number;deadline:number;issued:number;initialized:boolean;ready:boolean;listed:boolean;waits:number;stillGranted:()=>boolean};
 export type SessionMcpHttp=Readonly<{url:string;bearer:string}>;
-export type SessionMcpBinding=Readonly<{descriptor:SessionMcpHttp;close():void}>;
+export type SessionMcpBinding=Readonly<{descriptor:SessionMcpHttp;ready():boolean;close():void}>;
 
 /** Provides a new, restricted capability per Agent. It is never the owner token. */
-export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>performance.now(),followups?:SqliteRuntimeFollowups){
+export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>performance.now(),followups?:SqliteRuntimeFollowups,
+  host?:Readonly<{renewWhileRunning:boolean;onStop?(who:Principal,task:NonNullable<ReturnType<SqliteRuntimeLedger['get']>>):void}>){
   const leases=new Map<string,Lease>();
   const app=new Hono();
   let closed=false;
-  function active(lease:Lease){
+  function active(lease:Lease,ids:readonly string[]=[]){
     try{if(!lease.stillGranted())return undefined;}catch{return undefined;}
-    const task=ledger.get(lease.who,lease.taskId),source=ledger.sessionNode(lease.who,lease.taskId);
-    if(!task||!source||task.cancelPending||!['submitting','running'].includes(task.state)||
-      !sessionTools({...source,active:true}).length)return undefined;
-    return source;
+    const snapshot=ledger.sessionSnapshot(lease.who,lease.taskId,ids),source=snapshot.get(lease.taskId);
+    if(!source||source.cancelled||source.ending||!['submitting','running'].includes(source.state)||
+      !discoverSessionTools(source).length)return undefined;
+    return {source,snapshot};
   }
-  function authenticate(header:string|undefined){
+  function authenticate(header:string|undefined,ids:readonly string[]=[]){
     if(closed||!header||!/^Bearer rundo-session-[a-f0-9]{64}$/.test(header))return;
     const key=sha(header.slice('Bearer rundo-session-'.length));
     const lease=leases.get(key);
-    if(!lease||!Number.isFinite(clock())||lease.expires<=clock()||!active(lease)){
+    const now=clock();
+    const observation=lease&&Number.isFinite(now)&&lease.issued<=now&&lease.expires>now&&active(lease,ids);
+    if(!lease||!observation){
       leases.delete(key);return;
     }
-    return lease;
+    return {lease,...observation};
+  }
+  // Only a trusted host heartbeat renews an attached, physically current run.
+  // A client repeatedly calling tools/list or ping cannot extend its own permit.
+  const heartbeat=host?.renewWhileRunning?setInterval(renew,10_000).unref():undefined;
+  function renew(){
+    const now=clock();
+    if(closed||!host?.renewWhileRunning)return;
+    for(const [id,lease] of leases){
+      try{
+        if(!Number.isFinite(now)||now<lease.issued||now>=lease.expires){leases.delete(id);continue;}
+        const caller=active(lease);
+        if(!caller){leases.delete(id);continue;}
+        if(caller.source.active)lease.expires=Math.min(lease.deadline,now+ttl);
+      }catch{leases.delete(id);}
+    }
   }
   app.use(path,async(c,next)=>{
     c.header('Cache-Control','no-store');
@@ -76,8 +96,9 @@ export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>per
     const header=c.req.header('authorization');
     if(!authenticate(header))return c.json({error:'会话未获授权'},401);
     const frame=request.safeParse(await c.req.json().catch(()=>null));
-    const lease=authenticate(header);
-    if(!lease)return c.json({error:'会话未获授权'},401);
+    const caller=authenticate(header);
+    if(!caller)return c.json({error:'会话未获授权'},401);
+    const {lease,source}=caller;
     if(!frame.success)return c.json({jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid request'}},400);
     const {id,method,params}=frame.data;
     const ok=(result:unknown)=>c.json({jsonrpc:'2.0',id,result});
@@ -94,10 +115,15 @@ export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>per
     if(id===undefined)return c.body(null,202);
     if(!lease.ready)return fail(-32004,'Session unavailable');
     if(method==='ping')return ok({});
-    if(method==='tools/list')return ok({tools:followups?[...tools,sendTool]:tools});
+    if(method==='tools/list'){
+      const allowed:readonly string[]=discoverSessionTools(source);
+      const available=(followups?[...tools,sendTool]:tools).filter(tool=>allowed.includes(tool.name));
+      lease.listed=available.some(tool=>tool.name==='session_spawn');
+      return ok({tools:available});
+    }
     if(method!=='tools/call')return fail(-32601,'Method unavailable');
-    const invocation=call.safeParse(params),source=ledger.sessionNode(lease.who,lease.taskId);
-    if(!invocation.success||!source?.active)return fail(-32004,'Session unavailable');
+    const invocation=call.safeParse(params);
+    if(!invocation.success||!source.active)return fail(-32004,'Session unavailable');
     const who=lease.who,load=(id:string)=>ledger.sessionNode(who,id),args=invocation.data.arguments??{};
     try{
       switch(invocation.data.name){
@@ -122,22 +148,21 @@ export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>per
           const parsed=waitArgs.safeParse(args);
           if(!parsed.success)return fail(-32602,'Invalid wait request');
           const {ids,seconds}=parsed.data;
-          const allowed=()=>{const live=load(source.id);return !!live&&
-            permitsSessionTool(live,{tool:'session_await',targetIds:ids,seconds},load);};
-          if(!allowed())return fail(-32004,'Task unavailable');
           if(lease.waits>=2)return fail(-32029,'Too many outstanding waits');
           lease.waits++;
           const deadline=clock()+seconds*1000,signal=c.req.raw.signal;
           try{
             // Recheck the lease and lineage after every wait; tasks may be cancelled concurrently.
             for(let poll=0;poll<=100;poll++){
-              if(signal.aborted||authenticate(header)!==lease||!allowed())return fail(-32004,'Session unavailable');
-              const rows=ids.map(id=>ledger.get(who,id)).filter(task=>task!==undefined)
-                .map(task=>({id:task.id,state:task.state}));
-              if(rows.length!==ids.length)return fail(-32004,'Task unavailable');
+              const current=!signal.aborted&&authenticate(header,ids);
+              if(!current||current.lease!==lease)return fail(-32004,'Session unavailable');
+              const {snapshot}=current;
+              if(!permitsSessionTool(current.source,{tool:'session_await',targetIds:ids,seconds},id=>snapshot.get(id)))
+                return fail(-32004,'Task unavailable');
+              const rows=ids.map(id=>({id,state:snapshot.get(id)!.state}));
               const terminal=rows.every(task=>['succeeded','failed','cancelled'].includes(task.state));
               if(terminal||clock()>=deadline||poll===100)return content({tasks:rows,terminal});
-              await sleep(100,undefined,{signal});
+              await sleep(Math.max(1,Math.min(100,deadline-clock(),lease.expires-clock())),undefined,{signal});
             }
           }finally{lease.waits--;}
           return fail(-32004,'Session unavailable');
@@ -147,6 +172,7 @@ export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>per
           const parsed=target.safeParse(args),tool=invocation.data.name;
           if(!parsed.success||!permitsSessionTool(source,{tool,targetId:parsed.data.id},load))return fail(-32004,'Task unavailable');
           const task=tool==='session_close'?ledger.flagCancel(who,parsed.data.id):ledger.get(who,parsed.data.id);
+          if(task&&tool==='session_close')host?.onStop?.(who,task);
           return task?content({id:task.id,state:task.state,cancellationRequested:Boolean(task.cancelPending)}):
             fail(-32004,'Task unavailable');
         }
@@ -161,12 +187,14 @@ export function createRuntimeSessionMcp(ledger:SqliteRuntimeLedger,clock=()=>per
     if(!Number.isFinite(now))return;
     for(const [id,lease] of leases)if(lease.expires<=now||!active(lease))leases.delete(id);
     if(leases.size>=cap||[...leases.values()].some(lease=>lease.taskId===taskId))return;
-    const lease:Lease={who:Object.freeze({...who}),taskId,expires:now+ttl,initialized:false,ready:false,waits:0,stillGranted};
+    const lease:Lease={who:Object.freeze({...who}),taskId,issued:now,expires:now+ttl,deadline:now+ChildLifetimeMs,initialized:false,ready:false,listed:false,waits:0,stillGranted};
     if(!active(lease))return;
     const token=randomBytes(32).toString('hex'),key=sha(token);
     leases.set(key,lease);
     const descriptor=Object.freeze({url:origin+path,bearer:'rundo-session-'+token});
-    return Object.freeze({descriptor,close:()=>{leases.delete(key);}});
+    return Object.freeze({descriptor,
+      ready:()=>lease.ready&&lease.listed&&authenticate('Bearer '+descriptor.bearer)?.lease===lease,
+      close:()=>{leases.delete(key);}});
   }
-  return Object.freeze({app,bind,close(){closed=true;leases.clear();}});
+  return Object.freeze({app,bind,renew,close(){closed=true;clearInterval(heartbeat);leases.clear();}});
 }

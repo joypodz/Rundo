@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,it,vi} from 'vitest';
 import {SqliteRuntimeLedger} from '../../packages/db/src/runtime/ledger.ts';
-import {acpLoginRequiredSummary} from '../../packages/protocol/src/execution.ts';
+import {acpLoginRequiredSummary,acpRefusalSummary} from '../../packages/protocol/src/execution.ts';
 import {createLocalAcpWorker} from '../../apps/server/src/runtime/local-acp-worker.ts';
 import {makeRuntimeTaskRoutes} from '../../apps/server/src/gateway/task-routes.ts';
 import {runApprovedAcpTurn} from '../../packages/agent-drivers/src/node/index.ts';
@@ -39,15 +39,17 @@ it.each([
 
 it.each([
   ['unauthenticated',false,true],['cached-unknown-then-signed-out',false,true],['new-auth-required',false,true],['new-auth-required',true,true],
-  ['legacy-login-only',false,false],['method-error',false,false],['status-auth-error',false,false],
+  ['handshake-fault',false,false],['legacy-login-only',false,false],['method-error',false,false],['status-auth-error',false,false],
   ['new-http-401',false,false],['new-billing',false,false],['new-429',false,false],
   ['new-text-only',false,false],['prompt-auth-error',false,false],
 ] as const)('local task: %s, selection=%s, explicit pre-prompt refusal=%s',async(scenario,pinned,refused)=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-auth-task-'))),log=join(root,'methods');
-  const owner={tenant:'fixture',actor:'owner'},db=new DatabaseSync(':memory:'),store=new SqliteRuntimeLedger(db);
+  const owner={tenant:'fixture',actor:'owner'},db=new DatabaseSync(':memory:');
   const workspace='fixture',configurationRevision='be'.repeat(32),executable=await realpath(process.execPath);
   const peer=fileURLToPath(new URL('../helpers/acp-authenticated-session-peer.mjs',import.meta.url));
   const grant={owner:owner.actor,workspace,root};
+  const store=new SqliteRuntimeLedger(db,Date.now,undefined,undefined,undefined,
+    {...owner,workspace,configurationRevision,current:()=>true});
   const {task}=store.receive(owner,{channel:'web',installation:'runtime',thread:'direct',messageId:'m',text:'private instruction'},
     'local-acp',60_000,{mode:'direct',workspace,...(pinned?{acpSelection:{v:1,configurationRevision,model:{configId:'model',value:'one'}}}:{})});
   const {id:approvalId,actionDigest}=task.approval!;
@@ -66,10 +68,17 @@ it.each([
     expect(methodList.every(m=>['initialize','auth/status','session/new','session/prompt'].includes(m))).toBe(true);
     const row=store.get(owner,task.id)!;
     expect(row.externalId).toBeNull();
-    expect(row.state).toBe(refused?'failed':'submitting');
-    expect(row.summary).toBe(refused?acpLoginRequiredSummary:null);
-    expect(await (await app.request(path,{headers:{'fixture-owner':'1'}})).json()).toMatchObject({task:{state:row.state,
-      ...(refused?{executionSummary:acpLoginRequiredSummary}:{})}});
+    const ambiguous=scenario==='prompt-auth-error';
+    const notice=refused?acpLoginRequiredSummary:ambiguous?null:acpRefusalSummary(
+      scenario==='handshake-fault'?'connection':scenario.startsWith('new-')?'session':'authentication');
+    expect(row.state).toBe(ambiguous?'submitting':'failed');
+    expect(row.summary).toBe(notice);
+    const view=await (await app.request(path,{headers:{'fixture-owner':'1'}})).json();
+    expect(view.task).toMatchObject({state:row.state,...(notice?{unsent:true,executionSummary:notice}:{})});
+    if(ambiguous){expect(view.task).not.toHaveProperty('unsent');expect(view.task).not.toHaveProperty('executionSummary');}
+    expect(JSON.stringify(view)).not.toMatch(/private diagnostic|private-test-account|synthetic diagnostic|payment required/i);
+    if(pinned)expect(db.prepare('SELECT count(*) AS n FROM runtime_acp_prompt_permits').get()).toEqual({n:0});
+    else expect(db.prepare('SELECT spent FROM runtime_local_prompts').get()).toEqual({spent:Number(ambiguous)});
     expect((await app.request(path)).status).toBe(404);
     expect(onText).not.toHaveBeenCalled();expect(retirementReceipt).not.toHaveBeenCalled();expect(finalReceipt).not.toHaveBeenCalled();
     await worker.tick(owner,task.id); // No automatic second launch or login attempt.

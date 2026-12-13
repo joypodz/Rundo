@@ -37,12 +37,20 @@ it.each(['steer','queue'] as const)('approves and delivers %s on the attached pr
     expect(inserted.status).toBe(201);
     const {item}=await inserted.json() as {item:{id:string;digest:string;state:string}};
     expect(item.state).toBe('pending');
+    const lookup=route+'/followups?requestId=';
+    expect((await request(lookup+'not-a-uuid')).status).toBe(400);
+    expect((await request(lookup+data.requestId,undefined,'bc'.repeat(32))).status).toBe(401);
+    expect(await (await request(lookup+randomUUID())).json()).toMatchObject({receipt:null,items:[{id:item.id}]});
+    const match=await (await request(lookup+data.requestId)).json();
+    expect(match).toMatchObject({receipt:item.id,items:[{id:item.id,state:'pending'}]});
+    expect(JSON.stringify(match)).not.toContain(data.requestId);
     expect((await request(route+'/followups',data)).status).toBe(200);
     expect((await request(route+'/followups/'+item.id+'/approval',{digest:'00'.repeat(32),decision:'approve'})).status).toBe(409);
     expect(output).toHaveBeenCalledTimes(1);
     expect((await request(route+'/followups/'+item.id+'/approval',{digest:item.digest,decision:'approve'})).status).toBe(200);
     await vi.waitFor(()=>expect(output.mock.calls.map(([event])=>event.text)).toEqual(['first','second']),{timeout:3000});
     expect(await (await request(route+'/followups')).json()).toMatchObject({items:[{id:item.id,state:'inserted'}]});
+    expect(await (await request(lookup+data.requestId)).json()).toMatchObject({receipt:item.id,items:[{id:item.id,state:'inserted'}]});
   }finally{
     if(server)await server.close();else await runtime.close();
     db.close();await rm(root,{recursive:true,force:true});

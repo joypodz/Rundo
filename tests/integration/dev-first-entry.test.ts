@@ -16,16 +16,19 @@ it.skipIf(!process.getuid)('clean checkout, native-only, no-TTY and broken regis
   try{
     const env={PATH:home,HOME:home,TMPDIR:home,LANG:'C.UTF-8'};
     const run=(...a:string[])=>exec(process.execPath,[entry,...a],{env,timeout:8000});
-    await expect(run('--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringMatching(/未检测到.*不需要 server.json/)});
+    await expect(run('--auto','--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringMatching(/未检测到.*不需要 server.json/)});
     await writeFile(join(home,'codex'),'#!/bin/sh\nexit 1',{mode:0o700});
-    await expect(run()).rejects.toMatchObject({code:1,stderr:expect.stringMatching(/检测到本机 codex.*不是 Codex ACP/)});
+    await expect(run('--auto')).rejects.toMatchObject({code:1,stderr:expect.stringMatching(/检测到本机 codex.*不是 Codex ACP/)});
+    expect((await run('--local-codex','--help')).stdout).toContain('pnpm dev:codex');
+    await expect(run('--guide','--driver=fake')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('不能与其他选项组合')});
     await expect(run('--select')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('交互式终端')});
     const adapter=join(home,'checked.mjs');await writeFile(adapter,'throw Error("doctor executed adapter")');
     const {stdout}=await run('--','--driver=codex','--adapter',adapter,'--doctor');
     expect(stdout).toMatch(/自带的 Codex/);expect(stdout).toMatch(/未启动服务或 Agent/);
     expect((await readdir(home)).sort()).toEqual(['checked.mjs','codex']);
     await mkdir(join(home,'.rundo'),{mode:0o700});await writeFile(join(home,'.rundo','server.json'),'broken',{mode:0o600});
-    await expect(run('--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('CONFIG_JSON')});
+    await expect(run('--auto','--doctor')).rejects.toMatchObject({code:1,stderr:expect.stringContaining('CONFIG_JSON')});
+    expect((await run('--doctor')).stdout).toContain('默认临时预览');
     expect((await run('--driver=fake','--doctor')).stdout).toContain('显式选择 Fake');
   }finally{await rm(home,{recursive:true,force:true});}
 },24000);
@@ -49,7 +52,7 @@ it.skipIf(!process.getuid)('distinguishes a shared writable real parent from a b
   }finally{await rm(home,{recursive:true,force:true});}
 },24000);
 
-it.skipIf(!process.getuid)('browser HTTP -> pending approval -> exact explicit native child via ACP, with no ambient env or stale-pin fallback',async()=>{
+it.skipIf(!process.getuid).each(['--local-codex','--driver=codex'])('browser HTTP -> approval -> exact %s native child via ACP, no ambient env or stale-pin fallback',async mode=>{
   const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-first-native-')));
   const native=join(home,'native.mjs'),adapter=join(home,'adapter.mjs'),marker=join(home,'calls'),alias=join(home,'codex');
   const peer=new URL('../helpers/acp-authenticated-session-peer.mjs',import.meta.url).href;
@@ -60,8 +63,8 @@ process.argv.push('authenticated',${JSON.stringify(marker)});await import(${JSON
   await writeFile(adapter,`import {spawn} from 'node:child_process';
 if(process.env.CODEX_PATH!==${JSON.stringify(native)}||process.env.NOT_FOR_AGENT||process.env.RUNDO_DEV_CODEX_PATH)process.exit(91);
 const child=spawn(process.env.CODEX_PATH,[],{stdio:'inherit'});child.on('exit',code=>process.exitCode=code);`,{mode:0o600});
-  const child=spawn(process.execPath,[entry,'--driver=codex','--adapter',adapter],{
-    env:{PATH:home,HOME:home,TMPDIR:home,LANG:'C.UTF-8',RUNDO_DEV_CODEX_PATH:alias,CODEX_PATH:'/must-not-inherit',NOT_FOR_AGENT:'not-for-child'},
+  const child=spawn(process.execPath,[entry,mode,'--adapter',adapter],{
+    env:{PATH:home,HOME:home,TMPDIR:home,LANG:'C.UTF-8',...(mode==='--driver=codex'?{RUNDO_DEV_CODEX_PATH:alias}:{}),CODEX_PATH:'/must-not-inherit',NOT_FOR_AGENT:'not-for-child'},
     stdio:['ignore','pipe','pipe']});
   const closed=once(child,'close');void closed.catch(()=>{});
   const lines=createInterface({input:child.stdout}),signal=AbortSignal.timeout(14000);

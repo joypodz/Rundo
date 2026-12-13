@@ -104,6 +104,31 @@ async function prove(browser,mode,dir){
     }
     step='connect and remove fragment';
     await page.goto(app.chat);await login();
+    step='create and reopen a personal sidebar page';
+    const click=label=>page.getByRole('button',{name:label,exact:true}).click();
+    await page.locator('#chat-options').click();await page.locator('#chat-manage').click();
+    await page.locator('[data-ext="new"]').click();
+    await page.getByLabel('快捷操作名称').fill('每日核对');
+    await page.getByLabel('草稿内容').fill('请整理下面的记录。');
+    await page.getByLabel('也创建扩展页面').check();
+    await page.getByLabel('页面说明').fill('保留核对记录');
+    await page.getByLabel('个人清单（选填）').fill('核对事项\n核对事项');
+    await click('添加快捷操作');
+    await page.locator('#chat-ext-status').getByText(/不能重复/).waitFor();
+    await page.getByLabel('个人清单（选填）').fill('核对事项\n准备反馈');
+    await click('添加快捷操作');
+    await click('固定到侧栏');
+    await page.getByText('页面已固定到侧栏。',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#chat-show-rail').click();await click('打开扩展 · 每日核对');
+    await page.getByLabel('核对事项').check();
+    await page.getByText('清单已保存。仅供个人记录。',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#chat-show-rail').click();await click('打开扩展 · 每日核对');
+    await page.getByLabel('核对事项').waitFor();
+    assert.ok(await page.getByLabel('核对事项').isChecked());
+    await page.keyboard.press('Escape');
+    assert.equal(posts,0);assert.deepEqual(await app.wire(),[]);
     // Plain chat, opening the app and reviewing a pending task must never even launch the adapter.
     step='local question';
     await page.locator('#chat-message').fill('现在有几个任务在跑？');
@@ -114,26 +139,29 @@ async function prove(browser,mode,dir){
     await page.locator('#chat-message').fill(challenge);
     const [created]=await Promise.all([
       page.waitForResponse(r=>r.url()===origin+'/v1/runtime/tasks'&&r.request().method()==='POST'),
-      page.locator('#chat-delegate').click(),
+      page.locator('#chat-send').click(),
     ]);
     assert.equal(created.status(),201);const {task}=await created.json();
     assert.match(task.id,/^[a-f0-9-]{36}$/);assert.equal(task.approval.state,'pending');
     const approve=page.getByRole('button',{name:'批准执行',exact:true});
     await approve.waitFor();assert.deepEqual(await app.wire(),[]);
     step='approve, attributable output';
-    await approve.click();await page.getByText('任务已完成。',{exact:true}).first().waitFor();
+    await approve.click();await page.getByText('执行已完成。',{exact:true}).first().waitFor();
     const receipt='回执：'+challenge;
     async function showReceipt(){
       await page.getByRole('button',{name:'查看 Agent 回复',exact:true}).click();
       await page.getByText(receipt,{exact:true}).waitFor();
     }
-    await showReceipt();
+    // This tab submitted the request itself. A reopened historical record still requires a click.
+    await page.getByText(receipt,{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'查看 Agent 回复',exact:true}).count(),0);
     const finished=await app.wire();
     assert.equal(finished.filter(e=>e.event==='spawn').length,1);
     assert.equal(finished.filter(e=>e.event==='session/new').length,1);
     assert.deepEqual(finished.filter(e=>e.event==='session/prompt'),[{event:'session/prompt',key:task.id+':start',text:challenge}]);
     step='reload and reopen the recorded output without resubmission';
     await page.reload();await login();
+    await page.locator('#chat-show-rail').click();
     const recent=page.locator('#chat-recent button');await recent.first().waitFor();assert.equal(await recent.count(),1);await recent.click();
     await showReceipt();
     assert.equal(await page.locator('#chat-recent button').count(),1);
@@ -145,7 +173,14 @@ async function prove(browser,mode,dir){
 }
 async function main(){
   const args=process.argv.slice(2);if(args.length===1&&args[0]==='--help'){console.log(usage);return;}
-  const {chromium,bin}=await tooling(args),dir=await realpath(await mkdtemp(join(tmpdir(),'rundo-browser-entries-')));
+  const {chromium,bin}=await tooling(args);
+  const version=await exerciseEntries(chromium,bin);
+  console.log('PASS: sandbox Chromium '+version+', Playwright '+pinnedPlaywright+', both entries; no real account.');
+}
+// The developer smoke test reuses the exact assertions. Only main() can emit a
+// release result, after verifying the platform, sandbox and pinned tool digest.
+export async function exerciseEntries(chromium,bin){
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'rundo-browser-entries-')));
   let browser,signal;
   const onSignal=()=>{signal=true;void browser?.close().catch(()=>{});};
   process.once('SIGTERM',onSignal);process.once('SIGINT',onSignal);
@@ -158,10 +193,10 @@ async function main(){
       if(signal)throw Error('Browser proof interrupted.');
       const sub=join(dir,mode);await mkdir(sub,{mode:0o700});await prove(browser,mode,sub);
     }
-    console.log('PASS: sandbox Chromium '+browser.version()+', Playwright '+pinnedPlaywright+', both entries; no real account.');
+    return browser.version();
   }finally{
     process.off('SIGTERM',onSignal);process.off('SIGINT',onSignal);
     try{await browser?.close();}finally{await rm(dir,{recursive:true,force:true});}
   }
 }
-main().catch(e=>{console.error(e.message);process.exitCode=1;});
+if(import.meta.main)main().catch(e=>{console.error(e.message);process.exitCode=1;});

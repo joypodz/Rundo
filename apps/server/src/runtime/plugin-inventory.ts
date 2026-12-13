@@ -18,10 +18,11 @@ function metadata(rows:readonly PluginRegistration[]):RundoPluginRegistry{
 export async function inspectPluginInventory(env:Readonly<Record<string,string|undefined>>=process.env){
   const {pluginsDir:directory}=parseRuntimeEnvironment({RUNDO_PLUGINS_DIR:env.RUNDO_PLUGINS_DIR});
   if(directory===undefined)return metadata([]);
+  const childEntry=import.meta.url.endsWith('.mjs')?'./plugin-inventory-child.mjs':'./plugin-inventory-child.ts';
   const nonce=randomUUID(),input=JSON.stringify(inspection.parse({v:1,nonce,directory}));
   const cwd=await mkdtemp(join(await realpath(tmpdir()),'rundo-inventory-'));
   try{
-    const child=fork(new URL('./plugin-inventory-child.ts',import.meta.url),[],{cwd,env:{},
+    const child=fork(new URL(childEntry,import.meta.url),[],{cwd,env:{},
       execArgv:['--max-old-space-size=128'],stdio:['pipe','ignore','ignore','pipe','ipc']});
     const exited=Promise.withResolvers<boolean>(),deadline=Promise.withResolvers<never>();
     child.once('error',()=>exited.resolve(false));

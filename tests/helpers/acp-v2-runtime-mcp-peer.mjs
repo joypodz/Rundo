@@ -1,3 +1,4 @@
+import {discover} from './runtime-proof/session-client.mjs';
 import {createInterface} from 'node:readline';
 import {setTimeout as pause} from 'node:timers/promises';
 
@@ -5,13 +6,7 @@ const calls=createInterface({input:process.stdin,crlfDelay:Infinity});
 const sessionId='private-fixture-session';
 const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n');
 const update=update=>send({method:'session/update',params:{sessionId,update}});
-let uri,authorization,stage=0;
-async function rpc(method,params,notification=false){
-  const response=await fetch(uri,{method:'POST',redirect:'error',headers:{authorization,'content-type':'application/json'},
-    body:JSON.stringify({jsonrpc:'2.0',...(notification?{}:{id:1}),method,params})});
-  if(!response.ok)throw new Error('synthetic MCP failed');
-  return notification?undefined:response.json();
-}
+let rpc,stage=0;
 try{
   for await(const line of calls){
     const {method,params,id}=JSON.parse(line);
@@ -19,14 +14,7 @@ try{
       send({id,result:{protocolVersion:2,info:{name:'mcp-peer',version:'1'},capabilities:{session:{}}}});
     }else if(stage===1&&method==='session/new'){
       if(params.cwd!==process.cwd()||params.mcpServers.length!==1)throw new Error('wrong fixture scope');
-      const descriptor=params.mcpServers[0];
-      if(descriptor.type!=='http'||!/^http:\/\/127\.0\.0\.1:\d+\/v1\/runtime\/session-mcp$/.test(descriptor.url))throw new Error('nonlocal descriptor');
-      uri=descriptor.url;
-      authorization=descriptor.headers.find(header=>header.name==='Authorization')?.value;
-      if(!/^Bearer rundo-session-[a-f0-9]{64}$/.test(authorization))throw new Error('wrong fixture capability');
-      const initialization=await rpc('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'fixture',version:'1'},capabilities:{}});
-      if(initialization.error)throw new Error('initialization');
-      await rpc('notifications/initialized',{},true);
+      rpc=await discover(params.mcpServers);
       send({id,result:{sessionId}});
     }else if(stage===2&&method==='session/prompt'){
       if(params.sessionId!==sessionId||params.prompt?.[0]?.text!=='synthetic orchestration')throw new Error('unexpected prompt');

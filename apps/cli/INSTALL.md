@@ -1,0 +1,19 @@
+# Rundo · 本机预览版
+
+在 macOS 或 Linux 上使用 Node.js 24.4 以上版本和已登录的本机 Codex。确认离线包的来源和 SHA-256 后，运行下列命令。
+
+```sh
+npm install --global --ignore-scripts /绝对路径/rundo-cli-0.1.0-preview.1.tgz
+rundo
+```
+
+首次启动会显示本机程序、拟新建的独立工作区和数据目录。按 `y` 确认，或直接回车取消。以后运行 `rundo` 打开聊天页。建议先用「只回复 OK」逐条确认。可在输入框点盾牌，选择本对话「发送即批准」。它只批准手动发送给默认 Agent 的原文，附加规则、扩展草稿和权限请求仍需确认。Agent 可按已有权限操作本机。运行 `rundo doctor` 只检查配置与路径，不检查登录。
+
+- `rundo --no-open` 在交互终端显示一次性链接。`o` 重新打开，`l` 生成新链接，`d` 开关桌面配对，`q` 退出。
+- 使用 OpenAI 默认服务且 WebSocket 反复重连时，默认向导登记可试 `rundo --codex-https`。该选项为本次启动设置独立的 OpenAI provider，登录由 Codex 在建立会话时核验。自定义网关、地址或企业路由请保留原方式。移除选项再启动即可恢复默认。切换传输方式前请先核对在途任务，旧启动批准不能跨登记版本沿用。
+- `rundo setup --workspace /独立工作区绝对路径` 显式登记已有目录，可加 `--codex-path /程序绝对路径`。默认不使用当前目录。工作区是程序的起始目录，访问范围取决于本机 Codex 权限与配置。
+- `rundo try --codex` 使用临时目录。`rundo start` 启动已有登记。`rundo help admin` 查看高级命令。
+- 本机程序或 Rundo 更新后若自检提示，请退出旧进程并运行 `rundo setup --refresh`。核对程序后才确认，原账本保留。
+- 用 `npm uninstall --global @rundo/cli` 移除本次全局安装。默认数据目录 `~/.rundo` 和工作区需自行保留或备份，卸载不删除它们。
+
+这是本机安装包，尚未发布到 npm。适配器来自 @agentclientprotocol/codex-acp，许可及组件清单见 THIRD_PARTY_NOTICES.txt。包不附带 Codex，不代办登录。

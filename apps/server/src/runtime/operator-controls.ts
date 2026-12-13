@@ -2,6 +2,7 @@ import {z} from 'zod';
 import type {Principal} from '@rundo/protocol';
 import type {DatabaseSync} from 'node:sqlite';
 import type {RuntimePostgres} from '@rundo/db/postgres-runtime';
+import {operatorControlTable as table,postgresOperatorControlMigration} from '@rundo/db/runtime-controls';
 
 export const OperatorChannel=z.enum(['slack','feishu','telegram']);
 export const OperatorControls=z.strictObject({revision:z.number().int().min(0).max(2_147_483_646),
@@ -16,15 +17,11 @@ export type OperatorControlStore={
 const initial=():Controls=>({revision:0,pauseStarts:false,pausedChannels:[]});
 const decode=(row:Row|undefined):Controls=>row?OperatorControls.parse({revision:row.revision,
   pauseStarts:row.pause_starts===1,pausedChannels:JSON.parse(row.channels)}):initial();
-const table=(name:string)=>`CREATE TABLE IF NOT EXISTS ${name}(
-  tenant TEXT NOT NULL, actor TEXT NOT NULL, revision INTEGER NOT NULL,
-  pause_starts INTEGER NOT NULL CHECK(pause_starts IN (0,1)), channels TEXT NOT NULL,
-  PRIMARY KEY(tenant, actor))`;
-export const postgresOperatorControlMigration=table('rundo_runtime_operator_controls');
+export {postgresOperatorControlMigration};
 const write=(who:Principal,value:Controls)=>[who.tenant,who.actor,value.revision+1,Number(value.pauseStarts),
   JSON.stringify([...value.pausedChannels].sort()),value.revision] as const;
 
-export function sqliteOperatorControls(db:DatabaseSync):OperatorControlStore{
+export function sqliteOperatorControls(db:DatabaseSync){
   db.exec(table('runtime_operator_controls'));
   return {
     read:who=>decode(db.prepare('SELECT revision,pause_starts,channels FROM runtime_operator_controls WHERE tenant=? AND actor=?')
@@ -37,7 +34,7 @@ export function sqliteOperatorControls(db:DatabaseSync):OperatorControlStore{
         Object.fromEntries(write(who,OperatorControls.parse(draft)).map((entry,index)=>[String(index+1),entry]))) as Row|undefined;
       return row&&decode(row);
     },
-  };
+  } satisfies OperatorControlStore;
 }
 
 export function postgresOperatorControls(db:RuntimePostgres):OperatorControlStore{

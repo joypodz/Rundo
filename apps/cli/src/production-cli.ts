@@ -52,7 +52,7 @@ try{
   else if(command==='init'&&args.length===3&&args[0]==='--web-codex'&&args[1]&&args[2]){
     if(!process.env.RUNDO_HOME)throw Error('请先显式设置独立的 RUNDO_HOME');
     const current=await daemonEnvironment();
-    const {initWebCodex}=await import('./commands/web-codex-init.ts');
+    const {initWebCodex}=await import('@rundo/protocol/local-codex');
     console.log(JSON.stringify(await initWebCodex(current.RUNDO_DAEMON_DIR,args[1],args[2])));
   }
   else if(command==='init'&&(args.length===0||args.length===1&&args[0]==='--interactive')){

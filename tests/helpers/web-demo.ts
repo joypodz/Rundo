@@ -1,7 +1,7 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
-import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,realpath,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -82,7 +82,7 @@ async function main(){
   const options=process.argv.slice(2);
   if(new Set(options).size!==options.length||options.some(option=>!['--project-sample','--built-web'].includes(option)))throw Error(usage);
   const projectSample=options.includes('--project-sample'),builtWeb=options.includes('--built-web');
-  const root=await mkdtemp(join(tmpdir(),'rundo-web-demo-')),data=join(root,'data');
+  const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-web-demo-'))),data=join(root,'data');
   let child:ChildProcess|undefined,ended:Promise<number|null>|undefined,stopping=false;
   const interrupted=Promise.withResolvers<void>();
   const stop=()=>{stopping=true;interrupted.resolve();};

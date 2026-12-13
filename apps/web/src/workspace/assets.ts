@@ -1,10 +1,12 @@
+import {agentReviewJs} from '../chat/agents.ts';
+import {activityLabelsJs} from '../runtime/activity-labels.ts';
 import {mountFallbackLaunchJs} from './fallback-launch.ts';
 import {mountPrivateSlackReviewsJs} from './private-slack-review.ts';
 import {mountImAssociationJs} from './im-association.ts';
 import {mountAcpRetryReviewJs} from '../runtime/acp-retry-review.ts';
 import {openManualHandoffJs} from '../runtime/manual-handoff.ts';
 import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
-import {acpSelectionReviewJs} from '../chat/assets.ts';
+import {acpSelectionReviewJs} from '../chat/browser-sources.ts';
 export {agentChatHtml,agentChatCss,agentChatScript,runtimeChatSurface,type ChatSurface} from '../chat/assets.ts';
 
 export const runtimeHtml=`<!doctype html>
@@ -90,7 +92,7 @@ export const runtimeHtml=`<!doctype html>
 <section id="prompt-review" hidden aria-labelledby="prompt-review-title">
 <h3 id="prompt-review-title">批准前核对送给 Agent 的内容</h3>
 <p>以下为任务提交时保存的指令和附加资料，批准不会额外授予文件读取权限。</p>
-<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre><p id="acp-selection-review" hidden></p><pre id="handoff-context" hidden aria-label="待发送的接班参考"></pre></section>
+<pre id="prompt-review-text" tabindex="0" aria-label="待审批任务内容"></pre><p id="agent-target-review" hidden></p><p id="acp-selection-review" hidden></p><pre id="handoff-context" hidden aria-label="待发送的接班参考"></pre></section>
 <button type="button" id="send-approval-notice" hidden>通知原渠道到工作台查看审批</button><p id="approval-notice-receipt" hidden></p>
 <button type="button" id="send-status" hidden>仅向原渠道会话发送任务状态</button><p id="send-status-receipt" hidden></p>
 <div class="actions"><button id="start" type="button">批准执行</button><button id="cancel" type="button">请求取消</button></div>
@@ -247,7 +249,7 @@ export const mountFeishuReviewsJs=String.raw`function mountFeishuReviews(section
 }`;
 
 // A browser session keeps its token only in memory and renders provider text via textContent.
-export const runtimeJs=`const mountFallbackLaunch=(${mountFallbackLaunchJs});\nconst mountPrivateSlackReviews=(${mountPrivateSlackReviewsJs});\nconst mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+export const runtimeJs=`const agentReview=(${agentReviewJs});\nconst mountFallbackLaunch=(${mountFallbackLaunchJs});\nconst mountPrivateSlackReviews=(${mountPrivateSlackReviewsJs});\nconst mountImAssociation=(${mountImAssociationJs});\nconst mountAcpRetryReview=(${mountAcpRetryReviewJs});\nconst acpSelectionReview=(${acpSelectionReviewJs});\nconst mountFeishuReviews=(${mountFeishuReviewsJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const find=id=>document.getElementById(id);
 const auth='Bearer rundo-owner-';
 const status=find('status'),phase=find('phase'),output=find('output'),readPath=find('read-path');
@@ -287,7 +289,7 @@ async function call(path,body,method='POST',signal){
   if(!response.ok)throw new Error(String(response.status));
   return response.json();
 }
-const followStates={pending:'等待审批',approved:'已批准',rejected:'已拒绝',expired:'已过期',claimed:'等待确认',inserted:'已加入当前会话',uncertain:'发送结果不确定',limit_reached:'达到本次运行的追加上限，未发送'};
+${activityLabelsJs}
 const showImAssociation=mountImAssociation(find('im-association-preview'),call,choose,button);
 function choose(id){
   fallbackUi?.close();fallbackUi=undefined;fallbackTask='';
@@ -354,7 +356,7 @@ function startInbox(){
         inboxRevision=revision;
         panel.replaceChildren();
         const lanes={attention:'等待人工介入',running:'正在处理',history:'历史任务'};
-        const labels={task:'任务审批',read:'文件读取审批',followup:'后续消息审批'};
+        const labels={task:'任务审批',plan:'确认计划',read:'文件读取审批',followup:'后续消息审批',operation:'请在主会话核对操作'};
         for(const [lane,name] of Object.entries(lanes)){
           const rows=items.filter(item=>item.lane===lane);
           if(!rows.length)continue;
@@ -584,13 +586,7 @@ async function reviewDiff(accept){
 }
 find('diff-preview-button').addEventListener('click',()=>reviewDiff(false));
 find('diff-accept').addEventListener('click',()=>reviewDiff(true));
-const timelineLabels={
-  'task.queued':'任务已接收','task.submitting':'已提交给 Agent','task.running':'Agent 已确认执行',
-  'task.cancel_requested':'等待 Agent 确认取消','task.succeeded':'任务成功','task.failed':'任务失败','task.cancelled':'任务已取消',
-  'approval.pending':'等待人工审批','approval.approved':'人工审批已通过','approval.rejected':'人工审批已拒绝',
-  'approval.expired':'人工审批已过期','approval.withdrawn':'审批已撤回','cancel.requested':'已记录取消请求',
-  'output.attached':'终端已开始输出','plan.confirmed':'已确认选中的计划步骤','handoff.queued':'已保存接班任务，尚未启动',
-};
+
 const canvasPanes=['session','artifacts','browser'];
 function selectCanvas(target,focus=false){
   if(target==='artifacts'&&!features.artifacts)target='session';
@@ -665,7 +661,7 @@ function renderTimeline(){
   const report=find('tool-summary'),stats=report.querySelector('ul'),same=timelineTask===taskId;
   if(!same)report.open=false;
   report.hidden=!detailsVisible||!toolSummary.length;stats.replaceChildren();
-  const labels={read:'读取',edit:'编辑',search:'检索',execute:'执行',fetch:'获取资源'};
+  const labels=toolLabels;
   for(const item of detailsVisible?toolSummary:[]){
     if(!labels[item.kind]||!['completed','failed'].includes(item.status))continue;
     const row=document.createElement('li');
@@ -712,7 +708,10 @@ function render(){
   const reviewText=find('prompt-review-text');
   if(reviewText.textContent!==review)reviewText.textContent=review;
   find('prompt-review').hidden=!review;
+  const target=agentReview(task?.agentTarget),displayTarget=find('agent-target-review');
+  displayTarget.hidden=!review||target==='';displayTarget.textContent=review?(target??'执行体无法核对，不能批准。'):'';
   const acp=acpSelectionReview(task?.acpSelection),selection=find('acp-selection-review');
+  approve.textContent=task?.acpSelection?.permission==='full'?'确认完全访问并执行':'批准执行';
   selection.hidden=!review||acp==='';selection.textContent=review?(acp??'无法核对固定模型，不可批准。'):'';
   const handoffContext=find('handoff-context'),handoff=review?task?.handoffReview:undefined;
   handoffContext.hidden=!handoff;
@@ -731,7 +730,7 @@ function render(){
         const a=task?.approval;
         return live()&&task?.state==='queued'&&a?.state==='pending'&&task.promptReview?.text&&
           task.promptReview.actionDigest===a.actionDigest&&!task.acpSelection&&!task.cancellationRequested&&
-          task.privateRulesUnavailable!==true&&plan?.state!=='pending'?{id:a.id,digest:a.actionDigest}:undefined;
+          task.registrationUnavailable!==true&&task.privateRulesUnavailable!==true&&plan?.state!=='pending'?{id:a.id,digest:a.actionDigest}:undefined;
       };
       fallbackUi=mountFallbackLaunch(find('fallback-launch'),own,pending,
         (suffix,body)=>call('/v1/runtime/tasks/'+own+'/fallback-launch'+suffix,body,'POST',AbortSignal.timeout(5000)),live,choose);
@@ -761,7 +760,7 @@ function render(){
       ()=>taskId===own&&token===key&&task?.rollbackReview===true);
   }
   if(!task)return;
-  phase.textContent=task.privateRulesUnavailable===true?'私有规则与当前工作区登记不匹配；请恢复原登记，或重新提交新任务。':task.state==='queued'&&task.approval?.state==='approved'?
+  phase.textContent=task.registrationUnavailable===true?'原执行器登记不可用。请核对，不会自动改派。':task.privateRulesUnavailable===true?'私有规则与当前工作区登记不匹配；请恢复原登记，或重新提交新任务。':task.state==='queued'&&task.approval?.state==='approved'?
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':
       executionAvailability==='no_executor'?'已审批，等待执行节点':'已审批，等待启动'):(states[task.state]??'状态未确认');
   const external=find('external-request');
@@ -779,7 +778,7 @@ function render(){
   receipt.hidden=remoteReceipt===null||remoteReceipt===undefined;
   receipt.textContent=remoteReceipt==='sent'?'已向原渠道发送任务状态。':
     remoteReceipt?'发送结果待核对，不会重复发送。':'';
-  approve.disabled=task.privateRulesUnavailable===true||acp===null||task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
+  approve.disabled=target===null||task.registrationUnavailable===true||task.privateRulesUnavailable===true||acp===null||task.approval?.state!=='pending'||plan?.state==='pending'||!(review||source&&!task.handoff);
   renderPlan();renderArtifacts();renderTimeline();
   cancel.disabled=!['queued','submitting','running'].includes(task.state);
   readActions.hidden=readPath.hidden=!currentRead;
@@ -897,7 +896,9 @@ function watch(){
         features.plans?call(route+'/plan').catch(error=>{if(error.message==='404')return undefined;throw error;}):undefined,
         features.artifacts?call(route+'/artifacts'):undefined,features.timeline?call(route+'/timeline'):undefined]);
       if(cycle!==ownCycle)return;
-      task=next.task;remoteReceipt=next.statusDelivery;approvalNotice=next.approvalNotice;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];followLimit=updates?.turnLimit;artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
+      task=next.task;remoteReceipt=next.statusDelivery;
+      if(task.outputIncomplete)status.textContent='回复超过保存上限，以下内容不完整。';
+      approvalNotice=next.approvalNotice;currentRead=read?.ticket;nodes=treeResult.nodes;followups=updates?.items??[];followLimit=updates?.turnLimit;artifactItems=artifactResult?.items??[];timelineItems=timelineResult?.items??[];toolSummary=timelineResult?.toolSummary??[];
       if(!planDirty&&!planBusy&&plan?.revision!==planResult?.plan.revision){
         plan=planResult?.plan??null;planSteps=plan?.steps.map(step=>({...step}))??[];planKey='';
       }else if(!planBusy&&planResult?.plan.state==='confirmed')plan=planResult.plan;
@@ -1513,7 +1514,9 @@ async function act(name,body){
   try{await call('/v1/runtime/tasks/'+taskId+'/'+name,body);if(cycle===ownCycle)watch();}
   catch{if(cycle===ownCycle)status.textContent='未确认这次操作，请查看最新状态。';}
 }
-approve.addEventListener('click',()=>task?.approval&&act('approval',{approvalId:task.approval.id,actionDigest:task.approval.actionDigest,decision:'approve'}));
+approve.addEventListener('click',event=>task?.approval&&
+  (task.acpSelection?.permission!=='full'||event.isTrusted)&&act('approval',{approvalId:task.approval.id,
+    actionDigest:task.approval.actionDigest,decision:'approve',...(task.acpSelection?.permission==='full'?{confirmAccess:'full'}:{})}));
 cancel.addEventListener('click',()=>act('cancel',{}));
 find('read-approve').addEventListener('click',()=>currentRead&&act('read-approval',{id:currentRead.id,decision:'approve'}));
 find('read-reject').addEventListener('click',()=>currentRead&&act('read-approval',{id:currentRead.id,decision:'reject'}));

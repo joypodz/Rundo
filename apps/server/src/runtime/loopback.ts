@@ -39,19 +39,24 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
   let ending:Promise<void>|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
   let pumping=false,requested=false;
+  function fault(){
+    try{onFault?.('runtime-tick');}catch{/* Diagnostics cannot stop future polls. */}
+  }
   async function tick(){
     if(ending||pumping)return;
     pumping=true;requested=false;
-    try{await runtime.pump();}catch{
-      try{onFault?.('runtime-tick');}catch{/* Diagnostics cannot stop future polls. */}
-    }
+    // A continuous listener can revisit pending receipts. One-shot callers of
+    // pump() still wait for complete observations before they close their store.
+    try{await runtime.pump({onDeferredFault:fault});}catch{fault();}
     pumping=false;
     if(!ending)timer=setTimeout(tick,requested?25:pollMs);
   }
   function wake(){
     if(ending||requested)return;
     requested=true;
-    if(!pumping){clearTimeout(timer);timer=setTimeout(tick,25);}
+    // Dispatch newly committed work on the next turn. Hints received while
+    // pumping still share the cooldown in tick().
+    if(!pumping){clearTimeout(timer);timer=setTimeout(tick,0);}
   }
   let unsubscribe:(()=>void)|undefined;
   function close(){

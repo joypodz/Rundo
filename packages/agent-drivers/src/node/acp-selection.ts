@@ -1,13 +1,15 @@
 import type {ActiveSession} from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import {codexMode,codexPermissions,type ComposerPermission} from '@rundo/core';
 import {permittedAcpModelChoice,type AcpModelChoice} from '../acp/v2-choice.ts';
 import {projectAcpV2ModelOptions} from '../acp/v2-options.ts';
 
 type Setting=Readonly<{configId:string;value:string}>;
 /** A reasoning preference is only meaningful for the particular model approved with it. */
-export type ApprovedAcpSelection=Readonly<{model:Setting;effort?:Setting}>;
+export type ApprovedAcpSelection=Readonly<{model?:Setting;effort?:Setting;permission?:ComposerPermission;fast?:boolean}>;
 type FirstPrompt=Parameters<ActiveSession['prompt']>[0];
 type Gate=Readonly<{
   idempotencyKey:string;signal:AbortSignal;
+  codexPermissions?:boolean;
   authorized():boolean;
   assertReady():Promise<void>;
   consumePrompt?():Promise<boolean>;
@@ -16,6 +18,22 @@ export class AcpSelectionUnconfirmed extends Error{
   constructor(){super('未确认此会话使用已批准的模型和推理设置，未发送提示。');}
 }
 const deny=()=>new AcpSelectionUnconfirmed();
+/** Codex exposes speed independently from model reasoning on supporting
+ * models. Only the exact, unambiguous on/off switch is understood here. */
+function speedOption(raw:unknown){
+  if(!Array.isArray(raw)||raw.length>16)return;
+  const rows=raw.filter(r=>r?.configId==='fast-mode');
+  const [row]=rows;
+  if(rows.length!==1||row.category!=='speed')return;
+  if(row.type==='boolean'&&typeof row.currentValue==='boolean')return {boolean:true,enabled:row.currentValue as boolean};
+  if(row.type!=='select'||!['on','off'].includes(row.currentValue)||
+    !Array.isArray(row.options)||row.options.length!==2||
+    !row.options.some((x:{value?:string})=>x?.value==='on')||!row.options.some((x:{value?:string})=>x?.value==='off'))return;
+  return {boolean:false,enabled:row.currentValue==='on'};
+}
+export function codexFastMode(raw:unknown){
+  return speedOption(raw)?.enabled;
+}
 function choice(setting:Setting,category:AcpModelChoice['category']):AcpModelChoice{
   if(!setting||typeof setting.configId!=='string'||typeof setting.value!=='string')throw deny();
   return {category,configId:setting.configId,value:setting.value};
@@ -24,7 +42,10 @@ function choice(setting:Setting,category:AcpModelChoice['category']):AcpModelCho
 /** A separately approved supplement must not silently move to a different model mid-task. */
 export function assertEffectiveAcpSelection(raw:unknown,selection:ApprovedAcpSelection){
   const catalog=projectAcpV2ModelOptions(raw,false);
-  for(const wanted of [choice(selection.model,'model'),...(selection.effort?[choice(selection.effort,'thought_level')]:[])])
+  if(selection.permission&&codexPermissions(raw)?.current!==selection.permission)throw deny();
+  if(selection.fast!==undefined&&codexFastMode(raw)!==selection.fast)throw deny();
+  if(!selection.model&&(!selection.permission||selection.effort))throw deny();
+  for(const wanted of [...(selection.model?[choice(selection.model,'model')]:[]),...(selection.effort?[choice(selection.effort,'thought_level')]:[])])
     if(permittedAcpModelChoice(catalog,wanted)?.currentValue!==wanted.value)throw deny();
 }
 
@@ -40,11 +61,16 @@ export async function promptWithApprovedAcpSelection(session:ActiveSession,selec
   };
   checkGrant();
   // Snapshot primitive IDs before the first await, not mutable caller-owned objects.
+  if(selection&&!selection.model&&(!selection.permission||selection.effort))throw deny();
   const wanted:AcpModelChoice[]=selection===undefined?[]:[
-    choice(selection?.model,'model'),
+    ...(selection.model?[choice(selection.model,'model')]:[]),
     ...(selection?.effort===undefined?[]:[choice(selection.effort,'thought_level')]),
   ];
   const rpc={cancellationSignal:signal,stopWaitingOnCancel:true};
+  const permission=selection?.permission;
+  const fast=selection?.fast;
+  if(fast!==undefined&&(!selection?.model||gate.codexPermissions!==true))throw deny();
+  if(permission!==undefined&&(gate.codexPermissions!==true||!codexPermissions(session.configOptions)?.allowed.includes(permission)))throw deny();
   function current(item:AcpModelChoice,raw:unknown){
     const option=permittedAcpModelChoice(projectAcpV2ModelOptions(raw,false),item);
     if(!option)throw deny();
@@ -68,17 +94,45 @@ export async function promptWithApprovedAcpSelection(session:ActiveSession,selec
     }
     applied.push(item);
   }
+  if(fast!==undefined){
+    checkGrant();
+    checkEffective(wanted,session.configOptions);
+    const reported=speedOption(session.configOptions);
+    if(!reported)throw deny();
+    const response=await session.setConfigOption(reported.boolean?{configId:'fast-mode',type:'boolean',value:fast}:
+      {configId:'fast-mode',type:'id',value:fast?'on':'off'},rpc)
+      .catch(()=>{checkGrant();throw deny();});
+    checkGrant();checkEffective(wanted,response.configOptions);
+    if(codexFastMode(response.configOptions)!==fast||codexFastMode(session.configOptions)!==fast)throw deny();
+  }
+  // Apply the exact preset even if the bridge initially reports this default.
+  // It must acknowledge the model, effort and permission together.
+  if(permission){
+    checkGrant();
+    checkEffective(wanted,session.configOptions);
+    if(!codexPermissions(session.configOptions)?.allowed.includes(permission))throw deny();
+    const response=await session.setConfigOption({configId:'mode',type:'id',value:codexMode(permission)},rpc)
+      .catch(()=>{checkGrant();throw deny();});
+    checkGrant();
+    checkEffective(wanted,response.configOptions);
+    if(codexPermissions(response.configOptions)?.current!==permission)throw deny();
+    if(fast!==undefined&&codexFastMode(response.configOptions)!==fast)throw deny();
+  }
+  function verify(){
+    checkGrant();
+    checkEffective(wanted,session.configOptions);
+    if(permission&&codexPermissions(session.configOptions)?.current!==permission)throw deny();
+    if(fast!==undefined&&codexFastMode(session.configOptions)!==fast)throw deny();
+  }
   // Filesystem checks and configuration RPCs both yield: recheck *both* grants and
   // the SDK's most recent full config snapshot immediately before the only prompt.
   await gate.assertReady();
-  checkGrant();
-  checkEffective(wanted,session.configOptions);
+  verify();
   if(gate.consumePrompt){
     // A durable ticket may be used once. A lost acknowledgement is not permission to retry.
     if(await gate.consumePrompt()!==true)throw deny();
     await gate.assertReady();
-    checkGrant();
-    checkEffective(wanted,session.configOptions);
+    verify();
   }
   return session.prompt(prompt,{...rpc,idempotencyKey});
 }

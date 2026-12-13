@@ -1,5 +1,5 @@
 import {fork} from 'node:child_process';
-import {watch} from 'node:fs';
+import {existsSync,watch} from 'node:fs';
 import {lstat,mkdtemp,readdir,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -14,22 +14,27 @@ async function supervise(){
   const identity=await lstat(home,{bigint:true});
   const watchers=[];
   let child,reload=false,stopping=false,pending;
-  let generation=0;
+  let generation=0,change;
   function stop(){
     stopping=true;clearTimeout(pending);
     if(child?.connected)child.send({type:'stop'});
   }
   process.on('SIGINT',stop);process.on('SIGTERM',stop);
   try{
-    function changed(_event,name){
+    function changed(area,_event,name){
       if(stopping||typeof name==='string'&&!/\.(?:m?[jt]sx?|css|html)$/.test(name))return;
       clearTimeout(pending);
-      pending=setTimeout(()=>{if(child?.connected)child.send({type:'source'});},150);
+      if(change!=='source')change=area;
+      pending=setTimeout(()=>{
+        if(child?.connected)child.send({type:change});
+        change=undefined;
+      },150);
     }
     for(const parent of ['apps','packages']){
       for(const item of await readdir(resolve(root,parent),{withFileTypes:true})){
         if(!item.isDirectory())continue;
-        try{const w=watch(resolve(root,parent,item.name,'src'),{recursive:true},changed);w.on('error',()=>w.close());watchers.push(w);}
+        const area=parent==='apps'&&item.name==='web'?'web':'source';
+        try{const w=watch(resolve(root,parent,item.name,'src'),{recursive:true},changed.bind(null,area));w.on('error',()=>w.close());watchers.push(w);}
         catch{/* A package without src has nothing to watch. */}
       }
     }
@@ -53,18 +58,19 @@ async function supervise(){
 }
 
 try{
+  if(!argv.includes('--guide')&&!argv.includes('--help')&&!existsSync(resolve(root,'apps/server/node_modules/hono'))&&
+    !existsSync(resolve(root,'node_modules/hono')))throw Error('尚未安装工作区依赖。先运行 npm run dev:setup，一次完成安装与预览。');
   if(argv.includes('--login')||argv.includes('--login-status')){
     const {devLogin}=await import('./dev-options.ts');
     process.exitCode=await devLogin(argv);
-  }else if(argv.includes('--doctor')||argv.length===1&&argv[0]==='--help'){
+  }else if(argv.includes('--doctor')||argv.includes('--help')&&argv.filter(arg=>arg!=='--local-codex').length===1){
     const {devDoctor,devHelp}=await import('./dev-options.ts');
     if(argv.includes('--doctor'))await devDoctor(argv);else console.log(devHelp);
   }else{
-    const tty=Boolean(process.stdin.isTTY&&process.stdout.isTTY);
-    if(argv.includes('--guide')||(tty&&!argv.length)){
-      const {discoveryGuideReason,serveDiscoveryGuide}=await import('./dev-guide.ts');
-      const reason=await discoveryGuideReason(argv,tty);
-      if(reason)await serveDiscoveryGuide(tty,reason);else await supervise();
+    if(argv.includes('--guide')){
+      if(argv.length!==1)throw Error('--guide 只显示接入指引，不能与其他选项组合。');
+      const {serveDiscoveryGuide}=await import('./dev-guide.ts');
+      await serveDiscoveryGuide(Boolean(process.stdin.isTTY&&process.stdout.isTTY));
     }else await supervise();
   }
 }catch(error){

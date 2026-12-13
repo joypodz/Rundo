@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {WebChannelSource} from '../tests/helpers/protocol/preview.ts';
 import {runtimeHtml,runtimeCss,runtimeJs} from '../apps/web/src/workspace/assets.ts';
+import {agentChatHtml,agentChatCss,agentChatScript,runtimeChatSurface} from '../apps/web/src/chat/assets.ts';
 import {makeWebScript,webCss,webHtml,webPage} from '../tests/helpers/web/workspace.ts';
 
 // The production bundle is independent of the rehearsal and contains no fixture routes.
@@ -11,12 +12,23 @@ const runtime=await import(runtimeBundle.href);
 assert.equal(runtime.runtimeHtml,runtimeHtml);
 assert.equal(runtime.runtimeCss,runtimeCss);
 assert.equal(runtime.runtimeJs,runtimeJs);
+assert.doesNotThrow(()=>new vm.Script(runtime.runtimeJs));
 assert.match(runtimeHtml,/href="\/chat"/);
 const chat=runtime.agentChatHtml(runtime.runtimeChatSurface);
+assert.equal(chat,agentChatHtml(runtimeChatSurface));
+assert.equal(runtime.agentChatCss,agentChatCss);
 assert.match(chat,/href="\/assets\/chat\.css"/);
 assert.match(chat,/src="\/assets\/chat\.js"/);
-assert.match(chat,/class="workspace-link" href="\/"/);
-assert.doesNotThrow(()=>new vm.Script(runtime.agentChatScript(runtime.runtimeChatSurface)));
+assert.match(chat,/<a class="rail-item workspace-link" href="\/" target="_blank" rel="noopener">/);
+for(const key of ['chat-message','chat-activity','chat-extensions','chat-pages','chat-progress'])
+  assert.equal(chat.split('id="'+key+'"').length,2,'Missing or duplicate '+key);
+assert.deepEqual(runtime.runtimeChatSurface,runtimeChatSurface);
+for(const surface of [runtimeChatSurface,{...runtimeChatSurface,modelChat:true}]){
+  assert.equal(runtime.agentChatHtml(surface),agentChatHtml(surface));
+  const script=runtime.agentChatScript(surface);
+  assert.equal(script,agentChatScript(surface));
+  assert.doesNotThrow(()=>new vm.Script(script));
+}
 assert.doesNotMatch(await readFile(runtimeBundle,'utf8'),/\/v1\/mock\/|\/__test\/|RUNDO_MOCK_/);
 
 // The Vite output and the Mock server must agree before using built assets.

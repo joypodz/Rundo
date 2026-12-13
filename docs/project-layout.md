@@ -4,9 +4,9 @@ Rundo 是一个 Monorepo：服务、命令行、编辑器扩展和共享包在�
 
 | 目录 | 负责什么 | 从哪里读起 |
 |---|---|---|
-| `apps/server` | 生产 Hono 网关、运行端、数据库接入和状态通知。 | `src/gateway/` 放公开路由；`src/runtime/` 放任务运行逻辑；`src/session/`、`src/security/`、`src/bus/` 各管一块。根目录保留三个启动入口。 |
+| `apps/server` | 生产 Hono 网关、运行端、数据库接入和状态通知。 | `src/gateway/` 放公开路由；`src/runtime/` 放任务运行逻辑；`src/session/`、`src/security/`、`src/bus/` 各管一块。根目录保留三个启动入口。`src/terminal/` 负责本机安装版的向导、配对和 Web 启动。 |
 | `apps/web` | 只提供生产 Workspace 与聊天资源。 | `src/workspace/assets.ts`、`src/chat/assets.ts`。演练版 UI 独立位于 `tests/helpers/web/`。 |
-| `apps/cli` | 真实 CLI、同机 Daemon、Agent 安装与设备中继。 | `src/production-cli.ts` 为正式入口；`src/commands/`、`src/daemon/` 分开。 |
+| `apps/cli` | 真实 CLI、同机 Daemon、Agent 安装与设备中继。 | `src/production-cli.ts` 为管理入口。`launcher.mjs` 分发安装版命令，`pack.mjs` 独立打包管理和本机服务入口。`src/commands/`、`src/daemon/` 分开。 |
 | `packages/protocol` | 生产 Zod 契约与运行环境校验。 | 正式包公开入口由 `package.json` 的 exports 定义；旧演练契约在 `tests/helpers/protocol/`。 |
 | `packages/db` | 正式任务、审批、租约、事件与产物持久化。SQLite 默认，PostgreSQL 可选。 | `src/runtime/`、`src/tunnel/` 与 `src/schema/`；演练账本在 `tests/helpers/server/data/`。 |
 | `packages/channels` | 把签名渠道事件转换为统一事件，把回执限制在原线程。当前只以合成渠道验证。 | `src/ingress/{slack,feishu,telegram}.ts` 负责入站；`src/delivery/reply-format.ts` 负责回执格式。 |

@@ -79,4 +79,17 @@ it('approval reads only the immutable wire representation, not captions or a dev
   expect(text(undefined)).toBe('');expect(text({...pins,effort:{...effort,configId:'model'}})).toBeNull();
   expect(text({...pins,model:{...model,value:'private\nvalue'}})).toBeNull();
   expect(text({...pins,configurationRevision:'not-a-revision'})).toBeNull();
+  expect(text({...pins,model:{...model,name:'not a wire field'}})).toBeNull();
+  expect(text({...pins,unexpected:true})).toBeNull();
+});
+
+it('rejects ambiguous current values and never mutates a selected wire object',async()=>{
+  const f=fixture(),invalid=sample();invalid.models[1]!.current=true;
+  f.reopen();f.request.mockResolvedValueOnce(invalid);
+  await f.el('acp-probe').click();
+  expect(f.el('acp-models').children).toHaveLength(0);
+  await f.el('acp-probe').click();await f.el('acp-models').children[0]!.click();
+  const wire=f.view.read();
+  expect(Object.isFrozen(wire)).toBe(true);expect(Object.isFrozen(wire.model)).toBe(true);
+  expect(wire.model).toEqual(model);
 });

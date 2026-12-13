@@ -8,6 +8,9 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "dev:codex": "node scripts/dev.mjs --local-codex",
+    "dev:setup": "node scripts/dev-setup.mjs",
+    "pack:cli": "node apps/cli/pack.mjs",
     "build": "turbo build",
     "test": "vitest run --project unit --project integration",
     "test:watch": "vitest --project unit --project integration",

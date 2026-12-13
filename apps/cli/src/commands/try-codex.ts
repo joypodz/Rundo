@@ -1,16 +1,17 @@
 import {lstat,mkdir,mkdtemp,readFile,realpath,rm} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {delimiter,dirname,isAbsolute,join,sep} from 'node:path';
-import {initWebCodex} from './web-codex-init.ts';
+import {initWebCodex} from '@rundo/protocol/local-codex';
 import {loadLocalWebEntry} from './web-up.ts';
-import {codexAcpPackage,offerCodexAdapterInstall,selectCodexAdapter,trustedAdapterAncestors} from './codex-adapter-install.ts';
+import {codexAcpPackage,offerCodexAdapterInstall,selectCodexAdapter} from './codex-adapter-install.ts';
+import {trustedLocalDirectory} from '@rundo/protocol/local-paths';
 
 const packageSuffix=['node_modules','@agentclientprotocol','codex-acp'].join(sep);
 
 export async function verifiedAdapterEntry(candidate:string,requiredVersion?:string){
   try{
     const base=await realpath(candidate);
-    if(!base.endsWith(sep+packageSuffix)||!await trustedAdapterAncestors(base))return;
+    if(!base.endsWith(sep+packageSuffix)||!await trustedLocalDirectory(base))return;
     const file=join(base,'package.json'),manifestStat=await lstat(file);
     if(!manifestStat.isFile()||(manifestStat.mode&0o022)!==0||manifestStat.size>32_768||
       (requiredVersion!==undefined&&manifestStat.uid!==0&&manifestStat.uid!==process.getuid?.()))return;
@@ -20,7 +21,7 @@ export async function verifiedAdapterEntry(candidate:string,requiredVersion?:str
     if(!/^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:mjs|js|cjs)$/.test(declared)||
       declared.split('/').some(p=>p==='.'||p==='..'))return;
     const entry=join(base,declared),stat=await lstat(entry);
-    if(!stat.isFile()||(stat.mode&0o022)!==0||await realpath(entry)!==entry||!await trustedAdapterAncestors(dirname(entry)))return;
+    if(!stat.isFile()||(stat.mode&0o022)!==0||await realpath(entry)!==entry||!await trustedLocalDirectory(dirname(entry)))return;
     return entry;
   }catch{return;}
 }
@@ -36,7 +37,7 @@ export async function findInstalledCodexAdapter(path=process.env.PATH??'',home=h
     if(!isAbsolute(dir)||/[\x00-\x1f\x7f]/.test(dir))continue;
     try{
       const physical=await realpath(dir);
-      if(!await trustedAdapterAncestors(physical))continue;
+      if(!await trustedLocalDirectory(physical))continue;
       const adjacent=physical.endsWith(sep+'.bin')?await verifiedAdapterEntry(join(dirname(physical),'@agentclientprotocol','codex-acp')):undefined;
       if(adjacent)return adjacent;
       const entry=await realpath(join(physical,'codex-acp'));

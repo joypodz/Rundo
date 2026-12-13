@@ -1,0 +1,6 @@
+# Standalone desktop integration. A core install does not install a desktop app.
+packages:
+  - '.'
+verifyDepsBeforeRun: warn
+allowBuilds:
+  esbuild: false

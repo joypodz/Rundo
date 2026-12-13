@@ -60,10 +60,22 @@ it.skipIf(!['linux','darwin'].includes(process.platform)).each([
         expect((await get()).task.state).not.toBe('succeeded');expect(retired()).toBe(0);return;
       }
       const lost=mode==='lost-insertion-receipt';
-      await vi.waitFor(async()=>expect(await list()).toMatchObject({
-        items:[{id:first.id,state:lost?expect.stringMatching(/^(claimed|uncertain)$/):'inserted'},{id:extra.id,state:lost?'approved':'limit_reached'}],
-        turnLimit:{maximum:1,confirmed:lost?0:1,uncertain:lost}}),{timeout:5000});
-      expect(await observed()).toEqual(['prompt:source','prompt:first approved']);
+      let released=false;
+      await vi.waitFor(async()=>{
+        const status=await list();
+        expect(status).toMatchObject({
+          items:[{id:first.id,state:lost?expect.stringMatching(/^(claimed|uncertain)$/):'inserted'},{id:extra.id,state:lost?'approved':'limit_reached'}],
+          turnLimit:{maximum:1,confirmed:lost?0:1,uncertain:lost}});
+        if(lost&&!released){
+          // An in-flight claim blocks any extra prompt. It does not prove
+          // the peer recorded the first one yet. Exercise that gap explicitly.
+          expect(status.items[0].state).toBe('claimed');
+          expect(await observed()).toEqual(['prompt:source']);
+          await writeFile(join(root,'allow-observation'),'continue');
+          released=true;
+        }
+        expect(await observed()).toEqual(['prompt:source','prompt:first approved']);
+      },{timeout:5000});
       expect(retired()).toBe(0);
       expect((await get()).task.state).not.toBe('succeeded');
       if(lost){

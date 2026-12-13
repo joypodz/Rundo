@@ -2,7 +2,8 @@ import {constants} from 'node:fs';
 import {access,lstat,readFile,realpath} from 'node:fs/promises';
 import {delimiter,dirname,isAbsolute,join,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {codexAcpPackage,trustedAdapterAncestors} from '../apps/cli/src/commands/codex-adapter-install.ts';
+import {codexAcpPackage} from '../apps/cli/src/commands/codex-adapter-install.ts';
+import {trustedLocalDirectory} from '../packages/protocol/src/local/paths.ts';
 import {verifiedAdapterEntry,findInstalledCodexAdapter} from '../apps/cli/src/commands/try-codex.ts';
 
 const sourceRoot=fileURLToPath(new URL('..',import.meta.url));
@@ -22,7 +23,7 @@ export async function resolveDevCodexAdapter(path:string,home:string,root=source
       const [pkgStat,shimStat]=await Promise.all([optionalStat(pkg),optionalStat(shim)]);
       if(pkgStat||shimStat){
         const check=()=>new WorkspaceAdapterError();
-        if(!pkgStat||!shimStat||await realpath(bin)!==bin||!await trustedAdapterAncestors(bin))throw check();
+        if(!pkgStat||!shimStat||await realpath(bin)!==bin||!await trustedLocalDirectory(bin))throw check();
         const manifestFile=join(root,'package.json'),meta=await lstat(manifestFile);
         if(!meta.isFile()||(meta.mode&0o022)!==0||(meta.uid!==0&&meta.uid!==process.getuid?.())||meta.size>128_000)throw check();
         const ver=JSON.parse(await readFile(manifestFile,'utf8'))?.devDependencies?.[codexAcpPackage];

@@ -1,0 +1,20 @@
+{
+  "name": "rundo-desktop",
+  "interface": {
+    "displayName": "Rundo · 本机扩展"
+  },
+  "plugins": [
+    {
+      "name": "rundo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/rundo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

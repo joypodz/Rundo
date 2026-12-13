@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {lstat,readFile,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename,delimiter,dirname,join,sep} from 'node:path';
-import {trustedAdapterAncestors} from './codex-adapter-install.ts';
+import {trustedLocalDirectory} from '@rundo/protocol/local-paths';
 import {verifiedAdapterEntry} from './try-codex.ts';
 
 const suffix=sep+join('node_modules','@agentclientprotocol','codex-acp');
@@ -23,13 +23,13 @@ export async function findBundledCodex(adapter:string){
       // With pnpm's isolated layout the dependency is a link to a peer package
       // in the same virtual store. Do not follow external or arbitrary redirects.
       if(bundled!==candidate&&(basename(store)!=='.pnpm'||!bundled.startsWith(store+sep)||!bundled.endsWith(codexSuffix)))continue;
-      if(!await trustedAdapterAncestors(bundled))continue;
+      if(!await trustedLocalDirectory(bundled))continue;
       const manifest=join(bundled,'package.json'),stat=await lstat(manifest);
       if(!stat.isFile()||(stat.mode&0o022)!==0||stat.size>32_768)continue;
       const entry=join(bundled,'bin','codex.js'),bin=await lstat(entry);
       const names=JSON.parse(await readFile(manifest,'utf8')) as {name?:unknown;bin?:{codex?:unknown}};
       if(names.name==='@openai/codex'&&(names.bin?.codex==='bin/codex.js'||names.bin?.codex==='./bin/codex.js')&&
-        bin.isFile()&&(bin.mode&0o022)===0&&await realpath(entry)===entry&&await trustedAdapterAncestors(dirname(entry)))return entry;
+        bin.isFile()&&(bin.mode&0o022)===0&&await realpath(entry)===entry&&await trustedLocalDirectory(dirname(entry)))return entry;
     }catch{/* A damaged or redirected package is not a trusted login executable. */}
   }
 }

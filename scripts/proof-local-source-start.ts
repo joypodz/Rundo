@@ -148,6 +148,8 @@ try{
           await page.goto(url+'/chat');
           await page.locator('#chat-token').fill(token);
           await page.locator('#chat-connect button').click();
+          await page.locator('#chat-message').waitFor();
+          await page.locator('#chat-show-rail').click();
           await page.locator('#chat-recent button').first().click();
           await page.getByRole('button',{name:'预览回滚'}).click();
           await page.getByText('tracked.txt',{exact:true}).waitFor();

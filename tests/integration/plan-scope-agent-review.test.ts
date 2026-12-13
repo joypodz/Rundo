@@ -9,8 +9,9 @@ import {expect,it,vi} from 'vitest';
 import {initLocalToken} from '../../packages/protocol/src/local/token.ts';
 import {enrollLocalRuntime} from '../../apps/server/src/runtime/local-enrollment.ts';
 import {createRuntimeApp} from '../../apps/server/src/runtime/app.ts';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
 
-const origin='http://127.0.0.1:19311',base='/v1/runtime/tasks';
+const base='/v1/runtime/tasks';
 const peer=fileURLToPath(new URL('../helpers/acp-plan-scope-peer.mjs',import.meta.url));
 const browserTool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
 type Route={request():{url():string;method():string;headers():Record<string,string>;postData():string|null};abort():Promise<void>;
@@ -20,6 +21,7 @@ it.skipIf(!['darwin','linux'].includes(process.platform))('only shows a private 
   const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-scope-review-'))),directory=join(root,'home'),project=join(root,'work');
   const release=join(root,'finish-root'),target=join(root,'alternate'),owner={tenant:'synthetic',actor:'owner'};
   const db=new DatabaseSync(':memory:');let app:ReturnType<typeof createRuntimeApp>|undefined,close:undefined|(()=>void);
+  let server:Awaited<ReturnType<typeof listenRuntimeLoopback>>|undefined;
   try{
     await mkdir(project);await initLocalToken(directory);
     // A physically enrolled but never executed alternate. Mutating *this exact file* later must remove the hint.
@@ -30,7 +32,9 @@ it.skipIf(!['darwin','linux'].includes(process.platform))('only shows a private 
     const runtime=app=createRuntimeApp({db,driverId:'local-acp',owner,ownerToken:reg.ownerToken,orchestration:{workspace:reg.workspace},
       handoffSource:reg.handoffSource,handoffTarget:reg.handoffTarget,localExecutionAvailable:reg.localExecutionAvailable,
       hooks:{selectedEnrollment:reg.selectedEnrollment,bind:reg.bind,onText(){},reconcileResult:reg.reconcileResult}});
-    runtime.bindLoopback(origin);
+    // Real MCP transport. The test steps the worker explicitly between reviews.
+    server=await listenRuntimeLoopback({...runtime,pump:async()=>0});
+    const origin=server.url;
     const req=(path:string,method='GET',body?:object,headers:Record<string,string>={},host=origin)=>runtime.app.request(host+base+path,{
       method,headers:{authorization:'Bearer rundo-owner-'+reg.ownerToken,origin,'content-type':'application/json',...headers},
       ...(body?{body:JSON.stringify(body)}:{})});
@@ -127,5 +131,5 @@ it.skipIf(!['darwin','linux'].includes(process.platform))('only shows a private 
     }
     await chmod(target,0o600);expect(await hint()).toBeUndefined();
     expect(totals()).toMatchObject({tasks:4,approvals:4,handoffs:0,exits:3});
-  }finally{await app?.close();close?.();db.close();await rm(root,{recursive:true,force:true});}
+  }finally{if(server)await server.close();else await app?.close();close?.();db.close();await rm(root,{recursive:true,force:true});}
 },45000);

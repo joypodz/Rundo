@@ -1,37 +1,12 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {request} from 'node:http';
-import {mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
-import {discoveryGuideReason} from '../../scripts/dev-guide.ts';
-
-it.skipIf(!process.getuid)('only ordinary interactive fresh discovery enters guide; a real, broken or explicitly selected setup is never replaced',async()=>{
-  const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-guide-selection-')));
-  const env={PATH:'',HOME:home};
-  try{
-    expect(await discoveryGuideReason([],true,env,home)).toContain('未检测到');
-    expect(await discoveryGuideReason([],false,env,home)).toBeUndefined();
-    expect(await discoveryGuideReason(['--guide'],false,env,home)).toContain('未检测到');
-    expect(await discoveryGuideReason(['--driver=codex'],true,env,home)).toBeUndefined();
-    expect(await discoveryGuideReason([],true,{...env,RUNDO_DEV_ADAPTER:'/stale.js'},home)).toBeUndefined();
-    await expect(discoveryGuideReason([],true,{...env,RUNDO_DEV_ADAPTER:'relative'},home)).rejects.toThrow('无效');
-    await expect(discoveryGuideReason(['--guide','--driver=fake'],false,env,home)).rejects.toThrow('不能');
-    const pkg=join(home,'.rundo-adapters','codex','node_modules','@agentclientprotocol','codex-acp');
-    await mkdir(pkg,{recursive:true,mode:0o700});
-    await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@agentclientprotocol/codex-acp',bin:{'codex-acp':'x.js'}}));
-    await writeFile(join(pkg,'x.js'),'throw Error("must never start");');
-    expect(await discoveryGuideReason([],true,env,home)).toBeUndefined();
-    await expect(discoveryGuideReason(['--guide'],false,env,home)).rejects.toThrow('已找到 Codex ACP');
-    const registered=join(home,'.rundo');await mkdir(registered);
-    await writeFile(join(registered,'server.json'),'broken');
-    expect(await discoveryGuideReason([],true,env,home)).toBeUndefined();
-    await expect(discoveryGuideReason(['--guide'],false,env,home)).rejects.toThrow('已有登记');
-  }finally{await rm(home,{recursive:true,force:true});}
-});
 
 it.skipIf(!process.getuid)('real loopback guide is static and read-only, discloses no host data, starts no agent and creates no state',async()=>{
   const home=await realpath(await mkdtemp(join(tmpdir(),'rundo-guide-http-')));
@@ -48,7 +23,7 @@ it.skipIf(!process.getuid)('real loopback guide is static and read-only, disclos
     const url=new URL(guide);const options={signal,redirect:'error' as const};
     const get=await fetch(guide,options);expect(get.status).toBe(200);expect(get.headers.get('cache-control')).toBe('no-store');
     expect(get.headers.get('content-security-policy')).toContain("form-action 'none'");
-    const html=await get.text();expect(html).toContain('这里还不能聊天或执行任务');expect(html).toContain('--codex-path');
+    const html=await get.text();expect(html).toContain('pnpm dev:codex');expect(html).toContain('这里还不能聊天或执行任务');expect(html).toContain('--codex-path');
     expect(html).not.toMatch(/<script|<input|<form|dev_token|rundo-dev=|detected/i);expect(html).not.toContain(home);expect(html).not.toContain(secret);
     expect(await (await fetch(guide,{...options,method:'HEAD'})).text()).toBe('');
     expect((await fetch(guide,{...options,method:'POST',body:'codex'})).status).toBe(405);

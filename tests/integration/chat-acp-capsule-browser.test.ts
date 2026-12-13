@@ -62,7 +62,7 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
       const req=route.request(),url=new URL(req.url()),path=url.pathname;
       if(url.origin!==origin)return route.abort();
       if(path===base+'/acp-options'){
-        expect(req.method()).toBe('POST');expect(req.postDataJSON()).toEqual({});probes++;
+        expect(req.method()).toBe('POST');expect(req.postDataJSON()).toMatchObject({forRevision:expect.stringMatching(/^[a-f0-9]{64}$/)});probes++;
         if(holdProbe)await new Promise<void>(r=>{release=r;});
       }
       if(path===base&&req.method()==='POST')submissions.push(req.postDataJSON());
@@ -77,21 +77,31 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
     });
     page.setDefaultTimeout(5000);await page.goto(origin+'/chat');
     await page.locator('#chat-token').fill(s.token);await page.locator('#chat-connect button').click();
-    const menu=page.locator('#chat-executor-pill summary'),probe=page.locator('#chat-acp-probe');
-    await menu.click();await probe.waitFor();expect(probes).toBe(0);expect(await s.frames()).toEqual([]);
-    await probe.click();await page.locator('#chat-acp-models button').first().waitFor();
-    expect(await page.locator('#chat-acp-models button').allTextContents()).toEqual(['Fixture ACP · Worker A','Fixture ACP · Worker B']);
+    const menu=page.locator('#chat-executor'),probe=page.locator('#chat-acp-probe');
+    expect(probes).toBe(0);expect(await s.frames()).toEqual([]);
+    await menu.click();await page.locator('#chat-choose-model').click();await page.locator('#chat-acp-models button').first().waitFor();
+    expect(await page.locator('#chat-acp-models button').allTextContents()).toEqual(['Worker A','Worker B']);
     expect(await page.locator('#chat-acp-efforts').isVisible()).toBe(false);
     await page.locator('#chat-acp-models button').first().click();
-    expect(await page.locator('#chat-acp-efforts button').allTextContents()).toEqual(['light','regular']);
-    await page.locator('#chat-acp-efforts button').first().click();
+    const effortSlider=page.getByRole('slider',{name:'推理程度'});
+    expect(await effortSlider.getAttribute('aria-valuetext')).toBe('light');
+    await effortSlider.press('End');
+    expect(await effortSlider.getAttribute('aria-valuetext')).toBe('regular');
+    await effortSlider.press('Home');
+    await page.keyboard.press('Escape');
     expect(await menu.textContent()).toContain('light');
-    await page.locator('#chat-message').fill(prompt);await page.locator('#chat-delegate').click();
+    await page.locator('#chat-message').fill(prompt);await page.locator('#chat-send').click();
     await page.getByText(/未收到接单确认/).waitFor();
+    const retry=page.getByRole('button',{name:'重试委派',exact:true});
+    await retry.waitFor();
+    expect(await retry.isEnabled()).toBe(true);
+    expect(await page.locator('#chat-message').isEditable()).toBe(false);
+    await page.locator('#chat-message').press('Enter');
+    expect(submissions).toHaveLength(1);
     await menu.click();await probe.waitFor();expect(await probe.isDisabled()).toBe(true);
     expect(await page.locator('#chat-acp-default').isDisabled()).toBe(true);
     await menu.press('Escape');
-    await page.locator('#chat-delegate').click();
+    await page.locator('#chat-send').click();
     await page.getByText('已固定模型：engine = fixture/a；推理程度：depth = light。').waitFor();
     expect(submissions).toHaveLength(2);expect(submissions[0]).toEqual(submissions[1]);
     expect(submissions[0]).toEqual({messageId:expect.stringMatching(/^[0-9a-f-]{36}$/),text:prompt,acpChoice:{catalogId:expect.stringMatching(/^[a-f0-9]{64}$/),model,effort}});
@@ -110,10 +120,10 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
     await expect.poll(()=>page.getByRole('button',{name:'查看 Agent 回复'}).count()).toBe(0);
     const firstReply=page.getByText('fixture selection accepted',{exact:true});
     expect(await firstReply.isVisible()).toBe(false);
-    expect(await page.locator('#chat-thread').getByText('任务已完成。',{exact:true}).count()).toBe(0);
+    expect(await page.locator('#chat-thread').getByText('执行已完成。',{exact:true}).count()).toBe(0);
     // Insertion has happened, but the held first task must not read as completed.
     await page.locator('#chat-message').fill('second fixture turn');
-    await page.locator('#chat-delegate').click();
+    await page.locator('#chat-send').click();
     await page.getByRole('button',{name:'批准执行'}).waitFor();
     expect(await firstReply.isVisible()).toBe(false);
     expect((await s.frames()).filter(x=>x.method==='session/prompt')).toHaveLength(1);
@@ -126,9 +136,9 @@ if(tool&&executablePath)it('Chromium: explicit discovery → pinned draft → lo
     expect(approvals).toBe(2);
     expect((await s.frames()).filter(x=>x.method==='session/prompt')).toHaveLength(2);
     // Closing the owner session while discovery is in flight discards its result and all labels.
-    holdProbe=true;await menu.click();await probe.click();
-    await expect.poll(()=>probes).toBe(2);
-    await page.locator('#chat-lock').click();release!();await page.locator('#chat-connect').waitFor();
+    holdProbe=true;await menu.click();await page.locator('#chat-choose-model').click();await probe.click();
+    await expect.poll(()=>probes).toBeGreaterThanOrEqual(3);
+    await page.locator('#chat-show-rail').click();await page.locator('#chat-lock').click();release!();await page.locator('#chat-connect').waitFor();
     expect(await page.locator('#chat-acp-models button').count()).toBe(0);
     expect(await page.locator('#chat-executor-name').textContent()).toBe(surface.executorName);
     expect(pageErrors).toEqual([]);

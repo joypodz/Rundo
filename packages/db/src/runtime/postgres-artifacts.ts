@@ -48,12 +48,13 @@ export class PostgresRuntimeArtifacts{
     return (await this.db.query<Metadata>(`SELECT ${artifactFields} FROM rundo_runtime_artifacts a
       JOIN rundo_runtime_tasks t ON t.id=a.task_id WHERE ${taskScope} ORDER BY a.name,a.id LIMIT 16`,principal(who,taskId))).rows;
   }
-  async capsules(who:Principal,driverId:string){
+  async capsules(who:Principal,driverId:string,workspace?:string){
     return (await this.db.query<Capsule>(`SELECT ${artifactFields},a.task_id AS "taskId"
       FROM rundo_runtime_artifacts a JOIN rundo_runtime_tasks t ON t.id=a.task_id
       WHERE t.tenant=$1 AND t.actor=$2 AND t.driver_id=$3
         AND t.channel='web' AND t.installation='runtime' AND a.bytes<=4096
-      ORDER BY a.name,a.id LIMIT 40`,[who.tenant,who.actor,driverId])).rows;
+        AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM rundo_runtime_task_workspaces w WHERE w.task_id=t.id AND w.workspace=$4))
+      ORDER BY a.name,a.id LIMIT 40`,[who.tenant,who.actor,driverId,workspace??null])).rows;
   }
   save(who:Principal,taskId:string,record:ImportInput){
     return this.db.transaction(async tx=>{

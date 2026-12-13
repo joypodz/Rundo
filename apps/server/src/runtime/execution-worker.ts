@@ -9,14 +9,20 @@ export type RunningWorkHook=(who:Principal,id:string,externalId:string)=>Promise
 
 const RemoteId=z.string().trim().min(1).max(128);
 
+// A repository may conclusively fence a never-sent local attempt. An
+// exception, probe timeout or a missing run handle alone proves nothing.
+type UnattachedStart=(who:Principal,task:Task,event:'start-error'|'probe')=>Promise<boolean>;
+
 export class ExecutionWorker<T extends Task=Task> {
   private readonly store:ExecutionRepository<T>;
   private readonly driver:Driver;
   private readonly driverId:string;
   private readonly onRunning?:RunningWorkHook;
   private readonly begin:ExecutionRepository['begin'];
+  private readonly settleUnattached?:UnattachedStart;
   private readonly active=new Map<string,Promise<T|undefined>>();
-  constructor(store:ExecutionRepository<T>,driver:Driver,driverId:string,onRunning?:RunningWorkHook,begin?:ExecutionRepository['begin']){
+  constructor(store:ExecutionRepository<T>,driver:Driver,driverId:string,onRunning?:RunningWorkHook,begin?:ExecutionRepository['begin'],settleUnattached?:UnattachedStart){
+    this.settleUnattached=settleUnattached;
     this.begin=begin??((who,id)=>store.begin(who,id));
     this.store=store;this.driver=driver;this.driverId=driverId;this.onRunning=onRunning;
   }
@@ -49,7 +55,8 @@ export class ExecutionWorker<T extends Task=Task> {
       }catch{
         // A typed pre-prompt refusal may already be durably terminal. Do not schedule
         // reconciliation for that case; lost acknowledgements still back off, never restart.
-        if((await this.store.get(who,id))?.state==='submitting')await this.store.deferRecovery(who,id);
+        const live=await this.store.get(who,id);
+        if(live?.state==='submitting'&&!await this.settleUnattached?.(who,live,'start-error'))await this.store.deferRecovery(who,id);
       }
     }else if(decision.kind==='lookup-start'&&this.driver.lookup){
       try{
@@ -58,7 +65,7 @@ export class ExecutionWorker<T extends Task=Task> {
         else await this.store.deferRecovery(who,id);
       }catch{await this.store.deferRecovery(who,id);}
     }else if(decision.kind==='defer-recovery'){
-      await this.store.deferRecovery(who,id);
+      if(!await this.settleUnattached?.(who,task,'probe'))await this.store.deferRecovery(who,id);
     }else if(decision.kind==='poll-existing'){
       const existing=decision.externalId;
       let remote;

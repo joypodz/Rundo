@@ -114,6 +114,8 @@ if(browserTool&&browserExecutable)it('Chromium shows a private snapshot as inert
     expect(await panel.isVisible()).toBe(false);
     await connect();await panel.getByRole('button',{name:/待审批/}).click();
     const detail=page.locator('#private-slack-detail');
+    // The click starts a separate authenticated preview request.
+    await detail.locator('pre').nth(1).waitFor({state:'visible'});
     expect(await detail.locator('pre').allTextContents()).toEqual([review.rawText,review.prompt]);
     expect(await detail.locator('script,img').count()).toBe(0);
     expect(writes).toEqual([]);

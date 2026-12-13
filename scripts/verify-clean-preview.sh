@@ -56,6 +56,9 @@ fi
 pnpm_bin=$(command -v pnpm)
 [[ "$pnpm_bin" == /* && -x "$pnpm_bin" ]] || { printf '%s\n' 'Install the pinned PNPM first.' >&2; exit 1; }
 scratch=$(mktemp -d)
+# macOS may return a /var or /tmp alias even when the caller supplied a
+# physical TMPDIR. Every proof must give the CLI a canonical workspace.
+scratch=$(CDPATH= cd -P -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -m 700 "$scratch/source" "$scratch/home" "$scratch/tmp"
 git archive "$tree" | tar -x -C "$scratch/source"
@@ -65,6 +68,12 @@ pinned_pnpm() {
   # Ignore whoever ran the verifier's tokens, registries, Node hooks and Rundo config.
   env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=C.UTF-8 "$pnpm_bin" "$@"
 }
+# The browser gate repeats first setup in another isolated HOME. Reuse only
+# the verified package store and metadata from this invocation.
+if [[ -n "$browser" ]]; then
+  [[ -n "$store" ]] || store="$scratch/store"
+  [[ -n "$cache" ]] || cache="$scratch/cache"
+fi
 set -- install --frozen-lockfile
 [[ -z "$store" ]] || set -- "$@" --store-dir "$store"
 [[ -z "$cache" ]] || set -- "$@" --cache-dir "$cache"
@@ -73,9 +82,26 @@ pinned_pnpm "$@"
 # Reuse the developer gate, including both builds and the source smoke pass.
 pinned_pnpm check
 pinned_pnpm build
+if [[ "$(uname -s)" == Darwin || "$(uname -s)" == Linux ]]; then
+  pinned_pnpm pack:cli
+  if [[ -z "$browser" ]]; then
+    if command -v python3 >/dev/null; then
+      pinned_pnpm exec node scripts/proof-installed-cli.mjs
+    else
+      printf '%s\n' 'Installed CLI terminal verification NOT RUN (Python 3 PTY required for this proof).'
+    fi
+  fi
+fi
 if [[ -n "$browser" ]]; then
   # Real browser, two user entry points, same approval and replay assertions; never fall back to HTTP.
   pinned_pnpm exec node scripts/proof-browser-entries.mjs --playwright-root "$playwright" --browser "$browser" --browser-sha256 "$browser_sha"
+  if [[ "$(uname -s)" == Darwin || "$(uname -s)" == Linux ]]; then
+    browser_proof=(env "RUNDO_BROWSER_TOOL=$playwright" "RUNDO_BROWSER_EXECUTABLE=$browser")
+    pinned_pnpm exec "${browser_proof[@]}" node scripts/proof-installed-cli.mjs
+    [[ -z "$store" ]] || browser_proof+=("pnpm_config_store_dir=$store")
+    [[ -z "$cache" ]] || browser_proof+=("pnpm_config_cache_dir=$cache")
+    pinned_pnpm exec "${browser_proof[@]}" node scripts/proof-dev-preview.mjs
+  fi
 else
   printf '%s\n' 'Dual-entry browser release gate NOT RUN (no pinned Chromium and Playwright inputs).'
 fi

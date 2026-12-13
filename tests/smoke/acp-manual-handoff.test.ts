@@ -271,7 +271,12 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
       const page=await context.newPage();page.setDefaultTimeout(6000);
       const prefix=path==='/chat'?'chat-':'';
       await page.goto(url+path);await page.locator('#'+prefix+'token').fill(token);await page.locator('#'+prefix+'connect button').click();
-      await page.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
+      if(path==='/chat'){
+        await page.locator('#chat-message').waitFor();
+        await page.locator('#chat-show-rail').click();
+      }
+      const list=page.locator(path==='/chat'?'#chat-recent':'#inbox');
+      await list.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
       if(mode==='rate-limit-confirmed'){
         await page.getByRole('button',{name:/查看接班任务/}).click();
         await page.getByText('原 Agent 确认限流。Rundo 已准备接班，尚未启动。',{exact:false}).waitFor();

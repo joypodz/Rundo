@@ -4,10 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --ssr src/workspace/assets.ts",
+    "build": "node build.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "exports": {
     "./runtime-assets": "./src/workspace/assets.ts"
+  },
+  "dependencies": {
+    "@rundo/protocol": "workspace:*"
   }
 }

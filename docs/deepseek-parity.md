@@ -1,5 +1,7 @@
 # Rundo 与 DeepSeek SuperAgent 功能对照
 
+本地 Web 的最新改动见[追问归属、原位回复与 Dot 客户端对照](dot-superagent-routing.md)。下文保留此前版本的验收范围。
+
 对照的是 [DeepSeek 公开研究原型](https://github.com/deepseek-ai/dsh-superagent-prototype#readme)，不是内部版本或文章中的所有设想。Rundo 当前的目标是让主会话继续接单，把执行交给后台；不要求复制 DeepSeek Harness 或一对一匹配内部数据模型。
 
 ## Master Spec 对照：生产路径、合成验收和真实账号分开记

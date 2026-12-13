@@ -14,7 +14,6 @@ const previewChatSurface={
   badge:'Mock 演练',
   tokenLabel:'本次演练的预览令牌',
   connectionLabel:'本机演练',
-  note:'问答是本机操作助手，不调用模型。委派后只会运行 Mock 任务。',
   executorName:'合成驱动',
   executorStatus:'演练只运行 Mock，没有真实模型或推理档位。',
   source:{channel:'web',installation:'preview',thread:'web-console'},

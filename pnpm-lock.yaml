@@ -127,7 +127,11 @@ importers:
 
   apps/vscode-extension: {}
 
-  apps/web: {}
+  apps/web:
+    dependencies:
+      '@rundo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
 
   packages/agent-drivers:
     dependencies:

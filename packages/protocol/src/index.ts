@@ -47,3 +47,5 @@ export const deviceTunnelCommandKinds=['TASK_DISPATCH','TASK_STEER','TASK_CANCEL
 export const deviceEventKinds=['accepted','refused','finished',...deviceTaskPhases] as const;
 
 export {RuntimeEnvironmentSchema,parseRuntimeEnvironment,type RuntimeEnvironment} from './config/environment.ts';
+export {webExtensionV1,webExtensionCommand,webManifestProblem,webPackageId,type WebExtensionV1,type WebExtensionCommand} from './web-extension.ts';
+export {localAgentId,localAgentLabel,agentChoice,type AgentChoice} from './agent-choice.ts';

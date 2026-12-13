@@ -1,3 +1,4 @@
+import {trustedLocalDirectory} from '@rundo/protocol/local-paths';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {lstat,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile} from 'node:fs/promises';
@@ -6,18 +7,8 @@ import {basename,delimiter,dirname,isAbsolute,join} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 
 export const codexAcpPackage='@agentclientprotocol/codex-acp';
-export const missingAdapter=()=>Error('未找到 Codex ACP 适配器。请在交互终端运行 pnpm dev --driver=codex 确认安装，或使用 --adapter 指向已有的可信入口。');
+export const missingAdapter=()=>Error('未找到 Codex ACP 适配器。请运行 pnpm dev:setup 安装开发依赖，或使用 --adapter 指向已有的可信入口。');
 
-export async function trustedAdapterAncestors(path:string){
-  const uid=process.getuid?.();
-  if(uid===undefined)return false;
-  for(let dir=path;;dir=dirname(dir)){
-    const stat=await lstat(dir);
-    if(!stat.isDirectory()||stat.uid!==0&&stat.uid!==uid||
-      ((stat.mode&0o022)!==0&&!(stat.uid===0&&(stat.mode&0o1000)!==0)))return false;
-    if(dirname(dir)===dir)return true;
-  }
-}
 const code=(error:unknown)=>error instanceof Error&&'code' in error?error.code:undefined;
 
 class PnpmInstallCheckError extends Error{}
@@ -30,7 +21,7 @@ export async function trustedPnpm(locator=process.env.npm_execpath){
   try{
     const node=await realpath(process.execPath),entry=await realpath(locator);
     if(!/^pnpm\.(?:mjs|cjs|js)$/.test(basename(entry)))throw unavailable('当前 pnpm 没有可识别的 JavaScript 入口');
-    if(!await trustedAdapterAncestors(dirname(entry)))throw unavailable('当前 pnpm 的上级目录存在不受信任的所有者或写权限');
+    if(!await trustedLocalDirectory(dirname(entry)))throw unavailable('当前 pnpm 的上级目录存在不受信任的所有者或写权限');
     const stat=await lstat(entry,{bigint:true});
     const manifest=join(dirname(dirname(entry)),'package.json'),metadata=await lstat(manifest);
     if(!stat.isFile()||(stat.mode&0o022n)!==0n||!metadata.isFile()||(metadata.mode&0o022)!==0||metadata.size>64_000)
@@ -56,10 +47,10 @@ type Installer=Readonly<{
 
 export async function installPrivateCodexAdapter(home:string,installer:Installer){
   const physical=await realpath(home);
-  if(physical===dirname(physical)||!await trustedAdapterAncestors(physical))throw Error('用户目录不可安全写入适配器');
+  if(physical===dirname(physical)||!await trustedLocalDirectory(physical))throw Error('用户目录不可安全写入适配器');
   const parent=join(physical,'.rundo-adapters');
   try{await mkdir(parent,{mode:0o700});}catch(error){if(code(error)!=='EEXIST')throw error;}
-  if(await realpath(parent)!==parent||!await trustedAdapterAncestors(parent))throw Error('适配器安装目录不可安全使用');
+  if(await realpath(parent)!==parent||!await trustedLocalDirectory(parent))throw Error('适配器安装目录不可安全使用');
   const target=join(parent,'codex'),lock=join(parent,'.codex-install-lock');
   try{await mkdir(lock,{mode:0o700});}catch{throw Error('适配器安装目录正在使用；未修改已有安装');}
   let stage:string|undefined;

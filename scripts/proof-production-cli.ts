@@ -16,7 +16,7 @@ assert.equal(manifest.dependencies,undefined);
 const bundled=new URL('rundo.mjs',distribution);
 const info=await lstat(bundled);
 assert.ok(info.size>0&&info.size<=500_000);
-const root=await mkdtemp(join(tmpdir(),'rundo-compiled-cli-'));
+const root=await realpath(await mkdtemp(join(tmpdir(),'rundo-compiled-cli-')));
 try{
   const entry=join(root,'rundo.mjs'),config=join(root,'.rundo');
   await copyFile(bundled,entry);
@@ -37,12 +37,16 @@ try{
     assert.equal((await lstat(join(config,'local.token'))).mode&0o777,0o600);
     const second=JSON.parse((await cli('init')).stdout);
     assert.deepEqual(second,{ready:true,created:false});
-    const physical=await realpath(root),fixture=join(physical,'fixture-plugin.mjs'),approved=join(physical,'approved-plugin.json');
+    const fixture=join(root,'fixture-plugin.mjs'),approved=join(root,'approved-plugin.json');
     if(process.platform==='linux'||process.platform==='darwin'){
-      const localHome=join(physical,'codex-web'),adapter=join(physical,'fixture-adapter.mjs');
+      const localHome=join(root,'codex-web'),adapter=join(root,'fixture-adapter.mjs');
       await writeFile(adapter,"throw Error('initialization must not start the adapter');",{flag:'wx',mode:0o600});
-      const setup=()=>run(process.execPath,[entry,'init','--web-codex',physical,adapter],{
-        cwd:physical,env:{HOME:physical,PATH:'',NODE_PATH:'',RUNDO_HOME:localHome},timeout:5000,
+      const workspace=await mkdtemp(join(root,'work-'));
+      await assert.rejects(run(process.execPath,[entry,'init','--web-codex',root,adapter],{
+        cwd:root,env:{HOME:root,PATH:'',NODE_PATH:'',RUNDO_HOME:localHome},timeout:5000,
+      }),/独立的 RUNDO_HOME/);
+      const setup=()=>run(process.execPath,[entry,'init','--web-codex',workspace,adapter],{
+        cwd:root,env:{HOME:root,PATH:'',NODE_PATH:'',RUNDO_HOME:localHome},timeout:5000,
       });
       assert.deepEqual(JSON.parse((await setup()).stdout),{ready:true,config:'server.json',agent:'codex',started:false});
       const created=JSON.parse(await readFile(join(localHome,'server.json'),'utf8'));
@@ -54,7 +58,7 @@ try{
 
     const plugin="process.on('message',({id,prompt})=>process.send({v:1,id,text:'echo '+prompt}));";
     await writeFile(fixture,plugin,{flag:'wx',mode:0o600});
-    await writeFile(approved,JSON.stringify({root:physical,entry:fixture,sha256:createHash('sha256').update(plugin).digest('hex')}),
+    await writeFile(approved,JSON.stringify({root,entry:fixture,sha256:createHash('sha256').update(plugin).digest('hex')}),
       {flag:'wx',mode:0o600});
     await assert.rejects(cli('plugin','run',approved),/可信插件配置/);
     const result=spawnSync(process.execPath,[entry,'plugin','run',approved,'--trusted-local'],{

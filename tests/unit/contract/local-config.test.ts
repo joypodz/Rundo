@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp,realpath, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,7 +91,7 @@ test('interactive init previews only, default-denies, and handles EOF and unsafe
 
 test('interactive init writes private state only after yes and reports offline health',async t=>{
   const {guidedInit}=await import('../../helpers/cli/legacy-preview/commands/init.ts');
-  const dir=await mkdtemp(join(tmpdir(),'rundo-wizard-confirm-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'rundo-wizard-confirm-')));t.after(()=>rm(dir,{recursive:true,force:true}));
   const project=join(dir,'project'),local=join(dir,'state');
   await mkdir(project);
   const env={RUNDO_DATA_DIR:local};

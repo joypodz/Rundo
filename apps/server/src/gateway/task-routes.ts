@@ -1,19 +1,24 @@
+import type {AgentDirectory} from '../runtime/agent-directory.ts';
+import type {operationReviews} from '@rundo/core';
+import {agentChoice,type AgentChoice} from '@rundo/protocol';
+import {webExtensionRoutes,type ExtensionStore} from './web-extensions.ts';
 import type {createImAssociation} from './im-association.ts';
 import {retryConfirmInput,type webAcpRetry} from './acp-retry.ts';
 import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
-import {acpLoginRequiredSummary} from '@rundo/protocol/execution';
-import {WebAcpChoice,localOwnerRequest,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
-import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
+import {isAcpUnsentNotice,outputRetention,type AcpLivePhase} from '@rundo/protocol/execution';
+import {WebAcpChoice,discoveryModel,localOwnerRequest,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
+import {acpPermission,type AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import type {FeishuFollowupReviews,sqliteFeishuReviewedTurns} from '@rundo/db/feishu-followup-reviews';
 import {rollbackTaskEnded} from './feishu-rollback.ts';
 import {localExecutionStatus,type LocalExecutionAvailable} from '../runtime/execution-availability.ts';
-import {ownerGlobalRuleScope} from '@rundo/core';
+import {matchesSendReview,confirmComposerAccess,firstTurnBudget,firstTurnLimit,PromptBudgetExceeded,ownerGlobalRuleScope,maxLocalRuns} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import type {RuntimeExternalSources,Task} from '@rundo/db';
+import type {ActivityCursor,ActivityLane,webActivityPage,ReplyReviews} from '@rundo/db/runtime-web';
 import type {SqliteRuntimeArtifacts} from '@rundo/db/runtime-artifacts';
 import {parseArtifactDiff,previewArtifactDiff} from '../runtime/artifact-diff.ts';
 import type {RuntimeReadArtifact} from '../runtime/artifact-reader.ts';
@@ -25,7 +30,7 @@ import type {channelStatusSender} from './channel-status.ts';
 import {OperatorControls,type OperatorControlStore} from '../runtime/operator-controls.ts';
 import {acceptedRuntimeSource} from './channel-intake.ts';
 import type {createManualHandoff} from '../session/manual-handoff.ts';
-import {streamRuntimeOutput} from '../session/output-stream.ts';
+import {streamRuntimeOutput,waitForChatTail,type createOutputHints} from '../session/output-stream.ts';
 import type {createRuntimeReadApprovals} from '../security/read-approvals.ts';
 
 type LedgerMethods=Pick<SqliteRuntimeLedger,'receive'|'get'|'webReceipt'|'decideApproval'|'flagCancel'|'readOutput'|'sessionTree'|'inbox'|'reportedSpend'|'spendLimit'|'saveSpendLimit'>;
@@ -38,16 +43,37 @@ export type AgentReadinessProbe=(actor:Principal,signal:AbortSignal)=>Promise<Re
 export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Readonly<{
   taskId:string;status:string;files?:readonly string[];confirmation?:string;
 }>;
-type Config=Readonly<{fallbackLaunch?:boolean;privateSlackReviews?:boolean;privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;nativeTurns?:ReturnType<typeof sqliteFeishuReviewedTurns>;nativeOrigin?:()=>string|undefined;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
+type Config=Readonly<{
+  operations?:ReturnType<typeof operationReviews>;
+  outputHints?:ReturnType<typeof createOutputHints>;
+  localPhase?:(who:Principal,id:string,externalId:string|null)=>AcpLivePhase|undefined;
+  preview?:(who:Principal,taskId:string,externalId:string,after:number)=>string|undefined;
+  webExtensions?:ExtensionStore;
+  replyReviews?:ReplyReviews;
+  inWorkspace?:(who:Principal,id:string)=>boolean|Promise<boolean>;
+  directory?:AgentDirectory;
+  sendTarget?:(who:Principal)=>Readonly<{id:string;workspace:string;label:string}>|undefined;
+  agentTarget?:(who:Principal,id:string)=>(AgentChoice&{label:string})|undefined;
+  activity?:(who:Principal,lane:ActivityLane,cursor?:ActivityCursor,titles?:boolean)=>
+    ReturnType<typeof webActivityPage>|Promise<ReturnType<typeof webActivityPage>>;
+  outputIncomplete?:(who:Principal,id:string)=>boolean|Promise<boolean>;
+  receiptFault?:()=>boolean;
+  dispatchStop?:(who:Principal,task:Task)=>void;
+  fallbackLaunch?:boolean;privateSlackReviews?:boolean;registrationUnavailable?:(who:Principal,id:string)=>boolean|Promise<boolean>;privateRulesUnavailable?:(who:Principal,id:string)=>boolean;imAssociation?:Pick<NonNullable<ReturnType<typeof createImAssociation>>,'preview'>;acpRetry?:ReturnType<typeof webAcpRetry>;acpCatalog?:ReturnType<typeof webAcpCatalog>;acpReview?:(who:Principal,id:string)=>AcpSelectionV1|undefined|Promise<AcpSelectionV1|undefined>;feishuFollowupReviews?:FeishuFollowupReviews;nativeTurns?:ReturnType<typeof sqliteFeishuReviewedTurns>;nativeOrigin?:()=>string|undefined;agentReadiness?:AgentReadinessProbe;executionWorkspace?:string;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;driverId:string;clock?:()=>number;controls?:OperatorControlStore;authenticate(request:Request):Promise<Principal|undefined>;ledger:RuntimeLedger;externalSources?:RuntimeExternalSources;deviceTunnel?:boolean;plugins?:RundoPluginRegistry;hostedPlugin?:string;manualHandoff?:ReturnType<typeof createManualHandoff>;handoff?:Readonly<{driverId:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'handoffLink'|'handoffReview'>>}>;memories?:Readonly<{workspace:string;store:MaybeAsync<Pick<SqliteRuntimeLedger,'listMemoryRules'|'addMemoryRule'|'removeMemoryRule'>>}>;
   statusDelivery?:Readonly<{sender:NonNullable<ReturnType<typeof channelStatusSender>>;store:StatusDeliveryPort;cards?:Pick<LiveCards,'result'>}>;timeline?:MaybeAsync<Pick<SqliteRuntimeLedger,'timeline'|'toolSummary'>>;preferences?:MaybeAsync<Pick<SqliteRuntimeLedger,'preferences'|'savePreferences'>>;artifacts?:Readonly<{store:MaybeAsync<Pick<SqliteRuntimeArtifacts,
   'save'|'read'|'list'|'capsules'|'notes'|'annotate'|'acceptDiff'|'acceptedDiffs'|'acceptedDiff'>>;read:RuntimeReadArtifact}>;plans?:Pick<SqliteRuntimeLedger,'plan'|'savePlan'|'confirmPlan'|'planScopeAssessment'|'recordPlanScopeAssessment'|'hasSettledScopeEvidence'>;followups?:SqliteRuntimeFollowups;orchestration?:Readonly<{workspace:string}>;readApprovals?:ReturnType<typeof createRuntimeReadApprovals>}>;
 const memoryText=z.string().trim().min(1).max(512).refine(value=>Buffer.byteLength(value)<=512);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const capsule=z.strictObject({taskId:z.uuid(),artifactId:z.uuid(),sha256:hash});
+const selectAgent=z.strictObject({agentChoice:agentChoice.optional()});
+const discoverOptions=selectAgent.extend({forModel:discoveryModel.optional(),forRevision:hash.optional()});
 const create=z.strictObject({messageId:z.uuid(),text:z.string().trim().min(1).max(12_000),mode:z.enum(['direct','orchestrate']).optional(),
-  acpChoice:WebAcpChoice.optional(),capsules:z.array(capsule).max(3).optional()});
+  reviewRevision:hash.optional(),
+  acpPreset:z.strictObject({revision:hash,permission:acpPermission}).optional(),
+  reviewScope:z.uuid().optional(),agentChoice:agentChoice.optional(),acpChoice:WebAcpChoice.optional(),capsules:z.array(capsule).max(3).optional()});
 const approval=z.strictObject({approvalId:z.uuid(),actionDigest:z.string().regex(/^[a-f0-9]{64}$/),
   decision:z.enum(['approve','reject'])});
+const startApproval=approval.extend({confirmAccess:z.literal('full').optional()});
 const principal=z.strictObject({tenant:z.string().min(1).max(128),actor:z.string().min(1).max(128)});
 const id=z.uuid();
 function taskStatus(t:Task){
@@ -77,6 +103,26 @@ export function makeRuntimeTaskRoutes(config:Config){
     return next();
   });
   app.use('/v1/runtime/tasks*',bodyLimit({maxSize:32*1024,onError:c=>c.json({error:'请求过大'},413)}));
+  if(config.webExtensions)app.route('/v1/runtime/tasks/extensions',webExtensionRoutes(config.webExtensions));
+  if(config.activity)app.get('/v1/runtime/tasks/activity',async c=>{
+    const lane=z.enum(['attention','running','history']).safeParse(c.req.query('lane'));
+    if(!lane.success||!localOwnerRequest(c.req.raw))return c.json({error:'无效的本机活动查询'},400);
+    const input=c.req.query('after');
+    let cursor:ActivityCursor|undefined;
+    if(input!==undefined){
+      const [index,expires,key,...others]=input.split('.');
+      const parsed=z.strictObject({lane:z.coerce.number().int().min(0).max(3),
+        expires:z.coerce.number().int().nonnegative().safe(),id}).safeParse({lane:index,expires,id:key});
+      if(others.length||!parsed.success)return c.json({error:'无效的活动游标'},400);
+      cursor=parsed.data;
+    }
+    const titles=c.req.query('titles');
+    if(titles!==undefined&&titles!=='1')return c.json({error:'无效的标题选项'},400);
+    const {items,next}=await config.activity!(c.get('actor'),lane.data,cursor,titles==='1');
+    const active=config.operations?.activeIds();
+    return c.json({items:items.map(item=>item.attention==='read'&&active?.includes(item.id)?
+      {...item,attention:'operation'}:item),...(next?{after:[next.lane,next.expires,next.id].join('.') }:{})});
+  });
   function execution(who:Principal){
     const executionAvailability=localExecutionStatus(config.localExecutionAvailable,who);
     return executionAvailability?{executionAvailability}:{};
@@ -86,11 +132,61 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!parsed.success)return;
     const task=await ledger.get(who,parsed.data);
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
-    if(!task||!validSource)return;
+    if(!task||!validSource||config.inWorkspace&&!await config.inWorkspace(who,task.id))return;
     if(task.driverId===driverId)return task;
     if(allowHandoff&&config.handoff&&task.driverId===config.handoff.driverId&&
       await config.handoff.store.handoffLink(who,task.id,task.driverId,'previous'))return task;
   };
+  // One foreground SSE plus one bounded cursor read for the other visible
+  // messages. Only committed output of attached, approved Web runs qualifies.
+  const hints=config.outputHints;
+  const chatTail=driverId==='local-acp'&&!!config.localPhase&&!!config.inWorkspace&&!!hints;
+  const chatWorkspace=chatTail&&followups?config.executionWorkspace:undefined;
+  // Each non-empty page carries its complete turn boundaries on its first
+  // frame. Reconnecting from a cursor doesn't depend on an earlier hint.
+  function chatPage<T extends {seq:number}>(who:Principal,taskId:string,frames:readonly T[],enabled:boolean){
+    const last=frames.at(-1);
+    if(!enabled||!last||!chatWorkspace||!followups)return frames;
+    const turns=followups.turns(who,taskId).filter(t=>t.after===null||t.after<last.seq);
+    if(!turns.some(t=>t.after!==null))return frames;
+    return [{...frames[0]!,turns},...frames.slice(1)];
+  }
+  let tailReaders=0;
+  if(chatTail)app.get('/v1/runtime/tasks/chat-tail',async c=>{
+    const req=c.req.raw,who=c.get('actor');
+    if(!localOwnerRequest(req))return c.json({error:'仅允许本机同源读取'},403);
+    const keys=c.req.queries('watch')??[];
+    if(!keys.length||keys.length>maxLocalRuns)return c.json({error:'无效的对话范围'},400);
+    const cursors=new Map<string,number>();
+    for(const key of keys){
+      const [taskId,cursor,extra]=key.split('.');
+      if(!taskId||!id.safeParse(taskId).success||extra!==undefined||!cursor||!/^(0|[1-9]\d{0,2})$/.test(cursor)||
+        Number(cursor)>=outputRetention.maxFrames||cursors.has(taskId))return c.json({error:'无效的对话游标'},400);
+      cursors.set(taskId,Number(cursor));
+    }
+    if(tailReaders>=4)return c.json({error:'对话读取已达上限'},429);
+    tailReaders++;
+    try{
+      const read=()=>Promise.all(Array.from(cursors,async([taskId,after])=>{
+        const task=await owned(who,taskId);
+        if(!task||task.channel!=='web'||task.installation!=='runtime'||task.thread!=='direct'||
+          task.approval?.state!=='approved'||!task.externalId)return;
+        const state=task.state;
+        const localPhase=state==='running'?config.localPhase?.(who,task.id,task.externalId):undefined;
+        const page=(await ledger.readOutput(who,taskId,after)).map(({seq,text})=>({seq,text}));
+        const chunks=chatPage(who,taskId,page,c.req.query('turns')==='1');
+        return {id:taskId,after,state,localPhase,chunks,nextAfter:chunks.at(-1)?.seq??after};
+      }));
+      const items=await waitForChatTail(hints,[...cursors.keys()],req.signal,read,
+        pages=>pages.every(page=>page?.state==='running'&&!page.chunks.length&&page.localPhase!=='unconfirmed'));
+      // A paired tab can be locked or revoked while waiting.
+      const current=await authenticate(req);
+      if(current?.tenant!==who.tenant||current.actor!==who.actor)return c.json({error:'未授权'},401);
+      if(req.signal.aborted||config.receiptFault?.())return c.json({error:'状态待核对'},503);
+      if(items.some(page=>!page))return c.json({error:'对话范围未确认'},404);
+      return c.json({items});
+    }finally{tailReaders--;}
+  });
   async function canOfferRollback(who:Principal,task:Task){
     if(task.driverId!==driverId||!config.rollback||!rollbackTaskEnded(task))return false;
     if(task.channel==='web')return true;
@@ -209,18 +305,26 @@ export function makeRuntimeTaskRoutes(config:Config){
   }
   if(config.acpCatalog)app.post('/v1/runtime/tasks/acp-options',async c=>{
     if(!sameAcpOrigin(c.req.raw))return c.json({error:'仅允许同源操作'},403);
-    if(!z.strictObject({}).safeParse(await c.req.json().catch(()=>null)).success)
-      return c.json({error:'读取模型选项不接受路径、提示或配置'},400);
-    const result=await config.acpCatalog!.discover(c.get('actor'),c.req.raw.signal);
+    const input=discoverOptions.safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'读取模型选项不接受路径、提示或配置'},400);
+    const choice=input.data.agentChoice;
+    if((choice||input.data.forModel||input.data.forRevision)&&!localOwnerRequest(c.req.raw,true))return c.json({error:'仅允许本机同源请求'},403);
+    const catalog=choice?config.directory?.resolve(c.get('actor'),choice)?.catalog:config.acpCatalog;
+    if(input.data.forRevision&&catalog?.revision!==input.data.forRevision)
+      return c.json({code:'AGENT_CHOICE_UNCONFIRMED',error:'执行端登记已变化'},409);
+    const result=await catalog?.discover(c.get('actor'),c.req.raw.signal,input.data.forModel);
     if(result==='busy')return c.json({error:'正在读取模型选项，请稍后再试'},429);
     return result?c.json(result):c.json({error:'此 Agent 未提供可验证的模型选项'},409);
   });
   if(config.agentReadiness){
     let probing=false,lastStarted=-Infinity;
-    const check=config.agentReadiness;
     app.post('/v1/runtime/tasks/agent-readiness',async c=>{
-      if(!z.strictObject({}).safeParse(await c.req.json().catch(()=>null)).success)
-        return c.json({error:'连接检查不接收配置'},400);
+      const input=selectAgent.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'连接检查不接收配置'},400);
+      const choice=input.data.agentChoice;
+      if(choice&&!localOwnerRequest(c.req.raw,true))return c.json({error:'仅允许本机同源请求'},403);
+      const check=choice?config.directory?.resolve(c.get('actor'),choice)?.check:config.agentReadiness;
+      if(!check)return c.json({error:'无法核对所选 Agent'},409);
       const now=performance.now();
       if(probing||now-lastStarted<1000)return c.json({error:'连接检查进行中或刚刚完成'},429);
       probing=true;lastStarted=now;
@@ -232,7 +336,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     });
   }
   if(artifacts)app.get('/v1/runtime/tasks/context-capsules',async c=>
-    c.json({items:await artifacts.store.capsules(c.get('actor'),driverId)}));
+    c.json({items:await artifacts.store.capsules(c.get('actor'),driverId,config.executionWorkspace)}));
   if(memories){
     for(const [suffix,scope] of [['',memories.workspace],['/global',ownerGlobalRuleScope]] as const){
       const route='/v1/runtime/tasks/memories'+suffix;
@@ -254,10 +358,16 @@ export function makeRuntimeTaskRoutes(config:Config){
   }
   app.post('/v1/runtime/tasks',async c=>{
     const parsed=create.safeParse(await c.req.json().catch(()=>null));
-    if(!parsed.success||Buffer.byteLength(parsed.data.text)>12_000)return c.json({error:'任务格式无效'},400);
+    if(!parsed.success||Buffer.byteLength(parsed.data.text)>firstTurnLimit)return c.json({error:'任务格式无效'},400);
     if(parsed.data.mode==='orchestrate'&&!orchestration)return c.json({error:'会话编排未启用'},409);
     try{
       const who=c.get('actor'),refs=parsed.data.capsules??[];
+      const requestedScope=parsed.data.reviewScope;
+      const requestedRevision=parsed.data.reviewRevision;
+      const preset=parsed.data.acpPreset;
+      if(preset&&parsed.data.acpChoice)return c.json({error:'审批方式重复'},400);
+      if((requestedScope||requestedRevision||preset||parsed.data.acpChoice?.permission)&&!localOwnerRequest(c.req.raw,true))
+        return c.json({error:'仅允许本机同源请求'},403);
       let text=parsed.data.text;
       if(refs.length){
         if(!artifacts||new Set(refs.map(ref=>ref.artifactId)).size!==refs.length)
@@ -273,15 +383,42 @@ export function makeRuntimeTaskRoutes(config:Config){
         if(Buffer.byteLength(text)>12_000)return c.json({error:'任务与参考资料合计超限'},400);
       }
       if(parsed.data.acpChoice&&!sameAcpOrigin(c.req.raw))return c.json({error:'仅允许同源操作'},403);
-      const acpSelection=parsed.data.acpChoice&&parsed.data.mode!=='orchestrate'&&
-        !c.req.raw.signal.aborted?config.acpCatalog?.bind(who,parsed.data.messageId,parsed.data.acpChoice):undefined;
-      if(parsed.data.acpChoice&&!acpSelection)return c.json({code:'ACP_CHOICE_UNCONFIRMED',error:'模型选项不匹配或已过期，请重新读取后再提交'},409);
+      const choice=parsed.data.agentChoice;
+      if(choice&&!localOwnerRequest(c.req.raw,true))return c.json({error:'仅允许本机同源请求'},403);
+      const named=choice&&config.directory?.resolve(who,choice);
+      if(choice&&(!named||parsed.data.mode==='orchestrate'||c.req.raw.signal.aborted))
+        return c.json({code:'AGENT_CHOICE_UNCONFIRMED',error:'所选 Agent 已变更或不适用，未改派'},409);
+      const catalog=named?named.catalog:config.acpCatalog;
+      const acpSelection=parsed.data.mode==='orchestrate'||c.req.raw.signal.aborted?undefined:
+        preset?catalog?.preset(who,preset):parsed.data.acpChoice&&catalog?.bind(who,parsed.data.messageId,parsed.data.acpChoice);
+      if((preset||parsed.data.acpChoice)&&!acpSelection)return c.json({code:'ACP_CHOICE_UNCONFIRMED',error:'模型选项不匹配或已过期，请重新读取后再提交'},409);
       // Namespace and identity come from the authenticated endpoint, never from caller fields.
       const receipt=await ledger.receive(who,{channel:'web',installation:'runtime',thread:'direct',
         messageId:parsed.data.messageId,text},driverId,900_000,
-        {workspace:acpSelection?config.acpCatalog!.workspace:config.executionWorkspace??orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories),acpSelection});
-      return c.json({task:{...detail(receipt.task),...(acpSelection?{acpSelection}:{})},duplicate:receipt.duplicate,...execution(who)},receipt.duplicate?200:201);
-    }catch{return c.json({error:'任务提交未确认'},409);}
+        {webBodyLength:parsed.data.text.length,...(choice?{agentChoice:choice}:{}),workspace:acpSelection?catalog!.workspace:config.executionWorkspace??orchestration?.workspace??memories?.workspace??'default',mode:parsed.data.mode??'direct',applyMemories:Boolean(memories),acpSelection});
+      // A selected launch needs its own explicit revision and an independent
+      // read of the sealed registration and model. A bare scope never suffices.
+      const agentTarget=choice&&config.agentTarget?.(who,receipt.task.id);
+      const sealed=requestedScope&&requestedRevision?await config.acpReview?.(who,receipt.task.id):undefined;
+      const shown=requestedScope&&!c.req.raw.signal.aborted&&!config.receiptFault?.()?config.sendTarget?.(who):undefined;
+      const profile=requestedRevision?{
+        requested:requestedRevision,current:catalog?.description(who)?.primary.available?catalog.revision:undefined,
+        workspaceMatches:!!shown&&shown.workspace===catalog?.workspace,
+        agentMatches:choice?.id===agentTarget?.id&&choice?.revision===agentTarget?.revision,
+        selectionMatches:JSON.stringify(sealed)===JSON.stringify(acpSelection),
+        permission:sealed?.permission,codex:catalog?.codex===true,
+      }:undefined;
+      const match=requestedScope&&matchesSendReview({owner:who,requestedScope,expectedScope:shown?.id,profile,now:clock(),
+        duplicate:receipt.duplicate,direct:!parsed.data.mode||parsed.data.mode==='direct',
+        customized:Boolean(!profile&&(choice||acpSelection)||refs.length),text:parsed.data.text,task:receipt.task});
+      return c.json({task:{...detail(receipt.task),...(agentTarget?{agentTarget}:{}),...(acpSelection?{acpSelection}:{})},duplicate:receipt.duplicate,
+        ...(match?{sendReview:{scope:requestedScope,messageId:parsed.data.messageId,
+          ...(profile?{revision:profile.requested}:{})}}:{}),...execution(who)},receipt.duplicate?200:201);
+    }catch(error){
+      if(error instanceof PromptBudgetExceeded)return c.json({code:'PROMPT_BUDGET_EXCEEDED',budget:error.budget,
+        error:'任务与首轮规则合计超限，未接单'},409);
+      return c.json({error:'任务提交未确认'},409);
+    }
   });
   // Read-only recovery of an authenticated direct Web submission. Never resubmit on a lookup miss.
   app.get('/v1/runtime/tasks/submission-receipt',async c=>{
@@ -291,17 +428,32 @@ export function makeRuntimeTaskRoutes(config:Config){
     return taskId?c.json({taskId}):c.json({error:'尚未查到接单记录'},404);
   });
   app.get('/v1/runtime/tasks',async c=>{
-    const who=c.get('actor'),tasks=await ledger.inbox(who,driverId,externalSources);
-    if(config.handoff)tasks.push(...await ledger.inbox(who,config.handoff.driverId,externalSources,true));
+    // Filter in the store, before the bounded inbox. Busy external channels
+    // must not displace Web tasks, even when no Web rows are in the first 64.
+    const sources=c.req.query('view')==='chat'?{}:externalSources;
+    const who=c.get('actor'),tasks=await ledger.inbox(who,driverId,sources);
+    if(config.handoff)tasks.push(...await ledger.inbox(who,config.handoff.driverId,sources,true));
     // Prioritize permissions on the live run, without exposing prompts, paths, or approval tokens.
+    const pending=followups?.pendingIds(who,tasks.filter(t=>t.state==='running'&&!t.cancelPending).map(t=>t.id));
+    const commands=config.operations?.activeIds();
     const items=tasks.map(task=>{
       const attention=task.state==='queued'&&task.approvalState==='pending'?'task':
-        readApprovals?.view(task.id)?'read':followups?.pending(who,task.id)?'followup':null;
+        task.state==='queued'&&task.planPending?'plan':
+        task.state==='running'&&!task.cancelPending?(commands?.includes(task.id)?'operation':readApprovals?.view(task.id)?'read':pending?.has(task.id)?'followup':null):null;
       const lane:'attention'|'running'|'history'=attention?'attention':(['queued','submitting','running','cancel_requested'].includes(task.state)?'running':'history');
       return {id:task.id,state:task.state,lane,attention,...(task.channel!=='web'?{source:task.channel}:{}),cancellationRequested:Boolean(task.cancelPending)};
     });
     const rank={attention:0,running:1,history:2};
-    return c.json({items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40),...execution(who)});
+    // Advisory only. A concurrent rule edit is checked again in the receipt transaction.
+    const budget=memories&&localOwnerRequest(c.req.raw)?firstTurnBudget(
+      await memories.store.listMemoryRules(who,ownerGlobalRuleScope),await memories.store.listMemoryRules(who,memories.workspace)):undefined;
+    const suspended=config.receiptFault?.();
+    const target=!suspended&&localOwnerRequest(c.req.raw)&&!budget?.global&&!budget?.project?config.sendTarget?.(who):undefined;
+    const composer=c.req.query('view')==='chat'&&localOwnerRequest(c.req.raw)&&config.acpCatalog?.description(who);
+    return c.json({...(target?{sendTarget:target}:{}),items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40),...(suspended?{receiptFault:true}:config.webExtensions?{webExtensions:1}:{}),
+      ...(composer?{composer:{...composer,items:config.directory?.view(who)?.items??[]}}:{}),
+      ...(chatTail&&!suspended&&localOwnerRequest(c.req.raw)?{chatTail:1,...(chatWorkspace?{chatRouting:1}:{})}:{}),
+      ...(config.activity?{activityPages:1,activityInputs:!!followups}:{}),...(budget?{budget}:{}),...execution(who)});
   });
   app.get('/v1/runtime/tasks/reported-spend',async c=>c.json(await ledger.reportedSpend(c.get('actor'))));
   const limitInput=z.strictObject({revision:z.number().int().min(0).max(1_000_000),
@@ -333,7 +485,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   const pluginIds=Object.freeze([...new Set(config.plugins?.list().map(entry=>entry.pluginId)??[])]);
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...(config.fallbackLaunch?{fallbackLaunch:true}:{}),...(config.privateSlackReviews?{privateSlackReviews:true}:{}),...(config.imAssociation&&controls?{imAssociationPreview:true}:{}),...(reviews?{feishuFollowupReviews:true}:{}),...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
-    operatorSettings:{...(config.acpCatalog?{acpModelSelection:true}:{}),agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
+    operatorSettings:{...(config.directory&&localOwnerRequest(c.req.raw)?{agentDirectory:config.directory.view(c.get('actor'))}:{}),...(config.acpCatalog?{acpModelSelection:true}:{}),agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
       channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
   const deviceProbe=z.strictObject({bindings:z.array(z.strictObject({taskId:id,approvalId:id,actionDigest:hash})).max(32)
     .refine(items=>new Set(items.map(item=>item.taskId)).size===items.length)});
@@ -401,13 +553,25 @@ export function makeRuntimeTaskRoutes(config:Config){
     const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const handoffPhase=manualHandoff&&!isHandoff&&!successor?await manualHandoff.phase(who,task.id):undefined;
-    // Never echo errors from local agents. Only this fixed pre-prompt notice is owner-visible.
-    const loginRefusal=task.driverId==='local-acp'&&task.state==='failed'&&task.externalId===null&&task.summary===acpLoginRequiredSummary;
-    const receiptSummary=loginRefusal?{executionSummary:acpLoginRequiredSummary}:config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
+    // Only fixed pre-prompt notices can cross from a local agent. Never echo provider errors.
+    const refused=task.driverId==='local-acp'&&task.state==='failed'&&task.externalId===null&&
+      isAcpUnsentNotice(task.summary);
+    const phase=task.channel==='web'&&task.driverId==='local-acp'&&
+      (task.state==='submitting'||task.state==='running'||task.state==='cancel_requested')?
+      config.localPhase?.(who,task.id,task.externalId):undefined;
+    const receiptSummary=refused?{unsent:true,executionSummary:task.summary}:config.hostedPlugin&&['succeeded','failed','cancelled'].includes(task.state)&&typeof task.summary==='string'?
       {executionSummary:task.summary}:{};
     const acpSelection=await config.acpReview?.(who,task.id);
     const retry=task.state==='failed'&&task.driverId==='local-acp'&&localOwnerRequest(c.req.raw)?await config.acpRetry?.status(who,task.id):undefined;
-    return c.json({task:{...detail(task),...review,...(task.state==='queued'&&config.privateRulesUnavailable?.(who,task.id)?{privateRulesUnavailable:true}:{}),...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
+    const unsent=followups?.unsent(who,task.id);
+    const planPending=task.state==='queued'&&task.approval?.state==='approved'&&plans?.plan(who,task.id)?.state==='pending';
+    const agentTarget=config.agentTarget?.(who,task.id);
+    return c.json({task:{...detail(task),...review,...(phase?{localPhase:phase}:{}),...(agentTarget?{agentTarget}:{}),
+      ...(task.state==='running'&&!task.cancelPending&&localOwnerRequest(c.req.raw)&&config.operations?.view(who,task.id,task.externalId)?{operationPending:true}:{}),
+      ...(planPending?{planPending:true}:{}),
+      ...(await config.outputIncomplete?.(who,task.id)?{outputIncomplete:true}:{}),...(unsent?{unsentFollowups:unsent}:{}),
+      ...(task.state==='queued'&&await config.registrationUnavailable?.(who,task.id)?{registrationUnavailable:true}:{}),
+      ...(task.state==='queued'&&config.privateRulesUnavailable?.(who,task.id)?{privateRulesUnavailable:true}:{}),...receiptSummary,...(retry?{retry}:{}),...(acpSelection?{acpSelection}:{}),
       ...(handoffPhase?{manualHandoff:true,handoffPhase}:{}),...(isHandoff?{handoff:true,...(handoffReview?{handoffReview}:{})}:{}),...(successor?{handoffNext:successor}:{}),...((await canOfferRollback(who,task))?{rollbackReview:true}:{})},...(eligible?{statusDelivery:receipt}:{}),...(noticeEligible?{approvalNotice}:{})});
   });
   async function longResult(who:Principal,task:Task){
@@ -467,27 +631,58 @@ export function makeRuntimeTaskRoutes(config:Config){
     const [items,toolSummary]=await Promise.all([timeline.timeline(who,task.id),timeline.toolSummary(who,task.id)]);
     return c.json({items,toolSummary});
   });
+  const replyDecision=z.strictObject({
+    target:z.string().regex(/^[0-9a-f]{64}$/),textDigest:z.string().regex(/^[0-9a-f]{64}$/),
+    through:z.number().int().min(1).max(outputRetention.maxFrames),revision:z.number().int().min(0).max(2_147_483_646),
+    opinion:z.enum(['accepted','needs_changes','unreviewed']),
+  });
+  if(config.replyReviews)app.post('/v1/runtime/tasks/:id/reply-review',async c=>{
+    if(!localOwnerRequest(c.req.raw,true))return c.json({error:'仅允许本机同源操作'},403);
+    const decision=replyDecision.safeParse(await c.req.json().catch(()=>null));
+    if(!decision.success)return c.json({error:'回复评价格式无效'},400);
+    const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+    if(!task)return c.json({error:'任务不存在'},404);
+    const review=await config.replyReviews!(who,task.id,decision.data);
+    return review?c.json({review}):c.json({error:'回复内容或评价已变更，请重新核对'},409);
+  });
   app.get('/v1/runtime/tasks/:id/output',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const cursor=c.req.query('after')??'0';
-    if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>128)return c.json({error:'输出游标无效'},400);
-    const chunks=await ledger.readOutput(who,task.id,Number(cursor));
-    return c.json({chunks,nextAfter:chunks.at(-1)?.seq??Number(cursor)});
+    if(!/^(0|[1-9][0-9]{0,2})$/.test(cursor)||Number(cursor)>outputRetention.maxFrames)return c.json({error:'输出游标无效'},400);
+    const chunks=chatPage(who,task.id,await ledger.readOutput(who,task.id,Number(cursor)),
+      c.req.query('turns')==='1'&&localOwnerRequest(c.req.raw));
+    const nextAfter=chunks.at(-1)?.seq??Number(cursor);
+    const review=c.req.query('review')==='1'&&task.state==='succeeded'&&localOwnerRequest(c.req.raw)&&
+      (chunks.length<outputRetention.pageSize||nextAfter===outputRetention.maxFrames)?await config.replyReviews?.(who,task.id):undefined;
+    return c.json({chunks,nextAfter,...(await config.outputIncomplete?.(who,task.id)?{incomplete:true}:{}),
+      ...(review&&review.through===nextAfter?{review}:{})});
   });
   let subscribers=0;
   app.get('/v1/runtime/tasks/:id/output-stream',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
     const after=c.req.query('after')??c.req.header('Last-Event-ID')??'0';
-    if(!/^(0|[1-9][0-9]{0,2})$/.test(after)||Number(after)>128)return c.json({error:'输出游标无效'},400);
+    if(!/^(0|[1-9][0-9]{0,2})$/.test(after)||Number(after)>outputRetention.maxFrames)return c.json({error:'输出游标无效'},400);
     if(subscribers>=4)return c.json({error:'输出订阅已达上限'},429);
+    // Opt-in only for the same local Web reader. Historical and channel
+    // clients keep the stable cursor protocol. The request never names a run.
+    const preview=c.req.query('preview')==='1'&&localOwnerRequest(c.req.raw)?config.preview:undefined;
+    const grouped=c.req.query('turns')==='1'&&localOwnerRequest(c.req.raw);
     subscribers++;
     const stream=streamRuntimeOutput(Number(after),c.req.raw.signal,async cursor=>{
       const live=await owned(who,task.id,true);
       if(!live)return undefined;
-      return {state:live.state,chunks:await ledger.readOutput(who,task.id,cursor)};
-    },()=>{subscribers--;});
+      const chunks=chatPage(who,task.id,await ledger.readOutput(who,task.id,cursor),grouped);
+      const current=await authenticate(c.req.raw);
+      if(current?.tenant!==who.tenant||current.actor!==who.actor||config.receiptFault?.())return undefined;
+      const tail=!chunks.length&&live.state==='running'&&!live.cancelPending&&live.externalId&&
+        live.driverId==='local-acp'&&live.channel==='web'&&live.installation==='runtime'&&live.thread==='direct'
+        ?preview?.(who,task.id,live.externalId,cursor):undefined;
+      // An unsealed preview has no new cursor to attach its boundary to.
+      const between=tail&&grouped&&chatWorkspace&&followups?.turns(who,task.id).some(t=>t.after===cursor);
+      return {state:live.state,chunks,preview:between?undefined:tail};
+    },()=>{subscribers--;},config.outputHints?.forTask(task.id));
     return c.body(stream,200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
   });
   if(artifacts){
@@ -687,6 +882,26 @@ export function makeRuntimeTaskRoutes(config:Config){
     const decision=z.strictObject({digest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['approve','reject'])});
     type Row=NonNullable<ReturnType<SqliteRuntimeFollowups['list']>>[number];
     const show=(row:Row)=>({id:row.id,mode:row.mode,text:row.text,digest:row.digest,expiresAt:row.expiresAt,state:row.state});
+    // The composer may suggest a task. Only this owner's exact approved
+    // Web launch may accept a proposal, never a start, steer or approval.
+    if(chatWorkspace)app.post('/v1/runtime/tasks/:id/chat-input',async c=>{
+      const req=c.req.raw;
+      if(!localOwnerRequest(req,true))return c.json({error:'仅允许本机同源请求'},403);
+      const parsed=follow.omit({mode:true}).extend({approvalId:id}).safeParse(await c.req.json().catch(()=>null));
+      if(!parsed.success||Buffer.byteLength(parsed.data.text)>3000)return c.json({error:'补充内容格式无效'},400);
+      const who=c.get('actor'),task=await owned(who,c.req.param('id'));
+      if(!task||task.channel!=='web'||task.installation!=='runtime'||task.thread!=='direct')return c.json({error:'任务不存在'},404);
+      const current=await authenticate(req);
+      if(current?.tenant!==who.tenant||current.actor!==who.actor)return c.json({error:'未授权'},401);
+      if(req.signal.aborted||config.receiptFault?.()||config.localPhase?.(who,task.id,task.externalId)==='unconfirmed')
+        return c.json({error:'原任务待核对'},409);
+      const {approvalId,requestId,text}=parsed.data;
+      try{
+        const result=followups.offerChat(who,task.id,chatWorkspace,approvalId,{requestId,text});
+        return result?c.json({taskId:task.id,item:show(result.item),duplicate:result.duplicate},result.duplicate?200:201):
+          c.json({error:'无法确认原任务仍能接收这条补充'},409);
+      }catch{return c.json({error:'未确认补充，请核对原任务'},409);}
+    });
     if(artifacts)app.post('/v1/runtime/tasks/:id/artifacts/:artifactId/notes/:noteId/followup',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
       const artifactId=id.safeParse(c.req.param('artifactId')),noteId=id.safeParse(c.req.param('noteId'));
@@ -711,7 +926,14 @@ export function makeRuntimeTaskRoutes(config:Config){
     app.get('/v1/runtime/tasks/:id/followups',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
       if(!task)return c.json({error:'任务不存在'},404);
-      return c.json({items:followups.list(who,task.id)?.map(show)??[],turnLimit:followups.limit(who,task.id)});
+      // Resolve a lost receipt within the same owner-filtered list even after
+      // the run ended. Never publish request keys or create a second input.
+      const check=id.optional().safeParse(c.req.query('requestId'));
+      if(!check.success)return c.json({error:'补充标识无效'},400);
+      const items=followups.list(who,task.id)??[];
+      return c.json({items:items.map(show),turnLimit:followups.limit(who,task.id),
+        ...(chatWorkspace&&c.req.query('turns')==='1'&&localOwnerRequest(c.req.raw)?{turns:followups.turns(who,task.id)}:{}),
+        ...(check.data?{receipt:items.find(item=>item.requestId===check.data)?.id??null}:{})});
     });
     app.post('/v1/runtime/tasks/:id/followups',async c=>{
       const who=c.get('actor'),task=await owned(who,c.req.param('id'));
@@ -729,10 +951,40 @@ export function makeRuntimeTaskRoutes(config:Config){
       if(!task)return c.json({error:'任务不存在'},404);
       const key=id.safeParse(c.req.param('followId')),parsed=decision.safeParse(await c.req.json().catch(()=>null));
       if(!key.success||!parsed.success)return c.json({error:'后续审批格式无效'},400);
+      if(parsed.data.decision==='approve'&&task.channel==='web'&&
+        (config.receiptFault?.()||config.localPhase?.(who,task.id,task.externalId)==='unconfirmed'))
+        return c.json({error:'原任务待核对'},409);
       try{
         const result=followups.decide(who,task.id,key.data,parsed.data.digest,parsed.data.decision==='approve');
         return result?c.json({item:show(result)}):c.json({error:'会话不再接受审批'},409);
       }catch{return c.json({error:'后续审批未确认'},409);}
+    });
+  }
+  const operations=config.operations;
+  if(operations){
+    // No tool content in history, activity, task detail, SSE or channel replies.
+    // The separate local preview lasts only while the exact operation waits.
+    const live=async(who:Principal,taskId:string)=>{
+      if(config.receiptFault?.()||await config.registrationUnavailable?.(who,taskId))return;
+      const task=await owned(who,taskId);
+      if(task?.driverId==='local-acp'&&task.channel==='web'&&task.installation==='runtime'&&task.thread==='direct'&&
+        task.state==='running'&&!task.cancelPending&&task.approval?.state==='approved'&&task.externalId)return task;
+    };
+    const path='/v1/runtime/tasks/:id/operation-approval';
+    app.get(path,async c=>{
+      if(!localOwnerRequest(c.req.raw))return c.json({error:'仅限本机审查'},403);
+      const who=c.get('actor'),task=await live(who,c.req.param('id'));
+      const ticket=task&&operations.view(who,task.id,task.externalId);
+      return ticket?c.json({ticket}):c.json({error:'操作申请已结束'},404);
+    });
+    const decideOperation=z.strictObject({id:z.uuid(),decision:z.enum(['approve','reject'])});
+    app.post(path,async c=>{
+      if(!localOwnerRequest(c.req.raw,true))return c.json({error:'仅限本机审查'},403);
+      const input=decideOperation.safeParse(await c.req.json().catch(()=>null));
+      if(!input.success)return c.json({error:'操作审批格式无效'},400);
+      const who=c.get('actor'),task=await live(who,c.req.param('id'));
+      return task&&!c.req.raw.signal.aborted&&operations.decide(who,task.id,task.externalId,input.data.id,input.data.decision==='approve')?
+        c.json({accepted:true}):c.json({error:'操作申请已变更或结束'},409);
     });
   }
   if(readApprovals){
@@ -755,8 +1007,15 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.post('/v1/runtime/tasks/:id/approval',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
-    const action=approval.safeParse(await c.req.json().catch(()=>null));
+    const action=startApproval.safeParse(await c.req.json().catch(()=>null));
     if(!action.success)return c.json({error:'审批格式无效'},400);
+    if(action.data.decision==='approve'&&task.driverId==='local-acp'&&task.channel==='web'){
+      const selection=await config.acpReview?.(who,task.id);
+      if(!confirmComposerAccess(selection?.permission,action.data.confirmAccess,localOwnerRequest(c.req.raw,true)))
+        return c.json({error:'请在本机单独确认此任务的完全访问权限'},409);
+    }
+    if(task.approval?.state==='pending'&&action.data.decision==='approve'&&await config.registrationUnavailable?.(who,task.id))
+      return c.json({error:'无法确认原工作区和执行器。请恢复原登记或重新提交。'},409);
     if(task.approval?.state==='pending'&&action.data.decision==='approve'&&config.privateRulesUnavailable?.(who,task.id))
       return c.json({error:'私有规则没有匹配的原始工作区登记；请恢复原登记或重新提交新任务。'},409);
     if(task.driverId!==driverId&&action.data.decision==='approve'){
@@ -781,6 +1040,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     if(!task)return c.json({error:'任务不存在'},404);
     try{
       const updated=await ledger.flagCancel(who,task.id);
+      if(updated)config.dispatchStop?.(who,updated);
       // Pick the response projection only after the ordinary authenticated cancellation.
       return updated?c.json({task:c.req.query('view')==='status'?taskStatus(updated):detail(updated)}):c.json({error:'任务不存在'},404);
     }catch{return c.json({error:'取消未确认'},409);}

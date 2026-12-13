@@ -13,6 +13,11 @@ for await(const line of createInterface({input:process.stdin})){
   else if(method==='session/new')send({id,result:{sessionId}});
   else if(method==='session/prompt'&&params.sessionId===sessionId){
     const n=++turns,messageId='turn-'+n;
+    if(n===2&&mode==='lost-insertion-receipt'){
+      // Hold the observation behind a test-controlled barrier. A durable
+      // claim may be visible before this process even reads its stdin.
+      while(!await access(join(root,'allow-observation')).then(()=>true,()=>false))await pause(10);
+    }
     await appendFile(join(root,'observed'),'prompt:'+params.prompt[0].text+'\n');
     if(n===2&&mode==='lost-insertion-receipt')process.exit(0);
     send({id,result:{messageId}});

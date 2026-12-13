@@ -2,6 +2,7 @@ import {constants} from 'node:fs';
 import {lstat,mkdir,mkdtemp,open,realpath,rename,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname,isAbsolute,join,parse} from 'node:path';
+import {trustedLocalDirectory} from '../local/paths.ts';
 import {parseRuntimeEnvironment} from './environment.ts';
 
 export const runtimeConfigKeys=['RUNDO_PORT','RUNDO_DB_URL','RUNDO_REDIS_URL','RUNDO_PLUGINS_DIR'] as const;
@@ -41,13 +42,8 @@ async function privatePath(path:string){
   return owner;
 }
 
-async function trustedParents(path:string,owner:number) {
-  for(let parent=dirname(path);;parent=dirname(parent)){
-    const check=await lstat(parent);
-    if(!check.isDirectory()||(check.uid!==0&&check.uid!==owner)||
-      ((check.mode&0o022)!==0&&!(check.uid===0&&(check.mode&0o1000)!==0)))throw invalid();
-    if(parent===dirname(parent))break;
-  }
+async function trustedParents(path:string,owner:number){
+  if(!await trustedLocalDirectory(dirname(path),owner))throw invalid();
 }
 
 async function readPrivateFile(path:string,owner:number){

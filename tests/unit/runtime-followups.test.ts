@@ -13,6 +13,54 @@ function opened(db:DatabaseSync,clock:()=>number){
   return {ledger,task,store:new SqliteRuntimeFollowups(db,ledger,clock)};
 }
 
+it('uses no write transactions for empty polls but still detects native and ordinary inputs',()=>{
+  const db=new DatabaseSync(':memory:');let now=1000;
+  try{
+    const {task,store}=opened(db,()=>now);
+    const changes=()=>db.prepare('SELECT total_changes() AS n').get()?.n;
+    const before=changes();
+    for(let i=0;i<100;i++){now++;expect(store.claim(who,task.id,'fixed-run')).toBeUndefined();}
+    expect(changes()).toBe(before);
+    const incoming={id:'from-native',mode:'queue' as const,text:'synthetic',reviewedNative:true as const};
+    expect(store.claim(who,task.id,'fixed-run',at=>at===now?incoming:undefined)).toEqual(incoming);
+    const {item}=store.offer(who,task.id,{requestId:'q',mode:'queue',text:'queued'})!;
+    now=item.expiresAt;
+    expect(store.claim(who,task.id,'fixed-run')).toBeUndefined();
+    now=1001;
+    expect(()=>store.decide(who,task.id,item.id,item.digest,true)).toThrow();
+  }finally{db.close();}
+});
+
+it('polls a deferred Web queue without writer churn and fences a clock rollback observed by a different task',()=>{
+  const db=new DatabaseSync(':memory:');let now=1000;
+  try{
+    const {ledger,task,store}=opened(db,()=>now);
+    const {task:otherTask}=ledger.receive(who,{channel:'web',installation:'runtime',thread:'direct',messageId:'other',text:'other'},'local-acp');
+    const start=otherTask.approval!;
+    ledger.decideApproval(who,otherTask.id,{approvalId:start.id,actionDigest:start.actionDigest,decision:'approve'});
+    ledger.begin(who,otherTask.id);ledger.attach(who,otherTask.id,'other-run');
+    const proposal=(requestId:string)=>store.offerChat(who,task.id,ledger.sessionNode(who,task.id)!.workspace,
+      task.approval!.id,{requestId,text:'additional details'})!.item;
+    const first=proposal('q1'),second=proposal('q2');
+    expect(first.id).not.toBe(second.id);
+    store.decide(who,task.id,first.id,first.digest,true);
+    const changes=()=>db.prepare('SELECT total_changes() AS n').get()?.n;
+    const before=changes();
+    for(let i=0;i<100;i++){
+      now+=100;
+      expect(store.claim(who,task.id,'fixed-run',undefined,false)).toBeUndefined();
+      expect(store.claim(who,otherTask.id,'other-run',undefined,false)).toBeUndefined();
+    }
+    expect(changes()).toEqual(before);
+    now=first.expiresAt;
+    expect(store.claim(who,otherTask.id,'other-run',undefined,false)).toBeUndefined();
+    now=1200;
+    expect(()=>store.decide(who,task.id,second.id,second.digest,true)).toThrow();
+    expect(store.claim(who,task.id,'fixed-run',undefined,true)).toBeUndefined();
+    expect(store.list(who,task.id)?.map(x=>x.state)).toEqual(['expired','expired']);
+  }finally{db.close();}
+});
+
 it('binds exact approval and duplicate prevention to the same attached run',()=>{
   const db=new DatabaseSync(':memory:');
   try{

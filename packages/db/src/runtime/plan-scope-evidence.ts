@@ -12,7 +12,7 @@ const handle=/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$/;
  * A step ID (the inbound message ID), never a similar title or a nearby session, links each child.
  */
 export function planScopeEvidence(db:DatabaseSync,who:Principal,id:string,workspace:string,revision:string,plan:Plan,
-  clock:number,approvalMatches:(id:string,text:string,approval:string,parent:string|null,digest:string)=>boolean):boolean{
+  clock:number,approvalMatches:(id:string,text:string,approval:string,parent:string|null,digest:string,expiresAt:number)=>boolean):boolean{
   const enabled=plan.steps.filter(s=>s.enabled);
   if(enabled.length<2||!Number.isSafeInteger(clock)||!(/^[0-9a-f]{64}$/).test(revision))return false;
   // Older/standalone ledgers without the optional follow-up store cannot prove an empty inbox.
@@ -26,7 +26,7 @@ export function planScopeEvidence(db:DatabaseSync,who:Principal,id:string,worksp
         AND p.revision=$planVersion AND p.digest=$planDigest
     )
     SELECT t.id,t.message_id,t.text,t.summary,t.state,t.external_id,n.depth,n.parent_id,n.root_id,n.mode,n.workspace,t.thread,
-      a.id AS gate,a.action_digest,f.status,r.receipt_id,r.session_id,ended.at AS ended,started.at AS started,
+      a.id AS gate,a.action_digest,a.expires_at,f.status,r.receipt_id,r.session_id,ended.at AS ended,started.at AS started,
       MAX(c.watermark,$now,CAST(unixepoch('subsec')*1000 AS INTEGER)) AS now
     FROM marker CROSS JOIN evidence n JOIN runtime_tasks t ON t.id=n.task_id AND t.tenant=$tenant AND t.actor=$owner
       AND t.driver_id='local-acp' AND t.channel='web' AND t.installation='runtime' AND NOT t.cancel_pending
@@ -59,7 +59,7 @@ export function planScopeEvidence(db:DatabaseSync,who:Principal,id:string,worksp
       typeof r.gate!=='string'||!uuid.test(r.gate)||typeof r.receipt_id!=='string'||!uuid.test(r.receipt_id)||
       typeof r.external_id!=='string'||!handle.test(r.external_id)||typeof r.session_id!=='string'||!handle.test(r.session_id)||
       typeof r.text!=='string'||typeof r.status!=='string'||typeof r.action_digest!=='string'||
-      !approvalMatches(r.id,r.text,r.gate,r.id===id?null:id,r.action_digest))return false;
+      typeof r.expires_at!=='number'||!approvalMatches(r.id,r.text,r.gate,r.id===id?null:id,r.action_digest,r.expires_at))return false;
     if(r!==root){
       if(r.depth!==1||r.parent_id!==id||r.thread!==id||typeof r.message_id!=='string'||
         pending.get(r.message_id)!==r.text||!pending.delete(r.message_id))return false;

@@ -22,7 +22,7 @@ await writeFile(executable,'#!/bin/sh\n: > '+JSON.stringify(marker)+'\n',{mode:0
 await writeFile(join(home,'server.json'),JSON.stringify({directory:home,owner:'fixture',tenant:'test',port:0,
   agent:{workspace:'test',root:cwd,executable,args:[]}}),{mode:0o600,flag:'wx'});
 const command='dev';
-const child=spawn(process.execPath,[fileURLToPath(new URL('./dev.mjs',import.meta.url))],{cwd:repo,detached:true,
+const child=spawn(process.execPath,[fileURLToPath(new URL('./dev.mjs',import.meta.url)),'--driver=registered'],{cwd:repo,detached:true,
   env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,LANG:'C.UTF-8',RUNDO_HOME:home},stdio:['ignore','pipe','pipe']});
 const closed=once(child,'close');
 void closed.catch(()=>{});

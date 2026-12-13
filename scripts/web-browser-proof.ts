@@ -265,7 +265,8 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       step='生产聊天连接和审批快照';
       if(!(await page.goto(origin+'/chat'))?.ok())throw Error();
       await loc('#chat-token').fill(ownerToken);await loc('#chat-connect button').click();
-      step='底栏权限只展示真实策略；执行体只检查已登记接入';
+      step='对话设置只展示真实策略和已登记接入';
+      await loc('#chat-options').click();
       await loc('#chat-permission-pill summary').press('Enter');
       await page.waitForFunction(()=>{
         const panel=document.querySelector('#chat-permission-pill[open] .capsule-panel');
@@ -273,16 +274,17 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       },null);
       await loc('#chat-permission-pill summary').press('Escape');
       await page.waitForFunction(()=>!document.querySelector('#chat-permission-pill[open]')&&document.activeElement===document.querySelector('#chat-permission-pill summary'),null);
-      await loc('#chat-executor-pill summary').click();await loc('#chat-executor-check').click();
+      await loc('#chat-options').press('Escape');
+      await loc('#chat-executor').click();await loc('#chat-executor-check').click();
       await page.waitForFunction(()=>document.querySelector('#chat-executor-name')?.textContent==='Fixture Agent'&&
         document.querySelector('#chat-executor-status')?.textContent?.includes('模型和推理档位未上报')===true,null);
-      await loc('#chat-executor-pill summary').press('Escape');
+      await loc('#chat-executor-close').press('Escape');
       await page.waitForFunction(()=>document.querySelector('#chat-executor-name')?.textContent==='查看接入',null);
       checkChatCounts(0,0);
       step='未识别问答只回填草稿，不覆盖新编辑，也不提交任务';
-      await loc('#chat-message').fill('synthetic approved text');await loc('#chat-message').press('Enter');
-      const reuse=loc('#chat-thread button:has-text("带入委派草稿")');
-      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('尚未连接通用对话模型')===true,null);
+      await loc('#chat-message').fill('/help synthetic approved text');await loc('#chat-message').press('Enter');
+      const reuse=loc('#chat-thread button:has-text("带回输入框")');
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('帮助里没有这个问题的答案')===true,null);
       await loc('#chat-message').fill('尚未发送的新编辑');await reuse.press('Enter');
       await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value==='尚未发送的新编辑'&&
         document.querySelector('#chat-status')?.textContent?.includes('已保留')===true,null);
@@ -291,7 +293,7 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
         document.activeElement?.id==='chat-message'&&document.querySelector('#chat-status')?.textContent?.includes('尚未提交')===true,null);
       checkChatCounts(0,0);
       step='核对任务审批快照';
-      await loc('#chat-delegate').click();
+      await loc('#chat-send').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='synthetic approved text',null);
       checkChatCounts(1,0);
       await loc('#chat-thread button:has-text("批准执行")').click();
@@ -303,14 +305,15 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       await loc('#chat-message').fill('那还有几个在跑？');await loc('#chat-message').press('Enter');
       await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('其中有 1 项')===true,null);
       checkChatCounts(2,1);
-      await loc('#chat-message').fill('另一条明确委派任务');await loc('#chat-delegate').click();
+      await loc('#chat-message').fill('另一条明确委派任务');await loc('#chat-send').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread details[open] pre')?.textContent==='另一条明确委派任务',null);
       checkChatCounts(3,1);
       step='离开聊天不影响后台完成，也不自动读取 Worker 正文';
       await loc('#chat-new').click();
       await page.waitForFunction(()=>document.querySelector('#chat-recent')?.textContent?.includes('已完成')===true,null);
+      await loc('#chat-show-rail').click();
       await loc('#chat-recent button:has-text("synthetic approved text")').click();
-      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('任务已完成')===true,null);
+      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('执行已完成')===true,null);
       if(outputDetailObserved||outputStreamObserved)throw Error();
       await loc('#chat-thread button:has-text("查看 Agent 回复")').click();
       await page.waitForFunction(()=>document.querySelector('#chat-thread pre')?.textContent==='fixture output',null);
@@ -695,9 +698,9 @@ async function proof(){
       await until(()=>!document.querySelector('.workspace-grid')&&document.querySelector('a.workspace-link')?.getAttribute('href')==='/__test/workspace',null);
       await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
       await loc('#chat-message').fill('为什么需要审批？');await loc('#chat-message').press('Enter');
-      await contains('#chat-thread','普通问答不会创建任务');
+      await contains('#chat-thread','查状态和用法不会创建任务');
       await until(()=>!document.querySelector('#chat-thread button'),null);
-      await loc('#chat-message').fill('聊天任务甲 <b>仅为文本</b>');await loc('#chat-delegate').click();
+      await loc('#chat-message').fill('聊天任务甲 <b>仅为文本</b>');await loc('#chat-send').click();
       await contains('#chat-thread','正在等待你确认执行');
       await until(()=>!document.querySelector('#chat-thread b'),null);
       await loc('#chat-thread button:has-text("批准执行")').click();
@@ -707,8 +710,9 @@ async function proof(){
       await loc('#chat-message').fill('聊天任务乙');
       await loc('#chat-message').press('Shift+Enter');
       await until(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value.endsWith('\n')===true,null);
-      await loc('#chat-delegate').click();
+      await loc('#chat-send').click();
       await contains('#chat-thread','聊天任务乙');
+      await loc('#chat-show-rail').click();
       await loc('#chat-recent button:has-text("聊天任务甲")').click();
       await contains('#chat-thread','模拟完成，无真实代码变更');
       step='重连可找回任务，窄屏容纳聊天，并清除令牌';
@@ -717,7 +721,7 @@ async function proof(){
       await contains('#chat-recent','已完成');
       await page.setViewportSize({width:375,height:740});
       await until(()=>document.documentElement.scrollWidth<=innerWidth&&localStorage.length===0&&sessionStorage.length===0,null);
-      await loc('#chat-lock').click();
+      await loc('#chat-show-rail').click();await loc('#chat-lock').click();
       await until(()=>document.querySelector('#chat-recent')?.textContent===''&&document.querySelector('#chat-thread')?.textContent==='',null);
       if(denied||chatCancellation!==0)throw Error('意外网络或取消请求');
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'sqlite-mock-loopback',chatDefault:true,approvedInChat:true,

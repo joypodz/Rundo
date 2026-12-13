@@ -18,6 +18,8 @@
     "./postgres-runtime-artifacts": "./src/runtime/postgres-artifacts.ts",
     "./feishu-followup-reviews": "./src/runtime/feishu-followup-reviews.ts",
     "./runtime-followups": "./src/runtime/followups.ts",
+    "./runtime-controls": "./src/runtime/controls-ddl.ts",
+    "./runtime-web": "./src/runtime/web.ts",
     "./runtime-status-delivery": "./src/runtime/status-delivery.ts",
     "./runtime-intake-receipts": "./src/runtime/intake-receipts.ts",
     "./runtime-artifacts": "./src/runtime/artifacts.ts",

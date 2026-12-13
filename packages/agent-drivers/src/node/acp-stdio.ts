@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {setTimeout as pause} from 'node:timers/promises';
 import {access,lstat,realpath} from 'node:fs/promises';
@@ -15,8 +16,35 @@ export const localAcpRunMinutes=Object.freeze({min:1,default:30,max:480});
 // Additional approved session/prompt insertions only; the first instruction is not included.
 export const localAcpFollowupTurns=Object.freeze({min:0,max:8});
 export const acpAdmissionMs=30_000;
+
+/** The pinned Codex bridge otherwise starts a second model turn to name a new
+ * conversation. Set a constant, non-sensitive title only on our new session,
+ * before sending any user text. A failed acknowledgement must stop admission. */
+export async function prepareAcpEcho(agent:LocalAgent,ctx:ClientContext,init:InitializeResponse,sessionId:string,signal:AbortSignal){
+  if(!agent.codexLaunch||init.info?.name!=='@agentclientprotocol/codex-acp')return false;
+  if(init.capabilities?.session?.title){
+    const result=await ctx.request(methods.agent.session.setTitle,{sessionId,title:'Rundo'},
+      {cancellationSignal:signal,stopWaitingOnCancel:true});
+    if(result.title!=='Rundo')throw Error('ACP 会话标题未确认');
+  }
+  return true;
+}
 const invalid=()=>Error('ACP 启动配置无效');
 const control=/[\x00-\x1f\x7f]/;
+
+/** Only the explicitly selected OpenAI HTTPS profile. A fresh provider key
+ * prevents local config merging an existing entry's URL, headers or auth.
+ * Leave endpoint selection and credentials to the native Codex login. */
+function codexEnvironment(files:CodexLaunch|undefined){
+  if(files?.transport===undefined)return files?.native?{CODEX_PATH:files.native.path}:{};
+  if(!files.native||files.transport!=='openai-https')throw invalid();
+  const key='rundo-https-'+randomUUID();
+  return {CODEX_PATH:files.native.path,CODEX_CONFIG:JSON.stringify({
+    model_provider:key,model_providers:{[key]:{
+      name:'OpenAI',wire_api:'responses',requires_openai_auth:true,supports_websockets:false,
+    }},
+  })};
+}
 
 function processGroupGone(pid:number|undefined){
   if(!Number.isSafeInteger(pid)||pid===undefined||pid<=1)return false;
@@ -66,7 +94,7 @@ async function withLocalAcpTransport<T>(option:LocalAgent,timeoutMs:number,signa
   const files=option.codexLaunch;
   if(files&&!codexLaunchCurrent(files,args))throw invalid();
   const child=spawn(option.executable,args,{cwd:option.cwd,shell:false,windowsHide:true,detached:isolateForProof,
-    stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8',...(files?.native?{CODEX_PATH:files.native.path}:{})}});
+    stdio:['pipe','pipe','ignore'],env:{PATH:paths.join(delimiter),LANG:'C.UTF-8',...codexEnvironment(files)}});
   const closed=once(child,'close').catch(()=>[]);
   const terminate=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
   stop.addEventListener('abort',terminate,{once:true});
@@ -117,7 +145,10 @@ export function withLocalAcpV2<T>(option:LocalAgent,timeoutMs:number,signal:Abor
       if(state)return state;
       const timer=new AbortController();
       try{
-        await Promise.race([reported.promise,pause(2500,undefined,{signal:AbortSignal.any([signal,timer.signal]),ref:false})]);
+        // The pinned bridge returns a cold cache first. Allow a slow desktop
+        // startup to publish its own status within the caller's absolute bound.
+        const waitMs=option.codexLaunch?8_000:2_500;
+        await Promise.race([reported.promise,pause(waitMs,undefined,{signal:AbortSignal.any([signal,timer.signal]),ref:false})]);
         signal.throwIfAborted();
         return state??'unknown';
       }finally{timer.abort();}
@@ -191,6 +222,10 @@ export async function inspectEnrolledAcpReadiness(option:LocalAgent,signal:Abort
     await withLocalAcpV2(option,4500,signal,async(ctx,init,stop,_admission,observeAuth)=>{
       handshake='confirmed';
       if(advertisesAuthStatus(init))authentication=await readAcpAuthentication(ctx,stop,observeAuth);
+      // codex-acp reports any named provider as an authenticated gateway,
+      // even with an empty login. Only session/new asks the native app-server
+      // for the actual account. A readiness check must never open a session.
+      if(option.codexLaunch?.transport==='openai-https'&&authentication!=='unauthenticated')authentication='unknown';
     },undefined,launchAuthorized);
   }catch(error){
     // The SDK rejects an incompatible initialize response before invoking the

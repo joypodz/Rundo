@@ -28,8 +28,9 @@ export {AcpV2FollowUpGate} from './session/acp-v2-follow-up-gate.ts';
 
 export {ChildLeaseMs,ChildLifetimeMs,messageWindowDueAt,childLeaseAtStart,childLeaseAfterRenewal} from './session/timing.ts';
 
-export {SessionToolNames,sessionTools,permitsSessionTool,type SessionNode,type SessionToolName} from './session/policy.ts';
-export {initialPromptWithRules,ownerGlobalRuleScope} from './session/initial-rules.ts';
+export {SessionToolNames,needsSessionTools,discoverSessionTools,sessionTools,permitsSessionTool,type SessionNode,type SessionToolName} from './session/policy.ts';
+export {desktopPairing,desktopRequest,desktopTargets,desktopPairMs,desktopViewMs,type DesktopRequest} from './session/desktop.ts';
+export {initialPromptWithRules,checkedInitialPrompt,firstTurnBudget,firstTurnLimit,PromptBudgetExceeded,ownerGlobalRuleScope} from './session/initial-rules.ts';
 export {memoryWorkerWakeBus,type WorkerWakeBus} from './bus/worker-wake.ts';
 export {createStateBus,memoryStateBus,stateBusWorkerWake,stateBusChannels,type StateBus,type StateBusChannel,type StateBusEvent,type StateLease,type ExpiringStateStore} from './bus/state.ts';
 export {handoffSession,prepareSessionHandoff,maxHandoffSummaryBytes,
@@ -41,3 +42,12 @@ export {createProviderBreaker,providerCooldownMs,type ProviderFailure,type Provi
 export {matchesHandoffLaunch,type HandoffLaunchPin} from './session/handoff-admission.ts';
 export {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1,type RateLimitFallbackFacts} from './session/fallback-intent.ts';
 export {imAssociationLabel,chooseImAssociation} from './routing/im-association.ts';
+export {webContinuationTarget,followupPolicy} from './routing/web-continuation.ts';
+export {matchesSendReview} from './session/send-review.ts';
+export {operationReviews,projectCommandReview,type CommandCheck} from './session/operation-review.ts';
+export {codexMode,codexPermissionBridge,codexPermissions,supportsCodexPermissions,confirmComposerAccess,type ComposerPermission} from './session/composer-permissions.ts';
+export {mayCloseUnsentStart,permitsFirstPrompt,matchesRegistration,type LocalRegistration} from './session/first-prompt.ts';
+export {scheduleBatch,localStartReservations,maxLocalRuns,waitingForLocalReceipt} from './session/scheduling.ts';
+export {localReceiptQueue} from './session/receipts.ts';
+export {resolveWebAction} from './session/web-actions.ts';
+export {decideReplyReview,type ReplyView,type ReplyOpinion,type ReplyDecision} from './session/reply-review.ts';

@@ -23,14 +23,21 @@ try{
   const npm=(args:string[])=>child('npm',args,{cwd:consumer,env:npmEnv(home),timeout:20_000});
   // Use the lockfile-installed public dependency as a local archive; never consult a registry.
   const zodArchive=join(root,'zod-'+zodVersion+'.tgz');
-  await child('tar',['-C',await realpath(installedZod),'--hard-dereference','--transform=s,^\\.,package,','-czf',zodArchive,'.'],
-    {cwd:consumer,env:{PATH:process.env.PATH,HOME:home},timeout:15_000});
+  // The SDK already uses npm pack. Its offline, no-scripts environment works on
+  // both Linux and macOS and does not depend on GNU-specific tar transforms.
+  const packed=await npm(['pack','--json','--pack-destination',root,await realpath(installedZod)]);
+  assert.equal(JSON.parse(packed.stdout)[0].filename,'zod-'+zodVersion+'.tgz');
   await writeFile(join(consumer,'package.json'),JSON.stringify({name:'external-rundo-fixture',private:true,type:'module'}));
   await npm(['install','--no-package-lock','--no-save',archive,zodArchive]);
   assert.equal(await realpath(join(consumer,'node_modules/@rundo/sdk')),join(consumer,'node_modules/@rundo/sdk'));
   const src=join(consumer,'detached.mts');
-  await writeFile(src,`import {RundoPluginApiVersion,type RundoPlugin,type StateBus} from '@rundo/sdk';
+  await writeFile(src,`import {RundoPluginApiVersion,type RundoPlugin,type StateBus,type WebExtensionV1} from '@rundo/sdk';
 export type AdvisorySignal=Parameters<StateBus['publish']>[1];
+const extension={schemaVersion:1,id:'fixture.activity',title:'Activity',version:'1.0.0',
+  page:{description:'Personal activity',checklist:['Start review','Read outcomes']},
+  actions:[{id:'open',type:'activity',label:'View',lane:'running'}]} satisfies WebExtensionV1;
+// @ts-expect-error UI contributions cannot declare executable code.
+const unsafe={...extension,script:'not-executed'} satisfies WebExtensionV1;
 export default {
   id: 'detached', apiVersion: RundoPluginApiVersion,
   setup(context) {

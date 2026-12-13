@@ -30,6 +30,10 @@ export function createRuntimeReadApprovals(owner:string,clock=Date.now){
         if(signal.aborted)expire();
       });
     },
+    activeIds(){
+      const at=clock();
+      return [...pending].filter(([,row])=>!row.signal.aborted&&at<row.ticket.expiresAt).map(([id])=>id);
+    },
     view(taskId:string){
       const value=pending.get(taskId);
       return value&&!value.signal.aborted&&clock()<value.ticket.expiresAt?value.ticket:undefined;

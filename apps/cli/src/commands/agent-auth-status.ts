@@ -71,8 +71,6 @@ export async function nativeAuthStatus(name:string,env:NodeJS.ProcessEnv=process
   if(!vendor(name)||process.platform==='win32'||process.getuid===undefined)return 'not-supported';
   const uid=process.getuid();
   try{
-    const home=await realpath(homedir());
-    if(!await trustedDirectory(home,uid))return 'unknown';
     const paths=[...new Set((env.PATH??'').split(delimiter).filter(isAbsolute))].slice(0,32);
     const directories=(await Promise.all(paths.map(async path=>{
       try{
@@ -84,6 +82,8 @@ export async function nativeAuthStatus(name:string,env:NodeJS.ProcessEnv=process
     }))).filter((path):path is string=>Boolean(path));
     const {file,args}=vendors[name],executable=await trustedTool(file,directories,uid);
     if(!executable)return 'not-found';
+    const home=await realpath(homedir());
+    if(!await trustedDirectory(home,uid))return 'unknown';
     const reply=await launch(executable,args,home,directories);
     return reply?readNativeAuthStatus(name,reply):'unknown';
   }catch{return 'unknown';}

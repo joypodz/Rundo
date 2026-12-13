@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {permitsSessionTool,sessionTools,type SessionNode} from '../../packages/core/src/session/policy.ts';
+import {discoverSessionTools,needsSessionTools,permitsSessionTool,sessionTools,type SessionNode} from '../../packages/core/src/session/policy.ts';
 
 const root:SessionNode={id:'root',rootId:'root',parentId:null,tenant:'tenant',owner:'owner',workspace:'work',
   mode:'orchestrate',depth:0,active:true};
@@ -14,6 +14,10 @@ it('exposes tools only for enabled orchestration plans below the depth limit',()
   expect(sessionTools(root)).toHaveLength(5);
   expect(sessionTools({...root,mode:'direct'})).toEqual([]);
   expect(sessionTools({...root,active:false})).toEqual([]);
+  expect(discoverSessionTools({...root,active:false})).toEqual(sessionTools(root));
+  expect(needsSessionTools(child)).toBe(true);
+  expect(needsSessionTools(grandchild)).toBe(false);
+  expect(discoverSessionTools({...child,depth:0})).toEqual([]);
   expect(sessionTools(grandchild)).toEqual([]);
   expect(permitsSessionTool(child,{tool:'session_spawn',parentId:child.id},lookup)).toBe(true);
   expect(permitsSessionTool(child,{tool:'session_spawn',parentId:root.id},lookup)).toBe(false);

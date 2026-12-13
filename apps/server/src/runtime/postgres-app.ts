@@ -1,5 +1,9 @@
 import {pgReviewSetup} from '../gateway/postgres-im-review.ts';
+import {localReceiptQueue,operationReviews,maxLocalRuns} from '@rundo/core';
+import {notifyCommitted} from './receipt-observers.ts';
+import {createOutputHints} from '../session/output-stream.ts';
 import type {Task} from '@rundo/db';
+import {postgresActivityPage,postgresReplyReviews,postgresWebExtensions} from '@rundo/db/runtime-web';
 import {webAcpRetry} from '../gateway/acp-retry.ts';
 import {webAcpCatalog,type AcpOptionSource} from '../gateway/acp-options.ts';
 import {pgFeishuFollowupReviews} from '@rundo/db/feishu-followup-reviews';
@@ -8,7 +12,7 @@ import {canStartLocalExecution,type LocalExecutionAvailable} from './execution-a
 import type {Driver} from '@rundo/agent-drivers';
 import {createHostedPluginWorker} from './hosted-plugin-worker.ts';
 import type {RundoPluginRegistry} from '@rundo/sdk';
-import {createHash,timingSafeEqual} from 'node:crypto';
+import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import {Hono} from 'hono';
 import type {Inbound,Principal} from '@rundo/protocol';
 import {PostgresRuntimeArtifacts} from '@rundo/db/postgres-runtime-artifacts';
@@ -36,6 +40,15 @@ const prefix='Bearer rundo-owner-';
 const secret=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
 
+// A suspended instance serves only the static chat and bounded owner views,
+// plus the normal authenticated cancellation route. No substitute write API.
+function recoveryPath(method:string,path:string){
+  if(method==='POST')return /^\/v1\/runtime\/tasks\/[0-9a-f-]{36}\/cancel$/.test(path);
+  return method==='GET'&&(['/chat','/assets/chat.js','/assets/chat.css','/v1/runtime/tasks',
+    '/v1/runtime/tasks/activity','/v1/runtime/tasks/submission-receipt'].includes(path)||
+    /^\/v1\/runtime\/tasks\/[0-9a-f-]{36}(?:\/(?:status|timeline))?$/.test(path));
+}
+
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
   store:RuntimePostgres;imAssociationGeneration?:number;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
@@ -52,17 +65,24 @@ export function createPostgresRuntimeApp(options:Readonly<{
     options.memoryWorkspace&&options.memoryWorkspace!==handoffSource.workspace))
     throw Error('ACP 退出证据工作区无效');
   const owner=Object.freeze({...options.owner}),expected=digest(ownerToken);
-  const ledger=new PostgresRuntimeRepository(options.store,clock,options.onCommittedWork),app=new Hono();
-  let ending=false,writeFailed=false;
-  let writes=Promise.resolve();
+  let ending=false;
+  const writes=localReceiptQueue();
+  const registration=driverId==='local-acp'?options.hooks?.selectedEnrollment:undefined;
+  if(registration&&(options.memoryWorkspace&&registration.workspace!==options.memoryWorkspace||
+    handoffSource&&registration.workspace!==handoffSource.workspace))throw Error('工作区登记不匹配');
+  const host=registration?{...owner,...registration,
+    registered:()=>options.acpOptionSource?.adapterCurrent?.()??true,
+    current:()=>!ending&&!writes.suspended&&canStartLocalExecution(options.localExecutionAvailable,owner)}:undefined;
+  const ledger=new PostgresRuntimeRepository(options.store,clock,options.onCommittedWork,host),app=new Hono();
   app.onError((_error,c)=>c.json({error:'Rundo 运行端暂不可用'},503));
   app.use('*',async(c,next)=>{
-    if(ending||writeFailed)return c.json({error:'Rundo 运行端暂不可用'},503);
+    if(ending||writes.suspended&&!recoveryPath(c.req.method,c.req.path))return c.json({error:'Rundo 运行端暂不可用'},503);
     return next();
   });
   app.get('/healthz',c=>c.json({ok:true}));
   mountRuntimeAssets(app);
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
+  const operations=operationReviews(owner,randomUUID,clock);
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
   const acpCatalog=webAcpCatalog(options.acpOptionSource,owner,options.hooks?.selectedEnrollment,driverId,clock);
   const controls=options.hostedPlugin?undefined:postgresOperatorControls(options.store);
@@ -78,7 +98,11 @@ export function createPostgresRuntimeApp(options:Readonly<{
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
       return feishuFollowupReviews?.offer(who,command.target,event.thread,event.messageId,command.messageId,command.text);
-    if(command?.kind==='stop')return ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+    if(command?.kind==='stop'){
+      const task=await ledger.flagCancel(who,command.id,{installation:event.installation,thread:event.thread});
+      if(task)dispatchStop(who,task);
+      return task;
+    }
     if(command?.kind==='rollback'){
       if(options.rollback&&statusDelivery)await sendFeishuRollbackLink({who,event,driverId,
         task:await ledger.get(who,command.id),...statusDelivery});
@@ -111,13 +135,24 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const sourceRevision=handoffSource?.configurationRevision;
   const queueHandoffReviews=async()=>{
     if(!handoffSource||!manualHandoff)return;
-    const admit=async(task:Task)=>!(ending||writeFailed)&&task.channel==='web'&&acceptedRuntimeSource(task,intake.sources)&&
+    const admit=async(task:Task)=>!(ending||writes.suspended)&&task.channel==='web'&&acceptedRuntimeSource(task,intake.sources)&&
         !(await controls?.read(owner))?.pauseStarts;
     await manualHandoff.proposeRateLimitHandoffs(owner,handoffSource.configurationRevision,admit);
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  app.route('/',makeRuntimeTaskRoutes({imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
+  const outputHints=createOutputHints();
+  app.route('/',makeRuntimeTaskRoutes({
+    outputHints,operations,receiptFault:()=>writes.suspended,
+    preview:host&&'preview' in backend?backend.preview:undefined,
+    inWorkspace:host?(who,id)=>ledger.inWorkspace(who,id):undefined,
+    activity:host?(who,lane,cursor,titles)=>postgresActivityPage(options.store,who,driverId,host.workspace,lane,
+      [...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns),cursor,titles):undefined,
+    webExtensions:host?postgresWebExtensions(options.store,host):undefined,
+    replyReviews:host?postgresReplyReviews(options.store,host,clock):undefined,
+    registrationUnavailable:(who,id)=>ledger.registrationUnavailable(who,id),
+    outputIncomplete:(who,id)=>writes.failed(id)||ledger.outputIncomplete(who,id),dispatchStop,
+    imAssociation,acpCatalog,acpRetry:webAcpRetry(ledger,owner,options.acpOptionSource,options.hooks?.selectedEnrollment,handoffSource,clock),acpReview:(who,id)=>ledger.acpSelectionForReview(who,id),feishuFollowupReviews,manualHandoff,handoff:options.handoffTarget?{driverId:options.handoffTarget.driverId,store:ledger}:undefined,agentReadiness:options.agentReadiness,executionWorkspace:handoffSource?.workspace??host?.workspace,rollback:options.rollback,localExecutionAvailable:options.localExecutionAvailable,driverId,clock,controls,ledger,memories,externalSources:intake.sources,plugins:options.plugins,hostedPlugin:options.hostedPlugin?.name,statusDelivery,artifacts,readApprovals,preferences:ledger,timeline:ledger,deviceTunnel:Boolean(tunnel),authenticate}));
   if(tunnel){
     app.route('/',makeStoredTunnelRoutes(tunnel,250));
     app.route('/',deviceOwnerRoutes(tunnel,ledger,authenticate));
@@ -128,35 +163,40 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const handoff=options.handoffTarget?createHandoffAcpWorker(ledger,options.handoffTarget.driverId,
     options.handoffTarget.lookupTarget,(who,id,externalId,status)=>ledger.recordLocalFinal(who,id,externalId,status),clock,async(who,id)=>{
       const task=await ledger.get(who,id);
-      return !ending&&!writeFailed&&!!task&&acceptedRuntimeSource(task,intake.sources)&&!(await controls?.read(who))?.pauseStarts;
+      return !ending&&!writes.suspended&&!!task&&acceptedRuntimeSource(task,intake.sources)&&!(await controls?.read(who))?.pauseStarts;
     }):undefined;
   const startHandoff=(id:string)=>handoff?.start(owner,id)??Promise.resolve('not-started' as const);
   function localWorker(hooks:Hooks):ReturnType<typeof createLocalAcpWorker>{return createLocalAcpWorker(ledger,driverId,{
     selectedEnrollment:hooks.selectedEnrollment,
-    mayStartSelected:async(who):Promise<boolean>=>!ending&&!writeFailed&&who.tenant===owner.tenant&&who.actor===owner.actor&&
+    mayStartSelected:async(who):Promise<boolean>=>!ending&&!writes.suspended&&who.tenant===owner.tenant&&who.actor===owner.actor&&
       canStartLocalExecution(options.localExecutionAvailable,who)&&!await primaryCoolingDown()&&!(await controls?.read(who))?.pauseStarts,
     async bind(who,task){
       if(!acceptedRuntimeSource(task,intake.sources))return undefined;
       return hooks.bind(who,task);
     },
     exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
-    reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,
+    reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,reviewCommand:operations.review,
     onTool(event){
-      writes=writes.then(async()=>{
-        if(!writeFailed&&await ledger.recordTool(owner,event.runId,event.externalId,event))hooks.onTool?.(event);
-      }).catch(()=>{writeFailed=true;});
+      writes.append(event.runId,async()=>{
+        if(await ledger.recordTool(owner,event.runId,event.externalId,event))notifyCommitted(hooks.onTool,event);
+      });
     },
     onUsage(event){
-      writes=writes.then(async()=>{
-        if(!writeFailed&&await ledger.recordUsage(owner,event.runId,event.externalId,event))hooks.onUsage?.(event);
-      }).catch(()=>{writeFailed=true;});
+      writes.append(event.runId,async()=>{
+        if(await ledger.recordUsage(owner,event.runId,event.externalId,event))notifyCommitted(hooks.onUsage,event);
+      },event.usdMicros!==undefined);
+    },
+    onTruncation(event){
+      writes.append(event.runId,async()=>{
+        await ledger.markOutputIncomplete(owner,event.runId,event.externalId);
+      });
     },
     onText(event){
-      // Preserve arrival order and drain writes before polling for terminal state.
-      writes=writes.then(async()=>{
-        if(writeFailed)return;
-        if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text))hooks.onText(event);
-      }).catch(()=>{writeFailed=true;});
+      writes.append(event.runId,async()=>{
+        if(await ledger.appendOutput(owner,event.runId,event.externalId,event.messageId,event.text)){
+          outputHints.publish(event.runId);notifyCommitted(hooks.onText,event);
+        }
+      });
     },
     retirementReceipt:handoffSource?async(receipt,actor)=>{
       if(!actor||receipt.workspace!==handoffSource.workspace||!await ledger.recordAcpRetirement(actor,{...receipt,sourceConfigurationRevision:handoffSource.configurationRevision}))
@@ -164,34 +204,60 @@ export function createPostgresRuntimeApp(options:Readonly<{
     }:undefined,
     async finalReceipt(run,externalId,status,actor){
       // Commit after earlier output writes, independently of which server next reads the task.
-      const persist=writes.then(async()=>{
-        if(writeFailed||!actor||actor.tenant!==owner.tenant||actor.actor!==owner.actor||
+      await writes.commit(run.runId,async()=>{
+        if(!actor||actor.tenant!==owner.tenant||actor.actor!==owner.actor||
           !await ledger.recordLocalFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
       });
-      writes=persist.catch(()=>{writeFailed=true;});
-      await persist;
+      outputHints.publish(run.runId);
       await hooks.finalReceipt?.(run,externalId,status,actor);
     },
   },clock);}
+  const stopping=new Map<string,Promise<void>>();
+  function dispatchStop(who:Principal,task:Task){
+    if(ending||task.driverId!==driverId||task.state!=='cancel_requested'||!task.externalId||
+      task.cancelPending!==1||stopping.has(task.id)||!acceptedRuntimeSource(task,intake.sources)||
+      !('localHandles' in backend)||!backend.localHandles().includes(task.externalId))return;
+    const operation=Promise.resolve().then(async()=>{
+      if(!ending)await worker.tick(who,task.id);
+    }).catch(()=>{/* The process that owns the handle will poll its durable stop. */})
+      .finally(()=>stopping.delete(task.id));
+    stopping.set(task.id,operation);
+  }
   let pumping:Promise<number>|undefined,closing:Promise<void>|undefined;
-  function pump(){
-    if(ending||writeFailed)return Promise.resolve(0);
-    notices.kick();
+  async function reconcileStops(){
+    if(!('localHandles' in backend))return 0;
+    const pending=await ledger.pendingLocalStops(owner,driverId,backend.localHandles());
+    for(const id of pending){
+      if(ending)break;
+      const task=await ledger.get(owner,id);
+      if(task&&(!host||await ledger.inWorkspace(owner,id)))dispatchStop(owner,task);
+    }
+    return pending.length;
+  }
+  function pump(loop?:{onDeferredFault:()=>void}){
+    if(ending)return Promise.resolve(0);
+    if(!writes.suspended)notices.kick();
     pumping??=(async()=>{
-      await writes;
+      if(writes.suspended)return reconcileStops();
+      await writes.accounting();
+      if(ending||writes.suspended)return 0;
       await handoff?.poll(owner);
       await queueHandoffReviews();
-      if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts)await handoff?.dispatch(owner);
+      if(dispatchApprovedHandoffs&&!(await controls?.read(owner))?.pauseStarts&&!writes.suspended)await handoff?.dispatch(owner);
       let count=0;
       const canStart=acceptsNewRun()&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!await primaryCoolingDown()&&!(await controls?.read(owner))?.pauseStarts;
       // Local stdio handles never belong to a sibling. Hosted drivers retain their recovery lookup.
       const localHandles='localHandles' in backend?backend.localHandles():undefined;
-      for(const {tenant,actor,id,starts} of await ledger.due(driverId,16,canStart,{owner,localHandles,enrollment:options.hooks?.selectedEnrollment})){
-        if(ending||writeFailed)break;
+      for(const {tenant,actor,id,starts,expire} of await ledger.nextBatch(driverId,16,canStart,{owner,localHandles,enrollment:options.hooks?.selectedEnrollment})){
+        if(starts)await writes.accounting();
+        if(ending||writes.suspended)break;
+        if(expire){await ledger.expireApproval({tenant,actor},id);++count;continue;}
         if(starts&&(!acceptsNewRun()||await primaryCoolingDown()||(await controls?.read({tenant,actor}))?.pauseStarts||
           !canStartLocalExecution(options.localExecutionAvailable,{tenant,actor})))continue;
-        await worker.tick({tenant,actor},id);
-        await writes;
+        const scope={tenant,actor};
+        if('pending' in backend&&backend.pending(scope,id))continue;
+        if(starts&&registration&&loop&&'dispatch' in backend)await backend.dispatch(scope,id,loop.onDeferredFault);
+        else await worker.tick(scope,id);
         ++count;
       }
       return count;
@@ -199,10 +265,10 @@ export function createPostgresRuntimeApp(options:Readonly<{
     return pumping;
   }
   function close(){
-    ending=true;acpCatalog?.close();manualHandoff?.close();readApprovals?.close();
+    ending=true;acpCatalog?.close();manualHandoff?.close();readApprovals?.close();operations.close();
     return closing??=(async()=>{
       const noticeClose=notices.close();
-      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await writes;await noticeClose;}
+      try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await Promise.all(stopping.values());await writes.drain();await noticeClose;}
     })();
   }
   return Object.freeze({app,pump,close,startHandoff});

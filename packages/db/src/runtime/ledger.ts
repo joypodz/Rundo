@@ -4,6 +4,10 @@ import {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1} from '@ru
 export {fallbackLaunchDigest} from './fallback-launch.ts';
 import {fallbackLaunchDigest,sqliteFallbackLaunches,type FallbackRegistrationCheck} from './fallback-launch.ts';
 import {sqliteFallbackConsentRecords} from './fallback-consent.ts';
+import type {AcpRefusal} from '@rundo/protocol/execution';
+import {localPromptMigration,localPrompts,type PromptHost} from './local-prompts.ts';
+import {indexWebSubject,installWorkIndex,workRows} from './work-index.ts';
+import {permitsFirstPrompt,scheduleBatch} from '@rundo/core';
 import {ruleEnrollmentMigration,runnableRulesSql} from './rule-enrollment.ts';
 import {planScopeEvidence} from './plan-scope-evidence.ts';
 import {repeatedFailureSql,retryCandidatesSql,verifiedFailurePair} from './repeated-failure.ts';
@@ -13,25 +17,24 @@ import type {AcpSelectionV1} from '@rundo/protocol/acp-selection';
 import {unsentAcpLoginSql,acpSelectionMigration,noUnattachedAcpSelectionSql,runnableAcpSelectionSql,directLocalAcp,sealAcpSelection,explicitStartDigest,readSelectedClaim,type AcpEnrollment} from './acp-selection.ts';
 import {feishuReviewsMigration} from './feishu-followup-reviews.ts';
 import {sqliteRuntimeMemoryMigration} from '../schema/memory-ddl.ts';
-import {initialPromptWithRules,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
-import {acpLoginRequiredSummary,RemoteStatus} from '@rundo/protocol/execution';
+import {checkedInitialPrompt,ownerGlobalRuleScope,permitsSessionTool,type SessionNode,type HandoffPort,type HandoffPlan,type HandoffRetirement} from '@rundo/core';
+import {acpLoginRequiredSummary,outputRetention,RemoteStatus} from '@rundo/protocol/execution';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
+import type {AgentChoice,ApprovalDecision,Inbound,Principal,RunState} from '@rundo/protocol';
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
-import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
 const error=()=>Error('任务状态未确认');
 const recoverMs=2000;
 const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
-const outputBytes=32_000;
-const outputFrames=128;
+const {maxBytes:outputBytes,maxFrames:outputFrames}=outputRetention;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';webBodyLength?:number;applyMemories?:boolean;agentChoice?:AgentChoice;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -92,10 +95,13 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   readonly #db:DatabaseSync;
   readonly #clock:()=>number;
   readonly #wake?:()=>void;
+  readonly #prompts:ReturnType<typeof localPrompts>;
+  // A local seek cursor is only a fairness hint. Poll claims and stop intent stay durable.
+  readonly #pollAfter=new Map<string,{retry:number;id:string}>();
   readonly #ruleHost?:Readonly<Principal&AcpEnrollment>;
   readonly #slackRules?:Readonly<{slot:SlackRuleSlot;registration:string;current:()=>boolean}>;
   constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void,ruleHost?:Readonly<Principal&AcpEnrollment>,
-    slackRules?:Readonly<{slot:SlackRuleSlot;current:()=>boolean}>){
+    slackRules?:Readonly<{slot:SlackRuleSlot;current:()=>boolean}>,promptHost?:PromptHost){
     if(slackRules){
       const {slot,current}=slackRules;
       if(!ruleHost||slot.tenant!==ruleHost.tenant||slot.actor!==ruleHost.actor||slot.workspace!==ruleHost.workspace||
@@ -125,6 +131,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       task_id TEXT PRIMARY KEY REFERENCES runtime_tasks(id) ON DELETE CASCADE, input_digest TEXT NOT NULL
     ) WITHOUT ROWID;
     ${ruleEnrollmentMigration}
+    ${localPromptMigration}
     CREATE TABLE IF NOT EXISTS runtime_approvals(
       id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
     ) WITHOUT ROWID;
@@ -133,6 +140,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
     );
     INSERT OR IGNORE INTO runtime_clock VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS runtime_incomplete_output(
+      task_id TEXT NOT NULL REFERENCES runtime_tasks(id) ON DELETE CASCADE,
+      external_id TEXT NOT NULL, PRIMARY KEY(task_id,external_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_output(
       task_id TEXT NOT NULL,seq INTEGER NOT NULL,external_id TEXT NOT NULL,
       message_id TEXT NOT NULL,body TEXT NOT NULL,size INTEGER NOT NULL,
@@ -184,6 +195,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       at INTEGER NOT NULL,PRIMARY KEY(task_id,seq),
       UNIQUE(task_id,kind,state),FOREIGN KEY(task_id) REFERENCES runtime_tasks(id) ON DELETE CASCADE
     ) WITHOUT ROWID;`);
+    this.#prompts=localPrompts(db,promptHost);
+    installWorkIndex(db);
     // Record only durable transitions, atomically with the update that established the evidence.
     // Existing rows are not backfilled with invented timestamps.
     db.exec(`DROP TRIGGER IF EXISTS runtime_timeline_output_first;
@@ -320,7 +333,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_followups'").get()&&
         this.#db.prepare('SELECT 1 FROM runtime_followups WHERE task_id=? LIMIT 1').get(id))return;
       const task=this.get(who,id),pin=task&&this.#selectedClaim(who,task);
-      if(!task||!pin||pin.selection.configurationRevision!==proof.configurationRevision)return;
+      if(!task||!pin||pin.selection.permission==='full'||pin.selection.effort?.value==='persistent'||
+        pin.selection.configurationRevision!==proof.configurationRevision)return;
       return {kind:'ready',proof,text:task.text,selection:pin.selection};
   }
   createPendingAcpRetry(who:Principal,id:string,enrollment:AcpEnrollment,review:AcpRetryReview){
@@ -584,10 +598,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return Number(row.watermark);
   }
   webReceipt(who:Principal,messageId:string,driverId:string){
+    const workspace=this.#prompts.host?.workspace;
     return this.#db.prepare(`SELECT id FROM runtime_tasks
       WHERE tenant=? AND actor=? AND channel='web' AND installation='runtime'
-        AND thread='direct' AND message_id=? AND driver_id=?`)
-      .get(who.tenant,who.actor,messageId,driverId)?.id as string|undefined;
+        AND thread='direct' AND message_id=? AND driver_id=?
+        ${workspace?'AND EXISTS(SELECT 1 FROM runtime_session_nodes n WHERE n.task_id=runtime_tasks.id AND n.workspace=?)':''}`)
+      .get(who.tenant,who.actor,messageId,driverId,...(workspace?[workspace]:[]))?.id as string|undefined;
   }
   get(who:Principal,id:string){
     const row=this.#db.prepare('SELECT '+phaseFields+' FROM runtime_tasks WHERE '+ownerFilter).get(...whoKey(who,id));
@@ -623,13 +639,17 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   }
   #createTask(who:Principal,event:Inbound,driverId:string,ttl:number,session:SessionSpec,privateInput?:Readonly<{rawText:string;inputDigest:string;registration:string}>){
       const parent='parent' in session?session.parent:undefined;
-      const workspace='parent' in session?session.parent.workspace:session.workspace;
+      const workspace='parent' in session?session.parent.workspace:
+        driverId==='local-acp'&&session.workspace==='default'&&this.#prompts.host?this.#prompts.host.workspace:session.workspace;
       const mode='parent' in session?'orchestrate':session.mode;
       const withMemories=!('parent' in session)&&session.applyMemories===true;
       if(Boolean(privateInput)!==(driverId===privateSlackRuleDriver))throw error();
       if(withMemories&&!privateInput&&(event.channel!=='web'||event.installation!=='runtime'||event.thread!=='direct'))throw error();
       const sealed='parent' in session?undefined:sealAcpSelection(session.acpSelection,driverId,event,mode);
       const binding=sealed?.json;
+      const agentChoice='parent' in session?undefined:session.agentChoice;
+      if(agentChoice&&(!directLocalAcp(driverId,event)||mode!=='direct'||sealed&&sealed.revision!==agentChoice.revision))throw error();
+      const target=agentChoice&&this.#prompts.profile(agentChoice);
       const memoryInput=privateInput?.inputDigest??(withMemories?hash(['memory-input',workspace,event.text]):null);
       const old=this.#db.prepare(`SELECT id,actor,text,driver_id AS driverId FROM runtime_tasks
         WHERE tenant=? AND channel=? AND installation=? AND thread=? AND message_id=?`)
@@ -643,15 +663,16 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
           (node?(node.workspace!==workspace||node.mode!==mode||node.parentId!==(parent?.id??null)):
             (parent||workspace!=='default'||mode!=='direct')))throw error();
         const task=this.get(who,String(old.id))!;
-        if(JSON.stringify(this.#selectedClaim(who,task)?.selection)!==binding)throw error();
+        const chosen=this.agentTarget(who,task.id);
+        if(chosen?.id!==agentChoice?.id||chosen?.revision!==agentChoice?.revision||
+          JSON.stringify(this.#selectedClaim(who,task)?.selection)!==binding)throw error();
         if(privateInput&&!this.#privateSlackView(who,task))throw error();
         return {task,duplicate:true};
       }
       const id=randomUUID(),holdId=randomUUID();
       // Snapshot owner-authored preferences in the same transaction as the durable receipt.
-      const text=withMemories?initialPromptWithRules(event.text,
+      const text=withMemories?checkedInitialPrompt(event.text,
         this.listMemoryRules(who,ownerGlobalRuleScope),this.listMemoryRules(who,workspace)):event.text;
-      if(withMemories&&Buffer.byteLength(text)>12_000)throw error();
       this.#db.prepare(`INSERT INTO runtime_tasks
         (id,tenant,actor,channel,installation,thread,message_id,text,driver_id,state)
         VALUES(?,?,?,?,?,?,?,?,?,'queued')`).run(id,who.tenant,who.actor,event.channel,event.installation,event.thread,
@@ -666,12 +687,15 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         const pinned=!empty&&h?.tenant===who.tenant&&h.actor===who.actor&&h.workspace===workspace&&(driverId==='local-acp'||Boolean(privateInput));
         // No rules indeed existed, or record the enrollment at creation. Never infer a historical pin on replay.
         if(empty||pinned)this.#db.prepare('INSERT INTO runtime_rule_enrollments(task_id,empty_snapshot,workspace,revision) VALUES(?,?,?,?)')
-          .run(id,Number(empty),pinned?workspace:null,pinned?h.configurationRevision:null);
+          .run(id,Number(empty),pinned?workspace:null,pinned?target?.revision??h.configurationRevision:null);
       }
       if(privateInput)this.#db.prepare('INSERT INTO runtime_private_slack_rules(task_id,raw_text,registration,input_digest) VALUES(?,?,?,?)')
         .run(id,privateInput.rawText,privateInput.registration,privateInput.inputDigest);
       this.#db.prepare('INSERT INTO runtime_session_nodes VALUES(?,?,?,?,?,?)').run(id,parent?.rootId??id,parent?.id??null,workspace,mode,parent?parent.depth+1:0);
+      if(!('parent' in session)&&this.#prompts.host&&directLocalAcp(driverId,event)&&session.webBodyLength)
+        indexWebSubject(this.#db,id,text,event.text,session.webBodyLength);
       const now=this.#now();
+      if(driverId==='local-acp'&&(!binding||agentChoice))this.#prompts.seal(who,id,workspace,agentChoice);
       const digest=binding?explicitStartDigest(who,id,text,workspace,holdId,now+ttl,binding):
         this.#ordinaryDigest(who,id,driverId,text,holdId,workspace,mode,parent?.id??null,now+ttl);
       if(sealed)this.#db.prepare('INSERT INTO runtime_acp_selections(task_id,revision,binding) VALUES(?,?,?)').run(id,sealed.revision,sealed.json);
@@ -680,10 +704,17 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
   }
-  #ordinaryDigest(who:Principal,id:string,driver:string,text:string,gate:string,workspace:string,mode:string,parent:string|null,deadline?:number){
+  #ordinaryDigest(who:Principal,id:string,driver:string,text:string,gate:string,workspace:string,mode:string,parent:string|null,deadline:number){
     const fields:unknown[]=['start',who.tenant,who.actor,id,driver,text,gate,workspace,mode,parent];
     const pin=this.#db.prepare('SELECT revision FROM runtime_rule_enrollments WHERE task_id=? AND empty_snapshot=0').get(id);
     if(pin)fields.push('physical-rules/v1',pin.revision);
+    const registration=this.#prompts.get(id);
+    if(registration){
+      if(registration.agentId)fields.push('named-agent/v1',registration.agentId,registration.label);
+      const origin=this.#db.prepare('SELECT channel,installation,thread,message_id FROM runtime_tasks WHERE id=?').get(id);
+      if(!origin||!deadline||workspace!==registration.workspace)throw error();
+      fields.push('registered-prompt/v1',registration.configurationRevision,deadline,origin.channel,origin.installation,origin.thread,origin.message_id);
+    }
     if(driver===privateSlackRuleDriver){
       const original=this.#db.prepare('SELECT registration,input_digest FROM runtime_private_slack_rules WHERE task_id=?').get(id);
       if(!original||!pin||!deadline)throw error();
@@ -745,7 +776,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const gate=task.approval;
     if(gate&&node&&node.parentId===null&&node.mode==='direct'&&
       !this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(task.id)&&
-      gate.actionDigest!==this.#ordinaryDigest(who,task.id,task.driverId,task.text,gate.id,node.workspace,node.mode,null))throw error();
+      gate.actionDigest!==this.#ordinaryDigest(who,task.id,task.driverId,task.text,gate.id,node.workspace,node.mode,null,gate.expiresAt))throw error();
   }
   acpSelectionForReview(who:Principal,id:string){
     const task=this.get(who,id);
@@ -753,24 +784,33 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   }
   sessionNode(who:Principal,id:string){
     const row=this.#db.prepare(`SELECT t.id,t.tenant,t.actor AS owner,
-      (t.state='running' AND t.cancel_pending=0) AS active,n.root_id AS rootId,
+      (t.state='running' AND t.cancel_pending=0 AND NOT EXISTS(
+        SELECT 1 FROM runtime_final_receipts f WHERE f.task_id=t.id AND f.external_id=t.external_id)) AS active,n.root_id AS rootId,
       n.parent_id AS parentId,n.workspace,n.mode,n.depth
       FROM runtime_tasks t JOIN runtime_session_nodes n ON t.id=n.task_id
       WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     return row?{...row,active:row.active===1} as unknown as SessionNode:undefined;
   }
+  /** A single read snapshot for a caller, up to eight selected descendants and
+   * their parents. Depth two is the policy limit. Never load prompts or output. */
+  sessionSnapshot(who:Principal,source:string,ids:readonly string[]=[]){
+    if(ids.length>8)throw error();
+    const keys=[source,...ids];
+    const rows=this.#db.prepare(`WITH desired(id) AS (VALUES ${keys.map(()=>'(?)').join(',')})
+      SELECT t.id,t.tenant,t.actor AS owner,t.state,t.cancel_pending AS cancelled,
+        n.root_id AS rootId,n.parent_id AS parentId,n.workspace,n.mode,n.depth,
+        EXISTS(SELECT 1 FROM runtime_final_receipts f WHERE f.task_id=t.id AND f.external_id=t.external_id) AS ending
+      FROM runtime_tasks t JOIN runtime_session_nodes n ON t.id=n.task_id
+      WHERE t.tenant=? AND t.actor=? AND t.id IN
+        (SELECT id FROM desired UNION SELECT parent_id FROM runtime_session_nodes WHERE task_id IN (SELECT id FROM desired))`)
+      .all(...keys,who.tenant,who.actor) as unknown as Array<Omit<SessionNode,'active'>&{state:RunState;cancelled:number;ending:number}>;
+    return new Map(rows.map(row=>[row.id,{...row,active:row.state==='running'&&!row.cancelled&&!row.ending}]));
+  }
   inbox(who:Principal,driverId:string,sources:RuntimeExternalSources={},handoffOnly=false){
-    return this.#db.prepare(`SELECT t.id,t.state,t.channel,t.cancel_pending AS cancelPending,a.state AS approvalState
-      FROM runtime_tasks t JOIN runtime_approvals a ON t.id=a.task_id
-      WHERE t.tenant=? AND t.actor=? AND t.driver_id=? AND
-        ((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=?) OR
-          (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?))
-      ${handoffOnly?`AND ${handoffInboxFilter('runtime_')}`:''}
-      ORDER BY CASE WHEN t.state='queued' AND a.state='pending' THEN 0
-        WHEN t.state IN ('queued','submitting','running','cancel_requested') THEN 1 ELSE 2 END,
-        a.expires_at DESC,t.id LIMIT 64`).all(who.tenant,who.actor,driverId,sources.slack??null,sources.feishu??null,sources.telegram??null) as unknown as Array<{
-          id:string;state:RunState;channel:string;cancelPending:number;approvalState:Approval['state'];
-        }>;
+    return workRows(this.#db,who,driverId,sources,handoffOnly,this.#prompts.host?.workspace);
+  }
+  desktopActivity(who:Principal,workspace:string,driverId:string){
+    return workRows(this.#db,who,driverId,{},false,workspace,true);
   }
   sessionTree(who:Principal,id:string){
     const root=this.sessionNode(who,id);
@@ -857,7 +897,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     const plan=this.plan(who,id);
     if(!plan||plan.state!=='confirmed'||plan.digest!==hash(['plan',who.tenant,who.actor,id,workspace,plan.revision,plan.steps]))return false;
     return planScopeEvidence(this.#db,who,id,workspace,sourceRevision,plan,this.#clock(),
-      (taskId,text,gate,parent,digest)=>digest===this.#ordinaryDigest(who,taskId,'local-acp',text,gate,workspace,'orchestrate',parent));
+      (taskId,text,gate,parent,digest,expiresAt)=>digest===this.#ordinaryDigest(who,taskId,'local-acp',text,gate,workspace,'orchestrate',parent,expiresAt));
   }
   recordPlanScopeAssessment(who:Principal,id:string,workspace:string,revision:number,digest:string){
     return this.#tx(()=>{
@@ -961,10 +1001,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       })
     });
   }
-  decideApproval(who:Principal,id:string,decision:ApprovalDecision){
+  decideApproval(who:Principal,id:string,decision:ApprovalDecision&{confirmAccess?:'full'}){
     return this.#decideApproval(who,id,decision);
   }
-  #decideApproval(who:Principal,id:string,decision:ApprovalDecision,record?:(fresh:boolean,now:number)=>void,special=false){
+  #decideApproval(who:Principal,id:string,decision:ApprovalDecision&{confirmAccess?:'full'},record?:(fresh:boolean,now:number)=>void,special=false){
     let changed=false;
     const result=this.#tx(()=>{
       const task=this.get(who,id);
@@ -977,7 +1017,17 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         if(!view||decision.decision==='approve'&&gate.state==='pending'&&!view.canApprove)throw error();}
       const target=decision.decision==='approve'?'approved':'rejected';
       if(gate.state==='pending'&&target==='approved'&&this.privateRulePin(who,id)===null)throw error();
-      if(target==='approved')this.#selectedClaim(who,task);
+      if(target==='approved'){
+        const selected=this.#selectedClaim(who,task);
+        if((selected?.selection.permission==='full')!==(decision.confirmAccess==='full'))throw error();
+        // A separate owner-only ledger may acknowledge the exact signed digest,
+        // but cannot claim a launch. A configured runtime must also match its pin.
+        if(this.#prompts.host&&gate.state==='pending'&&this.registrationUnavailable(who,id))throw error();
+        if(this.#prompts.host&&gate.state==='pending'&&selected){
+          const p=this.#prompts.get(id);
+          if((p?.configurationRevision??this.#prompts.host.configurationRevision)!==selected.selection.configurationRevision)throw error();
+        }
+      }
       if(gate.state===target){if(record)record(false,this.#now());return task;}
       if(gate.state!=='pending'||task.state!=='queued')throw error();
       const now=this.#now();
@@ -1000,7 +1050,8 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   expireApproval(who:Principal,id:string){
     return this.#tx(()=>{
       const row=this.get(who,id);
-      if(row?.state!=='queued'||row.approval?.state!=='pending'||row.approval.expiresAt>this.#now())return false;
+      if(row?.state!=='queued'||!row.approval||!['pending','approved'].includes(row.approval.state)||
+        row.approval.expiresAt>this.#now())return false;
       this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
       this.#db.prepare("UPDATE runtime_tasks SET state='cancelled' WHERE "+ownerFilter).run(...whoKey(who,id));
       this.#cancelDescendants(who,id);
@@ -1014,8 +1065,62 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       LEFT JOIN runtime_rule_enrollments p ON p.task_id=m.task_id WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
     if(!row||row.empty===1)return;
     const h=this.#ruleHost;
-    return h&&h.tenant===who.tenant&&h.actor===who.actor&&h.workspace===row.workspace&&h.configurationRevision===row.revision?
-      {workspace:h.workspace,configurationRevision:h.configurationRevision}:null;
+    if(!h||h.tenant!==who.tenant||h.actor!==who.actor||h.workspace!==row.workspace)return null;
+    if(h.configurationRevision===row.revision)return {workspace:h.workspace,configurationRevision:h.configurationRevision};
+    const p=this.#prompts.get(id);
+    return p?.agentId&&p.configurationRevision===row.revision&&this.#prompts.matches(who,p)?
+      {workspace:h.workspace,configurationRevision:p.configurationRevision}:null;
+  }
+  /** Never infer a new default when a historical named agent is missing. */
+  agentTarget(who:Principal,id:string){
+    const pin=this.#prompts.get(id);
+    if(!pin?.agentId||!pin.label||!this.sessionNode(who,id))return;
+    return Object.freeze({id:pin.agentId,label:pin.label,revision:pin.configurationRevision});
+  }
+  registrationUnavailable(who:Principal,id:string){
+    const p=this.#prompts.get(id);
+    const host=this.#prompts.host;
+    const valid=()=>host?.registered?.()??host?.current()??false;
+    if(p)return !this.#prompts.matches(who,p)||!valid();
+    // A migration must not bind a historical approval to whichever agent happens to be installed today.
+    if(this.#prompts.host){
+      const selected=this.#db.prepare(`SELECT s.revision FROM runtime_acp_selections s JOIN runtime_tasks t ON t.id=s.task_id
+        WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id));
+      if(selected)return selected.revision!==this.#prompts.host.configurationRevision||!valid();
+    }
+    return !!this.#prompts.host&&Boolean(this.#db.prepare(`SELECT 1 FROM runtime_tasks t WHERE t.tenant=? AND t.actor=?
+      AND t.id=? AND t.driver_id='local-acp' AND NOT EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=t.id)
+      AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)`).get(...whoKey(who,id)));
+  }
+  /** Consume both the rule snapshot and the physical registration in one transaction. */
+  consumeLocalPrompt(who:Principal,id:string,gate:string,digest:string,actual:AcpEnrollment){
+    return this.#tx(()=>{
+      const task=this.get(who,id),node=this.sessionNode(who,id),pin=this.#prompts.get(id);
+      const host=this.#prompts.host,approval=task?.approval;
+      if(!host||!task||!node||!approval||!pin||task.driverId!=='local-acp'||node.workspace!==pin.workspace||
+        !this.#prompts.matches(who,pin,actual)||this.#selectedClaim(who,task))return false;
+      const now=this.#now();
+      const parentLive=!node.parentId||this.sessionNode(who,node.parentId)?.active===true;
+      const approvedDigest=this.#ordinaryDigest(who,id,task.driverId,task.text,gate,node.workspace,node.mode,node.parentId,approval.expiresAt);
+      const ready=host.current()&&Boolean(this.#db.prepare(`SELECT 1 WHERE ${spendAllowsStartSql('?','?','?')}`)
+        .get(who.tenant,who.actor,Math.floor(now/utcDayMs)));
+      const allowed=permitsFirstPrompt({expected:{...host,configurationRevision:pin.configurationRevision},actual:{...who,...actual},now,state:task.state,
+        cancelled:task.cancelPending!==0,attached:task.externalId!==null,parentLive,approved:approval.state==='approved',
+        approvalMatches:approval.id===gate&&approval.actionDigest===digest&&digest===approvedDigest,promptSpent:pin.spent!==0,
+        ready,expiresAt:approval.expiresAt});
+      const rule=this.privateRulePin(who,id);
+      if(!allowed||rule===null||rule&&(rule.configurationRevision!==actual.configurationRevision||rule.workspace!==actual.workspace))return false;
+      if(rule&&this.#db.prepare('UPDATE runtime_rule_enrollments SET prompt_spent=1 WHERE task_id=? AND prompt_spent=0').run(id).changes!==1)return false;
+      if(!this.#prompts.spend(id))throw error();
+      return true;
+    });
+  }
+  refuseLocalPrompt(who:Principal,id:string,gate:string,digest:string,reason?:AcpRefusal){
+    return this.#tx(()=>{
+      if(!this.#prompts.refuse(who,id,gate,digest,reason))return false;
+      this.#cancelDescendants(who,id);
+      return true;
+    });
   }
   beginForEnrollment(who:Principal,id:string,actual:AcpEnrollment){
     return this.#begin(who,id,undefined,actual)===true;
@@ -1047,10 +1152,6 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return this.#tx(()=>{
       const now=this.#now(),task=this.get(who,id);
       if(task?.state!=='queued'||task.cancelPending!==0||task.approval?.state!=='approved'||special!==(task.driverId===privateSlackRuleDriver))return false;
-      if(special&&(!this.#privateSlackView(who,task)||!this.#slackRules?.current()))return false;
-      const node=this.sessionNode(who,id);
-      if(node?.parentId&&!this.sessionNode(who,node.parentId)?.active)return false;
-      if(this.plan(who,id)?.state==='pending')return false;
       // A recorded approval is not enough if it expires before the worker claims the task.
       if(task.approval.expiresAt<=now){
         this.#db.prepare("UPDATE runtime_approvals SET state='expired' WHERE task_id=?").run(id);
@@ -1058,6 +1159,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#cancelDescendants(who,id);
         return false;
       }
+      if(special&&(!this.#privateSlackView(who,task)||!this.#slackRules?.current()))return false;
+      const node=this.sessionNode(who,id);
+      if(node?.parentId&&!this.sessionNode(who,node.parentId)?.active)return false;
+      if(this.plan(who,id)?.state==='pending')return false;
       // This queue can store successors, but the current worker cannot enforce a pinned handoff grant.
       if(this.#db.prepare('SELECT 1 FROM runtime_handoffs WHERE successor_id=?').get(id))return false;
       const claim=this.#selectedClaim(who,task);
@@ -1066,6 +1171,10 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const pin=this.privateRulePin(who,id);
       if(pin===null||pin&&(actual?.workspace!==pin.workspace||actual.configurationRevision!==pin.configurationRevision))return false;
       if(special&&!pin)return false;
+      const local=this.#prompts.get(id);
+      if(local?(!actual||!this.#prompts.matches(who,local,actual)||local.spent!==0||!this.#prompts.host!.current()):
+        this.registrationUnavailable(who,id))return false;
+      if(local)this.#prompts.allowClaim(id,true);
       if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET start_permit=1 WHERE task_id=?').run(id);
       if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=1 WHERE task_id=?').run(id);
       const changed=this.#db.prepare(`UPDATE runtime_tasks SET state='submitting' WHERE ${ownerFilter}
@@ -1074,6 +1183,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         .run(...whoKey(who,id),Math.floor(now/utcDayMs)).changes===1;
       if(special)this.#db.prepare('UPDATE runtime_private_slack_rules SET start_permit=0 WHERE task_id=?').run(id);
       if(pin)this.#db.prepare('UPDATE runtime_rule_enrollments SET permit=0 WHERE task_id=?').run(id);
+      if(local)this.#prompts.allowClaim(id,false);
       if(!changed||!claim)return changed;
       const claimId=randomUUID();
       if(this.#db.prepare('UPDATE runtime_acp_selections SET claim_id=? WHERE task_id=? AND claim_id IS NULL')
@@ -1088,8 +1198,11 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return outputId.test(externalId)&&this.#attach(who,id,externalId,claimId);
   }
   failUnsentAcpLogin(who:Principal,id:string,approvalId:string,digest:string,claimId:string|null){
-    return this.#db.prepare(unsentAcpLoginSql('runtime_')).run({tenant:who.tenant,actor:who.actor,id,
-      gate:approvalId,digest,claim:claimId,summary:acpLoginRequiredSummary}).changes===1;
+    return this.#tx(()=>{
+      if(this.#prompts.get(id)?.spent)return false;
+      return this.#db.prepare(unsentAcpLoginSql('runtime_')).run({tenant:who.tenant,actor:who.actor,id,
+        gate:approvalId,digest,claim:claimId,summary:acpLoginRequiredSummary}).changes===1;
+    });
   }
   failUnsentSelectedAcp(who:Principal,id:string,claimId:string){
     return this.#db.prepare(`UPDATE runtime_tasks SET state=CASE WHEN cancel_pending=1 THEN 'cancelled' ELSE 'failed' END,
@@ -1105,11 +1218,20 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         task.approval?.state!=='approved'||task.approval.expiresAt<=now||node?.workspace!==enrollment.workspace)return false;
       const pin=this.#selectedClaim(who,task);
       if(!pin||pin.selection.configurationRevision!==enrollment.configurationRevision)return false;
+      const local=this.#prompts.get(id),rule=this.privateRulePin(who,id);
+      if(local&&(!this.#prompts.matches(who,local,enrollment)||local.spent!==0)||rule===null||
+        rule&&(rule.workspace!==enrollment.workspace||rule.configurationRevision!==enrollment.configurationRevision)||
+        this.#prompts.host&&(!this.#prompts.host.current()||this.registrationUnavailable(who,id)))return false;
       const ready=this.#db.prepare(`SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=? AND s.claim_id=?
         AND NOT EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=s.task_id)
         AND ${spendAllowsStartSql(':tenant',':actor',':day')}`).get({tenant:who.tenant,actor:who.actor,day:Math.floor(now/utcDayMs)},id,claimId);
       if(!ready)return false;
-      if(consumePrompt)this.#db.prepare('INSERT INTO runtime_acp_prompt_permits VALUES(?,?)').run(id,claimId);
+      if(consumePrompt){
+        // The model, optional private rule and named profile form one permit.
+        if(rule&&this.#db.prepare('UPDATE runtime_rule_enrollments SET prompt_spent=1 WHERE task_id=? AND prompt_spent=0').run(id).changes!==1)return false;
+        if(local&&!this.#prompts.spend(id))throw error();
+        this.#db.prepare('INSERT INTO runtime_acp_prompt_permits VALUES(?,?)').run(id,claimId);
+      }
       return true;
     });
   }
@@ -1120,6 +1242,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM runtime_local_prompts p WHERE p.task_id=runtime_tasks.id AND p.spent<>1)
       AND NOT EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id
         AND (? IS NULL OR h.claim_id<>? OR h.admitted=0))
       AND (? IS NULL OR EXISTS(SELECT 1 FROM runtime_handoff_launch_claims h WHERE h.successor_id=runtime_tasks.id))
@@ -1182,25 +1305,43 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   appendOutput(who:Principal,id:string,externalId:string,messageId:string,text:string){
     if(!outputId.test(externalId)||!outputId.test(messageId)||typeof text!=='string')return false;
     const size=Buffer.byteLength(text);
-    if(size===0||size>outputBytes)return false;
+    if(size===0)return false;
     return this.#tx(()=>{
       const task=this.get(who,id);
       // A first chunk can beat the start receipt. It stays hidden until the exact run is attached.
       if(!task||!((task.state==='submitting'&&task.externalId===null)||
         (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId)))return false;
+      if(this.#db.prepare('SELECT 1 FROM runtime_incomplete_output WHERE task_id=? AND external_id=?').get(id,externalId))return false;
       const previous=this.#db.prepare(`SELECT COALESCE(MAX(seq),0) AS cursor,
         COALESCE(SUM(size),0) AS bytes FROM runtime_output WHERE task_id=?`).get(id);
       const seq=Number(previous?.cursor)+1;
-      if(!Number.isSafeInteger(seq)||seq>outputFrames||Number(previous?.bytes)+size>outputBytes)return false;
+      if(!Number.isSafeInteger(seq)||seq>outputFrames||Number(previous?.bytes)+size>outputBytes||
+        !text.isWellFormed()||text.includes('\0')){
+        this.#db.prepare(`INSERT OR IGNORE INTO runtime_incomplete_output SELECT ?,?
+          WHERE (SELECT COUNT(*) FROM runtime_incomplete_output WHERE task_id=?)<4`).run(id,externalId,id);
+        return false;
+      }
       this.#db.prepare('INSERT INTO runtime_output VALUES(?,?,?,?,?,?)').run(id,seq,externalId,messageId,text,size);
       return true;
     });
+  }
+  markOutputIncomplete(who:Principal,id:string,externalId:string){
+    if(!outputId.test(externalId))return false;
+    return this.#db.prepare(`INSERT OR IGNORE INTO runtime_incomplete_output
+      SELECT t.id,? FROM runtime_tasks t WHERE t.tenant=? AND t.actor=? AND t.id=?
+      AND ((t.state='submitting' AND t.external_id IS NULL) OR (t.state IN ('running','cancel_requested') AND t.external_id=?))
+      AND (SELECT COUNT(*) FROM runtime_incomplete_output WHERE task_id=t.id)<4`)
+      .run(externalId,...whoKey(who,id),externalId).changes===1;
+  }
+  outputIncomplete(who:Principal,id:string){
+    return Boolean(this.#db.prepare(`SELECT 1 FROM runtime_tasks t JOIN runtime_incomplete_output f
+      ON f.task_id=t.id AND f.external_id=t.external_id WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id)));
   }
   readOutput(who:Principal,id:string,after:number){
     if(!Number.isSafeInteger(after)||after<0||after>outputFrames)throw error();
     return this.#db.prepare(`SELECT o.seq,o.message_id AS messageId,o.body AS text
       FROM runtime_tasks t JOIN runtime_output o ON o.task_id=t.id AND o.external_id=t.external_id
-      WHERE t.tenant=? AND t.actor=? AND t.id=? AND o.seq>? ORDER BY o.seq LIMIT 32`)
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND o.seq>? ORDER BY o.seq LIMIT ${outputRetention.pageSize}`)
       .all(...whoKey(who,id),after) as unknown as Array<{seq:number;messageId:string;text:string}>;
   }
   recordFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
@@ -1215,8 +1356,18 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       const old=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,externalId);
       if(old)return old.status===normalized;
       this.#db.prepare('INSERT INTO runtime_final_receipts VALUES(?,?,?)').run(id,externalId,normalized);
+      // Losing authority cannot wait for a later poll to project the receipt.
+      if(task.externalId===externalId)this.#cancelDescendants(who,id);
       return true;
     });
+  }
+  // A read-only scheduling hint. Positive final receipts and stops still
+  // require the ordinary, transactional owner and handle checks.
+  localObservation(who:Principal,id:string){
+    return this.#db.prepare(`SELECT t.state,t.cancel_pending AS cancelPending,t.external_id AS externalId,
+      EXISTS(SELECT 1 FROM runtime_final_receipts r WHERE r.task_id=t.id AND r.external_id=t.external_id) AS hasFinal
+      FROM runtime_tasks t WHERE t.tenant=? AND t.actor=? AND t.id=?`).get(...whoKey(who,id)) as
+      {state:RunState;cancelPending:number;externalId:string|null;hasFinal:number}|undefined;
   }
   applyFinal(who:Principal,id:string){
     return this.#tx(()=>{
@@ -1232,22 +1383,85 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     });
   }
   due(driverId:string,limit=16,acceptsNewRun=true,enrollment?:AcpEnrollment){
+    return this.nextBatch(driverId,limit,acceptsNewRun,enrollment).map(({id,tenant,actor,starts})=>({id,tenant,actor,starts}));
+  }
+  nextBatch(driverId:string,limit=16,acceptsNewRun=true,enrollment?:AcpEnrollment){
     if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw error();
     const now=this.#now();
     const special=driverId===privateSlackRuleDriver;
     if(special&&!this.#slackRules)return [];
-    // Select only claimable work. Pending approvals stay out of the pump until their deadline.
-    return this.#db.prepare(`SELECT t.id,t.tenant,t.actor,
-        (t.state='queued' AND a.state='approved' AND a.expires_at>?) AS starts FROM runtime_tasks t
-      JOIN runtime_approvals a ON a.task_id=t.id
-      WHERE t.driver_id=? ${special?'AND EXISTS(SELECT 1 FROM runtime_private_slack_rules p WHERE p.task_id=t.id AND p.registration=?)':''} AND (
-        (t.state='queued' AND ((a.state='approved' AND ((?=1 AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
-          AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
-          AND ${runnableAcpSelectionSql('runtime_')} AND ${runnableRulesSql}
-          AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}) OR a.expires_at<=?)) OR
-          (a.state='pending' AND a.expires_at<=?))) OR
-        (t.state IN ('submitting','running','cancel_requested') AND t.retry_at<=? AND ${notUnattachedHandoffSql('runtime_','t')} AND ${noUnattachedAcpSelectionSql('runtime_','t')})
-      ) ORDER BY starts,t.retry_at,t.id LIMIT ?`).all(now,driverId,...(special?[this.#slackRules!.registration]:[]),Number(acceptsNewRun),Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,this.#ruleHost?.tenant??null,this.#ruleHost?.actor??null,this.#ruleHost?.workspace??null,this.#ruleHost?.configurationRevision??null,now,now,now,limit) as unknown as Array<Principal&{id:string;starts:number}>;
+    // Seek each hot lane independently. LIMIT follows all eligibility checks.
+    // Re-read authoritative rows even when an index entry is present.
+    type Job=Principal&{id:string;starts:number};
+    const host=this.#prompts.host;
+    const base=`CROSS JOIN runtime_tasks t ON t.id=w.task_id AND t.driver_id=w.driver_id AND t.tenant=w.tenant AND t.actor=w.actor
+      CROSS JOIN runtime_approvals a ON a.task_id=t.id
+      WHERE w.driver_id=? ${special?'AND EXISTS(SELECT 1 FROM runtime_private_slack_rules p WHERE p.task_id=t.id AND p.registration=?)':''}`;
+    const params=[driverId,...(special?[this.#slackRules!.registration]:[])];
+    const after=this.#pollAfter.get(driverId);
+    const poll=(side:'>'|'<='|undefined,take:number)=>this.#db.prepare(`SELECT t.id,t.tenant,t.actor,0 AS starts,w.retry_at AS retry
+      FROM runtime_work_index w INDEXED BY runtime_work_control
+      ${base} AND w.lane=0 AND w.retry_at<=? AND t.retry_at=w.retry_at
+      ${side?`AND (w.retry_at,w.task_id)${side}(?,?)`:''}
+      AND t.state IN ('submitting','running','cancel_requested') AND ${notUnattachedHandoffSql('runtime_','t')}
+      AND ${noUnattachedAcpSelectionSql('runtime_','t')} ORDER BY w.retry_at,w.task_id LIMIT ?`)
+      .all(...params,now,...(after?[after.retry,after.id]:[]),take) as unknown as (Job&{retry:number})[];
+    const live=poll(after?'>':undefined,limit);
+    if(after&&live.length<limit)live.push(...poll('<=',limit-live.length));
+    const queued=(index:'expiry'|'due'|'registration')=>`FROM runtime_work_index w INDEXED BY runtime_work_${index} ${base} AND w.lane IN (1,2)
+      AND t.state='queued' AND a.expires_at=w.expires_at`;
+    const expired=this.#db.prepare(`SELECT t.id,t.tenant,t.actor,0 AS starts ${queued('expiry')}
+      AND a.state IN ('pending','approved') AND w.expires_at<=? ORDER BY w.expires_at,w.task_id LIMIT ?`)
+      .all(...params,now,limit) as unknown as Job[];
+    const batch=(ready:Job[])=>{
+      const jobs=scheduleBatch<Job>(limit,live,expired,ready);
+      const last=live.findLast(job=>jobs.includes(job));
+      if(last&&(live.length===limit||last!==live.at(-1)))this.#pollAfter.set(driverId,{retry:last.retry,id:last.id});
+      else this.#pollAfter.delete(driverId);
+      // Expiry is independent of launch capacity, registration health and driver availability.
+      return jobs.map(job=>({id:job.id,tenant:job.tenant,actor:job.actor,starts:job.starts,expire:expired.includes(job)}));
+    };
+    if(!acceptsNewRun)return batch([]);
+    const registered=host&&driverId==='local-acp'?host:undefined;
+    if(registered&&!this.#db.prepare(`SELECT 1 WHERE ${spendAllowsStartSql('?','?','?')}`)
+      .get(registered.tenant,registered.actor,Math.floor(now/utcDayMs)))return batch([]);
+    const registration=host?`AND (t.driver_id<>'local-acp' OR EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=t.id)
+      OR (t.tenant=? AND t.actor=? AND EXISTS(SELECT 1 FROM runtime_local_prompts p
+        WHERE p.task_id=t.id AND p.workspace=? AND p.revision=? AND p.spent=0)))`:
+      `AND NOT EXISTS(SELECT 1 FROM runtime_local_prompts p WHERE p.task_id=t.id)`;
+    const profiles=registered?.profiles.length?this.#prompts.availableRevisions():[];
+    const alternative=profiles.length?` OR (t.driver_id='local-acp' AND t.tenant=? AND t.actor=? AND
+      EXISTS(SELECT 1 FROM runtime_local_prompts z JOIN runtime_agent_targets b ON b.task_id=z.task_id
+        WHERE z.task_id=t.id AND z.workspace=? AND z.spent=0 AND z.revision IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS(SELECT 1 FROM runtime_acp_selections sel WHERE sel.task_id=t.id AND sel.revision<>z.revision)
+        AND (NOT EXISTS(SELECT 1 FROM runtime_memory_submission m WHERE m.task_id=t.id) OR
+          EXISTS(SELECT 1 FROM runtime_rule_enrollments r WHERE r.task_id=t.id AND
+            (r.empty_snapshot=1 OR (?=1 AND r.revision=z.revision AND r.workspace=z.workspace))))))`:'';
+    // One ordered seek per current registration (at most eight), with an explicit
+    // recheck of every admission condition. Do not scan or sort stale registrations.
+    const find=this.#db.prepare(`SELECT t.id,t.tenant,t.actor,1 AS starts,w.expires_at AS deadline
+      ${queued(registered?'registration':'due')}
+      AND w.lane=2 ${registered?'AND w.revision=? AND w.tenant=? AND w.actor=?':''}
+      AND w.expires_at>? AND a.state='approved' AND t.cancel_pending=0
+      AND NOT EXISTS(SELECT 1 FROM runtime_plan_drafts p WHERE p.task_id=t.id AND p.state='pending')
+      AND NOT EXISTS(SELECT 1 FROM runtime_session_nodes n WHERE n.task_id=t.id AND n.parent_id IS NOT NULL AND NOT EXISTS(
+        SELECT 1 FROM runtime_tasks parent WHERE parent.id=n.parent_id AND parent.tenant=t.tenant AND parent.actor=t.actor
+          AND parent.state='running' AND parent.cancel_pending=0 AND NOT EXISTS(
+            SELECT 1 FROM runtime_final_receipts f WHERE f.task_id=parent.id AND f.external_id=parent.external_id)))
+      AND ${spendAllowsStartSql('t.tenant','t.actor','?')}
+      AND NOT EXISTS(SELECT 1 FROM runtime_handoffs h WHERE h.successor_id=t.id)
+      AND ((${runnableAcpSelectionSql('runtime_')} AND ${runnableRulesSql} ${registration}
+        AND NOT EXISTS(SELECT 1 FROM runtime_agent_targets b WHERE b.task_id=t.id)) ${alternative})
+      AND ${handoffWorkspaceFreeSql('runtime_',true,'t')}
+      ORDER BY w.expires_at,w.task_id LIMIT ?`);
+    const query=(revision?:string)=>find.all(...params,...(registered?[revision!,registered.tenant,registered.actor]:[]),
+        now,Math.floor(now/utcDayMs),enrollment?.configurationRevision??null,enrollment?.workspace??null,
+        this.#ruleHost?.tenant??null,this.#ruleHost?.actor??null,this.#ruleHost?.workspace??null,this.#ruleHost?.configurationRevision??null,
+        ...(host?[host.tenant,host.actor,host.workspace,host.configurationRevision]:[]),
+        ...(host&&profiles.length?[host.tenant,host.actor,host.workspace,JSON.stringify(profiles),Number(!!this.#ruleHost)]:[]),limit) as unknown as (Job&{deadline:number})[];
+    const ready=registered?[...new Set([registered.configurationRevision,...profiles])].flatMap(query)
+      .sort((a,b)=>a.deadline-b.deadline||(a.id<b.id?-1:a.id===b.id?0:1)):query();
+    return batch(ready);
   }
   claimRecoveryProbe(who:Principal,id:string){
     const now=this.#now();

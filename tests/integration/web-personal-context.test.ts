@@ -1,0 +1,102 @@
+import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import {expect,it} from 'vitest';
+import {listenRuntimeLoopback} from '../../apps/server/src/runtime/loopback.ts';
+import {firstTurnBudget,initialPromptWithRules} from '../../packages/core/src/session/initial-rules.ts';
+import {directoryLab} from '../helpers/runtime-proof/directory.ts';
+
+const global={body:'🌿 private global "quote" \\ 中文'};
+const project={body:'🔏 private local\n"双引号"'};
+const title='🚲 核对本周回归范围';
+const text=title+'\nprivate second paragraph';
+const activity='/activity?lane=attention';
+it('computes the UTF-8 budget without exposing rule contents or naming a task from the prefix or second line',async()=>{
+  const lab=await directoryLab(),s=await lab.start({...lab.config,memories:true});
+  try{
+    expect((await s.call('/memories/global',global)).status).toBe(201);
+    expect((await s.call('/memories',project)).status).toBe(201);
+    const prefix=initialPromptWithRules('',[global],[project]),budget=firstTurnBudget([global],[project]);
+    expect(budget).toEqual({global:1,project:1,limit:12000,remaining:12000-Buffer.byteLength(prefix),reserved:Buffer.byteLength(prefix)});
+    expect((await s.get('')).budget).toEqual(budget);
+    const request={messageId:randomUUID(),text};
+    const accepted=await s.call('',request);
+    expect(accepted.status).toBe(201);
+    const id=(await accepted.json()).task.id;
+    expect((await s.get('/'+id)).task.promptReview.text).toBe(prefix+text);
+    const unnamed=await s.get(activity);
+    expect(unnamed.items[0]).not.toHaveProperty('title');
+    expect(JSON.stringify([unnamed,await s.get(''),s.runtime.desktopActivity?.()])).not.toMatch(/private|核对/);
+    const named=await s.get(activity+'&titles=1');
+    expect(named.items[0]).toMatchObject({title,createdAt:expect.any(Number)});
+    expect(JSON.stringify(named)).not.toMatch(/private|双引号/);
+    expect((await s.call(activity+'&titles=1',undefined,{'sec-fetch-site':'cross-site'})).status).toBe(400);
+    expect((await s.call(activity+'&titles=true')).status).toBe(400);
+    const input={messageId:randomUUID(),text:'x'.repeat(budget.remaining+1)};
+    const tooLong=await s.call('',input);
+    expect(tooLong.status).toBe(409);
+    expect(await tooLong.json()).toMatchObject({code:'PROMPT_BUDGET_EXCEEDED',budget});
+    expect((await s.get('')).items).toHaveLength(1);
+    input.text=input.text.slice(1);
+    expect((await s.call('',input)).status).toBe(201);
+    expect((await s.call('/memories',{body:'additional context'})).status).toBe(201);
+    expect((await s.call('',input)).status).toBe(200);
+    expect((await s.get('')).items).toHaveLength(2);
+    expect([await lab.primary(),await lab.other()]).toEqual([[],[]]);
+  }finally{await s.close();await lab.close();}
+});
+const tool=process.env.RUNDO_BROWSER_TOOL,executablePath=process.env.RUNDO_BROWSER_EXECUTABLE;
+if(tool&&executablePath)it('Chromium keeps a rejected draft editable and reveals historical subjects only during one explicit view',async()=>{
+  const lab=await directoryLab(),s=await lab.start({...lab.config,memories:true});
+  const listener=await listenRuntimeLoopback(s.runtime);
+  const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
+  const browser=await chromium.launch({executablePath,chromiumSandbox:true,headless:true,args:['--disable-background-networking','--no-proxy-server']});
+  try{
+    await s.call('/memories/global',global);
+    await s.call('/memories',project);
+    await s.call('',{messageId:randomUUID(),text});
+    const context=await browser.newContext({viewport:{width:320,height:650},locale:'zh-CN',serviceWorkers:'block'});
+    const faults:string[]=[];
+    await context.route('**/*',(route:{request():{url():string};continue():Promise<void>;abort():Promise<void>})=>{
+      if(new URL(route.request().url()).origin===listener.url)return route.continue();
+      faults.push('unexpected origin');return route.abort();
+    });
+    const page=await context.newPage();
+    page.on('pageerror',(err:Error)=>faults.push(err.message));
+    page.setDefaultTimeout(6000);
+    await page.goto(listener.url+'/chat#rundo-dev='+s.devBrowser.issue());
+    const l=(id:string)=>page.locator('#chat-'+id);
+    const snap=async(name:string)=>{
+      if(process.env.RUNDO_BROWSER_PROOFS)await page.screenshot({path:join(process.env.RUNDO_BROWSER_PROOFS,name+'-320.png')});
+    };
+    await l('message').waitFor();
+    await l('activity').click();
+    await l('activity-rows').getByText(/任务 [a-f0-9]{8}/).first().waitFor();
+    expect(await l('activities').textContent()).not.toContain(title);
+    await l('titles').click();
+    await l('activity-rows').getByText(title,{exact:true}).waitFor();
+    expect(await l('activities').textContent()).not.toMatch(/private/);
+    await snap('subjects');
+    await page.keyboard.press('Escape');
+    await l('activity').click();
+    await l('activity-rows').getByText(/任务 [a-f0-9]{8}/).first().waitFor();
+    expect(await l('activities').textContent()).not.toContain(title);
+    await page.keyboard.press('Escape');
+    const long='文'.repeat(4000);
+    await l('message').fill(long);
+    await l('budget').getByText(/超出/).waitFor();
+    await l('send').click();
+    await l('status').getByText(/未接单/).waitFor();
+    expect(await l('message').inputValue()).toBe(long);
+    expect(await l('message').isEditable()).toBe(true);
+    expect(await l('recovery').isVisible()).toBe(false);
+    expect((await s.get('')).items).toHaveLength(1);
+    await snap('budget');
+    await l('message').fill('新请求');
+    await l('message').press('Enter');
+    await page.getByRole('button',{name:'批准执行'}).waitFor();
+    expect((await s.get('')).items).toHaveLength(2);
+    expect(await lab.primary()).toEqual([]);
+    expect(faults).toEqual([]);
+  }finally{await browser.close();await listener.close();await s.close();await lab.close();}
+},22_000);

@@ -2,7 +2,7 @@ import {lstat,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {initWebCodex} from '../../apps/cli/src/commands/web-codex-init.ts';
+import {initWebCodex} from '../../packages/protocol/src/local/codex.ts';
 import {readConfig} from '../../apps/server/src/runtime/config-file.ts';
 import {enrollLocalRuntime} from '../../apps/server/src/runtime/local-enrollment.ts';
 

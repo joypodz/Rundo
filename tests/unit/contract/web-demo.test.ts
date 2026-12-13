@@ -46,8 +46,11 @@ test('Web demo isolates existing configuration, starts a Mock-only API and remov
   assert.equal(chat.headers.get('cache-control'),'no-store');
   assert.match(chat.headers.get('content-security-policy')??'',/form-action 'none'/);
   const shell=await chat.text();
-  assert.match(shell,/先聊一聊，或交给 Agent 执行/);
-  assert.match(shell,/id="chat-delegate"/);
+  assert.match(shell,/查看进展或创建任务/);
+  assert.match(shell,/id="chat-send"[^>]*aria-label="发送消息"/);
+  assert.equal(shell.split('<form id="chat-form"')[1]?.split('</form>')[0]?.match(/type="submit"/g)?.length,1);
+  assert.match(shell,/id="chat-activity"/);
+  assert.doesNotMatch(shell,/id="chat-(?:delegate|agent-mode|local-mode)"/);
   assert.match(shell,/href="\/__test\/workspace"/);
   assert.doesNotMatch(shell,/workspace-grid|web-token|[a-f0-9]{64}/);
   const script=await fetch(new URL('/chat.js',url),{signal:AbortSignal.timeout(1500)});

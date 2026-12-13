@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-surface="home">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Rundo</title>
+  <style>/* CSS */</style>
+</head>
+<body>
+  <header>
+    <strong class="brand"><span class="logo" aria-hidden="true"><!-- LOGO --></span>Rundo</strong>
+    <nav aria-label="本机工作">
+      <button id="activity" aria-haspopup="dialog"><i data-icon="Activity"></i>活动<span class="badge" id="total" hidden></span></button>
+      <button id="connect" class="connection" aria-haspopup="dialog"><b></b><span id="state">未连接</span></button>
+    </nav>
+  </header>
+  <main>
+    <section class="start">
+      <div class="welcome">
+        <div class="aurora" aria-hidden="true"><span class="orb"><!-- LOGO --></span></div>
+        <h1>今天想做什么？</h1>
+      </div>
+      <form id="composer">
+        <textarea id="draft" rows="3" aria-label="任务草稿" placeholder="想让 Rundo 帮你做什么？" maxlength="12000"></textarea>
+        <div class="toolbar">
+          <div class="caption"><i data-icon="LockKeyhole"></i><span id="hint">仅此页可见</span></div>
+          <button class="primary" id="send" title="在浏览器中核对，需手动发送">
+            <span id="action">去 Rundo 核对</span><i data-icon="ArrowUpRight"></i>
+          </button>
+        </div>
+      </form>
+      <div id="starters">
+        <button data-start="请审查当前改动，按影响程度列出具体问题和验证方法，先不要修改代码。"><i data-icon="ScanSearch"></i>审查改动</button>
+        <button data-start="请根据当前项目整理进展，说明已完成的工作、待验证项和下一步。"><i data-icon="ListChecks"></i>整理进展</button>
+        <button data-start="请把下面的目标拆成可执行的步骤，写清依赖、风险和验收条件。&#10;&#10;目标："><i data-icon="Waypoints"></i>梳理计划</button>
+      </div>
+      <p role="status" id="notice"></p>
+    </section>
+  </main>
+  <dialog id="pair" aria-labelledby="pairTitle">
+    <div class="head"><h2 id="pairTitle">连接本机 Rundo</h2><button data-close title="关闭" aria-label="关闭"><i data-icon="X"></i></button></div>
+    <section id="offline">
+      <p>在 Rundo 项目终端运行 <code>pnpm dev</code>，准备好工作区后按 <kbd>d</kbd>，获取两分钟内有效的配对码。</p>
+      <form id="pairForm" autocomplete="off">
+        <label for="code">12 位桌面配对码</label>
+        <input id="code" inputmode="numeric" type="password" maxlength="24" placeholder="••••  ••••  ••••" autocomplete="off" required>
+        <p class="fine">配对后只显示当前工作区的 Web 任务编号和状态，可打开浏览器编辑草稿。不会读取聊天正文、执行任务或代替你审批。</p>
+        <p id="pairError" role="alert"></p>
+        <button id="attach" class="primary">配对并查看活动</button>
+      </form>
+    </section>
+    <section id="online" hidden>
+      <p>此窗口可查看任务状态，配对最长持续 30 分钟。断开会清除当前活动，保留页面中的草稿。已登录的浏览器会话独立有效。</p>
+      <button id="open" class="primary">打开 Web IM<i data-icon="ArrowUpRight"></i></button>
+      <button id="leave">断开连接</button>
+    </section>
+  </dialog>
+  <dialog id="drawer" aria-labelledby="drawerTitle">
+    <div class="head"><h2 id="drawerTitle">活动</h2><button id="refresh" title="刷新活动" aria-label="刷新活动"><i data-icon="RefreshCw"></i></button><button data-close title="返回草稿" aria-label="返回草稿"><i data-icon="X"></i></button></div>
+    <div id="tabs" role="group" aria-label="筛选活动">
+      <button data-group="0">待我处理<span></span></button><button data-group="1">进行中<span></span></button><button data-group="2">历史<span></span></button>
+    </div>
+    <div id="feed"></div>
+    <div id="foot">
+      <p id="feedStatus" role="status"></p>
+      <button id="detail" class="primary">连接本机</button>
+    </div>
+  </dialog>
+  <script>/* APP */</script>
+</body>
+</html>

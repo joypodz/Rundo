@@ -20,14 +20,14 @@ await withWebReceiptLab(async lab=>{
     await page.locator('#chat-connect button').click();
     await lab.blockWorker();
     await page.locator('#chat-message').fill('receipt while worker is busy');
-    await page.locator('#chat-delegate').click();
+    await page.locator('#chat-send').click();
     await page.getByText('正在等待你确认执行。',{exact:true}).waitFor();
     assert.equal(lab.workerStillBlocked(),true);
     await lab.releaseWorker();
     await lab.revokeLastNodeAndBlockProbe();
     await page.locator('#chat-new').click();
     await page.locator('#chat-message').fill('receipt without an available local executor');
-    await page.locator('#chat-delegate').click();
+    await page.locator('#chat-send').click();
     await page.getByText('接单时尚未确认可用的本机 Agent。任务仍保留，请检查工作台中的 Agent 接入。',{exact:true}).waitFor();
     assert.equal(lab.probeStillBlocked(),true);assert.equal(lab.binds.length,1);
     await lab.releaseProbe();

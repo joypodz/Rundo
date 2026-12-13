@@ -14,8 +14,16 @@ const scope=(a:SessionNode,b:SessionNode)=>a.rootId===b.rootId&&a.tenant===b.ten
 const clean=(node:SessionNode)=>Number.isSafeInteger(node.depth)&&node.depth>=0&&node.depth<=depthLimit&&
   (node.depth===0?node.id===node.rootId&&node.parentId===null:node.id!==node.rootId&&Boolean(node.parentId));
 
+/** A non-leaf orchestrator needs discovery during session/new. Invocation
+ * also requires an attached, active parent and a fresh ancestry check. */
+export function needsSessionTools(node:SessionNode){
+  return node.mode==='orchestrate'&&node.depth<depthLimit;
+}
+export function discoverSessionTools(node:SessionNode):readonly SessionToolName[]{
+  return clean(node)&&needsSessionTools(node)?SessionToolNames:[];
+}
 export function sessionTools(node:SessionNode):readonly SessionToolName[]{
-  return clean(node)&&node.active&&node.mode==='orchestrate'&&node.depth<depthLimit?SessionToolNames:[];
+  return node.active?discoverSessionTools(node):[];
 }
 
 /** The caller must load node identities from trusted storage; a tool payload never supplies scope. */

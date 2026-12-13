@@ -6,10 +6,13 @@
   "exports": {
     ".": "./src/index.ts",
     "./local-agent-registry": "./src/local/agent-registry.ts",
+    "./local-codex": "./src/local/codex.ts",
+    "./local-paths": "./src/local/paths.ts",
     "./local-token": "./src/local/token.ts",
     "./local-workspaces": "./src/local/workspaces.ts",
     "./sandbox": "./src/sandbox.ts",
     "./acp-selection": "./src/agent/acp-selection.ts",
+    "./acp-web": "./src/agent/acp-web.ts",
     "./agent-catalog": "./src/agent/catalog.ts",
     "./agent": "./src/agent/manifest.ts",
     "./ingress-contract": "./src/channel/ingress.ts",

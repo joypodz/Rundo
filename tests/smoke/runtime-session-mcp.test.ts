@@ -36,13 +36,16 @@ it('uses a per-session capability, issues children with separate approval and re
     expect(mcp.bind(owner,orch.id,'https://example.test')).toBeUndefined();
     expect(mcp.bind({...owner,actor:'other'},orch.id,'http://127.0.0.1:12345')).toBeUndefined();
     const binding=mcp.bind(owner,orch.id,'http://127.0.0.1:12345')!;
+    expect(binding.ready()).toBe(false);
     bearer=binding.descriptor.bearer;
     expect(bearer).toMatch(/^rundo-session-[a-f0-9]{64}$/);
     expect((await rpc('initialize',{},false,'rundo-owner-'+'ab'.repeat(32))).status).toBe(401);
     const init=await (await rpc('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'fixture',version:'1'},capabilities:{}})).json();
     expect(init).toMatchObject({result:{protocolVersion:'2025-06-18'}});
     expect((await rpc('notifications/initialized',{},true)).status).toBe(202);
+    expect(binding.ready()).toBe(false);
     const listed=await (await rpc('tools/list')).json();
+    expect(binding.ready()).toBe(true);
     expect(listed).toMatchObject({result:{tools:expect.arrayContaining([{name:'session_spawn',description:expect.any(String),inputSchema:expect.any(Object)}])}});
     const args={name:'session_spawn',arguments:{requestId:randomUUID(),prompt:'synthetic child'}};
     expect(await (await rpc('tools/call',args)).json()).toMatchObject({error:{code:-32004}});
@@ -61,6 +64,7 @@ it('uses a per-session capability, issues children with separate approval and re
     const foreign=await (await rpc('tools/call',{name:'session_read',arguments:{id:direct.id}})).json();
     expect(foreign).toMatchObject({error:{code:-32004}});
     ledger.flagCancel(owner,orch.id);
+    expect(binding.ready()).toBe(false);
     expect((await rpc('tools/list')).status).toBe(401);
     expect(ledger.get(owner,child.id)?.state).toBe('cancelled');
     binding.close();

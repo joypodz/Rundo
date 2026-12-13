@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "example.weekly-review",
+  "title": "每周回顾",
+  "version": "1.0.0",
+  "page": {
+    "description": "收拢这一周的进展，写下还需要谁来确认什么。",
+    "checklist": ["核对待处理的事项", "准备本周交付记录", "列出尚未解决的问题", "确认下周的第一步"]
+  },
+  "actions": [
+    {
+      "id": "prepare",
+      "label": "整理周报",
+      "type": "draft",
+      "alsoIn": "task.input",
+      "text": "请只根据我下面提供的记录整理本周回顾。缺少依据时列为待确认，不读取其他资料，也不对外发送。",
+      "preference": {
+        "label": "输出格式",
+        "choices": [
+          { "label": "简报", "suffix": "用三条要点概括进展、阻碍和下一步。\n记录如下\n" },
+          { "label": "按项目", "suffix": "按项目分组，每组列出进展、依据和下一步。\n记录如下\n" }
+        ]
+      }
+    },
+    {
+      "id": "pending",
+      "label": "核对待办",
+      "type": "activity",
+      "lane": "attention"
+    }
+  ]
+}

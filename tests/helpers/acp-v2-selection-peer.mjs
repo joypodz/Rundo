@@ -10,7 +10,7 @@ const catalog=(model,effort='light',effortId='depth')=>[
       {value:'fixture/a',name:'Worker A'},{value:'fixture/b',name:'Worker B'},
     ]}]},
   {type:'select',configId:effortId,category:'thought_level',name:'Synthetic Effort',currentValue:effort,
-    options:(model==='fixture/b'?['light','heavy']:['light','regular']).map(value=>({value,name:value}))},
+    options:(scenario==='api-picker'?['light','regular','high','persistent']:model==='fixture/b'?['light','heavy']:['light','regular']).map(value=>({value,name:value}))},
 ];
 let model=scenario==='unchanged'?'fixture/b':'fixture/a',effort=scenario==='unchanged'?'heavy':'light';
 for await(const line of createInterface({input:process.stdin})){
@@ -35,6 +35,10 @@ for await(const line of createInterface({input:process.stdin})){
   }else if(method==='session/set_config_option'&&params.sessionId===sessionId&&params.type==='id'){
     if(params.configId==='engine'&&params.value==='fixture/b'){
       if(scenario!=='refuse-model')model='fixture/b';
+    }else if(scenario==='api-picker'&&params.configId==='depth'&&['regular','high','persistent'].includes(params.value)){
+      effort=params.value;
+    }else if(scenario==='api-flow'&&params.configId==='depth'&&params.value==='regular'&&model==='fixture/a'){
+      effort='regular';
     }else if(params.configId==='depth'&&params.value==='heavy'&&model==='fixture/b'){
       if(scenario!=='clamp')effort='heavy';
       if(scenario==='revert-model'){model='fixture/a';effort='regular';}
@@ -42,7 +46,7 @@ for await(const line of createInterface({input:process.stdin})){
     if(scenario==='flow-wait'&&params.configId==='depth')
       while(!existsSync(log+'.release'))await pause(5);
     send({id,result:{configOptions:catalog(model,effort,scenario==='removed'?'replacement':'depth')}});
-  }else if(method==='session/prompt'&&(scenario.startsWith('flow')||scenario==='api-flow'||scenario==='api-browser-flow')&&params.sessionId===sessionId&&
+  }else if(method==='session/prompt'&&(scenario.startsWith('flow')||scenario==='api-flow'||scenario==='api-picker'||scenario==='api-browser-flow')&&params.sessionId===sessionId&&
     /^[a-f0-9-]{36}:start$/.test(params.idempotencyKey)&&(params.prompt[0]?.text==='synthetic'||scenario==='api-browser-flow'&&params.prompt[0]?.text==='second fixture turn')){
     if(scenario==='flow-lose-ack')process.exit(0);
     const messageId='fixture-insertion';
