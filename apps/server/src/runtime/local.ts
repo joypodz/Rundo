@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {memoryStateBus,stateBusWorkerWake} from '@rundo/core';
 import type {RundoPluginRegistry} from '@rundo/sdk';
 import type {Stats} from 'node:fs';
@@ -53,7 +54,9 @@ export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegis
       throw new LocalStartupFailure(errorCode(error)==='EADDRINUSE'?'PORT_IN_USE':'LISTENER');
     });
     let closing:Promise<void>|undefined;
-    return Object.freeze({url:listener.url,pauseDev:runtime.pauseDev,desktopActivity:runtime.desktopActivity,desktopChat:runtime.desktopChat,close(){
+    return Object.freeze({url:listener.url,pauseDev:runtime.pauseDev,desktopActivity:runtime.desktopActivity,desktopChat:runtime.desktopChat,
+      desktopScope:createHash('sha256').update(JSON.stringify(['rundo-desktop-scope/v1',enrolled.owner.tenant,enrolled.owner.actor,
+        enrolled.directory,enrolled.selectedEnrollment.configurationRevision])).digest('hex'),close(){
       enrolled.close();wake.close();
       return closing??=listener.close().finally(()=>db.close());
     }});

@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 import {mkdtemp,realpath,rm,readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {generateKeyPairSync,randomBytes,randomUUID,sign} from 'node:crypto';
+import {desktopTrustGate} from '../../../apps/server/src/terminal/desktop-trust.ts';
 import {desktopRequest} from '../../../packages/core/src/session/desktop.ts';
 import {startup} from './helpers/client.mjs';
 import {pairRuntimeView} from '../../../apps/server/src/terminal/desktop.ts';
@@ -35,10 +36,24 @@ try{
     chat:session.runtime.desktopChat,current:()=>true,launch:url=>opened.push(url),closed(){}},home);
   // Sandbox variant stubs only the socket transport; never substitute it when claiming an IPC pass.
   const code=link?.code??'123456781234';
-  let simulatedView;
+  let simulatedView,saved;
+  const autoMode=inProcess&&process.argv.includes('--auto');
+  const keys=autoMode?generateKeyPairSync('ed25519'):undefined;
+  const gate=desktopTrustGate({scope:'a'.repeat(64),current:()=>true,issue:async()=>code,disconnect:()=>{simulatedView=undefined},notice(){}},{
+    async read(){return saved;},async add(id){saved=id;},async remove(){saved=undefined;}
+  });
   const chat=session.runtime.desktopChat(()=>Boolean(simulatedView));
   async function invoke(name,args){
     if(!inProcess)return mcp.call(name,args);
+    if(name==='auto'&&keys&&!simulatedView){
+      const {scope,nonce}=gate.challenge();
+      const result=await gate.authenticate(nonce,{
+        key:keys.publicKey.export({type:'spki',format:'der'}).toString('base64'),
+        signature:sign(null,Buffer.from('rundo-desktop-v1:'+scope+':'+nonce),keys.privateKey).toString('base64'),
+      });
+      if(result.state==='ready'){simulatedView=args.view;return {ok:true,items:[],chat:true};}
+      return {ok:false,...result};
+    }
     if(name==='pair'&&args.code===code&&!simulatedView){simulatedView=args.view;return {ok:true,items:[],chat:true};}
     if(args.view!==simulatedView)return {ok:false};
     if(name==='disconnect'){simulatedView=undefined;return {ok:true};}
@@ -65,7 +80,7 @@ try{
       hostContext:{displayMode:'fullscreen',availableDisplayModes:['fullscreen'],locale:'zh-CN',platform:'desktop',
         theme:narrow?'dark':'light',styles:{variables:{'--color-background-primary':paint}}}};
     if(method==='tools/call'){
-      if(params.name==='rundo.pair')pairedView=params.arguments.view;
+      if(params.name==='rundo.pair'||params.name==='rundo.auto')pairedView=params.arguments.view;
       if(params.name==='rundo.chat_submit')taskRef=params.arguments.ref;
       return inProcess?{content:[],structuredContent:await invoke(params.name.slice(6),params.arguments)}:mcp.client.callTool(params);
     }
@@ -84,9 +99,16 @@ try{
     iframe.srcdoc=text;
   },doc.text);
   const frame=page.frameLocator('iframe'),L=s=>frame.locator(s);
-  await L('#connect').click();
-  await L('#code').fill(code);
-  await L('#attach').click();
+  if(autoMode){
+    await L('#autoStatus').filter({hasText:'指纹'}).waitFor();
+    assert.equal(await L('#code').isVisible(),false);
+    assert.equal(await gate.confirm(),true);
+  }else{
+    await L('#connect').click();
+    await L('#manualPair summary').click();
+    await L('#code').fill(code);
+    await L('#attach').click();
+  }
   await L('#state').filter({hasText:'已连接'}).waitFor();
   assert.equal((await invoke('chat_read',{view:pairedView,ref:outsideTask.id.replaceAll('-',''),after:0,offset:0})).ok,false);
   const text='整理本周要核对的里程碑。';
@@ -129,6 +151,20 @@ try{
   await L('#state').filter({hasText:'未连接'}).waitFor();
   assert.equal(await L('.turn').count(),0);
   assert.deepEqual(await invoke('chat_read',{view:pairedView,ref:taskRef,after:0,offset:0}),{ok:false});
+  if(autoMode){
+    await page.reload();
+    await page.evaluate(text=>{
+      const iframe=document.querySelector('iframe');
+      window.addEventListener('message',async e=>{
+        if(e.source!==iframe.contentWindow||!('id' in e.data))return;
+        const result=await window.routeApp(e.data);
+        e.source.postMessage({jsonrpc:'2.0',id:e.data.id,result},'*');
+      });
+      iframe.srcdoc=text;
+    },doc.text);
+    await L('#state').filter({hasText:'已连接'}).waitFor();
+    assert.equal(await L('#pair').isVisible(),false);
+  }
   assert.deepEqual(errors,[]);
   console.log('PASS desktop chat ('+(inProcess?'in-process transport fixture':'real Unix socket')+'): in-place reply; exactly one approved prompt; other task refused; no browser launch; pairing revoked.');
 }finally{

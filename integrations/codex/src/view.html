@@ -46,14 +46,17 @@
   <dialog id="pair" aria-labelledby="pairTitle">
     <div class="head"><h2 id="pairTitle">连接本机 Rundo</h2><button data-close title="关闭" aria-label="关闭"><i data-icon="X"></i></button></div>
     <section id="offline">
-      <p>在 Rundo 项目终端运行 <code>pnpm dev</code>，真机用 <code>pnpm dev:codex</code>，准备好后按 <kbd>d</kbd>，获取两分钟内有效的配对码。</p>
+      <p>运行本机 Rundo 后，可在终端确认首次连接。需要手动连接时，按 <kbd>d</kbd> 获取两分钟内有效的配对码。</p>
+      <button type="button" class="primary" id="tryAuto">连接本机，不用输码</button>
+      <p role="status" id="autoStatus" hidden></p>
+      <details id="manualPair"><summary>改用一次性配对码</summary>
       <form id="pairForm" autocomplete="off">
         <label for="code">12 位桌面配对码</label>
         <input id="code" inputmode="numeric" type="password" maxlength="24" placeholder="••••  ••••  ••••" autocomplete="off" required>
         <p class="fine">兼容的本机运行端允许在此页发起任务、单独批准执行并查看此页回复。不会读取其他聊天，也不会代替你批准敏感操作。</p>
         <p id="pairError" role="alert"></p>
         <button id="attach" class="primary">配对</button>
-      </form>
+      </form></details>
     </section>
     <section id="online" hidden>
       <p>配对最长 30 分钟。断开会清除此页对话，不会取消已提交的任务；任务仍可在 Web IM 中核对。</p>

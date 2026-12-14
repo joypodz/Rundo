@@ -41,6 +41,31 @@ try{
   service.stdout.on('data',chunk=>{log=(log+chunk).slice(-12000);});
   await observe(/d 配对或断开桌面/,'development entry');
   const [,url,grant]=await observe(/(http:\/\/127\.0\.0\.1:\d+)\/chat#rundo-dev=([0-9a-f]{48})/,'synthetic login');
+  const auto=process.argv.includes('--auto');
+  if(auto){
+    let pending;
+    for(let i=0;i<30;i++){
+      pending=await plugin.call('auto',{view});
+      if(pending.state==='pending')break;
+      await delay(100);
+    }
+    assert.match(pending.fingerprint,/^[0-9a-f]{12}$/);
+    assert.deepEqual(await plugin.call('status',{view}),{ok:false});
+    assert.match(log,new RegExp(pending.fingerprint));
+    service.stdin.write('t');
+    await observe(/已信任此插件/,'terminal trust confirmation');
+    assert.deepEqual(await plugin.call('auto',{view}),{ok:true,items:[],chat:true});
+    assert.deepEqual(await plugin.call('disconnect',{view}),{ok:true});
+    await observe(/Rundo 桌面连接已关闭/,'first disconnect');
+    const fresh=randomUUID().replaceAll('-','');
+    assert.deepEqual(await plugin.call('auto',{view:fresh}),{ok:true,items:[],chat:true});
+    service.stdin.write('x');
+    await observe(/已撤销当前工作区/,'terminal revocation');
+    assert.deepEqual(await plugin.call('status',{view:fresh}),{ok:false});
+    assert.match((await plugin.call('auto',{view:fresh})).fingerprint,/^[0-9a-f]{12}$/);
+    console.log('PASS first auto request denied until terminal confirmation; fresh view reconnects; revocation requires new trust.');
+    process.exitCode=0;
+  }else{
   service.stdin.write('d');
   const [,raw]=await observe(/Rundo 桌面配对码 (\d{4} \d{4} \d{4})/,'desktop pairing');
   const code=raw.replaceAll(' ','');
@@ -65,6 +90,7 @@ try{
   assert.deepEqual(await plugin.call('status',{view}),{ok:false});
   assert.deepEqual(await plugin.call('pair',{view,code}),{ok:false});
   console.log(command[0]+' PTY → fake dev entry → local MCP pairing → one scoped pending status → terminal revocation passed.');
+  }
 }finally{
   if(service&&service.exitCode===null&&service.signalCode===null){
     service.stdin.end('q');

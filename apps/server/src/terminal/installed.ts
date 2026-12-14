@@ -9,7 +9,7 @@ import {diagnoseLocalWeb,runLocalWebCommand} from '../runtime/local-command.ts';
 import {readConfig} from '../runtime/config-file.ts';
 import {applyRuntimeEnvironment} from '../runtime/environment-overlay.ts';
 import {LocalStartupFailure,reportStartup,startupStep} from '../runtime/startup-error.ts';
-import {pairRuntimeView} from './desktop.ts';
+import {desktopController} from './desktop-controller.ts';
 import {canAutoOpen,openBrowser} from './open-browser.ts';
 import {initWebCodex} from '@rundo/protocol/local-codex';
 import {installedLaunch,localProfile,parseEntry,setupLocal,SetupError,withCodexHttps,type EntryFlags} from './local-onboarding.ts';
@@ -19,8 +19,7 @@ const openFailed=()=>console.error('未能打开浏览器。请复制终端中�
 
 async function serve(config:unknown,noOpen:boolean,env?:NodeJS.ProcessEnv,dbUrl?:string){
   const stop=Promise.withResolvers<void>();
-  let stopping=false,pairing=false;
-  let paired:Awaited<ReturnType<typeof pairRuntimeView>>|undefined;
+  let stopping=false;
   function finish(){stopping=true;stop.resolve();}
   process.once('SIGINT',finish);process.once('SIGTERM',finish);
   const wasRaw=process.stdin.isRaw;
@@ -33,30 +32,23 @@ async function serve(config:unknown,noOpen:boolean,env?:NodeJS.ProcessEnv,dbUrl?
       console.log('本机一次性链接，5 分钟内有效，请勿分享。\n'+url);
       if(open)openBrowser(url,openFailed);
     }
-    async function toggle(){
-      if(pairing||!handle.desktopActivity||stopping)return;
-      if(paired){paired.close();return;}
-      pairing=true;
-      try{
-        paired=await pairRuntimeView({access,url:handle.url,activity:handle.desktopActivity,chat:handle.desktopChat,
-          current:()=>!stopping,launch:url=>openBrowser(url,openFailed),
-          closed(){paired=undefined;if(!stopping)console.log('桌面已断开。');}});
-        if(stopping){paired.close();return;}
-        console.log('桌面配对码 '+paired.code.match(/.{4}/g)!.join(' ')+'，2 分钟内有效，请勿分享。可在桌面发起待批任务、查看该会话回复，30 分钟后断开。');
-      }catch{console.error('未能开启桌面配对。请检查本机私有目录后重试。');}
-      finally{pairing=false;}
-    }
+    const desktop=tty&&handle.desktopActivity?await desktopController({
+      access,url:handle.url,activity:handle.desktopActivity,chat:handle.desktopChat,
+      current:()=>!stopping,launch:url=>openBrowser(url,openFailed),
+    },handle.desktopScope,text=>console.log(text)):undefined;
     function key(data:Buffer){
       const input=data.toString();
       if(input==='q'||input==='\u0003')finish();
       else if(!stopping&&(input==='o'||input==='l'))link(input==='o');
-      else if(input==='d')void toggle();
+      else if(input==='d')void desktop?.manual();
+      else if(input==='t')void desktop?.confirm();
+      else if(input==='x')void desktop?.revoke();
     }
     try{
       if(tty){
         process.stdin.setRawMode(true);process.stdin.on('data',key);process.stdin.resume();
         link(!noOpen&&canAutoOpen());
-        console.log('o 打开浏览器 · l 新链接 · d 配对或断开桌面 · q 退出');
+        console.log('o 打开浏览器 · l 新链接 · d 配对或断开桌面 · t 信任 · x 撤销信任 · q 退出');
       }else{
         // Never pipe an authentication grant or owner token to a process manager.
         console.log(JSON.stringify({ready:true,url:handle.url,chat:handle.url+'/chat'}));
@@ -64,7 +56,7 @@ async function serve(config:unknown,noOpen:boolean,env?:NodeJS.ProcessEnv,dbUrl?
       await stop.promise;
     }finally{
       if(tty){process.stdin.off('data',key);process.stdin.setRawMode(Boolean(wasRaw));process.stdin.pause();}
-      stopping=true;paired?.close();
+      stopping=true;desktop?.close();
       await handle.close();
     }
   }finally{process.off('SIGINT',finish);process.off('SIGTERM',finish);}

@@ -34,6 +34,7 @@ function command(name,title,args,run,readonly=false){
   },async args=>result(await run(args)));
 }
 command('pair','用一次性配对码连接本机',{code:pairCode},local.pair);
+command('auto','连接已信任的本机 Rundo',{},({view})=>local.auto(view));
 command('status','查看配对工作区的活动状态',{},({view})=>local.act(view,'status'),true);
 command('open','在本机浏览器中查看活动或核对草稿，草稿需要手动发送',
   {draft:draftText.optional(),target:targetId.optional()},({view,draft,target})=>local.act(view,'open',draft,target));

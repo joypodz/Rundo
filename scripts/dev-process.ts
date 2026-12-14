@@ -13,7 +13,7 @@ import {startLocalRuntime} from '../apps/server/src/runtime/local.ts';
 import {startRegisteredDev} from '../apps/server/src/runtime/local-command.ts';
 import {createDevBrowserAccess} from '../apps/server/src/security/local-acceptance.ts';
 import {reportStartup} from '../apps/server/src/runtime/startup-error.ts';
-import {pairRuntimeView} from '../apps/server/src/terminal/desktop.ts';
+import {desktopController} from '../apps/server/src/terminal/desktop-controller.ts';
 
 type Kind=DevKind;
 type Choice={kind:Kind;entry?:string;native?:string;temp?:string;scenario?:string};
@@ -67,7 +67,6 @@ async function run(){
   const root=provided;await confirmedDir(root);
   const snapshot=join(root,snapshotName);
   let live:Awaited<ReturnType<typeof open>>|undefined;
-  let desktop:Awaited<ReturnType<typeof pairRuntimeView>>|undefined;
   let remembered:Choice|undefined,preferredPort:number|undefined;
   let busy=false,stopping=false,sourcePending=false;
   let deferred:ReturnType<typeof setTimeout>|undefined;
@@ -140,30 +139,12 @@ async function run(){
       const raw=JSON.parse(await readFile(join(dir,'state','server.json'),'utf8'));
       handle=await startLocalRuntime({...raw,...(choice.kind!=='fake'&&modelChat?{modelChat}:{}),...(port===undefined?{}:{port})},undefined,undefined,undefined,access,preview);
     }
-    return {handle,preview,async close(){preview?.close();await handle.close();},choice,link:()=>handle.url+'/chat#rundo-dev='+access.issue(),access};
-  }
-  async function toggleDesktop(){
-    if(desktop){desktop.close();return;}
-    const current=live,activity=current?.handle.desktopActivity;
-    if(!current||!activity||stopping)return;
-    busy=true;
-    try{
-      const connection=await pairRuntimeView({
-        url:current.handle.url,access:current.access,activity,chat:current.handle.desktopChat,current:()=>live===current&&!stopping&&!busy,
-        launch(url){
-          openBrowser(url,()=>console.error('无法打开浏览器。请检查默认浏览器后再试。'));
-        },
-        closed(){
-          desktop=undefined;
-          if(!stopping)console.log('Rundo 桌面连接已关闭。');
-        },
-      });
-      desktop=connection;
-      if(stopping||current!==live){desktop.close();return;}
-      const code=connection.code.match(/.{4}/g)!.join(' ');
-      console.log('Rundo 桌面配对码 '+code+'（两分钟有效，请勿分享）。允许在桌面聊天中发起待批任务、查看该会话回复。30 分钟后断开，按 d 可立即关闭。');
-    }catch{console.error('无法配对。请检查本机私有目录或按 d 重试。');}
-    finally{busy=false;}
+    const desktop:Awaited<ReturnType<typeof desktopController>>|undefined=tty&&handle.desktopActivity?await desktopController({
+      url:handle.url,access,activity:handle.desktopActivity,chat:handle.desktopChat,
+      current:():boolean=>live?.handle===handle&&!stopping&&!busy,
+      launch:url=>openBrowser(url,()=>console.error('无法打开浏览器。请检查默认浏览器后再试。')),
+    },handle.desktopScope,text=>console.log(text)):undefined;
+    return {handle,desktop,preview,async close(){desktop?.close();preview?.close();await handle.close();},choice,link:()=>handle.url+'/chat#rundo-dev='+access.issue(),access};
   }
   async function remember(choice:Choice,port:number){
     const stage=join(root,'local-dev-'+randomUUID());
@@ -194,7 +175,7 @@ async function run(){
       console.log('当前有待批或在途任务。先批准、拒绝或等待任务结束，再切换。');
       return;
     }
-    if(old){desktop?.close();live=undefined;await old.close();}
+    if(old){live=undefined;await old.close();}
     try{
       live=await open(next,preferredPort);
       preferredPort=Number(new URL(live.handle.url).port);
@@ -239,7 +220,9 @@ async function run(){
     if(value==='q'||value==='\u0003'){void finish();return;}
     if(busy||stopping)return;
     if(value==='o'||value==='l')link(value==='o');
-    else if(value==='d')void toggleDesktop();
+    else if(value==='d')void live?.desktop?.manual();
+    else if(value==='t')void live?.desktop?.confirm();
+    else if(value==='x')void live?.desktop?.revoke();
     else if(value==='a'||value==='r')void interactive(value);
   }
   async function finish(reload=false){
@@ -247,7 +230,7 @@ async function run(){
     stopping=true;question?.abort();clearTimeout(deferred);raw(false);
     // A switch owns its own old/new pair. Let it stop before the supervisor cleans.
     while(busy)await new Promise(resolve=>setTimeout(resolve,25));
-    try{desktop?.close();await live?.close();}
+    try{await live?.close();}
     finally{
       stopResolve();
       if(reload&&process.connected)process.send?.({type:'reload'},()=>{if(process.connected)process.disconnect();});
@@ -297,7 +280,7 @@ async function run(){
     preferredPort=Number(new URL(live.handle.url).port);
     await remember(chosen,preferredPort);
     link(tty&&!flags.noOpen&&!remembered&&canAutoOpen());
-    if(tty)console.log('o 打开浏览器 · l 新链接 · d 配对或断开桌面 · a 选择 Agent · r 重置临时工作区 · q 退出');
+    if(tty)console.log('o 打开浏览器 · l 新链接 · d 配对或断开桌面 · t 信任 · x 撤销信任 · a 选择 Agent · r 重置临时工作区 · q 退出');
     busy=false;
     if(!stopping)raw(true);
     await stopped;

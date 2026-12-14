@@ -22,7 +22,7 @@ const app=new App({name:'Rundo',version:RUNDO_PLUGIN_VERSION},{},{autoResize:fal
 const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 const view=key();
 let paired=false,working=false,epoch=0,items=[],selected=0,stamp='',timer,ready=false,refresh=true,starters=true;
-let nativeChat=false,turns=[],chatTimer;
+let nativeChat=false,turns=[],chatTimer,autoTimer,autoPaused=false,pendingSince=0;
 const notice=text=>{$('notice').textContent=text};
 const draft=$('draft'),pair=$('pair'),drawer=$('drawer'),scroller=$('chat-scroll');
 const nearBottom=()=>scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<48;
@@ -116,7 +116,7 @@ function showPair(){
   if(!pair.open){
     $('pairError').textContent='';
     pair.showModal();
-    if(!paired)$('code').focus();
+    if(!paired)$('tryAuto').focus();
   }
 }
 function clear(){
@@ -144,7 +144,7 @@ async function sync(manual){
   const result=await call('status');
   if(at!==epoch)return;
   if(result.ok)update(result.items);
-  else if(!result.busy){clear();notice('连接已结束。请在终端按 d 重新配对。');return;}
+  else if(!result.busy){clear();notice('连接已结束，正在寻找本机 Rundo。');queueAuto(500);return;}
   working=false;draw();schedule();
   if(manual&&result.busy)$('feedStatus').textContent='刷新太快，请稍后重试。';
 }
@@ -166,9 +166,56 @@ async function openWeb(text,target){
   else{clear();message('未能确认是否打开。请先查看浏览器，再重新配对。');}
   schedule();
 }
+function connected(result){
+  update(result.items);nativeChat=result.chat===true;
+  selected=items.some(t=>group(t)===0)?0:items.some(t=>group(t)===1)?1:items.length?2:0;
+  pendingSince=0;clearTimeout(autoTimer);$('autoStatus').hidden=true;
+  draw();schedule();
+  if(pair.open)pair.close();
+  if(nativeChat){notice('已连接。消息先提交为待批准任务。');draft.focus();}
+  else showFeed();
+}
+function queueAuto(ms=5000){
+  clearTimeout(autoTimer);
+  if(ready&&!autoPaused&&!paired&&!document.hidden)autoTimer=setTimeout(()=>void connectAuto(),ms);
+}
+async function connectAuto(manual=false){
+  if(manual){autoPaused=false;pendingSince=0;$('manualPair').open=false;}
+  if(!ready||paired||autoPaused||$('manualPair').open)return;
+  if(working){queueAuto(400);return;}
+  const at=epoch;working=true;
+  const result=await call('auto');
+  if(at!==epoch)return;
+  working=false;
+  if(result.ok){connected(result);return;}
+  const status=$('autoStatus');
+  if(result.state==='pending'){
+    if(!pendingSince)pendingSince=Date.now();
+    const expired=Date.now()-pendingSince>=58_000;
+    status.textContent=expired?'本次信任请求已过期，点击上方按钮重试。':
+      '指纹 '+result.fingerprint+'。与 Rundo 终端显示一致时，按 t 信任。';
+    status.hidden=false;
+    if(!pair.open&&!drawer.open)showPair();
+    if(!expired)queueAuto(1800);
+    else autoPaused=true;
+  }else if(result.state==='blocked'||result.state==='multiple'){
+    status.textContent=result.state==='multiple'?'检测到多个 Rundo 实例。暂不自动选择，可改用当前终端的配对码。':
+      '当前工作区已有其他插件信任。确认要换设备时，先在 Rundo 终端按 x 撤销旧信任。';
+    status.hidden=false;
+    if(manual)showPair();
+  }else{
+    status.hidden=!manual;
+    status.textContent=result.state==='busy'?'本机连接正在处理，稍后重试。':'还没发现可连接的 Rundo。请先启动本机服务。';
+    queueAuto(6500);
+  }
+  draw();
+}
+$('tryAuto').onclick=()=>void connectAuto(true);
+$('manualPair').ontoggle=()=>{if($('manualPair').open)clearTimeout(autoTimer);};
 $('pairForm').onsubmit=async e=>{
   e.preventDefault();
   if(working)return;
+  clearTimeout(autoTimer);
   const code=$('code').value.replace(/[\s-]/g,'');
   $('code').value='';
   if(!/^[1-9]\d{3}[1-9]\d{7}$/.test(code)){$('pairError').textContent='请输入终端显示的 12 位配对码。';return;}
@@ -181,17 +228,15 @@ $('pairForm').onsubmit=async e=>{
     $('pairError').textContent=ready?'配对失败。请核对终端配对码，或按 d 关闭旧连接后再试。':'桌面宿主尚未就绪，请重新打开 Rundo。';
     draw();$('code').focus();return;
   }
-  update(result.items);nativeChat=result.chat===true;selected=items.some(t=>group(t)===0)?0:items.some(t=>group(t)===1)?1:items.length?2:0;
-  draw();schedule();pair.close();notice(nativeChat?'已连接。消息先提交为待批准任务。':draft.value?'已连接。草稿暂未发送。':'');
-  if(nativeChat)draft.focus();else showFeed();
+  connected(result);
 };
 $('activity').onclick=showFeed;
 $('connect').onclick=showPair;
 $('refresh').onclick=()=>sync(true);
 $('detail').onclick=()=>{drawer.close();if(paired)openWeb();else showPair()};
-$('leave').onclick=()=>{pair.close();void disconnect();notice('已断开，草稿保留在此页面。')};
+$('leave').onclick=()=>{autoPaused=true;clearTimeout(autoTimer);pair.close();void disconnect();notice('已断开，草稿保留在此页面。')};
 $('open').onclick=()=>{pair.close();void openWeb()};
-pair.onclose=()=>{$('code').value='';if(working&&!paired)void disconnect()};
+pair.onclose=()=>{$('code').value='';if(!paired){autoPaused=true;clearTimeout(autoTimer);if(working)void disconnect();}};
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
 for(const box of [drawer,pair])box.addEventListener('click',e=>{
   if(e.target!==box)return;
@@ -300,7 +345,7 @@ $('composer').onsubmit=e=>{
   if(nativeChat)void submitChat();
   else void openWeb(draft.value.trim()?draft.value:undefined);
 };
-document.addEventListener('visibilitychange',()=>{schedule();queueChat();});
+document.addEventListener('visibilitychange',()=>{schedule();queueChat();queueAuto();});
 function theme(ctx={}){
   if(ctx.styles?.variables)applyHostStyleVariables(ctx.styles.variables);
   applyDocumentTheme(ctx.theme||app.getHostContext()?.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
@@ -316,5 +361,5 @@ app.onteardown=async()=>{await disconnect();return {}};
 window.addEventListener('pagehide',()=>void disconnect());
 theme();draw();
 if(root.dataset.surface==='activity')showFeed();
-app.connect().then(()=>{ready=true;theme(app.getHostContext())})
+app.connect().then(()=>{ready=true;theme(app.getHostContext());queueAuto(450)})
   .catch(()=>notice('桌面未完成连接，请从插件页面重新打开 Rundo。'));

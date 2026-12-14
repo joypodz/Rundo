@@ -64,7 +64,7 @@ for(const [width,height,theme] of [[1180,770,'light'],[320,680,'dark'],[768,700,
   await L('#activity').click();await L('#drawer').waitFor();await noOverflow();
   if(inspect)await inspect(L('body'),'empty');
   await page.keyboard.press('Escape');assert.equal(await L('#draft').inputValue(),'检查当前改动\n保留原始文件');
-  await L('#send').click();await L('#code').waitFor();await noOverflow();
+  await L('#send').click();await L('#manualPair summary').click();await L('#code').waitFor();await noOverflow();
   if(inspect)await inspect(L('body'),'code');
   await L('#code').fill('12');await L('#attach').click();assert.match(await L('#pairError').textContent(),/12/);
   let end=false;

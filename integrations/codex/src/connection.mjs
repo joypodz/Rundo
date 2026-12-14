@@ -1,3 +1,4 @@
+import {discoverTrust} from './local-trust.mjs';
 import {connect} from 'node:net';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -121,5 +122,18 @@ export function connection(){
     }catch{close(session);return refused;}
     finally{session.busy=false;}
   }
-  return {pair,act,chat,close:()=>close()};
+  async function auto(view){
+    if(current||!viewId.safeParse(view).success)return {ok:false,state:'busy'};
+    const probe={view,busy:true};current=probe;
+    let result;
+    try{result=await discoverTrust(privateDirectory);}catch{result={state:'offline'};}
+    if(current!==probe)return refused;
+    current=undefined;
+    if(result.state==='ready'&&pairCode.safeParse(result.code).success)
+      return pair({view,code:result.code});
+    if(result.state==='pending'&&/^[a-f0-9]{12}$/.test(result.fingerprint))
+      return {ok:false,state:'pending',fingerprint:result.fingerprint};
+    return {ok:false,state:['offline','blocked','busy','multiple'].includes(result.state)?result.state:'offline'};
+  }
+  return {pair,auto,act,chat,close:()=>close()};
 }
