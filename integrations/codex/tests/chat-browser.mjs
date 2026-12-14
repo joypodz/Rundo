@@ -50,7 +50,8 @@ try{
 
   browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
     args:['--disable-background-networking','--no-first-run','--disable-sync','--disable-component-update','--disable-extensions']});
-  const page=await browser.newPage({viewport:{width:780,height:700}});
+  const narrow=process.argv.includes('--narrow'),paint=narrow?'rgb(31, 31, 31)':'rgb(255, 255, 255)';
+  const page=await browser.newPage({viewport:narrow?{width:320,height:410}:{width:780,height:700},colorScheme:narrow?'dark':'light'});
   page.setDefaultTimeout(8000);
   page.on('pageerror',error=>errors.push(error.message));
   const url='http://127.0.0.1:8109/test';
@@ -61,7 +62,8 @@ try{
   await page.exposeFunction('routeApp',async ({method,params})=>{
     if(method==='ui/initialize')return {protocolVersion:params.protocolVersion,
       hostInfo:{name:'Synthetic host',version:'1'},hostCapabilities:{serverTools:{},serverResources:{}},
-      hostContext:{displayMode:'fullscreen',availableDisplayModes:['fullscreen'],locale:'zh-CN',platform:'desktop'}};
+      hostContext:{displayMode:'fullscreen',availableDisplayModes:['fullscreen'],locale:'zh-CN',platform:'desktop',
+        theme:narrow?'dark':'light',styles:{variables:{'--color-background-primary':paint}}}};
     if(method==='tools/call'){
       if(params.name==='rundo.pair')pairedView=params.arguments.view;
       if(params.name==='rundo.chat_submit')taskRef=params.arguments.ref;
@@ -88,8 +90,20 @@ try{
   await L('#state').filter({hasText:'已连接'}).waitFor();
   assert.equal((await invoke('chat_read',{view:pairedView,ref:outsideTask.id.replaceAll('-',''),after:0,offset:0})).ok,false);
   const text='整理本周要核对的里程碑。';
-  await L('#draft').fill(text);
-  await L('#send').click();
+  const box=L('#draft');
+  assert.equal(await L('body').evaluate(n=>getComputedStyle(n).backgroundColor),paint);
+  await box.fill(text);
+  await box.evaluate(n=>{
+    n.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+    n.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,isComposing:true}));
+    n.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+  });
+  assert.equal(await L('.turn').count(),0);
+  await box.press('Shift+Enter');
+  assert.match(await box.inputValue(),/\n/);
+  await box.fill(text);
+  const dock=await L('.composer-dock').boundingBox();
+  await box.press('Enter');
   const approve=frame.getByRole('button',{name:'批准执行',exact:true});
   await approve.waitFor();
   assert.equal(await L('.user-message').textContent(),text);
@@ -102,6 +116,12 @@ try{
   await L('.agent-message').filter({hasText:'本周有两项安排待确认'}).waitFor();
   await L('.turn [role=status]').filter({hasText:'执行已结束'}).waitFor();
   assert.deepEqual(opened,[]);
+  assert.equal(await L('#welcome').isVisible(),false);
+  const dockAfter=await L('.composer-dock').boundingBox();
+  assert.ok(Math.abs(dockAfter.y-dock.y)<=2);
+  const layout=await L('body').evaluate(n=>({w:n.clientWidth,sw:n.scrollWidth,h:n.clientHeight,sh:n.scrollHeight}));
+  assert.ok(layout.sw<=layout.w+1&&layout.sh<=layout.h+1);
+  if(process.env.RUNDO_UI_SCREENSHOT)await page.screenshot({path:process.env.RUNDO_UI_SCREENSHOT});
   assert.equal(await L('#conversation').getByText(otherMessage).count(),0);
   const wire=(await readFile(join(lab.dir,'wire'),'utf8')).trim().split('\n').map(line=>JSON.parse(line).what);
   assert.deepEqual(wire.filter(x=>x.startsWith('prompt-')),['prompt-'+text]);

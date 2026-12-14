@@ -17,13 +17,21 @@
   </header>
   <main>
     <section class="start">
-      <div class="welcome">
-        <div class="aurora" aria-hidden="true"><span class="orb"><!-- LOGO --></span></div>
-        <h1>今天想做什么？</h1>
+      <div id="chat-scroll">
+        <div id="welcome">
+          <h1>今天想做什么？</h1>
+          <div id="starters">
+            <button data-start="请审查当前改动，按影响程度列出具体问题和验证方法，先不要修改代码。"><i data-icon="ScanSearch"></i>审查改动</button>
+            <button data-start="请根据当前项目整理进展，说明已完成的工作、待验证项和下一步。"><i data-icon="ListChecks"></i>整理进展</button>
+            <button data-start="请把下面的目标拆成可执行的步骤，写清依赖、风险和验收条件。&#10;&#10;目标："><i data-icon="Waypoints"></i>梳理计划</button>
+          </div>
+        </div>
+        <section id="conversation" aria-label="当前 Rundo 对话" hidden></section>
       </div>
-      <section id="conversation" aria-label="当前 Rundo 对话" hidden></section>
+      <div class="composer-dock">
+      <button type="button" id="latest" hidden>跳到最新<i data-icon="ArrowDown"></i></button>
       <form id="composer">
-        <textarea id="draft" rows="3" aria-label="任务草稿" placeholder="想让 Rundo 帮你做什么？" maxlength="12000"></textarea>
+        <textarea id="draft" rows="1" aria-label="消息" placeholder="发消息给 Rundo" maxlength="12000"></textarea>
         <div class="toolbar">
           <div class="caption"><i data-icon="LockKeyhole"></i><span id="hint">仅此页可见</span></div>
           <button class="primary" id="send" title="在浏览器中核对，需手动发送">
@@ -31,12 +39,8 @@
           </button>
         </div>
       </form>
-      <div id="starters">
-        <button data-start="请审查当前改动，按影响程度列出具体问题和验证方法，先不要修改代码。"><i data-icon="ScanSearch"></i>审查改动</button>
-        <button data-start="请根据当前项目整理进展，说明已完成的工作、待验证项和下一步。"><i data-icon="ListChecks"></i>整理进展</button>
-        <button data-start="请把下面的目标拆成可执行的步骤，写清依赖、风险和验收条件。&#10;&#10;目标："><i data-icon="Waypoints"></i>梳理计划</button>
-      </div>
       <p role="status" id="notice"></p>
+      </div>
     </section>
   </main>
   <dialog id="pair" aria-labelledby="pairTitle">
@@ -58,7 +62,7 @@
     </section>
   </dialog>
   <dialog id="drawer" aria-labelledby="drawerTitle">
-    <div class="head"><h2 id="drawerTitle">活动</h2><button id="refresh" title="刷新活动" aria-label="刷新活动"><i data-icon="RefreshCw"></i></button><button data-close title="返回草稿" aria-label="返回草稿"><i data-icon="X"></i></button></div>
+    <div class="head"><h2 id="drawerTitle">活动</h2><button id="refresh" title="刷新活动" aria-label="刷新活动"><i data-icon="RefreshCw"></i></button><button data-close title="返回对话" aria-label="返回对话"><i data-icon="X"></i></button></div>
     <div id="tabs" role="group" aria-label="筛选活动">
       <button data-group="0">待我处理<span></span></button><button data-group="1">进行中<span></span></button><button data-group="2">历史<span></span></button>
     </div>

@@ -1,7 +1,7 @@
 import {App,applyDocumentTheme,applyHostStyleVariables} from '@modelcontextprotocol/ext-apps';
-import {createElement,Activity,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
+import {createElement,Activity,ArrowDown,ArrowUp,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
   CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,History} from 'lucide';
-const glyphs={Activity,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
+const glyphs={Activity,ArrowDown,ArrowUp,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
   CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,History};
 const $=id=>document.getElementById(id);
 const el=(tag,text,css)=>{
@@ -24,7 +24,12 @@ const view=key();
 let paired=false,working=false,epoch=0,items=[],selected=0,stamp='',timer,ready=false,refresh=true,starters=true;
 let nativeChat=false,turns=[],chatTimer;
 const notice=text=>{$('notice').textContent=text};
-const draft=$('draft'),pair=$('pair'),drawer=$('drawer');
+const draft=$('draft'),pair=$('pair'),drawer=$('drawer'),scroller=$('chat-scroll');
+const nearBottom=()=>scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<48;
+const showLatest=()=>{$('latest').hidden=!turns.length||nearBottom()};
+const scrollLatest=()=>{scroller.scrollTop=scroller.scrollHeight;showLatest()};
+scroller.addEventListener('scroll',showLatest,{passive:true});
+$('latest').onclick=scrollLatest;
 const labels={
   task:['等待执行批准','FileQuestion'],read:['申请读取文件','FileQuestion'],followup:['等待核对补充','FileQuestion'],
   queued:['排队中','Clock3'],submitting:['正在连接 Agent','Activity'],running:['正在执行','Activity'],
@@ -82,6 +87,10 @@ function renderFeed(){
 }
 function draw(){
   root.dataset.online=String(paired);
+  if(root.dataset.native!==String(nativeChat)){
+    root.dataset.native=String(nativeChat);
+    $('send').lastElementChild.replaceWith(icon(nativeChat?'ArrowUp':'ArrowUpRight'));
+  }
   $('state').textContent=paired?'已连接':'未连接';
   $('pairTitle').textContent=paired?'已连接本机 Rundo':'连接本机 Rundo';
   $('online').hidden=!paired;$('offline').hidden=paired;
@@ -91,7 +100,9 @@ function draw(){
   $('action').textContent=nativeChat?'发送':draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机';
   $('send').title=nativeChat?'在此页发起待批准任务':'在浏览器中核对，需手动发送';
   $('conversation').hidden=!turns.length;
-  $('starters').hidden=!starters;$('starters').style.visibility=draft.value?'hidden':'visible';
+  $('welcome').hidden=Boolean(turns.length);
+  $('starters').hidden=!starters||Boolean(draft.value);
+  showLatest();
   renderFeed();
 }
 function schedule(){
@@ -172,7 +183,7 @@ $('pairForm').onsubmit=async e=>{
   }
   update(result.items);nativeChat=result.chat===true;selected=items.some(t=>group(t)===0)?0:items.some(t=>group(t)===1)?1:items.length?2:0;
   draw();schedule();pair.close();notice(nativeChat?'已连接。消息先提交为待批准任务。':draft.value?'已连接。草稿暂未发送。':'');
-  if(!nativeChat)showFeed();
+  if(nativeChat)draft.focus();else showFeed();
 };
 $('activity').onclick=showFeed;
 $('connect').onclick=showPair;
@@ -194,8 +205,16 @@ for(const b of document.querySelectorAll('[data-start]'))b.onclick=()=>{
   if(!draft.value)draft.value=b.dataset.start;
   draw();draft.focus();
 };
-draft.oninput=()=>{notice('');$('starters').style.visibility=draft.value?'hidden':'visible';$('action').textContent=nativeChat?'发送':draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机'};
-draft.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('composer').requestSubmit()}};
+draft.oninput=()=>{notice('');draw()};
+let composing=false;
+draft.oncompositionstart=()=>{composing=true};
+draft.oncompositionend=()=>{composing=false};
+draft.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.isComposing&&!composing&&e.keyCode!==229&&!e.shiftKey&&
+    (nativeChat||e.ctrlKey||e.metaKey)){
+    e.preventDefault();$('composer').requestSubmit();
+  }
+};
 function queueChat(ms=800){
   clearTimeout(chatTimer);
   if(nativeChat&&!document.hidden&&turns.some(t=>!t.done))chatTimer=setTimeout(readChat,ms);
@@ -204,7 +223,7 @@ function addTurn(text){
   const node=el('article','','turn'),question=el('p',text,'user-message');
   const output=el('div','','agent-message'),status=el('p','正在核对提交…','fine');
   status.setAttribute('role','status');
-  const approve=el('button','批准执行','primary');approve.type='button';approve.hidden=true;
+  const approve=el('button','批准执行','approve');approve.type='button';approve.hidden=true;
   node.append(question,output,status,approve);$('conversation').append(node);
   const turn={ref:key(),text,after:0,offset:0,output,status,approve,done:false};
   approve.onclick=async()=>{
@@ -218,7 +237,7 @@ function addTurn(text){
     if(!result.ok)turn.decisionUnknown=true;
     queueChat(150);
   };
-  turns.push(turn);draw();
+  turns.push(turn);draw();scrollLatest();
   return turn;
 }
 async function submitChat(){
@@ -249,6 +268,7 @@ async function readChat(){
   if(at!==epoch)return;
   working=false;
   if(result.ok){
+    const follow=nearBottom();
     turn.misses=0;
     if(turn.submissionUnknown){turn.submissionUnknown=false;notice('已核实原任务，未重复发送。');}
     if(result.chunk&&result.chunk.seq>turn.after){
@@ -260,10 +280,12 @@ async function readChat(){
     turn.review=result.review&&!expired&&!turn.decisionUnknown?result.review:undefined;
     turn.approve.hidden=!turn.review;
     if(!result.pending)turn.decisionUnknown=false;
-    turn.status.textContent=expired?'审批已过期，未从此页启动。':result.pending?
+    const status=expired?'审批已过期，未从此页启动。':result.pending?
       turn.decisionUnknown?'审批结果待核对，请在 Web IM 查看原任务。':turn.review?'等待批准以上消息。':'本次审批请到 Web IM 核对。':
       (result.attention?'有额外操作待核对，请在 Web IM 查看。':labels[result.state]?.[0]||'正在核对状态。')+
       (result.incomplete?' 部分输出可能不完整。':'');
+    if(turn.status.textContent!==status)turn.status.textContent=status;
+    if(follow)scrollLatest();else showLatest();
     turn.done=expired||(!result.chunk&&['succeeded','failed','cancelled'].includes(result.state));
   }else if(!result.busy){
     turn.misses=(turn.misses||0)+1;
