@@ -48,6 +48,10 @@ for await(const line of createInterface({input:process.stdin})){
       const timer=setInterval(()=>{
         if(!existsSync(dir+'/release-'+index))return
         clearInterval(timer)
+        if(existsSync(dir+'/private-frames')){
+          update({sessionUpdate:'agent_thought_chunk',messageId:'not-public',content:{type:'text',text:'SYNTHETIC-THOUGHT-SECRET'}})
+          update({sessionUpdate:'tool_call_update',toolCallId:'tool-key',kind:'read',status:'completed',rawOutput:{secret:'SYNTHETIC-TOOL-SECRET'}})
+        }
         note('answer-'+index)
         update({sessionUpdate:'agent_message_chunk',messageId:'visible',content:{type:'text',text:'回复 '+index}})
         idle('end_turn')

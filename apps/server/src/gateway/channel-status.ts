@@ -1,6 +1,8 @@
+import {dingTalkSender} from './dingtalk.ts';
+import {writeJson,post} from './channel-json.ts';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard,formatRollbackReviewCard} from '@rundo/channels/reply-format';
+import {formatPrivateAnswer,formatApprovalReviewCard,formatIntakeReceipt,formatStatusCard,formatRollbackReviewCard} from '@rundo/channels/reply-format';
 import type {IntakeReceipt,LiveCardClaim} from '@rundo/db/runtime-intake-receipts';
 import {confirmedFeishuReply} from '@rundo/channels/feishu-reply';
 import {parseTelegramThread} from '@rundo/channels/telegram-ingress';
@@ -18,50 +20,41 @@ const slackConfirm=z.object({ok:z.literal(true),channel:z.string(),ts:slackTs,me
 const telegramConfirm=z.object({ok:z.literal(true),result:z.object({message_id:z.number().int().positive(),
   message_thread_id:z.number().int().optional(),chat:z.object({id:z.number().int()}),reply_to_message:z.object({message_id:z.number().int()})})});
 
-async function writeJson(method:'POST'|'PATCH',url:string,headers:Record<string,string>,body:object){
-  const response=await fetch(url,{method,headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
-    redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(6000)});
-  if(!response.ok||response.redirected||!response.body||!response.headers.get('content-type')?.startsWith('application/json'))
-    throw rejected();
-  const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
-  try{
-    for(let i=0;i<128;i++){
-      const result=await reader.read();
-      if(result.done)return JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(parts,size))) as unknown;
-      if((size+=result.value.byteLength)>32_768)throw rejected();
-      parts.push(result.value);
-    }
-    throw rejected();
-  }finally{void reader.cancel().catch(()=>{});}
-}
-
-const post=(url:string,headers:Record<string,string>,body:object)=>writeJson('POST',url,headers,body);
-
-/** Send only bounded status to the previously signed thread. Automatic intake is explicitly opt-in. */
+type Destination=Pick<Task,'id'|'tenant'|'channel'|'installation'|'thread'>;
+/** A private answer is possible only through the explicit automatic reply policy.
+ * Manual status delivery never accepts user or Worker text. */
 export function channelStatusSender(config:RuntimeChannelRegistration){
+  const ding=config.dingtalk&&dingTalkSender(config.dingtalk);
+  function dingMessage(task:Destination,state:'intake'|'succeeded'|'cancelled'|'failed',answer?:string,unavailable=false){
+    const label={intake:'已接单，请在 Rundo 核对并批准',succeeded:'已完成',cancelled:'已取消',failed:'未完成'}[state];
+    const url=config.dingtalk?.statusCardUrl;
+    return 'Rundo · '+task.id.slice(0,8)+' · '+label+(unavailable?'（本机 Agent 暂不可用）':'')+
+      (answer?'\n'+answer:url?'\n'+url+'#rundo-task='+task.id:'');
+  }
   const cardUrls={
     slack:RuntimeStatusCardUrl.optional().parse(config.slack?.statusCardUrl),
     feishu:RuntimeStatusCardUrl.optional().parse(config.feishu?.statusCardUrl),
     telegram:RuntimeStatusCardUrl.optional().parse(config.telegram?.statusCardUrl),
   };
   const tokens={slack:config.slack?.statusToken,feishu:config.feishu?.statusToken,telegram:config.telegram?.statusToken};
-  const available=(channel:string)=>channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
-  if(!Object.values(tokens).some(Boolean))return undefined;
+  const available=(channel:string)=>channel==='dingtalk'?!!ding:channel==='slack'||channel==='feishu'||channel==='telegram'?Boolean(tokens[channel]):false;
+  if(!ding&&!Object.values(tokens).some(Boolean))return undefined;
   const reviewAvailable=(channel:string)=>available(channel)&&Boolean(cardUrls[channel as keyof typeof cardUrls]);
   const intakeAvailable=(channel:string)=>available(channel)&&config[channel as keyof RuntimeChannelRegistration]?.intakeReceipt===true;
   function stillBound(receipt:Pick<Task,'channel'|'installation'|'thread'>){
+    if(receipt.channel==='dingtalk')return !!ding?.stillBound(receipt);
     if(receipt.channel==='slack')return receipt.thread.split(':')[0]===config.slack?.channel;
     if(receipt.channel==='feishu')return Boolean(config.feishu&&
       receipt.installation==='feishu-live-'+config.feishu.installation&&receipt.thread.split(':')[0]===config.feishu.chat);
     const target=receipt.channel==='telegram'?parseTelegramThread(receipt.thread):undefined;
     return Boolean(target&&config.telegram&&String(target.chat)===config.telegram.chat&&String(target.topic)===config.telegram.topic);
   }
-  function scoped(task:Task,suffix:'terminal'|'approval'|'rollback'){
+  function scoped(task:Destination,suffix:'terminal'|'approval'|'rollback'){
     return {id:task.id+':'+suffix,taskId:task.id,tenant:task.tenant,
       channel:task.channel as 'slack'|'feishu'|'telegram',installation:task.installation,thread:task.thread};
   }
   // Do not send task instructions, approval IDs, digests, or authentication material.
-  async function deliver(task:Pick<Task,'channel'|'installation'|'thread'>,intent:ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
+  async function deliver(task:Pick<Task,'channel'|'installation'|'thread'>,intent:ReturnType<typeof formatPrivateAnswer>|ReturnType<typeof formatStatusCard>|ReturnType<typeof formatApprovalReviewCard>){
     const token=tokens[intent.provider];
     // The persisted source may predate a local channel rebind. Check the current
     // destination before any network write, even if the installation ID stayed the same.
@@ -122,13 +115,37 @@ export function channelStatusSender(config:RuntimeChannelRegistration){
       url.hash='rundo-task='+task.id;
       await deliver(task,formatRollbackReviewCard(scoped(task,'rollback'),url.href));
     },
-    sendIntake(receipt:IntakeReceipt){
+    sendIntake(receipt:IntakeReceipt,allowed?:()=>Promise<boolean>){
       // Reusing an installation ID after rebinding must not disclose a receipt in the former chat.
       if(!intakeAvailable(receipt.channel)||!stillBound(receipt))throw rejected();
-      return deliver(receipt,formatIntakeReceipt({...receipt,id:receipt.id+':intake',taskId:receipt.id},
+      if(receipt.channel==='dingtalk'){
+        if(!ding)throw rejected();
+        return ding.send(receipt,dingMessage(receipt,'intake',undefined,receipt.availability==='local_unavailable'),allowed);
+      }
+      return deliver(receipt,formatIntakeReceipt({...receipt,channel:receipt.channel,id:receipt.id+':intake',taskId:receipt.id},
         receipt.availability==='local_unavailable',cardUrls[receipt.channel]));
     },
+    async answerQuestion(installation:string,thread:string,text:string,allowed:()=>Promise<boolean>){
+      if(!ding||!await allowed())throw rejected();
+      return ding.send({thread,installation},text,allowed);
+    },
+    async sendOrigin(task:Destination&Pick<Task,'state'>,answer:string|undefined,allowed:()=>Promise<boolean>){
+      const state=TerminalRunState.parse(task.state);
+      if(!stillBound(task)||!await allowed())throw rejected();
+      if(task.channel==='dingtalk'){
+        if(!ding||answer&&!task.thread.startsWith('dm:'))throw rejected();
+        return ding.send(task,dingMessage(task,state,answer),allowed);
+      }
+      const intent={...scoped(task,'terminal'),taskState:state};
+      const link=cardUrls[intent.channel];
+      return deliver(task,answer?formatPrivateAnswer(intent,answer):
+        formatStatusCard(intent,link?link+'#rundo-task='+task.id:undefined));
+    },
     send(task:Task,longResult=false){
+      if(task.channel==='dingtalk'){
+        if(!ding)throw rejected();
+        return ding.send(task,dingMessage(task,TerminalRunState.parse(task.state)));
+      }
       return deliver(task,formatStatusCard({...scoped(task,'terminal'),taskState:TerminalRunState.parse(task.state)},
         longResult&&task.channel==='feishu'?resultLink(task.id):cardUrls[task.channel as keyof typeof cardUrls]));
     },

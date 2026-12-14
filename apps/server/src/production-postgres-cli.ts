@@ -62,7 +62,7 @@ async function run(path:string,hosted:boolean){
     if(postgres.imAssociation&&enrolled)await pool.query(pgImReviewMigration,[]);
     if(enrolled?.deviceTunnel)await pool.query(postgresTunnelMigration,[]);
     if(enrolled?.readArtifact)await pool.query(postgresArtifactsMigration,[]);
-    if(enrolled?.slack?.statusToken||enrolled?.feishu?.statusToken||enrolled?.telegram?.statusToken)
+    if(enrolled?.dingtalk||enrolled?.slack?.statusToken||enrolled?.feishu?.statusToken||enrolled?.telegram?.statusToken)
       await pool.query(postgresStatusDeliveryMigration,[]);
     const store:RuntimePostgres={
       ...port(pool),
@@ -87,7 +87,7 @@ async function run(path:string,hosted:boolean){
     const runtime=selection.type==='hosted'?createPostgresRuntimeApp({store,...selection.runtime,onCommittedWork:bus?.publish}):
       createPostgresRuntimeApp({store,imAssociationGeneration,onCommittedWork:bus?.publish,plugins:selection.plugins,owner:selection.runtime.owner,ownerToken:selection.runtime.ownerToken,agentReadiness:selection.runtime.agentReadiness,acpOptionSource:selection.runtime.acpOptionSource,rollback:selection.runtime.rollback,handoffSource:selection.runtime.handoffSource,handoffTarget:selection.runtime.handoffTarget,localExecutionAvailable:selection.runtime.localExecutionAvailable,driverId:'local-acp',
         readArtifact:selection.runtime.readArtifact,memoryWorkspace:selection.runtime.memoryWorkspace,enableReadReview:selection.runtime.allowRead,enableTunnel:selection.runtime.deviceTunnel,slack:selection.runtime.slack,
-        feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
+        dingtalk:selection.runtime.dingtalk,feishu:selection.runtime.feishu,telegram:selection.runtime.telegram,
         hooks:{selectedEnrollment:selection.runtime.selectedEnrollment,bind:selection.runtime.bind,exclusiveWorkspaceReady:selection.runtime.exclusiveWorkspaceReady,onText(){},reconcileResult:selection.runtime.reconcileResult}});
     closeRuntime=runtime.close;
     const listener=await listenRuntimeLoopback(runtime,selection.runtime.port,undefined,bus);

@@ -42,6 +42,8 @@ export {createProviderBreaker,providerCooldownMs,type ProviderFailure,type Provi
 export {matchesHandoffLaunch,type HandoffLaunchPin} from './session/handoff-admission.ts';
 export {prepareRateLimitFallbackIntent,type RateLimitFallbackIntentV1,type RateLimitFallbackFacts} from './session/fallback-intent.ts';
 export {imAssociationLabel,chooseImAssociation} from './routing/im-association.ts';
+export {quickQuestion,answerQuickQuestion,type QuickQuestion,originChannels,originReplyMode,originReplyQueue,privateReplyText,
+  type OriginChannel,type OriginRoute,type Audience,type ReplyMode,type ReplyEvidence} from './routing/origin-reply.ts';
 export {webContinuationTarget,followupPolicy} from './routing/web-continuation.ts';
 export {matchesSendReview} from './session/send-review.ts';
 export {operationReviews,projectCommandReview,type CommandCheck} from './session/operation-review.ts';

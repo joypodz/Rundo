@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {createServer} from 'node:http';
 import type {createRuntimeApp} from './app.ts';
 
-type Runtime=Pick<ReturnType<typeof createRuntimeApp>,'app'|'pump'|'close'>&{bindLoopback?:(origin:string)=>void};
+type Runtime=Pick<ReturnType<typeof createRuntimeApp>,'app'|'pump'|'close'>&{startChannels?:()=>void;bindLoopback?:(origin:string)=>void};
 const loopback='127.0.0.1';
 const pollMs=250;
 
@@ -73,5 +73,6 @@ export async function listenRuntimeLoopback(runtime:Runtime,port=0,onFault?:(cod
   try{unsubscribe=bus?.subscribe(wake);}
   catch(error){await close();throw error;}
   timer=setTimeout(tick,0);
+  runtime.startChannels?.();
   return Object.freeze({url:'http://'+authority,close,wake});
 }

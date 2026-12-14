@@ -21,8 +21,20 @@ function quoteReply(row){
   showStatus('已引用到草稿。在开头写下新问题，发送前可以编辑全部内容。',{id:row.id,kind:'quote'});
   if(pinned)anchorEnd();
 }
+function navigateDestination(){
+  // Looking at a task does not end the main topic or move a pending answer
+  // into the task. Temporary model mode still exits when its scope changes.
+  if(!modelMode&&chatModel&&preferences.chat===chatModel)resetSendMode();
+  else resetDestination();
+}
 function resetDestination(){
-  resetSendMode();modelMode=false;modelHistory=[];modelTurn?.abort();modelTurn=undefined;
+  resetSendMode();modelMode=false;modelHistory=[];
+  if(modelTurn){
+    const {talk}=modelTurn;
+    modelTurn.abort();modelTurn=undefined;
+    talk.answer='已停止等待回答。';talk.reusable=talk.question;talk.pending=false;
+    if(who&&talks.includes(talk))paint();
+  }
 }
 function nextSend(text){
   if(readingFiles)return {kind:'blocked'};
@@ -31,7 +43,7 @@ function nextSend(text){
   if(attachments.length&&(lookup||chat))return {kind:'blocked'};
   return planChatSend(text,{
     connected:Boolean(who),sending,draft:draft?.text,bareQuote,modelMode:Boolean(modelMode||chat),
-    hasModel:Boolean(chatModel&&(!chat||chat===chatModel)),pending:Boolean(pendingId),checking,receiptFault,lookup
+    hasModel:Boolean(!modelTurn&&chatModel&&(!chat||chat===chatModel)),pending:Boolean(pendingId),checking,receiptFault,lookup
   });
 }
 function selectModel(enabled){
@@ -67,7 +79,7 @@ function syncDestination(){
   const route=routeState();
   const action=draft&&!sending?'重试委派':toModel?'发送给模型':route?
     (route.kind==='follow'?'提交补充待核对':route.kind==='quote'?'预览引用':'选择任务'):direct?'发送并批准':'发送消息';
-  const hint=draft?'上次提交结果待核对。重试只会核对同一条消息。':route?'Enter '+action+' · 不会直接启动':toModel?
+  const hint=modelTurn&&toModel?'上一问还在回答，可以先写下一条。':draft?'上次提交结果待核对。重试只会核对同一条消息。':route?'Enter '+action+' · 不会直接启动':toModel?
     'Enter 发送给模型 · Shift + Enter 换行':direct?'Enter 发送并批准 · Shift + Enter 换行':'Enter 发送给 Rundo · Shift + Enter 换行 · 新任务需要批准';
   const send=$('send');
   send.setAttribute('aria-label',action);
@@ -115,7 +127,7 @@ function syncComposer(){
   const active=selected&&rows.get(selected);
   syncStopSlot(active,text);
   syncSupplementAction(active,plan);
-  const placeholder=mainChat()?'问本机模型，点 ＋ 交办任务…':model?'发送给模型…':viewingTask?'发到主会话…':follow?'补充说明…':active&&runningStates.has(active.state)&&!active.gate?'发送新任务…':'发送消息…';
+  const placeholder=modelTurn&&model?'还在回答，可以先写下一条…':mainChat()?'问本机模型，点 ＋ 交办任务…':model?'发送给模型…':viewingTask?'发到主会话…':follow?'补充说明…':active&&runningStates.has(active.state)&&!active.gate?'发送新任务…':'发送消息…';
   if(input.placeholder!==placeholder)input.placeholder=placeholder;
   const disabled=plan.kind==='blocked';
   if($('send').disabled!==disabled)$('send').disabled=disabled;

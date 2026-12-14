@@ -35,7 +35,7 @@ export type FeishuIngress=
   | {kind:'invalid'}
   | {kind:'ignored'}
   | {kind:'approval';actor:Principal;chatId:string;messageId:string;decision:'approve'|'reject';value:string}
-  | {kind:'accepted';associationRoot?:true;replyMessageId?:string;replyParentId?:string;scope:ExternalScope;actor:Principal;event:Inbound};
+  | {kind:'accepted';direct?:true;associationRoot?:true;replyMessageId?:string;replyParentId?:string;scope:ExternalScope;actor:Principal;event:Inbound};
 
 const utf8=new TextDecoder('utf-8',{fatal:true});
 function matches(value:string,expected:Buffer){
@@ -114,7 +114,7 @@ export function feishuIngress(config:FeishuIngressConfig,clock=Date.now){
     if(message.parent_id&&!message.root_id)return {kind:'invalid'};
     const normalized=Inbound.safeParse({channel:'feishu',installation:scope.installation,
       messageId:header.event_id,thread:message.chat_id+':'+(message.root_id??message.message_id),text});
-    return normalized.success?{kind:'accepted',scope,actor:actor.data,event:normalized.data,
+    return normalized.success?{kind:'accepted',scope,actor:actor.data,event:normalized.data,...(message.chat_type==='p2p'?{direct:true as const}:{}),
       ...(config.allowAssociationRoot&&!message.root_id&&!message.parent_id?{associationRoot:true}:{}),
       ...(config.allowThreadFollowup&&message.root_id&&message.root_id!==message.message_id&&message.parent_id!==message.message_id?
         {replyMessageId:message.message_id,...(config.allowNativeFollowup&&message.parent_id&&message.parent_id!==message.root_id?

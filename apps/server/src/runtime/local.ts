@@ -48,7 +48,7 @@ export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegis
   try{
     const runtime=createRuntimeApp({db,acceptanceRedeem,browserAccess,devPreview,plugins,onCommittedWork:wake.publish,ownerToken:enrolled.ownerToken,owner:enrolled.owner,agentReadiness:enrolled.agentReadiness,acpOptionSource:enrolled.acpOptionSource,rollback:enrolled.rollback,handoffSource:enrolled.handoffSource,handoffTarget:enrolled.handoffTarget,localExecutionAvailable:enrolled.localExecutionAvailable,driverId:'local-acp',
       modelChat:enrolled.modelChat,registeredAgents:enrolled.registeredAgents,
-      privateSlackRuleWorkspace:enrolled.privateSlackRuleWorkspace,memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
+      privateSlackRuleWorkspace:enrolled.privateSlackRuleWorkspace,memoryWorkspace:enrolled.memoryWorkspace,enableReadReview:enrolled.allowRead,dingtalk:enrolled.dingtalk,slack:enrolled.slack,feishu:enrolled.feishu,telegram:enrolled.telegram,readArtifact:enrolled.readArtifact,enableTunnel:enrolled.deviceTunnel,orchestration:enrolled.orchestration?{workspace:enrolled.workspace}:undefined,
       hooks:{selectedEnrollment:enrolled.selectedEnrollment,bind:enrolled.bind,exclusiveWorkspaceReady:enrolled.exclusiveWorkspaceReady,onText(){},reconcileResult:enrolled.reconcileResult}});
     const listener=await listenRuntimeLoopback(runtime,enrolled.port,undefined,wake).catch(error=>{
       throw new LocalStartupFailure(errorCode(error)==='EADDRINUSE'?'PORT_IN_USE':'LISTENER');

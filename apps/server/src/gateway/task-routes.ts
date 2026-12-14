@@ -1,9 +1,11 @@
 import type {AgentDirectory} from '../runtime/agent-directory.ts';
 import type {operationReviews} from '@rundo/core';
+import {mountChatActivity} from './chat-activity.ts';
 import {agentChoice,type AgentChoice} from '@rundo/protocol';
 import {webExtensionRoutes,type ExtensionStore} from './web-extensions.ts';
 import type {createImAssociation} from './im-association.ts';
 import {retryConfirmInput,type webAcpRetry} from './acp-retry.ts';
+import type {OriginStore} from '@rundo/db/runtime-origins';
 import type {LiveCards} from '@rundo/db/runtime-intake-receipts';
 import {isAcpUnsentNotice,outputRetention,type AcpLivePhase} from '@rundo/protocol/execution';
 import {WebAcpChoice,discoveryModel,localOwnerRequest,sameAcpOrigin,type webAcpCatalog} from './acp-options.ts';
@@ -46,6 +48,8 @@ export type LocalRollback=(actor:Principal,id:string,confirmation?:string)=>Read
 type Config=Readonly<{
   operations?:ReturnType<typeof operationReviews>;
   outputHints?:ReturnType<typeof createOutputHints>;
+  origins?:OriginStore;
+  dingTalkConnected?:()=>boolean;
   localPhase?:(who:Principal,id:string,externalId:string|null)=>AcpLivePhase|undefined;
   preview?:(who:Principal,taskId:string,externalId:string,after:number)=>string|undefined;
   webExtensions?:ExtensionStore;
@@ -104,25 +108,6 @@ export function makeRuntimeTaskRoutes(config:Config){
   });
   app.use('/v1/runtime/tasks*',bodyLimit({maxSize:32*1024,onError:c=>c.json({error:'请求过大'},413)}));
   if(config.webExtensions)app.route('/v1/runtime/tasks/extensions',webExtensionRoutes(config.webExtensions));
-  if(config.activity)app.get('/v1/runtime/tasks/activity',async c=>{
-    const lane=z.enum(['attention','running','history']).safeParse(c.req.query('lane'));
-    if(!lane.success||!localOwnerRequest(c.req.raw))return c.json({error:'无效的本机活动查询'},400);
-    const input=c.req.query('after');
-    let cursor:ActivityCursor|undefined;
-    if(input!==undefined){
-      const [index,expires,key,...others]=input.split('.');
-      const parsed=z.strictObject({lane:z.coerce.number().int().min(0).max(3),
-        expires:z.coerce.number().int().nonnegative().safe(),id}).safeParse({lane:index,expires,id:key});
-      if(others.length||!parsed.success)return c.json({error:'无效的活动游标'},400);
-      cursor=parsed.data;
-    }
-    const titles=c.req.query('titles');
-    if(titles!==undefined&&titles!=='1')return c.json({error:'无效的标题选项'},400);
-    const {items,next}=await config.activity!(c.get('actor'),lane.data,cursor,titles==='1');
-    const active=config.operations?.activeIds();
-    return c.json({items:items.map(item=>item.attention==='read'&&active?.includes(item.id)?
-      {...item,attention:'operation'}:item),...(next?{after:[next.lane,next.expires,next.id].join('.') }:{})});
-  });
   function execution(who:Principal){
     const executionAvailability=localExecutionStatus(config.localExecutionAvailable,who);
     return executionAvailability?{executionAvailability}:{};
@@ -133,6 +118,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const task=await ledger.get(who,parsed.data);
     const validSource=task&&acceptedRuntimeSource(task,externalSources);
     if(!task||!validSource||config.inWorkspace&&!await config.inWorkspace(who,task.id))return;
+    if(task.channel!=='web'&&config.origins&&!await config.origins.bound(task))return;
     if(task.driverId===driverId)return task;
     if(allowHandoff&&config.handoff&&task.driverId===config.handoff.driverId&&
       await config.handoff.store.handoffLink(who,task.id,task.driverId,'previous'))return task;
@@ -140,6 +126,8 @@ export function makeRuntimeTaskRoutes(config:Config){
   // One foreground SSE plus one bounded cursor read for the other visible
   // messages. Only committed output of attached, approved Web runs qualifies.
   const hints=config.outputHints;
+  const origins=config.origins;
+  mountChatActivity(app,config,owned);
   const chatTail=driverId==='local-acp'&&!!config.localPhase&&!!config.inWorkspace&&!!hints;
   const chatWorkspace=chatTail&&followups?config.executionWorkspace:undefined;
   // Each non-empty page carries its complete turn boundaries on its first
@@ -451,6 +439,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const target=!suspended&&localOwnerRequest(c.req.raw)&&!budget?.global&&!budget?.project?config.sendTarget?.(who):undefined;
     const composer=c.req.query('view')==='chat'&&localOwnerRequest(c.req.raw)&&config.acpCatalog?.description(who);
     return c.json({...(target?{sendTarget:target}:{}),items:items.sort((a,b)=>rank[a.lane]-rank[b.lane]).slice(0,40),...(suspended?{receiptFault:true}:config.webExtensions?{webExtensions:1}:{}),
+      ...(origins&&origins.owns(who)&&c.req.query('view')==='chat'&&localOwnerRequest(c.req.raw)?{originActivity:1}:{}),
       ...(composer?{composer:{...composer,items:config.directory?.view(who)?.items??[]}}:{}),
       ...(chatTail&&!suspended&&localOwnerRequest(c.req.raw)?{chatTail:1,...(chatWorkspace?{chatRouting:1}:{})}:{}),
       ...(config.activity?{activityPages:1,activityInputs:!!followups}:{}),...(budget?{budget}:{}),...execution(who)});
@@ -486,7 +475,7 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.get('/v1/runtime/tasks/features',c=>c.json({liveOutput:true,...(config.fallbackLaunch?{fallbackLaunch:true}:{}),...(config.privateSlackReviews?{privateSlackReviews:true}:{}),...(config.imAssociation&&controls?{imAssociationPreview:true}:{}),...(reviews?{feishuFollowupReviews:true}:{}),...execution(c.get('actor')),orchestration:Boolean(orchestration),followups:Boolean(followups),plans:Boolean(plans&&orchestration),artifacts:Boolean(artifacts),timeline:Boolean(timeline),contextCapsules:Boolean(artifacts),preferences:Boolean(preferences),memories:Boolean(memories),
     // Capability names only. Do not publish installation identifiers, credentials, or paths.
     operatorSettings:{...(config.directory&&localOwnerRequest(c.req.raw)?{agentDirectory:config.directory.view(c.get('actor'))}:{}),...(config.acpCatalog?{acpModelSelection:true}:{}),agentReadiness:Boolean(config.agentReadiness),editableControls:Boolean(controls),driver:config.hostedPlugin??driverId,execution:config.hostedPlugin?'hosted-plugin':'built-in',plugins:pluginIds,deviceTunnel:config.deviceTunnel===true,readReview:Boolean(readApprovals),
-      channels:(['slack','feishu','telegram'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
+      channels:(['slack','feishu','telegram','dingtalk'] as const).filter(channel=>Boolean(externalSources?.[channel]))}}));
   const deviceProbe=z.strictObject({bindings:z.array(z.strictObject({taskId:id,approvalId:id,actionDigest:hash})).max(32)
     .refine(items=>new Set(items.map(item=>item.taskId)).size===items.length)});
   app.post('/v1/runtime/tasks/device-preflight',async c=>{
@@ -535,6 +524,9 @@ export function makeRuntimeTaskRoutes(config:Config){
   app.get('/v1/runtime/tasks/:id',async c=>{
     const who=c.get('actor'),task=await owned(who,c.req.param('id'),true);
     if(!task)return c.json({error:'任务不存在'},404);
+    const originView=c.req.query('view')==='origin';
+    const origin=originView&&origins?.owns(who)&&localOwnerRequest(c.req.raw)?await origins.detail(task.id):undefined;
+    if(originView&&(!origin||origin.source!==task.channel))return c.json({error:'原会话不可用'},404);
     const isHandoff=task.driverId!==driverId;
     const handoffPreview=isHandoff?await config.handoff?.store.handoffReview(who,task.id):undefined;
     const handoffReview=handoffPreview?.pin.actionDigest===task.approval?.actionDigest&&handoffPreview?
@@ -550,7 +542,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const approvalNotice=noticeEligible?await statusDelivery?.store.view(who,task.id,'approval')??null:undefined;
     // Only this authenticated, no-store detail response exposes the immutable Web prompt.
     // It includes the exact snapshot bytes incorporated into the existing action digest.
-    const review=(isHandoff?Boolean(handoffReview):task.channel==='web')&&task.state==='queued'&&task.approval?.state==='pending'?
+    const review=(isHandoff?Boolean(handoffReview):task.channel==='web'||!!origin)&&task.state==='queued'&&task.approval?.state==='pending'?
       {promptReview:{text:task.text,actionDigest:task.approval.actionDigest}}:{};
     const handoffPhase=manualHandoff&&!isHandoff&&!successor?await manualHandoff.phase(who,task.id):undefined;
     // Only fixed pre-prompt notices can cross from a local agent. Never echo provider errors.
@@ -566,7 +558,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     const unsent=followups?.unsent(who,task.id);
     const planPending=task.state==='queued'&&task.approval?.state==='approved'&&plans?.plan(who,task.id)?.state==='pending';
     const agentTarget=config.agentTarget?.(who,task.id);
-    return c.json({task:{...detail(task),...review,...(phase?{localPhase:phase}:{}),...(agentTarget?{agentTarget}:{}),
+    return c.json({...(origin?{origin}:{}),task:{...detail(task),...review,...(phase?{localPhase:phase}:{}),...(agentTarget?{agentTarget}:{}),
       ...(task.state==='running'&&!task.cancelPending&&localOwnerRequest(c.req.raw)&&config.operations?.view(who,task.id,task.externalId)?{operationPending:true}:{}),
       ...(planPending?{planPending:true}:{}),
       ...(await config.outputIncomplete?.(who,task.id)?{outputIncomplete:true}:{}),...(unsent?{unsentFollowups:unsent}:{}),
@@ -1026,6 +1018,7 @@ export function makeRuntimeTaskRoutes(config:Config){
     try{
       const updated=await ledger.decideApproval(who,task.id,action.data);
       if(!updated)return c.json({error:'任务不存在'},404);
+      if(task.channel!=='web')hints?.publish('origins');
       if(c.req.query('view')==='launch-receipt'){
         // Project only the committed approval. The device must independently match it
         // against the pinned grant; a long IM request must never travel in this receipt.

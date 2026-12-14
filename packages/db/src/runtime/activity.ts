@@ -4,6 +4,7 @@ export type ActivityLane='attention'|'running'|'history';
 export type ActivityCursor=Readonly<{lane:number;expires:number;id:string}>;
 export type ActivityRow=Readonly<{
   state:RunState;id:string;cancelPending:number;lane:number;expires:number;created:number|null;subject?:string|null;
+  handoff?:boolean|number;child?:boolean|number;
   attention:'task'|'plan'|'read'|'followup'|null;
 }>;
 
@@ -27,6 +28,7 @@ export function activityPage(rows:ActivityRow[],lane:ActivityLane,titles:boolean
   const last=rows[39];
   return {
     items:rows.slice(0,40).map(row=>({id:row.id,state:row.state,attention:row.attention,lane,cancellationRequested:Boolean(row.cancelPending),
+      ...(row.handoff?{handoff:true}:{}),...(row.child?{child:true}:{}),
       ...(Number.isSafeInteger(row.created)?{createdAt:row.created}:{}),
       ...(titles&&row.subject?{title:row.subject.replace(/[\p{C}\p{Zl}\p{Zp}]/gu,' ').trim()}:{}),
     })),

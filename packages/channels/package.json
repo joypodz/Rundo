@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./dingtalk": "./src/ingress/dingtalk.ts",
     "./slack-ingress": "./src/ingress/slack.ts",
     "./feishu-ingress": "./src/ingress/feishu.ts",
     "./telegram-ingress": "./src/ingress/telegram.ts",

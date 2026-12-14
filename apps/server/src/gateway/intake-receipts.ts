@@ -1,3 +1,4 @@
+import {originReplyQueue,type OriginChannel} from '@rundo/core';
 import type {Principal} from '@rundo/protocol';
 import type {RuntimeExternalSources} from '@rundo/db';
 import {runtimeIntakeChannels,type IntakeReceipt,type IntakeAvailability,type LiveCards} from '@rundo/db/runtime-intake-receipts';
@@ -19,26 +20,30 @@ export function intakeNotice(sender:Sender|undefined,check:LocalExecutionAvailab
 }
 
 export function intakeReceiptPump(sender:Sender|undefined,store:Store,owner:Principal,sources:RuntimeExternalSources,
-  paused:()=>Maybe<readonly string[]|undefined>,clock=Date.now){
+  paused:()=>Maybe<readonly string[]|undefined>,clock=Date.now,
+  origin?:Readonly<{bound:(receipt:IntakeReceipt)=>Promise<boolean>;settled:(channel:OriginChannel)=>void}>){
   const enabled=runtimeIntakeChannels.filter(channel=>sources[channel]&&sender?.intakeAvailable(channel));
-  let active:Promise<void>|undefined,editing:Promise<void>|undefined,closed=false;
-  async function dispatch(){
-    const disabled=await paused();
-    const allowed:RuntimeExternalSources={};
-    for(const channel of enabled)if(!disabled?.includes(channel))allowed[channel]=sources[channel];
-    if(closed||!Object.keys(allowed).length)return;
-    const receipt=await store.take(owner,allowed,clock());
-    if(!receipt||!sender)return;
-    if(closed){await store.settle(owner,receipt.id,'review');return;}
-    let status:'sent'|'review'='review';
-    let child:string|undefined;
-    try{child=await sender.sendIntake(receipt);status='sent';}catch{/* A provider timeout is not permission to resend. */}
-    await store.settle(owner,receipt.id,status);
-    // A crash after a successful reply but before recording its id must never send it again
-    // or guess which message to edit. All other channels and plain-text notices remain immutable.
-    if(status==='sent'&&child&&sender.liveBinding&&receipt.channel==='feishu')
-      await store.liveCards.bind(owner,receipt,child,sender.liveBinding,clock());
-  }
+  let editing:Promise<void>|undefined,closed=false;
+  const receipts=originReplyQueue(enabled,async(channel,open)=>{
+    if(!sender||!open()||(await paused())?.includes(channel)||!open())return;
+    const receipt=await store.take(owner,{[channel]:sources[channel]},clock());
+    if(!receipt)return;
+    return async()=>{
+      const allowed=async()=>open()&&!(await paused())?.includes(channel)&&open();
+      let status:'sent'|'review'='review',child:string|undefined;
+      try{
+        if(receipt.channel===channel&&(!origin||await origin.bound(receipt))&&await allowed()){
+          child=await sender.sendIntake(receipt,allowed);
+          status='sent';
+        }
+      }catch{/* A provider timeout is not permission to resend. */}
+      await store.settle(owner,receipt.id,status);
+      origin?.settled(channel);
+      // Only edit a confirmed child, never guess its ID after a crash.
+      if(status==='sent'&&child&&sender.liveBinding&&receipt.channel==='feishu')
+        await store.liveCards.bind(owner,receipt,child,sender.liveBinding,clock());
+    };
+  });
   async function updateCard(){
     const binding=sender?.liveBinding,installation=sources.feishu;
     if(!binding||!installation||closed||(await paused())?.includes('feishu'))return;
@@ -52,12 +57,10 @@ export function intakeReceiptPump(sender:Sender|undefined,store:Store,owner:Prin
     kick(){
       if(!closed&&sender?.liveBinding&&!editing)
         editing=updateCard().catch(()=>{/* Reservation survives an ambiguous edit. */}).finally(()=>{editing=undefined;});
-      if(!closed&&enabled.length&&!active)
-        // Network delivery never delays webhook acknowledgement or the execution loop.
-        active=dispatch().catch(()=>{/* A recorded reservation still fences re-delivery. */}).finally(()=>{active=undefined;});
-      // The runtime does not await this work; an explicit drain can await the same in-flight writes.
-      return active||editing?Promise.all([active,editing]):undefined;
+      // Runtime delivery never delays inbound ACK or worker dispatch.
+      receipts.kick();
+      return enabled.length||editing?Promise.all([receipts.drain(),editing]):undefined;
     },
-    close(){closed=true;return Promise.all([active,editing]);},
+    close(){closed=true;return Promise.all([receipts.close(),editing]);},
   };
 }

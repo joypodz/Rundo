@@ -99,7 +99,7 @@ it.skipIf(skip)('opts in one distinct native target without accepting a guessed 
   }finally{setup.close();}
 }));
 
-it.skipIf(skip)('from the actual up --web command previews a source and files, deduplicates submit, and starts only after separate approval',()=>withServer(async({source,log,send,read,approve,signal})=>{
+it.skipIf(skip)('from the actual up --web command previews a source and files, deduplicates submit, and starts only after separate approval',()=>withServer(async({url,source,log,send,read,approve,signal})=>{
   const importFile=await send('/'+source.id+'/artifacts',{relativePath:'evidence.txt'});
   expect(importFile.status).toBe(200);
   const {item}=await importFile.json();
@@ -121,6 +121,12 @@ it.skipIf(skip)('from the actual up --web command previews a source and files, d
   const [first,second]=await Promise.all(receipts.map(r=>r.json() as Promise<{taskId:string}>));
   expect(first).toEqual(second);
   const row=await read(first!.taskId);
+  const headers={origin:new URL(url).origin,'sec-fetch-site':'same-origin'};
+  const queue=await (await send('/activity?lane=attention',undefined,headers)).json();
+  expect(queue.items).toMatchObject([{id:row.id,handoff:true,attention:'task'}]);
+  const overview=await (await send('/'+source.id+'/overview',undefined,headers)).json();
+  expect(overview.task).toMatchObject({successor:row.id,files:[{name:item.name}]});
+  expect(JSON.stringify([queue,overview])).not.toContain(artifactBytes);
   expect(row).toMatchObject({state:'queued',approval:{state:'pending'},handoffReview:{artifactCount:1,access:'unrestricted'}});
   await expect(lstat(log)).rejects.toMatchObject({code:'ENOENT'});
   expect((await approve(row)).status).toBe(200);
@@ -273,10 +279,11 @@ if(!skip&&process.env.RUNDO_BROWSER_TOOL&&process.env.RUNDO_BROWSER_EXECUTABLE){
       await page.goto(url+path);await page.locator('#'+prefix+'token').fill(token);await page.locator('#'+prefix+'connect button').click();
       if(path==='/chat'){
         await page.locator('#chat-message').waitFor();
-        await page.locator('#chat-show-rail').click();
+        await page.locator('#chat-activity').click();
       }
-      const list=page.locator(path==='/chat'?'#chat-recent':'#inbox');
+      const list=page.locator(path==='/chat'?'#chat-activity-rows':'#inbox');
       await list.getByRole('button',{name:new RegExp(source.id.slice(0,8))}).click();
+      if(path==='/chat')await page.getByRole('button',{name:'展开完整任务'}).click();
       if(mode==='rate-limit-confirmed'){
         await page.getByRole('button',{name:/查看接班任务/}).click();
         await page.getByText('原 Agent 确认限流。Rundo 已准备接班，尚未启动。',{exact:false}).waitFor();

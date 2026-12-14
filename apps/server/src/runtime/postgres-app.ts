@@ -24,6 +24,8 @@ import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {makeRuntimeTaskRoutes,type AgentReadinessProbe,type LocalRollback} from '../gateway/task-routes.ts';
 import {pgStatusDelivery} from '@rundo/db/runtime-status-delivery';
 import {postgresIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
+import {originReplies,originSetup} from '../gateway/origin-replies.ts';
+import {postgresOrigins} from '@rundo/db/runtime-origins';
 import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
 import {postgresOperatorControls,OperatorChannel} from './operator-controls.ts';
 import {channelStatusSender} from '../gateway/channel-status.ts';
@@ -51,12 +53,12 @@ function recoveryPath(method:string,path:string){
 
 /** Optional PostgreSQL runtime, without preview or Redis dependencies. */
 export function createPostgresRuntimeApp(options:Readonly<{
-  store:RuntimePostgres;imAssociationGeneration?:number;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
+  store:RuntimePostgres;imAssociationGeneration?:number;owner:Principal;ownerToken:string;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;driverId:string;memoryWorkspace?:string;enableReadReview?:boolean;enableTunnel?:boolean;dingtalk?:RuntimeChannelRegistration['dingtalk'];slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;clock?:()=>number;
 }> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never})){
   const {ownerToken,driverId,clock}=options;
   if(options.feishu?.reviewedTurnWorkspace||!secret.test(ownerToken)||!options.owner.tenant||!options.owner.actor||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||options.handoffTarget?.manual?.authorizeRateLimitFallback||
-    (options.hostedPlugin&&(options.imAssociationGeneration!==undefined||options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+    (options.hostedPlugin&&(options.imAssociationGeneration!==undefined||options.handoffTarget||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.enableReadReview||options.enableTunnel||options.readArtifact||options.dingtalk||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace))
     throw Error('记忆工作区配置无效');
   const handoffSource=options.handoffSource?Object.freeze({...options.handoffSource}):undefined;
@@ -81,6 +83,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   });
   app.get('/healthz',c=>c.json({ok:true}));
   mountRuntimeAssets(app);
+  const outputHints=createOutputHints();
   const readApprovals=options.enableReadReview===true?createRuntimeReadApprovals(owner.actor,clock):undefined;
   const operations=operationReviews(owner,randomUUID,clock);
   const artifacts=options.readArtifact?{store:new PostgresRuntimeArtifacts(options.store),read:options.readArtifact}:undefined;
@@ -93,7 +96,13 @@ export function createPostgresRuntimeApp(options:Readonly<{
   const shared=options.imAssociationGeneration===undefined?undefined:pgReviewSetup(options.store,{
     ...options,source:options.hooks?.selectedEnrollment??handoffSource});
   const imAssociation=shared?.registration.attach(options.imAssociationGeneration!);
-  const receiveIm=async(who:Principal,event:Inbound,command?:ThreadCommand,signedRoot=false)=>{
+  const pendingReviews=()=>[...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns);
+  const origin=originSetup(options,owner,driverId,registration,shared?.workspace??handoffSource?.workspace??registration?.workspace??'default',pendingReviews);
+  const origins=postgresOrigins(options.store,origin.scope);
+  const replies=originReplies(options,origin.scope,origins,statusDelivery,async()=>
+    writes.suspended?['slack','feishu','telegram','dingtalk']:(await controls?.read(owner))?.pausedChannels,clock);
+  const receiveIm=async(who:Principal,event:Inbound,command?:ThreadCommand,audience?:'direct'|'group',signedRoot=false)=>{
+    if(ending||writes.suspended)throw Error('接单已暂停');
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
@@ -109,16 +118,23 @@ export function createPostgresRuntimeApp(options:Readonly<{
       return;
     }
     // This shared ledger has no cluster-wide node directory. Don't infer no executor from this host.
-    return ledger.receive(who,event,driverId,900_000,{workspace:shared?.workspace??handoffSource?.workspace??'default',mode:'direct',
+    if(event.channel==='dingtalk'&&await replies.question(event))return;
+    const receipt=await ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:origin.scope.workspace,
+      origin:origin.route(event,audience),
       recordSignedRoot:signedRoot?imAssociation?.recordFreshSignedRoot:undefined,
       feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,undefined,who,event.channel)});
+    if(!receipt.duplicate){
+      notifyCommitted(options.onCommittedWork);
+      outputHints.publish('origins');
+    }
+    return receipt;
   };
   const intake=runtimeChannelIntake(options,owner,receiveIm,statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined,
-    undefined,imAssociation?(who,event)=>receiveIm(who,event,undefined,true):undefined);
+    undefined,imAssociation?(who,event,command,audience)=>receiveIm(who,event,command,audience,true):undefined);
   app.route('/',intake.app);
   const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
-    (await controls?.read(owner))?.pausedChannels,clock);
+    (await controls?.read(owner))?.pausedChannels,clock,replies.intake);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   const tunnel=options.enableTunnel?new PostgresTunnelStore(options.store,clock):undefined;
   async function authenticate(request:Request){
@@ -141,13 +157,12 @@ export function createPostgresRuntimeApp(options:Readonly<{
     await manualHandoff.proposeRepeatedFailureHandoffs(owner,handoffSource,admit);
   };
   const primaryCoolingDown=()=>sourceRevision&&manualHandoff?manualHandoff.coolingDown(owner,sourceRevision):false;
-  const outputHints=createOutputHints();
   app.route('/',makeRuntimeTaskRoutes({
-    outputHints,operations,receiptFault:()=>writes.suspended,
+    outputHints,operations,origins:Object.keys(intake.sources).length?origins:undefined,dingTalkConnected:intake.stream?.connected,receiptFault:()=>writes.suspended,
     preview:host&&'preview' in backend?backend.preview:undefined,
     inWorkspace:host?(who,id)=>ledger.inWorkspace(who,id):undefined,
     activity:host?(who,lane,cursor,titles)=>postgresActivityPage(options.store,who,driverId,host.workspace,lane,
-      [...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns),cursor,titles):undefined,
+      pendingReviews(),cursor,titles,options.handoffTarget?.driverId):undefined,
     webExtensions:host?postgresWebExtensions(options.store,host):undefined,
     replyReviews:host?postgresReplyReviews(options.store,host,clock):undefined,
     registrationUnavailable:(who,id)=>ledger.registrationUnavailable(who,id),
@@ -175,7 +190,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
       return hooks.bind(who,task);
     },
     exclusiveWorkspaceReady:hooks.exclusiveWorkspaceReady,
-    reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?.review,reviewCommand:operations.review,
+    reconcileResult:hooks.reconcileResult,reviewReadPermission:readApprovals?outputHints.observeReview(readApprovals.review):undefined,reviewCommand:outputHints.observeReview(operations.review),
     onTool(event){
       writes.append(event.runId,async()=>{
         if(await ledger.recordTool(owner,event.runId,event.externalId,event))notifyCommitted(hooks.onTool,event);
@@ -208,7 +223,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
         if(!actor||actor.tenant!==owner.tenant||actor.actor!==owner.actor||
           !await ledger.recordLocalFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
       });
-      outputHints.publish(run.runId);
+      outputHints.publish(run.runId);if(options.dingtalk||options.telegram||options.feishu||options.slack)outputHints.publish('origins');replies.kick();
       await hooks.finalReceipt?.(run,externalId,status,actor);
     },
   },clock);}
@@ -236,7 +251,7 @@ export function createPostgresRuntimeApp(options:Readonly<{
   }
   function pump(loop?:{onDeferredFault:()=>void}){
     if(ending)return Promise.resolve(0);
-    if(!writes.suspended)notices.kick();
+    if(!writes.suspended){notices.kick();replies.kick();}
     pumping??=(async()=>{
       if(writes.suspended)return reconcileStops();
       await writes.accounting();
@@ -267,9 +282,9 @@ export function createPostgresRuntimeApp(options:Readonly<{
   function close(){
     ending=true;acpCatalog?.close();manualHandoff?.close();readApprovals?.close();operations.close();
     return closing??=(async()=>{
-      const noticeClose=notices.close();
+      const noticeClose=Promise.all([notices.close(),replies.close(),intake.stream?.close()]);
       try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await Promise.all(stopping.values());await writes.drain();await noticeClose;}
     })();
   }
-  return Object.freeze({app,pump,close,startHandoff});
+  return Object.freeze({app,pump,close,startChannels:intake.stream?.start,startHandoff});
 }

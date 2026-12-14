@@ -7,7 +7,8 @@ import type {RuntimeExternalSources} from './types.ts';
 
 export type IntakeAvailability='accepted'|'local_unavailable';
 export const intakeReceiptTtl=300_000;
-export const runtimeIntakeChannels=['slack','feishu','telegram'] as const;
+import {originChannels} from '@rundo/core';
+export const runtimeIntakeChannels=originChannels;
 type Channel=(typeof runtimeIntakeChannels)[number];
 export type IntakeReceipt=Readonly<{id:string;tenant:string;channel:Channel;installation:string;thread:string;availability:IntakeAvailability}>;
 type Settlement='sent'|'review';
@@ -22,7 +23,7 @@ export const intakeReceiptsMigration=(prefix:'runtime_'|'rundo_runtime_')=>`
   ${liveCardsMigration(prefix)}
 `;
 const target=(who:Principal,sources:RuntimeExternalSources,now:number)=>
-  [who.tenant,who.actor,sources.slack??null,sources.feishu??null,sources.telegram??null,now] as const;
+  [who.tenant,who.actor,sources.slack??null,sources.feishu??null,sources.telegram??null,sources.dingtalk??null,now] as const;
 
 export function sqliteIntakeReceipts(db:DatabaseSync){
   return {
@@ -32,7 +33,7 @@ export function sqliteIntakeReceipts(db:DatabaseSync){
       const reserved=db.prepare(`UPDATE runtime_intake_receipts SET state='reserved' WHERE task_id=(
         SELECT n.task_id FROM runtime_intake_receipts n JOIN runtime_tasks t ON t.id=n.task_id
         WHERE t.tenant=? AND t.actor=? AND ((t.channel='slack' AND t.installation=?) OR
-          (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?))
+          (t.channel='feishu' AND t.installation=?) OR (t.channel='telegram' AND t.installation=?) OR (t.channel='dingtalk' AND t.installation=?))
           AND n.expires_at>? AND n.state='pending' ORDER BY n.expires_at,n.task_id LIMIT 1
       ) AND state='pending' RETURNING task_id,availability`).get(...target(who,sources,now));
       if(!reserved||typeof reserved.task_id!=='string')return;
@@ -57,8 +58,8 @@ export function postgresIntakeReceipts(db:RuntimePostgres){
         SELECT t.id,t.tenant,t.channel,t.installation,t.thread,n.availability
         FROM rundo_runtime_intake_receipts n JOIN rundo_runtime_tasks t ON t.id=n.task_id
         WHERE t.tenant=$1 AND t.actor=$2 AND ((t.channel='slack' AND t.installation=$3) OR
-          (t.channel='feishu' AND t.installation=$4) OR (t.channel='telegram' AND t.installation=$5))
-          AND n.expires_at>$6 AND n.state='pending' ORDER BY n.expires_at,n.task_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED
+          (t.channel='feishu' AND t.installation=$4) OR (t.channel='telegram' AND t.installation=$5) OR (t.channel='dingtalk' AND t.installation=$6))
+          AND n.expires_at>$7 AND n.state='pending' ORDER BY n.expires_at,n.task_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED
         ) UPDATE rundo_runtime_intake_receipts r SET state='reserved' FROM next_receipt p
           WHERE r.task_id=p.id AND r.state='pending' RETURNING p.*`,[...target(who,sources,now)]);
       return rows[0];

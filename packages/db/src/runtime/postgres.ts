@@ -21,6 +21,8 @@ import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import {validReportedMicros,validSpentSum,validRuntimeSpendLimit,type RuntimeSpendLimit,validRuntimeToolActivity,validRuntimeUsage,type RuntimeToolActivity,type RuntimeToolSummary,type RuntimePreferences,type RuntimeUsage,type TimelineItem} from './ledger.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 import {postgresHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffInboxFilter,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {originMigration,originValues,originInputKey} from './origins.ts';
+import type {OriginRoute} from '@rundo/core';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 type Query={query<T=Record<string,unknown>>(sql:string,parameters?:unknown[]):Promise<{rows:T[]}>};
@@ -52,7 +54,7 @@ const delay=2000;
 const externalKey=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const workspaceName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 type SignedRootRecorder=ReturnType<ReturnType<typeof pgImAssociationReview>['attach']>['recordFreshSignedRoot'];
-type RuntimeRoot=Readonly<{webBodyLength?:number;recordSignedRoot?:SignedRootRecorder;workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type RuntimeRoot=Readonly<{origin?:OriginRoute;webBodyLength?:number;recordSignedRoot?:SignedRootRecorder;workspace:string;mode:'direct'|'orchestrate';applyMemories?:boolean;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 export const postgresRuntimeMigration=`
 ${postgresRuntimeMemoryMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_clock (
@@ -97,6 +99,7 @@ CREATE TABLE IF NOT EXISTS rundo_runtime_approvals (
   action_digest text NOT NULL,expires_at bigint NOT NULL,
   state text NOT NULL CHECK(state IN ('pending','approved','rejected','expired','withdrawn'))
 );
+${originMigration('rundo_runtime_')}
 ${postgresActivityMigration}
 CREATE TABLE IF NOT EXISTS rundo_runtime_tool_activity (
   task_id text NOT NULL REFERENCES rundo_runtime_tasks(id) ON DELETE CASCADE,
@@ -621,7 +624,7 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
   receive(who:Principal,event:Inbound,driverId:string,ttl=900_000,session:RuntimeRoot={workspace:'default',mode:'direct'}){
     if(!Number.isSafeInteger(ttl)||ttl<1||ttl>86_400_000||!workspaceName.test(session.workspace)||session.mode!=='direct')throw invalid();
     // Capture caller-owned fields before the first asynchronous database operation.
-    who={...who};event={...event};session={...session};
+    who={...who};event={...event};session={...session,origin:session.origin&&{...session.origin}};
     const host=driverId==='local-acp'?this.#host:undefined;
     if(host&&session.workspace==='default')session={...session,workspace:host.workspace};
     if(host&&(host.tenant!==who.tenant||host.actor!==who.actor||host.workspace!==session.workspace))throw invalid();
@@ -700,6 +703,11 @@ export class PostgresRuntimeRepository implements ExecutionRepository{
         await tx.query('INSERT INTO rundo_runtime_feishu_review_bindings VALUES($1,$2)',[id,session.feishuRegistration]);
       }
       if(sealed)await tx.query('INSERT INTO rundo_runtime_acp_selections(task_id,revision,binding) VALUES($1,$2,$3)',[id,sealed.revision,sealed.json]);
+      if(session.origin&&event.channel==='dingtalk')
+        await tx.query("INSERT INTO rundo_runtime_origin_inputs(event_key,binding,kind,thread,expires_at,state) VALUES($1,$2,'task','',0,'task')",
+          [originInputKey(who.tenant,event),session.origin.binding]);
+      if(session.origin)await tx.query('INSERT INTO rundo_runtime_origin_routes(task_id,binding,seal,audience,mode,created_at) VALUES($1,$2,$3,$4,$5,$6)',
+        originValues(session.origin,who,event,driverId,session.workspace,id,approvalId,digest,now));
       if(session.intakeNotice)await tx.query("INSERT INTO rundo_runtime_intake_receipts VALUES($1,$2,$3,'pending')",
         [id,session.intakeNotice,now+intakeReceiptTtl]);
       // Only freshly committed signed root intake may enroll a shared review candidate;

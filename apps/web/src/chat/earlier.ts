@@ -1,7 +1,7 @@
 /** Keep earlier inline replies moving independently of the selected task.
  * Never infer approval, completion, or delivery from this read. */
 export const earlierRepliesJs=String.raw`
-let tailEnabled=false,tailJob,tailJoin,tailRetry=0;
+let tailEnabled=false,tailJob,tailJoin,tailRetry=0,tailFailures=0;
 function stopEarlier(){
   clearTimeout(tailJoin);tailJoin=undefined;
   const job=tailJob;
@@ -21,9 +21,14 @@ function eligibleEarlier(row){
 }
 function refreshEarlier(session,row,tail){
   if(row.earlierRead)return;
-  const ticket=focusTicket;
+  const ticket=focusTicket,complete=row.readComplete;
   const job=inspect(session,row,ticket,true,tail).then(()=>{
-    if(inMain(session)&&focusTicket===ticket)row.checkDetail=false;
+    if(inMain(session)&&focusTicket===ticket&&rows.get(row.id)===row){
+      row.checkDetail=false;
+      if(!complete&&row.readComplete&&row.state==='succeeded'&&row.output){
+        row.newReply=true;noticeEarlier();
+      }
+    }
   }).catch(e=>{
     if(same(session)&&e?.status===401)recover(session,e,'连接已失效。');
   }).finally(()=>{
@@ -40,6 +45,7 @@ function refreshEarlier(session,row,tail){
 function syncEarlier(session,refresh=false){
   if(!inMain(session)){stopEarlier();return;}
   const earlier=earlierRows();
+  if(tailJoin&&tailRetry>Date.now()&&earlier.length)return;
   const targets=tailEnabled&&tailRetry<=Date.now()?earlier.filter(eligibleEarlier).slice(-8):[];
   if(refresh)for(const row of earlier)if(!targets.includes(row))refreshEarlier(session,row);
   if(!targets.length){stopEarlier();return;}
@@ -67,6 +73,7 @@ function syncEarlier(session,refresh=false){
           refreshEarlier(session,row,item);
         }else row.phase=item.localPhase;
       }
+      tailFailures=0;
       paint();
       job.timer=setTimeout(()=>{
         if(!current())return;
@@ -77,6 +84,21 @@ function syncEarlier(session,refresh=false){
       if(!current())return;
       stopEarlier();
       if(e?.status===401){recover(session,e,'连接已失效。');return;}
+      // Losing a read is common when a laptop switches networks. Rejoin
+      // from the last rendered cursors before falling back to N detail polls.
+      // A topic change, logout or hidden tab cancels this timer too.
+      const pause=[80,250,1000][tailFailures++];
+      if(pause!==undefined&&(!e?.status||e.status>=500)){
+        tailRetry=Date.now()+pause;
+        tailJoin=setTimeout(()=>{
+          tailJoin=undefined;
+          if(inMain(session)&&focusTicket===job.ticket){
+            tailRetry=0;
+            syncEarlier(session,true);
+          }
+        },pause);
+        return;
+      }
       tailRetry=Date.now()+5000;
       for(const row of targets)refreshEarlier(session,row);
     }

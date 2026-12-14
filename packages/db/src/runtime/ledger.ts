@@ -25,6 +25,8 @@ import type {AgentChoice,ApprovalDecision,Inbound,Principal,RunState} from '@run
 import type {Approval,RuntimeExternalSources,Task} from './types.ts';
 import type {ExecutionRepository} from './execution-port.ts';
 import {sqliteHandoffMigration,acpRetirementMigration,validLocalAcpExit,recentRateLimitSql,type LocalAcpExitRecord,type RecordedAcpRetirement,handoffContext,handoffStartDigest,launchPinSql,approvedLaunchPin,approvedLaunchInput,confirmHandoffLaunch,dueHandoffStartsSql,expiredHandoffApprovalsSql,handoffLinkSql,handoffWorkspaceFreeSql,notUnattachedHandoffSql,type ObserveHandoffLaunch,type LaunchRow,resolveHandoffAdmission,validHandoffPlan,validHandoffRetirement,type HandoffAuthority} from './handoff.ts';
+import {originMigration,originValues,originInputKey} from './origins.ts';
+import type {OriginRoute} from '@rundo/core';
 import {intakeReceiptsMigration,intakeReceiptTtl,type IntakeAvailability} from './intake-receipts.ts';
 
 const hash=(record:unknown)=>createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -34,7 +36,7 @@ const outputId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const {maxBytes:outputBytes,maxFrames:outputFrames}=outputRetention;
 const workspaceName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const runtimeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type RootSpec=Readonly<{workspace:string;mode:'direct'|'orchestrate';webBodyLength?:number;applyMemories?:boolean;agentChoice?:AgentChoice;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
+type RootSpec=Readonly<{workspace:string;origin?:OriginRoute;mode:'direct'|'orchestrate';webBodyLength?:number;applyMemories?:boolean;agentChoice?:AgentChoice;acpSelection?:AcpSelectionV1;feishuRegistration?:string;intakeNotice?:IntakeAvailability}>;
 type ChildSpec=Readonly<{parent:SessionNode}>;
 type SessionSpec=RootSpec|ChildSpec;
 export type RuntimeToolActivity=Readonly<{key:string;kind:'read'|'edit'|'search'|'execute'|'fetch';status:'completed'|'failed'}>;
@@ -89,18 +91,26 @@ const phaseFields='id,tenant,actor,channel,installation,thread,message_id AS mes
 const ownerFilter='tenant=? AND actor=? AND id=?';
 const whoKey=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 
+type LedgerEvents=Readonly<{
+  wake?:()=>void;
+  /** In the local runtime, commit the terminal state as soon as the receipt
+   * and attachment match, then hint the readers. Recovery also uses SQL. */
+  projectLocalFinal?:(id:string,channel:string)=>void;
+}>;
+
 /** Isolated SQLite production ledger. It does not create the legacy preview schema. */
 export class SqliteRuntimeLedger implements ExecutionRepository{
   #fallback?:ReturnType<typeof sqliteFallbackLaunches>;
   readonly #db:DatabaseSync;
   readonly #clock:()=>number;
   readonly #wake?:()=>void;
+  readonly #localFinals?:LedgerEvents['projectLocalFinal'];
   readonly #prompts:ReturnType<typeof localPrompts>;
   // A local seek cursor is only a fairness hint. Poll claims and stop intent stay durable.
   readonly #pollAfter=new Map<string,{retry:number;id:string}>();
   readonly #ruleHost?:Readonly<Principal&AcpEnrollment>;
   readonly #slackRules?:Readonly<{slot:SlackRuleSlot;registration:string;current:()=>boolean}>;
-  constructor(db:DatabaseSync,clock=Date.now,wake?:()=>void,ruleHost?:Readonly<Principal&AcpEnrollment>,
+  constructor(db:DatabaseSync,clock=Date.now,events?:LedgerEvents|(()=>void),ruleHost?:Readonly<Principal&AcpEnrollment>,
     slackRules?:Readonly<{slot:SlackRuleSlot;current:()=>boolean}>,promptHost?:PromptHost){
     if(slackRules){
       const {slot,current}=slackRules;
@@ -112,7 +122,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(!ruleHost.actor||!ruleHost.tenant||!workspaceName.test(ruleHost.workspace)||!(/^[0-9a-f]{64}$/).test(ruleHost.configurationRevision))throw error();
       this.#ruleHost=Object.freeze({...ruleHost});
     }
-    this.#db=db;this.#clock=clock;this.#wake=wake;
+    this.#db=db;this.#clock=clock;
+    this.#wake=typeof events==='function'?events:events?.wake;
+    this.#localFinals=typeof events==='object'?events.projectLocalFinal:undefined;
     db.exec(`${sqliteRuntimeMemoryMigration}
     CREATE TABLE IF NOT EXISTS runtime_tasks(
       id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,
@@ -135,6 +147,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     CREATE TABLE IF NOT EXISTS runtime_approvals(
       id TEXT PRIMARY KEY,task_id TEXT NOT NULL UNIQUE,action_digest TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL
     ) WITHOUT ROWID;
+    ${originMigration('runtime_')}
     ${slackRules?sqlitePrivateSlackRuleMigration:''}
     CREATE TABLE IF NOT EXISTS runtime_clock(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), watermark INTEGER NOT NULL
@@ -700,6 +713,12 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
         this.#ordinaryDigest(who,id,driverId,text,holdId,workspace,mode,parent?.id??null,now+ttl);
       if(sealed)this.#db.prepare('INSERT INTO runtime_acp_selections(task_id,revision,binding) VALUES(?,?,?)').run(id,sealed.revision,sealed.json);
       this.#db.prepare("INSERT INTO runtime_approvals VALUES(?,?,?,?,'pending')").run(holdId,id,digest,now+ttl);
+      if(!('parent' in session)&&session.origin&&event.channel==='dingtalk')
+        this.#db.prepare("INSERT INTO runtime_origin_inputs(event_key,binding,kind,thread,expires_at,state) VALUES(?,?,'task','',0,'task')")
+          .run(originInputKey(who.tenant,event),session.origin.binding);
+      if(!('parent' in session)&&session.origin)
+        this.#db.prepare('INSERT INTO runtime_origin_routes(task_id,binding,seal,audience,mode,created_at) VALUES(?,?,?,?,?,?)')
+          .run(...originValues(session.origin,who,event,driverId,workspace,id,holdId,digest,now));
       if(!('parent' in session)&&session.intakeNotice)
         this.#db.prepare("INSERT INTO runtime_intake_receipts VALUES(?,?,?,'pending')").run(id,session.intakeNotice,now+intakeReceiptTtl);
       return {task:this.get(who,id)!,duplicate:false};
@@ -1239,7 +1258,7 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
     return typeof claimId==='string'&&runtimeUuid.test(claimId)&&outputId.test(externalId)&&this.#attach(who,id,externalId,null,claimId);
   }
   #attach(who:Principal,id:string,externalId:string,claimId:string|null,selectedId:string|null=null){
-    return this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
+    const attach=()=>this.#db.prepare(`UPDATE runtime_tasks SET external_id=?,retry_at=0,
       state=CASE WHEN cancel_pending=1 THEN 'cancel_requested' ELSE 'running' END
       WHERE ${ownerFilter} AND state='submitting' AND external_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM runtime_local_prompts p WHERE p.task_id=runtime_tasks.id AND p.spent<>1)
@@ -1249,6 +1268,17 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM runtime_acp_selections s WHERE s.task_id=runtime_tasks.id)) OR
         EXISTS(SELECT 1 FROM runtime_acp_prompt_permits p WHERE p.task_id=runtime_tasks.id AND p.claim_id=?))
       `).run(externalId,...whoKey(who,id),claimId,claimId,claimId,selectedId,selectedId).changes===1;
+    if(!this.#localFinals)return attach();
+    // An exceptionally fast peer can finish before the caller has persisted
+    // its run ID. Match that exact handle inside the attachment transaction.
+    let channel:string|undefined;
+    const attached=this.#tx(()=>{
+      if(!attach())return false;
+      channel=this.#applyReceipt(who,id);
+      return true;
+    });
+    if(channel)this.#notifyFinal(id,channel);
+    return attached;
   }
   recordTool(who:Principal,id:string,externalId:string,event:RuntimeToolActivity){
     if(!outputId.test(externalId)||!validRuntimeToolActivity(event))return false;
@@ -1347,8 +1377,9 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
   recordFinal(who:Principal,id:string,externalId:string,value:Exclude<RemoteStatus,{state:'running'}>){
     const parsed=RemoteStatus.safeParse(value);
     if(!outputId.test(externalId)||!parsed.success||parsed.data.state==='running')return false;
-    const normalized=JSON.stringify(parsed.data);
-    return this.#tx(()=>{
+    const status=parsed.data,normalized=JSON.stringify(status);
+    let channel:string|undefined;
+    const accepted=this.#tx(()=>{
       const task=this.get(who,id);
       if(!task||!((task.state==='submitting'&&task.externalId===null)||
         (['running','cancel_requested'].includes(task.state)&&task.externalId===externalId))||
@@ -1357,9 +1388,21 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       if(old)return old.status===normalized;
       this.#db.prepare('INSERT INTO runtime_final_receipts VALUES(?,?,?)').run(id,externalId,normalized);
       // Losing authority cannot wait for a later poll to project the receipt.
-      if(task.externalId===externalId)this.#cancelDescendants(who,id);
+      if(task.externalId===externalId){
+        // The local driver already holds verified terminal evidence. Commit
+        // it and the matching attached task together, before waking readers.
+        if(this.#localFinals){
+          this.#finish(who,id,externalId,status);
+          channel=task.channel;
+        }else this.#cancelDescendants(who,id);
+      }
       return true;
     });
+    if(channel)this.#notifyFinal(id,channel);
+    return accepted;
+  }
+  #notifyFinal(id:string,channel:string){
+    try{this.#localFinals?.(id,channel);}catch{/* Hints never change a committed receipt. */}
   }
   // A read-only scheduling hint. Positive final receipts and stops still
   // require the ordinary, transactional owner and handle checks.
@@ -1370,17 +1413,21 @@ export class SqliteRuntimeLedger implements ExecutionRepository{
       {state:RunState;cancelPending:number;externalId:string|null;hasFinal:number}|undefined;
   }
   applyFinal(who:Principal,id:string){
-    return this.#tx(()=>{
-      const task=this.get(who,id);
-      if(!task?.externalId||!['running','cancel_requested'].includes(task.state))return false;
-      // Never infer a result from channel idle, timeout or missing receipts after restart.
-      const row=this.#db.prepare('SELECT status FROM runtime_final_receipts WHERE task_id=? AND external_id=?').get(id,task.externalId);
-      if(typeof row?.status!=='string')return false;
-      const status=RemoteStatus.parse(JSON.parse(row.status));
-      if(status.state==='running'||(status.state==='cancelled'&&task.cancelPending!==1))throw error();
-      this.#finish(who,id,task.externalId,status);
-      return true;
-    });
+    const channel=this.#tx(()=>this.#applyReceipt(who,id));
+    if(channel)this.#notifyFinal(id,channel);
+    return Boolean(channel);
+  }
+  #applyReceipt(who:Principal,id:string){
+    const match=this.#db.prepare(`SELECT t.channel,t.external_id,t.cancel_pending,f.status
+      FROM runtime_tasks t JOIN runtime_final_receipts f ON f.task_id=t.id AND f.external_id=t.external_id
+      WHERE t.tenant=? AND t.actor=? AND t.id=? AND t.state IN ('running','cancel_requested')`)
+      .get(...whoKey(who,id)) as {channel:string;external_id:string;cancel_pending:number;status:string}|undefined;
+    if(!match)return;
+    // Never infer a result from idle, timeout or a missing receipt.
+    const status=RemoteStatus.parse(JSON.parse(match.status));
+    if(status.state==='running'||(status.state==='cancelled'&&match.cancel_pending!==1))throw error();
+    this.#finish(who,id,match.external_id,status);
+    return match.channel;
   }
   due(driverId:string,limit=16,acceptsNewRun=true,enrollment?:AcpEnrollment){
     return this.nextBatch(driverId,limit,acceptsNewRun,enrollment).map(({id,tenant,actor,starts})=>({id,tenant,actor,starts}));

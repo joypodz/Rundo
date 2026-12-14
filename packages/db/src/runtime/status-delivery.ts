@@ -17,7 +17,9 @@ export type StatusDeliveryPort=Readonly<{
 const table=(prefix:string,kind:DeliveryKind)=>'CREATE TABLE IF NOT EXISTS '+prefix+kind+'_delivery ('+
   'task_id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN (\'reserved\',\'sent\',\'review\')))';
 const deliveryTable=(prefix:string,kind:DeliveryKind)=>prefix+({status:'status_delivery',approval:'approval_delivery',rollback:'rollback_delivery'} as const)[kind];
-const migration=(prefix:string)=>(['status','approval','rollback'] as const).map(kind=>table(prefix,kind)).join(';')+';CREATE TABLE IF NOT EXISTS '+prefix+'approval_card(task_id TEXT PRIMARY KEY,message_id TEXT NOT NULL);';
+const migration=(prefix:string)=>(['status','approval','rollback'] as const).map(kind=>table(prefix,kind)).join(';')+
+  `;CREATE INDEX IF NOT EXISTS ${prefix}status_review ON ${prefix}status_delivery(task_id) WHERE state='review';`+
+  'CREATE TABLE IF NOT EXISTS '+prefix+'approval_card(task_id TEXT PRIMARY KEY,message_id TEXT NOT NULL);';
 export const postgresStatusDeliveryMigration=migration('rundo_runtime_');
 const vars=(who:Principal,id:string)=>[who.tenant,who.actor,id] as const;
 

@@ -46,8 +46,8 @@ function syncRunBar(row){
     row.phase==='retrying'?'重试中':row.phase==='awaiting-output'?'已接收':labels[row.state],'phase');
   phase.classList.toggle('running',!stopping&&row.state==='running'&&row.phase!=='unconfirmed');
   if(pagedActivity){
-    control('执行记录 ›',()=>showProgress(row,'log'),'disclosure');
-    if(activityInputs&&row.state==='running'&&!stopping&&!row.handoff&&row.phase!=='unconfirmed'){
+    control('任务概览 ›',button=>inspectMessage(row,button),'disclosure');
+    if(activityInputs&&!row.origin&&row.state==='running'&&!stopping&&!row.handoff&&row.phase!=='unconfirmed'){
       control('补充说明',button=>showProgress(row,'inputs',button.dataset.copy==='true'?supplementDraft(row):undefined),'supplement');
       syncSupplementAction(row);
     }
@@ -57,8 +57,14 @@ function syncRunBar(row){
 let progressView;
 const inputExtensions=$('input-extensions'),templates=$('input-templates');
 const progressNote=text=>{$('progress-status').textContent=text;};
-const activeProgress=v=>Boolean(v&&v===progressView&&same(v.session)&&!v.stop.signal.aborted&&progressPanel.open&&
-  selected===v.row.id&&rows.get(v.row.id)===v.row);
+const activeProgress=v=>Boolean(v&&v===progressView&&same(v.session)&&!v.stop.signal.aborted&&
+  activities.open&&!progressPanel.hidden&&(v.owner?currentInspector(v.owner):rows.get(v.row.id)===v.row));
+const progressTask=v=>v.owner?.task||v.row;
+function acceptingInput(v){
+  const task=progressTask(v);
+  return !receiptFault&&!v.owner?.origin&&task.state==='running'&&!task.stopping&&!task.cancellationRequested&&
+    !task.handoff&&task.phase!=='unconfirmed';
+}
 function resetProgress(){
   const view=progressView;
   if(view){view.stop.abort();clearTimeout(view.timer);}
@@ -101,7 +107,7 @@ function renderLog(data){
   }
 }
 function canSupplement(v){
-  return !receiptFault&&v?.row.state==='running'&&!v.row.stopping&&!v.row.handoff&&v.row.phase!=='unconfirmed'&&
+  return acceptingInput(v)&&
     !(v.limit&&(v.limit.confirmed>=v.limit.maximum||v.limit.uncertain));
 }
 function canCopyComposer(v){
@@ -122,15 +128,17 @@ $('input-copy').addEventListener('click',()=>copyComposer(progressView));
 function syncProgress(v){
   if(!activeProgress(v))return;
   const pending=v.row.pendingInput,unavailable=!canSupplement(v);
+  if(v.tab==='inputs'&&v.ready&&unavailable&&v.row.inputText&&!pending)
+    progressNote('原任务不再接受补充。已保留草稿，没有发送。');
   $('input-form').hidden=v.tab!=='inputs'||(!v.ready||unavailable)&&!v.row.inputText&&!pending;
-  $('input-text').readOnly=$('input-mode').disabled=Boolean(v.busy||pending);
+  $('input-text').readOnly=$('input-mode').disabled=Boolean(v.busy||pending||unavailable);
   $('input-copy').hidden=!canCopyComposer(v);
   $('input-submit').disabled=v.busy||!pending&&(!v.ready||unavailable);
   $('input-edit').hidden=!pending||v.busy||!v.ready||v.missing!==pending;
   $('input-submit').textContent=pending?'核对上次补充':'提交核对';
   inputExtensions.hidden=!extOn||!v.ready||unavailable||v.busy||!!pending;
   if(inputExtensions.hidden)inputExtensions.open=false;
-  for(const el of progressItems.querySelectorAll('button'))el.disabled=!!v.busy||!v.ready||v.row.state!=='running'||v.row.stopping||v.row.phase==='unconfirmed';
+  for(const el of progressItems.querySelectorAll('button'))el.disabled=!!v.busy||!v.ready||!acceptingInput(v);
 }
 // Opt-in templates can only populate an empty supplement in the still-open
 // view. Never pass the task, current mode, or either editor to the catalogue.
@@ -220,7 +228,7 @@ function renderInputs(v,data){
       const actions=add(card,'div',undefined,'actions');
       for(const [key,label] of [['approve','批准这条补充'],['reject','拒绝']]){
         const button=action(actions,label,()=>{
-          if(!button.isConnected||v.row.state!=='running'||v.row.stopping)return;
+          if(!button.isConnected||!acceptingInput(v))return;
           void changeProgress(v,'/'+item.id+'/approval',{digest:item.digest,decision:key});
         });
       }
@@ -238,7 +246,7 @@ async function loadProgress(v,notice,quiet=false){
     const path=log?'/timeline':'/followups'+(pending?'?requestId='+encodeURIComponent(pending.requestId):'');
     const data=await request(v.session,tasks+'/'+v.row.id+path,undefined,4500,v.stop.signal);
     if(!fresh())return;
-    const version=JSON.stringify([tab,v.row.state,v.row.stopping,data]);
+    const version=JSON.stringify([tab,progressTask(v).state,progressTask(v).cancellationRequested,v.row.stopping,data]);
     if(v.version!==version){
       progressItems.replaceChildren();
       if(log)renderLog(data);else renderInputs(v,data);
@@ -261,7 +269,7 @@ async function loadProgress(v,notice,quiet=false){
       if(e?.status===401)recover(v.session,e,'连接已失效。');
     }
   }finally{
-    if(fresh()&&!document.hidden&&runningStates.has(v.row.state))v.timer=setTimeout(()=>void loadProgress(v,undefined,true),1800);
+    if(fresh()&&!document.hidden&&runningStates.has(progressTask(v).state))v.timer=setTimeout(()=>void loadProgress(v,undefined,true),1800);
   }
 }
 async function changeProgress(v,path,body){
@@ -285,16 +293,23 @@ async function changeProgress(v,path,body){
     if(activeProgress(v)){syncProgress(v);void loadProgress(v,message);}
   }
 }
-function showProgress(row,tab,source){
-  if(!who||!pagedActivity||selected!==row.id||rows.get(row.id)!==row||progressView?.busy||!['log','inputs'].includes(tab))return;
-  if(tab==='inputs'&&(!activityInputs||row.handoff))return;
-  resetProgress();sheet('progress');
-  const v=progressView={session:who,row,tab,ticket:0,busy:false,stop:new AbortController()};
+function showProgress(row,tab,source,owner){
+  if(!who||!pagedActivity||progressView?.busy||!['log','inputs'].includes(tab))return;
+  if(owner?!currentInspector(owner)||owner.id!==row.id:rows.get(row.id)!==row||selected!==row.id&&progressView?.row!==row)return;
+  const inputs=activityInputs&&!owner?.origin&&!row.origin&&!row.handoff&&!owner?.task.handoff;
+  if(tab==='inputs'&&!inputs)return;
+  if(!owner&&inspector)resetInspector();
+  resetProgress();showPane('progress');startPane();
+  const v=progressView={session:who,row,owner,tab,ticket:0,busy:false,stop:new AbortController()};
+  $('progress-back').hidden=!owner;
+  $('progress-items').parentElement.scrollTop=0;
+  $('input-text').labels[0].textContent='补充给任务 '+row.id.slice(0,8);
   $('progress-title').textContent='任务 '+row.id.slice(0,8);
   $('progress-link').href=surface.workspacePath+'#rundo-task='+row.id;
   for(const el of progressPanel.querySelectorAll('[data-pane]')){
-    el.setAttribute('aria-pressed',String(el.dataset.pane===tab));el.hidden=el.dataset.pane==='inputs'&&(!activityInputs||row.handoff);
+    el.setAttribute('aria-pressed',String(el.dataset.pane===tab));el.hidden=el.dataset.pane==='inputs'&&!inputs;
   }
+  progressPanel.querySelector('[data-pane][aria-pressed=true]').focus({preventScroll:true});
   $('input-text').value=row.inputText||'';$('input-mode').value=row.inputMode||'queue';
   void loadProgress(v).then(()=>{
     // Recheck the receipt, both drafts and the mode after the async read.
@@ -323,11 +338,9 @@ $('input-edit').addEventListener('click',()=>{
 });
 $('progress-refresh').addEventListener('click',()=>void loadProgress(progressView));
 for(const button of progressPanel.querySelectorAll('[data-pane]'))button.addEventListener('click',()=>{
-  if(progressView)showProgress(progressView.row,button.dataset.pane);
+  if(progressView)showProgress(progressView.row,button.dataset.pane,undefined,progressView.owner);
 });
-progressPanel.addEventListener('close',()=>{
-  if(!progressPanel.open){resetProgress();syncSupplementAction(rows.get(selected));}
-});
+$('progress-back').addEventListener('click',()=>backActivity());
 document.addEventListener('visibilitychange',()=>{
   if(!activeProgress(progressView))return;
   if(document.hidden)clearTimeout(progressView.timer);else void loadProgress(progressView);

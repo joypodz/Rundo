@@ -35,6 +35,8 @@ import {createHandoffAcpWorker,validHandoffRuntimeRegistration,type HandoffRunti
 import {createLocalAcpWorker} from './local-acp-worker.ts';
 import {sqliteStatusDelivery} from '@rundo/db/runtime-status-delivery';
 import {sqliteIntakeReceipts} from '@rundo/db/runtime-intake-receipts';
+import {originReplies,originSetup} from '../gateway/origin-replies.ts';
+import {sqliteOrigins} from '@rundo/db/runtime-origins';
 import {intakeNotice,intakeReceiptPump} from '../gateway/intake-receipts.ts';
 import {sqliteOperatorControls,OperatorChannel} from './operator-controls.ts';
 import {channelStatusSender} from '../gateway/channel-status.ts';
@@ -49,7 +51,7 @@ import {notifyCommitted} from './receipt-observers.ts';
 
 type Hooks=Parameters<typeof createLocalAcpWorker>[2];
 type Options=Readonly<{registeredAgents?:readonly RegisteredAgent[];modelChat?:LocalModelChat;db:DatabaseSync;driverId:string;owner:Principal;ownerToken:string;acceptanceRedeem?:(code:unknown)=>boolean;browserAccess?:ReturnType<typeof createDevBrowserAccess>;devPreview?:AssetPreview;acpOptionSource?:AcpOptionSource;agentReadiness?:AgentReadinessProbe;handoffTarget?:HandoffRuntimeRegistration;handoffSource?:Readonly<{workspace:string;configurationRevision:string}>;rollback?:LocalRollback;localExecutionAvailable?:LocalExecutionAvailable;onCommittedWork?:()=>void;plugins?:RundoPluginRegistry;
-  privateSlackRuleWorkspace?:string;memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never});
+  privateSlackRuleWorkspace?:string;memoryWorkspace?:string;tunnel?:SqliteTunnelStore;enableTunnel?:boolean;clock?:()=>number;enableReadReview?:boolean;dingtalk?:RuntimeChannelRegistration['dingtalk'];slack?:RuntimeChannelRegistration['slack'];feishu?:RuntimeChannelRegistration['feishu'];telegram?:RuntimeChannelRegistration['telegram'];readArtifact?:RuntimeReadArtifact;orchestration?:Readonly<{workspace:string}>}> & ({hooks:Hooks;hostedPlugin?:never}|{hostedPlugin:Readonly<{name:string;driver:Driver;acceptsNewRun?:()=>boolean}>;hooks?:never});
 const ownerHeaderPrefix='Bearer rundo-owner-';
 const hex=/^[a-f0-9]{64}$/;
 const digest=(value:string)=>createHash('sha256').update(value).digest();
@@ -61,7 +63,7 @@ export function createRuntimeApp(options:Options){
   if(!hex.test(ownerToken)||!options.owner.actor||!options.owner.tenant||options.acceptanceRedeem&&options.handoffTarget||
     !validHandoffRuntimeRegistration(options.handoffTarget,driverId)||
     (options.hostedPlugin&&(options.handoffTarget||options.acceptanceRedeem||options.handoffSource||options.rollback||options.agentReadiness||options.localExecutionAvailable||options.memoryWorkspace||options.tunnel||options.enableTunnel||options.enableReadReview||options.readArtifact||options.orchestration||
-      options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
+      options.dingtalk||options.slack||options.feishu||options.telegram)))throw Error('运行端授权配置无效');
   if(options.memoryWorkspace&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(options.memoryWorkspace)||
     (options.orchestration&&options.orchestration.workspace!==options.memoryWorkspace)))throw Error('记忆工作区配置无效');
   const tunnel=options.tunnel??(options.enableTunnel===true?new SqliteTunnelStore(db,clock):undefined);
@@ -88,8 +90,15 @@ export function createRuntimeApp(options:Options){
     // An offline workspace may park an exact approval. Replacing the adapter invalidates it.
     registered:()=>options.acpOptionSource?.adapterCurrent?.()??true,
     current:()=>!closed&&!devPaused&&canStartLocalExecution(options.localExecutionAvailable,owner)&&!controls?.read(owner).pauseStarts}:undefined;
-  const ledger=new SqliteRuntimeLedger(db,clock,options.onCommittedWork,
-    options.memoryWorkspace&&registered?{...owner,...registered}:undefined,slackHost,promptHost);
+  const outputHints=createOutputHints();
+  const ledger=new SqliteRuntimeLedger(db,clock,{
+    wake:options.onCommittedWork,
+    projectLocalFinal(id,channel){
+      outputHints.publish(id);
+      if(channel!=='web'&&originsEnabled){outputHints.publish('origins');replies.kick();}
+      notifyCommitted(options.onCommittedWork);
+    },
+  },options.memoryWorkspace&&registered?{...owner,...registered}:undefined,slackHost,promptHost);
   const privateRules=ledger.openPrivateSlackRules();
   const followups=new SqliteRuntimeFollowups(db,ledger,clock);
   const artifacts=options.readArtifact?{store:new SqliteRuntimeArtifacts(db,ledger),read:options.readArtifact}:undefined;
@@ -135,7 +144,13 @@ export function createRuntimeApp(options:Options){
   if(nativeTurns)app.route('/v1/runtime/tasks/:task/feishu-followup-reviews/:review/turn',
     feishuReviewedTurnRoutes(nativeTurns,owner,authenticate,()=>localOrigin,clock));
   const imAssociation=createImAssociation(options,handoffSource?.workspace??options.orchestration?.workspace,owner,driverId,clock);
-  const intake=runtimeChannelIntake(options,owner,async(who,event,command)=>{
+  const pendingReviews=()=>[...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns);
+  const origin=originSetup(options,owner,driverId,registered,handoffSource?.workspace??options.orchestration?.workspace??registered?.workspace??'default',pendingReviews);
+  const origins=sqliteOrigins(db,origin.scope);
+  const replies=originReplies(options,origin.scope,origins,statusDelivery,async()=>
+    (await controls?.read(owner))?.pausedChannels,clock);
+  const intake=runtimeChannelIntake(options,owner,async(who,event,command,audience)=>{
+    if(closed||devPaused)throw Error('接单已暂停');
     const provider=OperatorChannel.safeParse(event.channel);
     if(provider.success&&(await controls?.read(who))?.pausedChannels.includes(provider.data))return;
     if(command?.kind==='followup')
@@ -150,16 +165,24 @@ export function createRuntimeApp(options:Options){
         task:await ledger.get(who,command.id),...statusDelivery});
       return;
     }
-    return ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:handoffSource?.workspace??options.orchestration?.workspace??'default',
+    if(event.channel==='dingtalk'&&await replies.question(event))return;
+    const receipt=ledger.receive(who,event,driverId,900_000,{mode:'direct',workspace:origin.scope.workspace,
+      origin:origin.route(event,audience),
       feishuRegistration:event.channel==='feishu'?reviewBinding?.registration:undefined,
       intakeNotice:intakeNotice(sender,options.localExecutionAvailable,who,event.channel)});
+    if(!receipt.duplicate){
+      notifyCommitted(options.onCommittedWork);
+      outputHints.publish('origins');
+    }
+    return receipt;
   },
     statusDelivery?{ledger,store:statusDelivery.store,clock}:undefined,imAssociation?.observe,undefined,privateRules?async(who,request)=>{
       if(!(await controls?.read(who))?.pausedChannels.includes('slack'))privateRules.receive(who,request);
     }:undefined);
   app.route('/',intake.app);
+  const originsEnabled=Object.keys(intake.sources).length>0;
   const notices=intakeReceiptPump(sender,receiptStore,owner,intake.sources,async()=>
-    (await controls?.read(owner))?.pausedChannels,clock);
+    (await controls?.read(owner))?.pausedChannels,clock,replies.intake);
   const memories=options.memoryWorkspace?{workspace:options.memoryWorkspace,store:ledger}:undefined;
   const backend=options.hostedPlugin?
     createHostedPluginWorker(ledger,driverId,owner,options.hostedPlugin.driver,options.hostedPlugin.acceptsNewRun):localWorker(options.hooks);
@@ -196,9 +219,8 @@ export function createRuntimeApp(options:Options){
   // the local composer. It cannot authorize a task or survive a restart.
   const sendTarget=promptHost&&options.acpOptionSource&&options.localExecutionAvailable&&!options.acceptanceRedeem&&!manualHandoff
     ?Object.freeze({id:randomUUID(),workspace:promptHost.workspace,label:options.acpOptionSource.agentLabel}):undefined;
-  const outputHints=createOutputHints();
   app.route('/',makeRuntimeTaskRoutes({
-    outputHints,operations,
+    outputHints,operations,origins:originsEnabled?origins:undefined,dingTalkConnected:intake.stream?.connected,
     sendTarget:sendTarget&&promptHost?(who)=>who.actor===owner.actor&&who.tenant===owner.tenant&&
       promptHost.current()&&promptHost.registered()?sendTarget:undefined:undefined,
     preview:promptHost&&'preview' in backend?backend.preview:undefined,
@@ -211,7 +233,7 @@ export function createRuntimeApp(options:Options){
       if(observation?.externalId===externalId&&!observation.hasFinal)return 'unconfirmed';
     }:undefined,
     activity:promptHost?(who,lane,cursor,titles)=>webActivityPage(db,who,driverId,promptHost.workspace,lane,
-      (clock??Date.now)(),[...new Set([...operations.activeIds(),...readApprovals?.activeIds()??[]])].slice(0,maxLocalRuns),cursor,titles):undefined,
+      (clock??Date.now)(),pendingReviews(),cursor,titles,options.handoffTarget?.driverId):undefined,
     webExtensions:promptHost?sqliteWebExtensions(db,promptHost):undefined,
     replyReviews:promptHost?sqliteReplyReviews(db,promptHost,clock):undefined,
     inWorkspace:promptHost?(who,id)=>ledger.sessionNode(who,id)?.workspace===promptHost.workspace:undefined,
@@ -268,9 +290,9 @@ export function createRuntimeApp(options:Options){
       if(!node||!needsSessionTools(node))return;
       return {binding:localOrigin?sessions?.bind(actor,id,localOrigin,stillGranted):undefined};
     },
-    reviewCommand:operations.review,
-    reviewReadPermission:readApprovals||hooks.reviewReadPermission?async(request,signal)=>
-      ledger.get(owner,request.taskId)?.driverId===privateSlackRuleDriver?false:(readApprovals?.review??hooks.reviewReadPermission)!(request,signal):undefined,
+    reviewCommand:outputHints.observeReview(operations.review),
+    reviewReadPermission:readApprovals||hooks.reviewReadPermission?outputHints.observeReview(async(request,signal)=>
+      ledger.get(owner,request.taskId)?.driverId===privateSlackRuleDriver?false:(readApprovals?.review??hooks.reviewReadPermission)!(request,signal)):undefined,
     retirementReceipt:handoffSource?async(receipt,actor)=>{
       if(actor&&ledger.get(actor,receipt.runId)?.driverId===privateSlackRuleDriver)return;
       if(!actor||receipt.workspace!==handoffSource.workspace||!ledger.recordAcpRetirement(actor,{...receipt,sourceConfigurationRevision:handoffSource.configurationRevision}))
@@ -287,7 +309,6 @@ export function createRuntimeApp(options:Options){
     if(ledger.recordUsage(owner,event.runId,event.externalId,event)&&(!privateRules||ledger.get(owner,event.runId)?.driverId!==privateSlackRuleDriver))notifyCommitted(hooks.onUsage,event);
   },finalReceipt(run,externalId,status,actor){
     if(!actor||!ledger.recordFinal(actor,run.runId,externalId,status))throw Error('终态回执未确认');
-    try{options.onCommittedWork?.();}catch{/* Recovery polls also project durable final receipts. */}
     if(!privateRules||ledger.get(actor,run.runId)?.driverId!==privateSlackRuleDriver)return hooks.finalReceipt?.(run,externalId,status,actor);
   }},clock);}
   // A slow session/new in the main pump must not queue a stop for a different
@@ -298,15 +319,14 @@ export function createRuntimeApp(options:Options){
       task.cancelPending!==1||!task.externalId||stopping.has(task.id)||!acceptedRuntimeSource(task,intake.sources))return;
     const operation=Promise.resolve().then(async()=>{
       if(closed)return;
-      if(ledger.applyFinal(who,task.id))outputHints.publish(task.id);
-      else await worker.tick(who,task.id);
+      if(!ledger.applyFinal(who,task.id))await worker.tick(who,task.id);
     }).catch(()=>{/* The durable stop remains scheduled for ordinary recovery. */})
       .finally(()=>stopping.delete(task.id));
     stopping.set(task.id,operation);
   }
   function pump(loop?:{onDeferredFault:()=>void}){
     if(closed||devPaused)return Promise.resolve(0);
-    notices.kick();
+    notices.kick();replies.kick();
     pumping??=(async()=>{
       await handoff?.poll(owner);
       await queueHandoffReviews();
@@ -329,8 +349,7 @@ export function createRuntimeApp(options:Options){
         if(!starts&&registered&&'localHandles' in backend&&
           waitingForLocalReceipt(ledger.localObservation(scope,id),backend.localHandles()))continue;
         if(starts&&registered&&loop&&'dispatch' in backend)await backend.dispatch(scope,id,loop.onDeferredFault);
-        else if(ledger.applyFinal(scope,id))outputHints.publish(id);
-        else await worker.tick(scope,id);
+        else if(!ledger.applyFinal(scope,id))await worker.tick(scope,id);
         ++processed;
       }
       return processed;
@@ -344,7 +363,7 @@ export function createRuntimeApp(options:Options){
     closed=true;directory?.close();acpCatalog?.close();manualHandoff?.close();
     chat?.close();readApprovals?.close();operations.close();sessions?.close();
     return cleanup=(async()=>{
-      const noticeClose=notices.close();
+      const noticeClose=Promise.all([notices.close(),replies.close(),intake.stream?.close()]);
       try{await Promise.all([closeWorker(),handoff?.close()]);}finally{await pumping?.catch(()=>undefined);await Promise.all(stopping.values());await noticeClose;}
     })();
   }
@@ -383,5 +402,5 @@ export function createRuntimeApp(options:Options){
     ()=>paired()&&!!localOrigin&&!closed&&!devPaused&&options.localExecutionAvailable?.(owner)===true,
     options.acpOptionSource?.agentLabel,
   ):undefined;
-  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev,desktopActivity,desktopChat});
+  return Object.freeze({app,pump,close,startChannels:intake.stream?.start,bindLoopback,startHandoff,pauseDev,desktopActivity,desktopChat});
 }

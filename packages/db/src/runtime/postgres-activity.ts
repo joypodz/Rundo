@@ -100,40 +100,42 @@ const checkedWorkspace=`JOIN rundo_runtime_task_workspaces n ON n.task_id=t.id A
 const web=`w.web AND t.channel='web' AND t.installation='runtime'`;
 export async function postgresInbox(db:Db,who:Principal,driverId:string,sources:RuntimeExternalSources,
   handoffOnly:boolean,workspace?:string){
-  const webOnly=!sources.slack&&!sources.feishu&&!sources.telegram;
+  const webOnly=!sources.slack&&!sources.feishu&&!sources.telegram&&!sources.dingtalk;
   const scope=workspace?'AND w.workspace=$4':'';
   const args=[who.tenant,who.actor,driverId,workspace??null];
   const filter=webOnly?web:`((t.channel='web' AND t.installation='runtime') OR (t.channel='slack' AND t.installation=$5)
-      OR (t.channel='feishu' AND t.installation=$6) OR (t.channel='telegram' AND t.installation=$7))`;
+      OR (t.channel='feishu' AND t.installation=$6) OR (t.channel='telegram' AND t.installation=$7) OR (t.channel='dingtalk' AND t.installation=$8))`;
   const rows=await db.query<WorkRow>(`SELECT t.id,t.state,t.channel,t.cancel_pending::integer AS "cancelPending",a.state AS "approvalState"
     ${joins} ${workspace?checkedWorkspace:''}
     WHERE w.tenant=$1 AND w.actor=$2 AND w.driver_id=$3 ${scope||'AND $4::text IS NULL'} AND ${filter}
       ${handoffOnly?`AND ${handoffInboxFilter('rundo_runtime_')}`:''}
     ORDER BY w.lane,w.expires_at DESC,w.task_id DESC LIMIT 64`,
-    webOnly?args:[...args,sources.slack??null,sources.feishu??null,sources.telegram??null]);
+    webOnly?args:[...args,sources.slack??null,sources.feishu??null,sources.telegram??null,sources.dingtalk??null]);
   return rows.rows;
 }
 
 export async function postgresActivityPage(db:Db,who:Principal,driver:string,workspace:string,lane:ActivityLane,
-  reads:readonly string[],cursor?:ActivityCursor,titles=false){
+  reads:readonly string[],cursor?:ActivityCursor,titles=false,handoffDriver?:string){
   if(reads.length>8)throw Error('无效活动请求');
   const params:unknown[]=[who.tenant,who.actor,driver,workspace];
   const bind=(value:unknown)=>'$'+params.push(value);
-  const parts=activityParts(lane,cursor).map(part=>{
+  const drivers=handoffDriver&&handoffDriver!==driver?[{key:'$3',handoff:false},{key:bind(handoffDriver),handoff:true}]:[{key:'$3',handoff:false}];
+  const parts=drivers.flatMap(({key,handoff})=>activityParts(lane,cursor).map(part=>{
     const reading=part===0&&reads.length?`t.state='running' AND NOT t.cancel_pending AND t.id=ANY(${bind([...reads])}::text[])`:'false';
     const filter=part===0?`AND ${lane==='running'?'NOT ':''}(${reading})`:'';
     const seek=cursor?.lane===part?`AND (w.expires_at,w.task_id)<(${bind(cursor.expires)}::bigint,${bind(cursor.id)}::text)`:'';
     const attention=lane==='attention'?part===1?"'task'":"'read'":'NULL';
     return `(SELECT t.id,t.state,t.cancel_pending::int AS "cancelPending",w.lane,w.expires_at AS expires,
-        ${attention}::text AS attention,
+        ${attention}::text AS attention,${handoff} AS handoff,
         (SELECT at FROM rundo_runtime_timeline WHERE task_id=t.id AND kind='task' AND state='queued') AS created
         ${titles?`,(SELECT substr(t.text,s.start_pos,s.size) FROM rundo_runtime_web_subjects s
           WHERE s.task_id=t.id AND t.thread='direct') AS subject`:''}
       ${joins} ${checkedWorkspace}
-      WHERE w.tenant=$1 AND w.actor=$2 AND w.driver_id=$3 AND w.workspace=$4 AND w.lane=${part} AND ${web}
+      WHERE w.tenant=$1 AND w.actor=$2 AND w.driver_id=${key} AND w.workspace=$4 AND w.lane=${part} AND ${web}
+        ${handoff?`AND ${handoffInboxFilter('rundo_runtime_')}`:''}
         ${filter} ${seek}
       ORDER BY w.expires_at DESC,w.task_id DESC LIMIT 41)`;
-  });
+  }));
   type Row=Omit<ActivityRow,'expires'|'created'>&{expires:string|number;created:string|number|null};
   const rows=parts.length?(await db.query<Row>(
     'SELECT * FROM ('+parts.join(' UNION ALL ')+') AS page ORDER BY lane,expires DESC,id DESC LIMIT 41',params)).rows:[];

@@ -196,3 +196,60 @@ if(tool&&exe)it('Chromium /chat: keep main conversations separate from an explic
     expect(errors).toEqual([]);
   }finally{await browser.close();await listener.close();await s.close();await lab.close();}
 });
+
+if(tool&&exe)it('Chromium: pending model chat survives local and task activity without stealing focus, draft or approval',async()=>{
+  const {createRequire}=await import('node:module'),{join}=await import('node:path');
+  const {directoryLab}=await import('../helpers/runtime-proof/directory.ts');
+  const {listenRuntimeLoopback}=await import('../../apps/server/src/runtime/loopback.ts');
+  const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
+  const browser=await chromium.launch({executablePath:exe,headless:true,chromiumSandbox:true,args:['--no-proxy-server','--disable-background-networking']});
+  const lab=await directoryLab(),s=await lab.start({...lab.config,modelChat:config});
+  const listener=await listenRuntimeLoopback(s.runtime);
+  const release=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  fake.use(http.post(endpoint,async({request})=>{
+    calls.push({headers:{},body:await request.json()});
+    started.resolve();await release.promise;
+    return HttpResponse.json({model,done:true,done_reason:'stop',message:{role:'assistant',content:'合成回答。',thinking:'should never be seen'}});
+  }));
+  try{
+    const page=await browser.newPage({serviceWorkers:'block'}),errors:string[]=[];
+    page.on('pageerror',(e:Error)=>errors.push(e.message));
+    page.setDefaultTimeout(5000);
+    const l=(s:string)=>page.locator('#chat-'+s),input=l('message');
+    await page.goto(listener.url+'/chat#rundo-dev='+s.devBrowser.issue());
+    await l('executor').click();await l('choose-model').click();await l('main-model').click();
+    await input.fill('等待中的问题');await input.press('Enter');await started.promise;
+    await l('thread').getByText('正在回答…').waitFor();
+    for(let i=0;i<12;i++){await input.fill('在吗？');await input.press('Enter');}
+    await input.fill('/status');await input.press('Enter');await l('thread').getByText(/从当前载入的 Web 任务来看/).waitFor();
+    await input.fill('别覆盖新草稿');await input.press('Enter');
+    expect(calls).toHaveLength(1);
+    expect(await input.inputValue()).toBe('别覆盖新草稿');
+    expect(lab.db.prepare('SELECT count(*) AS n FROM runtime_tasks').get()?.n).toBe(0);
+    await input.fill('');
+    await l('commands').click();await l('add-task').click();await page.keyboard.press('Escape');
+    await input.fill('交给 Worker 的独立工作');await input.press('Enter');
+    await l('current').getByText('批准执行',{exact:true}).waitFor();
+    expect(await l('thread').getByText('正在回答…').isVisible()).toBe(true);
+    const other=await (await s.call('',{text:'另一个待核对任务',messageId:crypto.randomUUID()})).json();
+    await input.fill('别覆盖新草稿');
+    await l('activity').click();
+    await l('activity-rows .item').filter({hasText:other.task.id.slice(0,8)}).click();
+    await l('inspector').getByRole('button',{name:'核对完整申请',exact:true}).click();
+    await l('inspector-review').getByText('另一个待核对任务',{exact:true}).waitFor();
+    expect(await l('thread').innerText()).toContain('等待中的问题');
+    expect(await l('current').locator('.approval pre').textContent()).toBe('交给 Worker 的独立工作');
+    release.resolve();
+    await l('thread').getByText('合成回答。').waitFor();
+    expect(await l('inspector-review').locator('.approval pre').textContent()).toBe('另一个待核对任务');
+    await l('inspector [data-close]').click();
+    expect(await input.inputValue()).toBe('别覆盖新草稿');
+    expect(await l('thread').innerText()).not.toMatch(/should never be seen|正在回答/);
+    expect((await l('thread').innerText()).indexOf('合成回答。')).toBeLessThan((await l('thread').innerText()).indexOf('/status'));
+    expect(lab.db.prepare('SELECT text FROM runtime_tasks ORDER BY text').all().map(r=>r.text))
+      .toEqual(['交给 Worker 的独立工作','另一个待核对任务']);
+    expect(calls).toHaveLength(1);
+    expect((await lab.primary()).filter(m=>m.method==='session/prompt')).toHaveLength(0);
+    expect(errors).toEqual([]);
+  }finally{release.resolve();await browser.close();await listener.close();await s.close();await lab.close();}
+});

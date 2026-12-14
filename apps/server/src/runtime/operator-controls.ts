@@ -4,9 +4,9 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {RuntimePostgres} from '@rundo/db/postgres-runtime';
 import {operatorControlTable as table,postgresOperatorControlMigration} from '@rundo/db/runtime-controls';
 
-export const OperatorChannel=z.enum(['slack','feishu','telegram']);
+export const OperatorChannel=z.enum(['slack','feishu','telegram','dingtalk']);
 export const OperatorControls=z.strictObject({revision:z.number().int().min(0).max(2_147_483_646),
-  pauseStarts:z.boolean(),pausedChannels:z.array(OperatorChannel).max(3).refine(channels=>new Set(channels).size===channels.length)});
+  pauseStarts:z.boolean(),pausedChannels:z.array(OperatorChannel).max(4).refine(channels=>new Set(channels).size===channels.length)});
 type Controls=z.infer<typeof OperatorControls>;
 type Row={revision:number;pause_starts:number;channels:string};
 type Maybe<T>=T|Promise<T>;

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
+import {postgresActivityPage} from '../src/runtime/postgres-activity.ts';
 import {PostgresRuntimeRepository,postgresRuntimeMigration} from '../src/runtime/postgres.ts';
 
 const owner={tenant:'fixture',actor:'owner'},other={tenant:'fixture',actor:'other'};
@@ -64,7 +65,8 @@ test('PostgreSQL production storage claims once and persists scoped confirmation
   await restarted.finish(owner,task.id,'attached-one',{state:'cancelled'});
   assert.equal((await restarted.get(owner,task.id))?.state,'cancelled');
   assert.deepEqual((await pg.query<{tablename:string}>("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows
-    .map(row=>row.tablename).sort(),['rundo_runtime_acp_prompt_permits','rundo_runtime_acp_rate_limits','rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_acp_retry_links','rundo_runtime_acp_selections','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_feishu_live_cards','rundo_runtime_feishu_review_bindings','rundo_runtime_feishu_reviews','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_incomplete_output','rundo_runtime_intake_receipts','rundo_runtime_local_prompts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_operator_controls','rundo_runtime_output',
+    .map(row=>row.tablename).sort(),['rundo_runtime_acp_prompt_permits','rundo_runtime_acp_rate_limits','rundo_runtime_acp_retirement_configs','rundo_runtime_acp_retirements','rundo_runtime_acp_retry_links','rundo_runtime_acp_selections','rundo_runtime_approvals','rundo_runtime_clock','rundo_runtime_context_usage','rundo_runtime_feishu_live_cards','rundo_runtime_feishu_review_bindings','rundo_runtime_feishu_reviews','rundo_runtime_final_receipts','rundo_runtime_handoff_launch_claims','rundo_runtime_handoffs','rundo_runtime_incomplete_output','rundo_runtime_intake_receipts','rundo_runtime_local_prompts','rundo_runtime_memories','rundo_runtime_memory_submission','rundo_runtime_operator_controls',
+      'rundo_runtime_origin_inputs','rundo_runtime_origin_reminders','rundo_runtime_origin_routes','rundo_runtime_output',
       'rundo_runtime_preferences','rundo_runtime_reply_reviews','rundo_runtime_reported_spend','rundo_runtime_spend_limits','rundo_runtime_task_workspaces','rundo_runtime_tasks','rundo_runtime_timeline','rundo_runtime_tool_activity',
       'rundo_runtime_web_catalog','rundo_runtime_web_extensions','rundo_runtime_web_page_state','rundo_runtime_web_subjects','rundo_runtime_work_index']);
 
@@ -1006,6 +1008,10 @@ test('PostgreSQL opt-in handoff runner launches the pinned ACP target, preservin
   }));
   if(result.state!=='queued')throw Error('Fixture missing queued handoff');
   const id=result.receipt.successorId,gate=(await store.get(owner,id))!.approval;
+  const activity=(driver?:string)=>postgresActivityPage(db,owner,'agent-a',scope.workspace,'attention',[],undefined,true,driver);
+  assert.deepEqual((await activity()).items,[]);
+  assert.deepEqual((await activity('other')).items,[]);
+  assert.deepEqual((await activity('agent-b')).items.map(i=>[i.id,i.handoff,i.title]),[[id,true,undefined]]);
   const log=join(root,'calls.jsonl');
   const target={driverId:'agent-b',agentId:'agent-b',revision:targetRevision,enforcedAccess:'read' as const,
     grant:{owner:owner.actor,workspace:scope.workspace,root},current:()=>true,

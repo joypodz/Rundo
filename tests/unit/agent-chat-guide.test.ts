@@ -41,6 +41,7 @@ it('does not silently consume goals, paths or compound messages mentioning local
   for(const text of [
     '请整理这周的项目进展。','给状态按钮增加提示','那已经完成几个？帮我写到周报。','帮我查后台任务进度，再发我邮件',
     '进度\n修改测试','批准后更新审批文档','把这段文字翻译成英文','/Users/example/test.md 审查这份文档',
+    '钉钉有哪些待办？整理出来发邮件','查看钉钉消息并列出风险','钉钉群消息自动去重','修复钉钉状态栏','/Users/example/notes.md',
     '请检查 /status 是否正确','这周进度如何？','你好，帮我阅读当前目录','审批'.repeat(99)
   ])expect(rundoLookup(text,'status'),text).toBeUndefined();
   expect(rundoLookup('那还有几个在跑？')).toBeUndefined();
@@ -58,4 +59,16 @@ it('offers one default submit action with a clear storage and approval boundary'
   expect(html).not.toMatch(/逐条确认|发送即批准/);
   expect(html).not.toMatch(/chat-(agent-mode|local-mode|delegate|model-mode)/);
   expect(html.split('<form id="chat-form"')[1]?.split('</form>')[0]?.match(/type="submit"/g)).toHaveLength(1);
+});
+
+it('resolves only explicit inbox, channel and task-state questions to local actions',()=>{
+  for(const text of ['钉钉有哪些待办？','查看钉钉任务','钉钉上有几个任务？','DingTalk 状态'])expect(rundoLookup(text)).toBe('dingtalk');
+  expect(rundoLookup('/inbox')).toBe('channels');
+  expect(rundoLookup('看看飞书有哪些任务？')).toBe('feishu');
+  expect(rundoLookup('Telegram 进度')).toBe('telegram');
+  expect(rundoLookup('Slack 的待办')).toBe('slack');
+  expect(rundoLookup('帮忙做一个 Slack 的待办组件')).toBeUndefined();
+  expect(rundoLookup('有哪些任务需要我批准？')).toBe('pending');
+  expect(rundoLookup('哪些任务在运行？')).toBe('running');
+  expect(rundoLookup('你好')).toBe('hello');
 });

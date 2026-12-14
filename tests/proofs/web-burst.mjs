@@ -111,6 +111,14 @@ async function exercise(drop,ninth=false){
       await page.waitForFunction(()=>window.painted.filter(Boolean).length===8)
       await page.getByRole('button',{name:'认可回复',exact:true}).waitFor()
       assert.equal(await input.inputValue(),'草稿要保留')
+      const jump=l('results')
+      await jump.waitFor()
+      const previous=await page.evaluate(()=>document.getElementById('chat-stage').scrollTop)
+      assert.ok(previous>0)
+      await jump.click()
+      assert.ok(await page.evaluate(()=>document.getElementById('chat-stage').scrollTop)<previous)
+      assert.equal(await input.inputValue(),'草稿要保留')
+      assert.equal(await l('thread article').count(),8)
       const times=await page.evaluate(()=>window.painted)
       const wire=await events(),latencies=[]
       for(let i=0;i<8;i++){
@@ -123,6 +131,7 @@ async function exercise(drop,ninth=false){
       console.log(JSON.stringify({drop,created:created.size,approved:approved.size,writes,reads:reads-before,batches,dropped,
         earlierMs:stats(latencies.slice(0,7)),foregroundMs:stats(latencies.slice(-1)),paintMs:latencies.map(v=>Math.round(v*100)/100)}))
       if(strict)assert.ok(batches>0&&dropped===Number(drop))
+      if(strict&&drop)assert.ok(batches>1,'a lost batch should reconnect from the earlier cursors')
     }finally{await context.close()}
   },{sendReview:true})
 }

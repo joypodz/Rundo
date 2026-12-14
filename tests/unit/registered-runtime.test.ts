@@ -124,6 +124,28 @@ it.each(['cancel','expire','replace','change-source','change-deadline','change-t
       expect(ledger.due(driver)).toEqual([]);
     }finally{db.close();}
   });
+it('groups routine Worker progress under its parent while preserving each actionable child',()=>{
+  const f=fixture(),{ledger,db}=f;
+  try{
+    const t=f.attach();
+    const child=()=>ledger.spawnSession(owner,t.id,randomUUID(),'child')!.task;
+    const running=f.attach(f.start(child())),waiting=child();
+    const page=(lane:'attention'|'running'|'history',reads:string[]=[])=>webActivityPage(
+      db,owner,driver,registration.workspace,lane,f.clock(),reads,undefined,true).items;
+    expect(page('running').map(it=>it.id)).toEqual([t.id]);
+    expect(page('attention')).toMatchObject([{id:waiting.id,child:true,attention:'task'}]);
+    expect(page('attention',[running.id])).toMatchObject([
+      {id:running.id,child:true,attention:'read'},{id:waiting.id,child:true,attention:'task'},
+    ]);
+    expect(page('attention')[0]).not.toHaveProperty('title');
+    const a=waiting.approval!;
+    ledger.decideApproval(owner,waiting.id,{approvalId:a.id,actionDigest:a.actionDigest,decision:'reject'});
+    expect(page('history')).toEqual([]);
+    expect(page('attention')).toEqual([]);
+    expect(ledger.sessionTree(owner,t.id)?.find(n=>n.id===waiting.id)?.state).toBe('cancelled');
+    expect(ledger.get(owner,t.id)?.state).toBe('running');
+  }finally{db.close();}
+});
 it('revokes descendants when a final receipt commits, before the next poll projects the parent state',()=>{
   const f=fixture(),{ledger,db}=f;
   try{

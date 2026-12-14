@@ -26,6 +26,7 @@ export async function directoryLab(){
     const host=await enrollLocalRuntime(registration,'sqlite'),devBrowser=createDevBrowserAccess();
     const runtime=createRuntimeApp({db,owner:host.owner,ownerToken:host.ownerToken,driverId:'local-acp',browserAccess:devBrowser,clock,modelChat:host.modelChat,
       localExecutionAvailable:host.localExecutionAvailable,acpOptionSource:host.acpOptionSource,
+      dingtalk:host.dingtalk,slack:host.slack,feishu:host.feishu,telegram:host.telegram,
       orchestration:host.orchestration?{workspace:host.workspace}:undefined,
       agentReadiness:host.agentReadiness,registeredAgents:host.registeredAgents,memoryWorkspace:host.memoryWorkspace,
       hooks:{selectedEnrollment:host.selectedEnrollment,bind:host.bind,onText(){},reconcileResult:host.reconcileResult}});

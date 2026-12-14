@@ -71,6 +71,13 @@ it.skipIf(process.platform==='win32')('imports only explicitly selected immutabl
     expect(await (await request(approvals)).json()).toEqual({items:[{
       digest:review.digest,baseId,patchId,resultSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
     }]});
+    expect((await (await request(base+'/'+task+'/overview')).json()).task).not.toHaveProperty('files');
+    expect((await request(base+'/'+task+'/cancel',{})).status).toBe(200);
+    const overview=await (await request(base+'/'+task+'/overview')).json();
+    expect(overview.task).toMatchObject({state:'cancelled',acceptedDiffs:1,files:expect.arrayContaining([
+      expect.objectContaining({name:'base.ts',accepted:1}),expect.objectContaining({name:'patch.diff'}),
+    ])});
+    expect(JSON.stringify(overview)).not.toMatch(/synthetic and inert|sha256|actionDigest|digest|patchId|baseId|script|fixture/);
     enabled=false;
     expect((await request(uri,{relativePath:'report.md'})).status).toBe(409);
   }finally{await runtime.close();db.close();await rm(parent,{recursive:true,force:true});}

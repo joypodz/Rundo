@@ -1,3 +1,5 @@
+import {RuntimeDingTalkRegistration,dingTalkStream,dingTalkInstallation} from './dingtalk.ts';
+import type {Audience} from '@rundo/core';
 import {ImAssociationWorkspace,type ObserveSignedRoot} from './im-association.ts';
 import {createHash} from 'node:crypto';
 import {Hono} from 'hono';
@@ -12,25 +14,28 @@ import type {Inbound,Principal} from '@rundo/protocol';
 import type {RuntimeExternalSources} from '@rundo/db';
 import {runtimeSlackRoutes,type RuntimeSlackRegistration} from './slack.ts';
 
+const autoReply=z.enum(['status','answer']).optional();
 const remoteId=z.string().regex(/^[a-zA-Z0-9_-]{2,70}$/);
 const secret=z.string().min(16).max(256).regex(/^[\x21-\x7e]+$/);
 const installationId=z.string().regex(/^[a-zA-Z0-9_-]{2,48}$/);
 const numericId=z.string().regex(/^-?[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
 export const RuntimeFeishuRegistration=z.strictObject({
-  installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
+  autoReply,installation:installationId,app:remoteId,tenant:remoteId,user:remoteId,bot:remoteId,chat:remoteId,
   associationWorkspace:ImAssociationWorkspace.optional(),liveStatusCard:z.boolean().optional(),threadStop:z.boolean().optional(),threadFollowup:z.boolean().optional(),nativeThreadFollowup:z.boolean().optional(),reviewedTurnWorkspace:ImAssociationWorkspace.optional(),threadRollback:z.boolean().optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),encryptKey:secret,verificationToken:secret,statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[A-Za-z0-9._-]{16,250}$/).optional(),
-}).refine(v=>!v.liveStatusCard||(v.intakeReceipt&&v.statusCardUrl&&v.statusToken),
+}).refine(v=>!v.autoReply||v.statusToken&&!v.liveStatusCard,{message:'飞书自动回传需要状态令牌，不能与动态卡重复投递'})
+  .refine(v=>!v.liveStatusCard||(v.intakeReceipt&&v.statusCardUrl&&v.statusToken),
     {message:'飞书动态状态卡需要先配置接单卡、工作台链接和状态令牌'})
   .refine(v=>!v.reviewedTurnWorkspace||v.nativeThreadFollowup,{message:'飞书补充发送需要已绑定的原生回复卡片'})
   .refine(v=>!v.nativeThreadFollowup||(v.threadFollowup&&v.liveStatusCard),
     {message:'飞书原生回复补充需要先开启线程补充和动态状态卡'});
 export const RuntimeTelegramRegistration=z.strictObject({
-  installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
+  autoReply,installation:installationId,user:numericId.refine(id=>Number(id)>0),chat:numericId,
   topic:numericId.refine(id=>Number(id)>0).or(z.literal('0')).default('0'),
   directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),bot:z.string().regex(/^[A-Za-z0-9_]{5,32}$/),webhookSecret:z.string().regex(/^[A-Za-z0-9_-]{24,256}$/),
   statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^[1-9][0-9]{5,18}:[A-Za-z0-9_-]{20,100}$/).optional(),
-});
+}).refine(v=>!v.autoReply||v.statusToken,{message:'Telegram 自动回传需要状态令牌'});
 export type RuntimeChannelRegistration=Readonly<{
+  dingtalk?:z.infer<typeof RuntimeDingTalkRegistration>;
   slack?:RuntimeSlackRegistration;
   feishu?:z.infer<typeof RuntimeFeishuRegistration>;
   telegram?:z.infer<typeof RuntimeTelegramRegistration>;
@@ -44,17 +49,20 @@ export function feishuFollowupBinding(config:RuntimeChannelRegistration['feishu'
   const registration=createHash('sha256').update(JSON.stringify([installation,app,tenant,user,bot,chat])).digest('hex');
   return {installation:'feishu-live-'+installation,chat,driverId,registration,nativeCardBinding:config.nativeThreadFollowup?liveBinding:undefined};
 }
-type Intake=(owner:Principal,event:Inbound,command?:ThreadCommand)=>unknown|Promise<unknown>;
+type Intake=(owner:Principal,event:Inbound,command?:ThreadCommand,audience?:Audience)=>unknown|Promise<unknown>;
 
 export function acceptedRuntimeSource(task:{channel:string;installation:string},sources:RuntimeExternalSources={}){
   if(task.channel==='web')return task.installation==='runtime';
-  if(task.channel==='slack'||task.channel==='feishu'||task.channel==='telegram')return sources[task.channel]===task.installation;
+  if(task.channel==='dingtalk'||task.channel==='slack'||task.channel==='feishu'||task.channel==='telegram')return sources[task.channel]===task.installation;
   return false;
 }
 
 /** One optional, owner-mapped installation per channel. Ingress is not execution approval. */
 export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Principal,receive:Intake,directApprovals?:Parameters<typeof runtimeSlackRoutes>[3],observe?:ObserveSignedRoot,receiveSignedRoot?:Intake,receivePrivateRuleRoot?:Parameters<typeof runtimeSlackRoutes>[6]){
   const app=new Hono(),sources:RuntimeExternalSources={};
+  const ding=options.dingtalk&&RuntimeDingTalkRegistration.parse(options.dingtalk);
+  if(ding)sources.dingtalk=dingTalkInstallation(ding);
+  const stream=ding&&dingTalkStream(ding,async event=>receive(owner,event,undefined,event.thread.startsWith('dm:')?'direct':'group'));
   if(options.slack){
     const slack=runtimeSlackRoutes(options.slack,owner,receive,directApprovals,observe,receiveSignedRoot,receivePrivateRuleRoot);
     sources.slack=slack.installation;app.route('/',slack.app);
@@ -99,7 +107,7 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
             await receive(event.actor,event.event,{kind,id:id.data.toLowerCase()});
           // Use the same response for success and rejection; don't expose task existence through Feishu.
         }else{
-          const receipt=await (event.associationRoot&&receiveSignedRoot?receiveSignedRoot:receive)(event.actor,event.event);
+          const receipt=await (event.associationRoot&&receiveSignedRoot?receiveSignedRoot:receive)(event.actor,event.event,undefined,event.direct?'direct':'group');
           if(event.associationRoot)observe?.(event.actor,event.event,receipt);
         }
       }catch{return c.json({error:'事件未确认'},503);}
@@ -126,9 +134,9 @@ export function runtimeChannelIntake(options:RuntimeChannelRegistration,owner:Pr
         const result=await telegramApproval(config,installation,owner,directApprovals.ledger,directApprovals.store,raw);
         if(result)return c.json(result.answer??{ok:false},result.status);
       }
-      if(event.kind==='accepted')try{await receive(event.actor,event.event);}catch{return c.json({error:'事件未确认'},503);}
+      if(event.kind==='accepted')try{await receive(event.actor,event.event,undefined,event.direct?'direct':'group');}catch{return c.json({error:'事件未确认'},503);}
       return c.json({ok:true});
     });
   }
-  return Object.freeze({app,sources:Object.freeze(sources)});
+  return Object.freeze({app,sources:Object.freeze(sources),stream});
 }

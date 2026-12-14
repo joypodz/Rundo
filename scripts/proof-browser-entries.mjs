@@ -161,10 +161,10 @@ async function prove(browser,mode,dir){
     assert.deepEqual(finished.filter(e=>e.event==='session/prompt'),[{event:'session/prompt',key:task.id+':start',text:challenge}]);
     step='reload and reopen the recorded output without resubmission';
     await page.reload();await login();
-    await page.locator('#chat-show-rail').click();
-    const recent=page.locator('#chat-recent button');await recent.first().waitFor();assert.equal(await recent.count(),1);await recent.click();
+    await page.locator('#chat-activity').click();
+    const recent=page.locator('#chat-activity-rows button.item');await recent.first().waitFor();assert.equal(await recent.count(),1);await recent.click();
     await showReceipt();
-    assert.equal(await page.locator('#chat-recent button').count(),1);
+    assert.equal(await page.locator('#chat-activity-rows button.item').count(),1);
     assert.equal(posts,1);assert.deepEqual(await app.wire(),finished);
     assert.equal(denied,false);
     console.log(mode+': local chat → explicit delegation → approval → one correlated ACP receipt; reload did not resend.');

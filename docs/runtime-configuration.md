@@ -18,6 +18,54 @@
 
 所有工作区基于 `tsconfig.base.json`：生产源码使用 `strict` 与 `noUncheckedIndexedAccess`。`pnpm typecheck` 也检查测试及验证脚本；历史夹具暂保留原来的严格基线，不用它来放宽生产配置。使用 `pnpm check` 运行类型检查和单元、集成回归，使用 `pnpm build` 构建生产产物。
 
+## 钉钉和原路回传
+
+个人版选择[统一查看活动、分会话保留内容](personal-agent-channels.md)。默认不连接任何新服务。钉钉使用企业内部应用机器人和 [Stream 模式](https://open-dingtalk.github.io/developerpedia/docs/learn/stream/protocol/)，从运行端主动建立出站连接，无需公开本地 Web 端口。仅开启已有 Web IM 不会把钉钉消息复制进网页主会话。
+
+### 首次登记
+
+1. 在企业测试应用开启机器人和 Stream 接收，核对[消息回调](https://open-dingtalk.github.io/developerpedia/docs/learn/bot/appbot/receive/)、企业 ID、应用身份、本人在该企业的员工 ID，以及拟使用的[单聊或群聊发送权限](https://github.com/DingTalk-Real-AI/dingtalk-channel-sdk-python/blob/main/SPEC.zh-CN.md)。只测试私聊时不要登记群。
+2. 在已有的私有 `server.json` 顶层增加 `dingtalk`。默认 CLI 目录是 `~/.rundo`，显式配置的数据目录优先。下面是局部示例，保留原有 `owner`、`tenant`、`directory`、`agent` 和其他字段。示例值均需换成本地登记值。不要提交密钥或粘贴到聊天、网页表单和启动参数。
+
+```json
+{
+  "dingtalk": {
+    "installation": "work-bot",
+    "clientId": "ding_EXAMPLE_APP",
+    "clientSecret": "REPLACE_WITH_PRIVATE_APP_SECRET",
+    "corpId": "ding_EXAMPLE_CORP",
+    "staffId": "EXAMPLE_STAFF",
+    "direct": true,
+    "groups": [],
+    "intakeReceipt": true,
+    "autoReply": "status"
+  }
+}
+```
+
+3. 退出旧服务并用包含这些改动的运行端启动。安装过对应构建的 CLI 时运行 `rundo start`。直接从源码启动可在仓库根目录执行 `node apps/server/src/production-local-cli.ts --config /绝对路径/server.json`。使用真实配置时，这一步会连接登记的钉钉企业应用。`rundo doctor` 只做本机检查，不能证明机器人权限可用。
+4. 在本机 Web 的「活动」看钉钉连接状态。在登记的私聊中发送 `/status`，确认只返回本对话的任务统计，再发一条无敏感内容的测试任务。在网页点开该任务核对并批准，确认回程。钉钉发「批准」不会执行。不要把本机 owner 令牌或一次性登录链接发进群。
+5. 私聊验证后再添加允许的群。例如将 `groups` 改为 `["cidExampleTeam=="]`，可加同级 `"groupNames": {"cidExampleTeam==":"产品群"}`。别名只在 Web 显示，最多 32 个字符，不能增加接入权限。群 ID 需来自已核对的 `conversationId`，最多 32 个且不能重复。只用群时可设置 `direct: false`，同时保留 `autoReply: "status"`。变更登记或群范围前先核对在途任务，旧的回传授权不会自动沿用。
+
+### 消息和收件范围
+
+- `installation` 是 2–36 位字母、数字、下划线或连字符组成的本地登记名。`clientId` 同时是应用的 `robotCode`。要求 `chatbotCorpId`、`senderCorpId`、`senderStaffId` 与登记完全相符。只接收文本。私聊默认开启，群必须逐个登记且该成员明确 @机器人。不会保存群昵称、会话 Webhook、连接票据或 OAuth 访问令牌。
+- `intakeReceipt` 默认开启，表示任务已登记并等待核对。Stream 的协议 ACK、接单通知、执行完成、平台接受终态信息是四个不同事件。`/help` 和 `/status` 不调用 Agent，不要求执行审批。未识别的普通任务仍需按原有流程批准。
+- `autoReply` 默认为 `status`。私聊如需回短正文，可显式设为 `answer`。群仍只回状态。正文只取成功且完整的最后一条可见回复，最多 1800 个 UTF-8 字节。失败、取消、截断、疑似凭据、多个输入轮次等情况退回状态。不能避免所有敏感文本外泄，敏感项目请保持默认设置。
+- 钉钉通过[固定目标发送](https://open-dingtalk.github.io/developerpedia/docs/learn/bot/appbot/reply/)回原企业应用的本人或登记群，使用短任务编号对应原请求。长任务不依赖会过期的 `sessionWebhook`。不支持原生逐条引用和子话题投递，带有独立线程或主题标识的入站消息会被忽略。
+- 可选 `statusCardUrl` 必须是管理员预设的 HTTPS 工作台地址，不带凭据、查询或片段。状态消息可附带 `#rundo-task=…` 选择器。链接不能授权操作，查看仍需独立认证。没有合适的工作台地址时省略该项。无需为此暴露本机服务。
+- 需要暂停时，在工作台的渠道控制中暂停钉钉。暂停期间的入站消息不会变成新任务，尚未领取的回传可等原登记恢复。已经发出的请求无法撤回。需要彻底断开时移除本机 `dingtalk` 配置后重启。旧的不确定发送不会自动重发。
+
+### 其他已登记渠道
+
+| 渠道 | 自动回传开关 | 回到哪里 |
+| --- | --- | --- |
+| Slack | 有 `statusToken` 时可加 `"autoReply":"status"` | 原频道内的原线程。仅状态 |
+| 飞书 | 有 `statusToken` 时可选 `status` 或 `answer` | 原聊天的根消息。仅经验证的 P2P 可回正文。与 `liveStatusCard` 互斥 |
+| Telegram | 有 `statusToken` 时可选 `status` 或 `answer` | 原聊天、话题和回复对象。只有本人私聊可回正文。禁用找不到原消息时降级到普通发送 |
+
+三种已有渠道保持默认手动策略。接单时和发送时的授权取更窄的一档。后来开启自动回传不会补发旧历史。发送结果不明时请先检查原渠道，避免重复。原有[审批通知与渠道内审批](im-approval-notices.md)是单独功能，不随自动回传打开。
+
 ## 会话编排与工具发现
 
 本机 SQLite 可以在 `server.json` 顶层显式开启 `"orchestration": true`。普通任务不收到会话能力。选择编排时，根任务和仍可派生下一级工作的子任务需要在 ACP `session/new` 返回前完成本次连接的 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle)，并通过 [tools/list](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) 发现会话工具。已到深度上限的叶子不需要该端点。

@@ -28,7 +28,7 @@ type Config={
 };
 type Result=
   |{kind:'ignored'}|{kind:'unauthenticated'}|{kind:'invalid'}
-  |{kind:'accepted';scope:ExternalScope;actor:Principal;event:Inbound};
+  |{kind:'accepted';direct?:true;scope:ExternalScope;actor:Principal;event:Inbound};
 export function telegramIngress(config:Config){
   const scope=ExternalScope.parse(config.scope);
   const bot=config.botUsername.toLowerCase();
@@ -67,6 +67,6 @@ export function telegramIngress(config:Config){
     const event=Inbound.safeParse({channel:'telegram',installation:scope.installation,
       thread:[msg.chat.id,topic,parent?.message_id??msg.message_id].join(':'),
       messageId:String(update.data.update_id),text:rest.trim()});
-    return event.success?{kind:'accepted',scope,actor:actor.data,event:event.data}:{kind:'invalid'};
+    return event.success?{kind:'accepted',scope,actor:actor.data,event:event.data,...(msg.chat.type==='private'?{direct:true as const}:{})}:{kind:'invalid'};
   };
 }

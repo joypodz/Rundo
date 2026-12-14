@@ -9,6 +9,7 @@ type Subscribe=(notify:()=>void)=>()=>void;
  * state. A hint can only expedite the next authenticated read of this task. */
 export function createOutputHints(){
   const subscribers=new Map<string,Set<()=>void>>();
+  function publish(id:string){for(const notify of subscribers.get(id)??[])notify();}
   return {
     forTask(id:string):Subscribe{
       return notify=>{
@@ -19,8 +20,15 @@ export function createOutputHints(){
         };
       };
     },
-    publish(id:string){
-      for(const notify of subscribers.get(id)??[])notify();
+    publish,
+    // Wake the count-only inbox when the live request opens or resolves.
+    // The original handler alone decides the exact permission.
+    observeReview<T>(review:(input:T,signal:AbortSignal)=>Promise<boolean>){
+      return (input:T,signal:AbortSignal)=>{
+        const result=review(input,signal);
+        publish('origins');
+        return result.finally(()=>publish('origins'));
+      };
     },
   };
 }
@@ -29,7 +37,7 @@ export function createOutputHints(){
  * the wait cannot be lost. One bounded wait for all earlier inline turns.
  * Signals contain no data. Even a missed signal ends with a fresh read. */
 export async function waitForChatTail<T>(hints:ReturnType<typeof createOutputHints>,ids:readonly string[],
-  signal:AbortSignal,read:()=>Promise<T>,unchanged:(page:T)=>boolean){
+  signal:AbortSignal,read:()=>Promise<T>,unchanged:(page:T)=>boolean,timeout=1500){
   const wake=Promise.withResolvers<void>();
   const notify=()=>wake.resolve();
   const release=ids.map(id=>hints.forTask(id)(notify));
@@ -40,7 +48,7 @@ export async function waitForChatTail<T>(hints:ReturnType<typeof createOutputHin
     const first=await read();
     signal.throwIfAborted();
     if(!unchanged(first))return first;
-    timer=setTimeout(notify,1500);
+    timer=setTimeout(notify,timeout);
     await wake.promise;
     signal.throwIfAborted();
     return await read();

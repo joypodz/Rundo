@@ -27,7 +27,11 @@ function watchAssets(start:string){
       const button=document.createElement('button');
       button.type='button';button.textContent='界面已更新，保存草稿后点此刷新';
       button.addEventListener('click',()=>location.reload());
-      document.body.prepend(button);
+      // Keep the header anchored above the side pane and let the chat
+      // scroller shrink, so both close and send remain reachable.
+      const stage=document.getElementById('chat-stage');
+      if(stage)stage.before(button);
+      else document.body.prepend(button);
     }else if(css!==style){
       style=css;
       for(const sheet of document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')){

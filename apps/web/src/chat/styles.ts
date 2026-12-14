@@ -1,3 +1,4 @@
+import {activityCss} from './activity-styles.ts';
 export const agentChatCss=`
 :root{
   color-scheme:light dark;
@@ -10,7 +11,7 @@ export const agentChatCss=`
   --wash:light-dark(#efeafb,#3b3551);--ok:light-dark(#166845,#81d5ad);
   --danger:light-dark(#ac3544,#ffa9b4);--soft:light-dark(#64588310,#d9ceff12);
   --shadow:0 8px 28px -13px light-dark(#36225821,#0006),0 2px 5px light-dark(#24153308,#0002);
-  --rail-width:min(292px,86vw);--gutter:clamp(16px,4vw,42px);--pane:clamp(326px,23vw,398px);
+  --rail-width:min(292px,86vw);--gutter:clamp(16px,4vw,42px);--pane:clamp(344px,25vw,408px);
   --header:62px;
   font:15px/1.58 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif
 }
@@ -50,21 +51,9 @@ button.danger{color:var(--danger)}
 #chat-pages span.ext-glyph{display:grid;place-items:center;width:17px;flex:none;font-size:1.22rem;line-height:1}
 #chat-pages span:nth-child(2){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #chat-pages small{margin-left:auto;flex:none;color:var(--sub);font-size:.76rem}
-.rail:has(#chat-pages:not([hidden])) #chat-history{min-height:96px;margin-top:0}
-.rail:has(#chat-pages:not([hidden])) #chat-history:not([open]){min-height:36px}
 .rail-bottom{margin-top:auto;padding-top:8px;border-top:1px solid var(--line)}
 .rail-bottom .rail-item{font-size:.89rem;color:var(--sub)}
 .rail-foot{gap:4px;justify-content:space-between}
-#chat-history:has(ol:empty){display:none}
-#chat-history{overflow:auto;min-height:0;margin-top:8px;scrollbar-width:thin}
-#chat-history summary{display:flex;gap:6px;align-items:center;padding:6px 10px;border-radius:8px;color:var(--sub);font-size:.85rem}
-#chat-history:not([open]) .glyph{transform:rotate(-90deg)}
-.rail ol{list-style:none;padding:0;margin:5px 0}
-.rail li{margin:2px 0}
-.rail li button{align-items:flex-start;flex-direction:column;gap:2px;width:100%;white-space:nowrap;text-align:left;border:0;padding:9px 10px;overflow:hidden}
-.rail li button span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rail li button small{font-size:.8rem;color:var(--sub)}
-.rail li button[aria-current="true"]{background:var(--sheet);box-shadow:0 1px 4px #32144808}
 .workspace-link .glyph:last-child{margin-left:auto;width:14px}
 .rail{width:var(--rail-width);position:fixed;left:0;inset-block:0;z-index:8;visibility:hidden;overflow-y:auto;overscroll-behavior:contain}
 #chat-shade{display:none}
@@ -148,6 +137,9 @@ main>header .glyph{width:19px;height:19px}
 .stage[data-empty="false"] .dock{position:sticky;bottom:0;background:linear-gradient(transparent,var(--paper) 13px);padding-top:12px;z-index:2}
 .dock{padding-bottom:max(12px,env(safe-area-inset-bottom))}
 #chat-latest{position:absolute;left:calc(50% - 19px);top:-32px;width:38px;height:38px;padding:0;border-radius:50%;box-shadow:var(--shadow);background:var(--sheet)}
+#chat-results{position:absolute;right:var(--gutter);top:-31px;min-height:36px;padding:6px 13px;border-radius:22px;color:var(--purple);background:var(--sheet);box-shadow:var(--shadow);font-weight:520;font-size:.87rem}
+#chat-results:hover{background:var(--wash)}
+#chat-thread .exchange:focus-visible{border-radius:14px;outline:2px solid var(--line)}
 #chat-latest:hover{background:var(--wash)}
 #chat-latest .glyph{transform:rotate(135deg);width:20px;height:20px}
 #chat-welcome{text-align:center;padding:14px 0 26px}
@@ -428,35 +420,10 @@ body.quiet #chat-status,#chat-status:empty,#chat-acceptance-result:empty{display
 .sheet-foot button{flex:none}
 .sheet-content .empty{text-align:center;color:var(--sub);padding:12vh 8% 0}
 .sheet-content .empty strong{color:var(--ink);font-size:1.02rem;font-weight:550;display:block;margin-bottom:8px}
-#chat-activities[open]:not(:modal){
-  position:fixed;inset:var(--header) 0 0 auto;z-index:3;
-  height:calc(100dvh - var(--header));width:var(--pane);padding:19px 16px 14px;
-  border:1px solid var(--line);border-right:none;border-bottom:none;border-radius:22px 0 0;
-  background:light-dark(#f6f6f8,#29292b);box-shadow:none
-}
-body:has(#chat-activities[open]:not(:modal)) .stage{margin-right:var(--pane)}
-#chat-activities .sheet-head{padding-left:5px;gap:2px}
-#chat-activities h2{font-size:1.47rem}
-#chat-activities .icon-button{border-radius:50%}
-#chat-activity-rows{scrollbar-width:thin;padding:0}
-.activity-date{font-size:.86rem;color:var(--sub);font-weight:520;padding:26px 6px 9px}
-.activity-date:first-child{padding-top:6px}
-.activity-entry{margin-bottom:3px;border-bottom:1px solid var(--line)}
-.activity-entry:last-child{border-bottom:none}
-.item{display:flex;align-items:center;gap:13px;text-align:left;width:100%;padding:17px 6px;justify-content:flex-start;border:0;border-radius:14px}
-.item[aria-current=true]{background:var(--soft)}
-.activity-icon{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:13px;color:var(--sub);background:color-mix(in srgb,var(--ink) 7%,transparent)}
-.activity-icon .glyph{width:21px;height:21px}
-.item[data-state=attention] .activity-icon,.item[data-state=attention] .activity-state{color:var(--warning)}
-.item[data-state=running] .activity-icon,.item[data-state=running] .activity-state{color:var(--purple)}
-.item[data-state=attention] .activity-icon,.item[data-state=running] .activity-icon{background:color-mix(in srgb,currentColor 10%,transparent)}
-.activity-icon.failed{color:var(--danger);background:color-mix(in srgb,currentColor 9%,transparent)}
-.activity-copy{min-width:0;line-height:1.55}
-.item strong,.extension strong{display:block;font-weight:550;font-size:.97rem}
-.activity-copy strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.activity-copy .sub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.item .sub{font-variant-numeric:tabular-nums;margin-top:3px;display:block;font-size:.89rem}
-.review-link{display:inline-block;margin:0 0 10px 60px;font-size:.88rem}
+${activityCss}
+.bubble.agent>.quick-activity{border:0;background:var(--wash);color:var(--purple);margin-top:10px;border-radius:19px;padding:7px 14px}
+.bubble.agent>.quick-activity:after{content:' ›';padding-left:4px}
+.extension strong{display:block;font-weight:550;font-size:.97rem}
 .ext-glyph{color:var(--purple)}
 #chat-pins button span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card-actions button{overflow-wrap:anywhere;max-width:100%}

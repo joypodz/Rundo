@@ -12,18 +12,18 @@ const {listenRuntimeLoopback}=await source('apps/server/src/runtime/loopback.ts'
 const {memoryStateBus,stateBusWorkerWake}=await source('packages/core/src/index.ts')
 
 // A real loopback runtime with fresh file-backed SQLite and one synthetic stdio adapter.
-export async function withLocalPeers(run,{history=0,dialogue=false,sendReview=false}={}){
+export async function withLocalPeers(run,{history=0,dialogue=false,sendReview=false,telegram}={}){
   return temp(async dir=>{
     const home=join(dir,'home'),root=join(dir,'workspace')
     await initLocalToken(home)
     await mkdir(root)
-    const host=await enrollLocalRuntime({tenant:owner.tenant,owner:owner.actor,port:0,directory:home,agent:{
+    const host=await enrollLocalRuntime({tenant:owner.tenant,owner:owner.actor,port:0,directory:home,telegram,agent:{
       workspace:'demo',root,executable:await realpath(process.execPath),
       args:[fileURLToPath(new URL(dialogue?'./dialogue-peer.mjs':'./hold-peer.mjs',import.meta.url)),dir]
     }},'sqlite')
     const wake=stateBusWorkerWake(memoryStateBus())
     const db=await openPrivateRuntimeDb(home)
-    const app=createRuntimeApp({db,owner,ownerToken:host.ownerToken,driverId:driver,onCommittedWork:wake.publish,
+    const app=createRuntimeApp({db,owner,ownerToken:host.ownerToken,driverId:driver,onCommittedWork:wake.publish,telegram:host.telegram,
       ...(sendReview?{acpOptionSource:host.acpOptionSource}:{}),
       localExecutionAvailable:host.localExecutionAvailable,
       hooks:{selectedEnrollment:host.selectedEnrollment,bind:host.bind,exclusiveWorkspaceReady:host.exclusiveWorkspaceReady,

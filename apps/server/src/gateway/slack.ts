@@ -10,8 +10,8 @@ import type {Inbound,Principal} from '@rundo/protocol';
 const id=z.string().regex(/^[A-Z0-9]{2,32}$/);
 export const RuntimeSlackRegistration=z.strictObject({
   team:id,app:id,user:id,bot:id,channel:id,signingSecret:z.string().regex(/^[A-Za-z0-9]{16,128}$/),
-  associationWorkspace:ImAssociationWorkspace.optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
-});
+  autoReply:z.literal('status').optional(),associationWorkspace:ImAssociationWorkspace.optional(),directApproval:z.boolean().optional(),intakeReceipt:z.boolean().optional(),statusCardUrl:RuntimeStatusCardUrl.optional(),statusToken:z.string().regex(/^xoxb-[a-zA-Z0-9-]{16,200}$/).optional(),
+}).refine(v=>!v.autoReply||v.statusToken,{message:'Slack 自动回传需要状态令牌'});
 export type RuntimeSlackRegistration=z.infer<typeof RuntimeSlackRegistration>;
 
 /** An explicitly registered installation may introduce tasks and, if enabled, receive signed owner approvals. */

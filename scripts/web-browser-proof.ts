@@ -310,13 +310,14 @@ async function proveProductionRuntime(playwright:Playwright,binary:string,env:Re
       checkChatCounts(3,1);
       step='离开聊天不影响后台完成，也不自动读取 Worker 正文';
       await loc('#chat-new').click();
-      await page.waitForFunction(()=>document.querySelector('#chat-recent')?.textContent?.includes('已完成')===true,null);
-      await loc('#chat-show-rail').click();
-      await loc('#chat-recent button:has-text("synthetic approved text")').click();
-      await page.waitForFunction(()=>document.querySelector('#chat-thread')?.textContent?.includes('执行已完成')===true,null);
+      await loc('#chat-activity').click();
+      await loc('#chat-activity-rows .item[data-state=history]').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-facts')?.textContent?.includes('执行已完成')===true,null);
       if(outputDetailObserved||outputStreamObserved)throw Error();
-      await loc('#chat-thread button:has-text("查看 Agent 回复")').click();
-      await page.waitForFunction(()=>document.querySelector('#chat-thread pre')?.textContent==='fixture output',null);
+      await loc('#chat-inspector button:has-text("查看 Agent 回复")').click();
+      await page.waitForFunction(()=>document.querySelector('#chat-inspector-result pre')?.textContent==='fixture output'&&
+        document.querySelector('#chat-thread')?.textContent==='',null);
+      await loc('#chat-inspector [data-close]').click();
       await loc('#chat-new').click();
       await page.waitForFunction(()=>!document.querySelector('#chat-thread pre')&&localStorage.length===0&&sessionStorage.length===0,null);
       if(blocked||!outputDetailObserved||outputStreamObserved)throw Error();
@@ -712,17 +713,20 @@ async function proof(){
       await until(()=>document.querySelector<HTMLTextAreaElement>('#chat-message')?.value.endsWith('\n')===true,null);
       await loc('#chat-send').click();
       await contains('#chat-thread','聊天任务乙');
-      await loc('#chat-show-rail').click();
-      await loc('#chat-recent button:has-text("聊天任务甲")').click();
-      await contains('#chat-thread','模拟完成，无真实代码变更');
+      await loc('#chat-activity').click();
+      await loc('#chat-activity-rows .item[data-state=history]').click();
+      await contains('#chat-inspector','模拟完成，无真实代码变更');
+      await contains('#chat-thread','聊天任务乙');
       step='重连可找回任务，窄屏容纳聊天，并清除令牌';
       await page.goto(origin+'/chat');
       await loc('#chat-token').fill(token);await loc('#chat-connect button').click();
-      await contains('#chat-recent','已完成');
+      await loc('#chat-activity').click();
+      await contains('#chat-activity-rows','已完成');
+      await loc('#chat-feed [data-close]').click();
       await page.setViewportSize({width:375,height:740});
       await until(()=>document.documentElement.scrollWidth<=innerWidth&&localStorage.length===0&&sessionStorage.length===0,null);
       await loc('#chat-show-rail').click();await loc('#chat-lock').click();
-      await until(()=>document.querySelector('#chat-recent')?.textContent===''&&document.querySelector('#chat-thread')?.textContent==='',null);
+      await until(()=>document.querySelector('#chat-activity-rows')?.textContent===''&&document.querySelector('#chat-facts')?.textContent===''&&document.querySelector('#chat-thread')?.textContent==='',null);
       if(denied||chatCancellation!==0)throw Error('意外网络或取消请求');
       console.log(JSON.stringify({v:1,chromium:browser.version(),backend:'sqlite-mock-loopback',chatDefault:true,approvedInChat:true,
         newChatNeverCancels:true,taskRecoveredAfterReload:true,keyboardAndMobile:true,credentialsNotStored:true,realAgent:false}));

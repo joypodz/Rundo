@@ -40,6 +40,16 @@ function formatThreadReply(intent:ThreadIntent,text:string){
   throw Error('该渠道没有状态回执格式');
 }
 
+/** The caller has checked the private route and the complete terminal receipt.
+ * Render as plain text, preserving the original provider-specific reply target. */
+export function formatPrivateAnswer(intent:Intent,text:string){
+  if(!['telegram','feishu'].includes(intent.channel)||intent.taskState!=='succeeded'||!text.trim()||
+    Buffer.byteLength(text)>1800||!text.isWellFormed())throw Error('原会话回复无效');
+  const reply=formatThreadReply(intent,text);
+  // Never let output trigger a Telegram URL preview.
+  return reply.provider==='telegram'?{...reply,body:{...reply.body,link_preview_options:{is_disabled:true}}}:reply;
+}
+
 export const formatStatusReply=(intent:Intent)=>formatThreadReply(intent,statusText(intent.taskId,intent.taskState));
 
 /** Decorates the same bound receipt, never changing the destination or delivery identity. */

@@ -10,4 +10,4 @@ export interface Task {
   text:string;driverId:string;state:RunState;externalId:string|null;cancelPending:number;summary:string|null;approval?:Approval;
 }
 
-export type RuntimeExternalSources=Partial<Record<'slack'|'feishu'|'telegram',string>>;
+export type RuntimeExternalSources=Partial<Record<import('@rundo/core').OriginChannel,string>>;

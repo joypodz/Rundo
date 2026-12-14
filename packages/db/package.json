@@ -21,6 +21,7 @@
     "./runtime-controls": "./src/runtime/controls-ddl.ts",
     "./runtime-web": "./src/runtime/web.ts",
     "./runtime-status-delivery": "./src/runtime/status-delivery.ts",
+    "./runtime-origins": "./src/runtime/origins.ts",
     "./runtime-intake-receipts": "./src/runtime/intake-receipts.ts",
     "./runtime-artifacts": "./src/runtime/artifacts.ts",
     "./runtime-memory-schema": "./src/schema/memory.ts",

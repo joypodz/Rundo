@@ -15,6 +15,7 @@ import type {EnrolledHandoffTarget,HandoffRuntimeRegistration} from './handoff-a
 import {gitRollbackAvailability,reviewAutomaticGitRollback} from '@rundo/agent-drivers/node/git-rollback';
 import type {Principal,RemoteStatus} from '@rundo/protocol';
 import {RuntimeFeishuRegistration,RuntimeTelegramRegistration} from '../gateway/channel-intake.ts';
+import {RuntimeDingTalkRegistration} from '../gateway/dingtalk.ts';
 import {RuntimeSlackRegistration} from '../gateway/slack.ts';
 import {runtimeArtifactReader} from './artifact-reader.ts';
 import {errorCode,LocalStartupFailure,startupStep,type StartupCode} from './startup-error.ts';
@@ -40,7 +41,7 @@ const definitions=z.strictObject({
   additionalAgents:z.array(additional).min(1).max(7).optional(),
   modelChat:LocalModelChat.optional(),
   directory:localPath,owner:identifier,tenant:identifier,port:z.number().int().min(0).max(65_535),readApproval:z.boolean().optional(),orchestration:z.boolean().optional(),deviceTunnel:z.boolean().optional(),privateSlackRuleWorkspace:identifier.optional(),artifacts:z.boolean().optional(),memories:z.boolean().optional(),
-  slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
+  dingtalk:RuntimeDingTalkRegistration.optional(),slack:RuntimeSlackRegistration.optional(),feishu:RuntimeFeishuRegistration.optional(),telegram:RuntimeTelegramRegistration.optional(),
   agent:localLaunch.extend({workspace:identifier,root:localPath,
     maxFollowupTurns:z.number().int().min(localAcpFollowupTurns.min).max(localAcpFollowupTurns.max).optional(),
     gitRollback:z.literal('exclusive-worktree').optional(),handoffExitProof:z.boolean().optional(),codexFailureSignal:z.literal('air-v1').optional()}),
@@ -246,7 +247,7 @@ export async function enrollLocalRuntime(config:unknown,backend?:'sqlite'){
     if(!localExecutionAvailable(who))throw invalid();
     return reviewAutomaticGitRollback(grant.root,id,confirmation);
   }:undefined;
-  return Object.freeze({directory,owner:identity,port,registeredAgents:Object.freeze(registeredAgents),modelChat:parsed.data.modelChat,privateSlackRuleWorkspace,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
+  return Object.freeze({directory,owner:identity,port,registeredAgents:Object.freeze(registeredAgents),modelChat:parsed.data.modelChat,privateSlackRuleWorkspace,dingtalk:parsed.data.dingtalk,slack:parsed.data.slack,feishu:parsed.data.feishu,telegram:parsed.data.telegram,workspace:grant.workspace,acpOptionSource,selectedEnrollment:Object.freeze({workspace:grant.workspace,configurationRevision}),ownerToken,bind,agentReadiness,localExecutionAvailable,reconcileResult,exclusiveWorkspaceReady,rollback,handoffSource,handoffTarget,
     memoryWorkspace:parsed.data.memories===true?grant.workspace:undefined,
     readArtifact:parsed.data.artifacts===true?runtimeArtifactReader(grant.root,current):undefined,
     allowRead:parsed.data.readApproval===true,orchestration:parsed.data.orchestration===true,deviceTunnel:parsed.data.deviceTunnel===true,close(){active=false;}});

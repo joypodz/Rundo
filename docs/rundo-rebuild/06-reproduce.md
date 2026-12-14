@@ -137,11 +137,13 @@ node tests/proofs/workload.mjs 3 35 1 50000 default one-tab --strict > "$LAB/per
 ```sh
 node tests/proofs/web-latency.mjs 60 --trace
 node tests/proofs/web-latency.mjs 24 --slow
+node tests/proofs/web-latency.mjs 200 --compare-activity
 node tests/proofs/web-start-stream.mjs
 node tests/proofs/web-interaction.mjs
 ```
 
 - `--trace` 保留请求类别、起止时间、合成对端收到指令的相对时刻，不保存 URL 和请求或回复正文。对端与页面时间使用同机不同进程的时间原点换算。差值近似反映模型以外的显示开销。对比优化前后时保持测试脚本、浏览器参数和硬件一致。
 - `--slow` 依次让合成对端在握手阶段额外停留 0、50、130、350、650 和 1,100 毫秒，循环四轮。实际经过时间还包括启动与屏障释放成本。每档 4 个样本，只用来暴露错过刷新时机的现象。独立的[启动中交互](../../tests/proofs/web-start-stream.mjs)让真实 SQLite 与合成对端继续推进，再单独扣住浏览器的详情回执。只有收到可信终态和完整内容才能显示评价。还要覆盖中途离开、取消和拒绝。
-- [输入与活动](../../tests/proofs/web-interaction.mjs)为本机数据库建立 5 万条历史，在两个窗口尺寸中各做 120 次文本输入，打开活动和加载第二页各 30 次。计时到内容首次具备可见条件的动画帧。验证 40 项与 80 项结果、关闭恢复焦点、输入完整、零写入及零标题和回复读取。这里没有测真实触屏延迟、系统输入法候选窗或物理屏幕延迟。
+- `--compare-activity` 在同一浏览器和数据库里按关、开、开、关的顺序交替运行，样本数须为 4 的倍数。分别观察发送到待审、批准到回复出现、批准到出现反馈操作的耗时。同时检查打开右栏时，主会话完成的任务会出现在对应历史行。
+- [输入与活动](../../tests/proofs/web-interaction.mjs)为本机数据库建立 5 万条历史，在两个窗口尺寸中各做 120 次文本输入，打开活动和加载第二页各 30 次。计时到内容首次具备可见条件的动画帧。验证 4 项最近完成、40 项与 80 项历史、关闭恢复焦点、输入完整、零写入及零单项详情、标题和回复读取。这里没有测真实触屏延迟、系统输入法候选窗或物理屏幕延迟。
 - [无障碍抽查](../../tests/helpers/runtime-proof/accessibility.mjs)是可选的开发验收。另备独立临时目录，将固定的 `axe-core@4.10.3` 安装至其中，禁用安装脚本。设置 `RUNDO_ACCESSIBILITY_TOOL` 为该目录绝对路径后重跑 `node tests/proofs/web-im-browser.mjs` 和 `node integrations/codex/tests/view-browser.mjs`。脚本校验测试资源摘要，等待弹窗入场动画完成，抽查名称、标题、键盘辅助与明暗颜色，并单独合成占位文字透明度，检查[普通文字 4.5∶1 的对比度门槛](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。仅在合成测试浏览器中加载。发布包没有此依赖。[自动检查的限制](https://www.w3.org/WAI/test-evaluate/tools/selecting/)仍适用，未能判定的规则单列，不可据此宣称全面无障碍达标。

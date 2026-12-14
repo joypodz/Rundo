@@ -248,3 +248,36 @@ it('pauses only new launches for the owner at the reported limit and resumes aft
     expect(ledger.begin(who,blocked)).toBe(true);
   }finally{db.close();}
 });
+
+it.each(['attached-first','receipt-first','wrong-receipt'])('publishes a local terminal only after the exact committed pair (%s)',order=>{
+  const db=new DatabaseSync(':memory:'),seen:string[]=[];
+  const ledger=new SqliteRuntimeLedger(db,()=>1000,{projectLocalFinal(id,source){
+    const task=db.prepare('SELECT state FROM runtime_tasks WHERE id=?').get(id);
+    seen.push([source,task?.state,db.isTransaction?'inside':'committed'].join('-'));
+    throw Error('disconnected observer');
+  }});
+  try{
+    const {task}=ledger.receive(who,input,'local-acp');
+    const gate=task.approval!;
+    ledger.decideApproval(who,task.id,{approvalId:gate.id,actionDigest:gate.actionDigest,decision:'approve'});
+    expect(ledger.begin(who,task.id)).toBe(true);
+    const final={state:'succeeded' as const,summary:'confirmed'};
+    const attach=()=>ledger.attach(who,task.id,'live-run');
+    if(order==='attached-first')attach();
+    else{
+      expect(ledger.recordFinal(who,task.id,order==='receipt-first'?'live-run':'other',final)).toBe(true);
+      expect(ledger.get(who,task.id)?.state).toBe('submitting');
+      expect(seen).toEqual([]);
+      attach();
+    }
+    if(order!=='receipt-first'){
+      expect(ledger.get(who,task.id)?.state).toBe('running');
+      expect(seen).toEqual([]);
+      expect(ledger.recordFinal(who,task.id,'live-run',final)).toBe(true);
+    }
+    expect(seen).toEqual(['web-succeeded-committed']);
+    expect(ledger.get(who,task.id)?.state).toBe('succeeded');
+    expect(ledger.applyFinal(who,task.id)).toBe(false);
+    expect(seen).toHaveLength(1);
+  }finally{db.close();}
+});

@@ -764,7 +764,7 @@ function render(){
     (reportedLimitReached?'已审批，因达到上报费用阈值暂停启动':
       executionAvailability==='no_executor'?'已审批，等待执行节点':'已审批，等待启动'):(states[task.state]??'状态未确认');
   const external=find('external-request');
-  const source={slack:'Slack',feishu:'飞书',telegram:'Telegram'}[task.externalRequest?.source];
+  const source={slack:'Slack',feishu:'飞书',telegram:'Telegram',dingtalk:'钉钉'}[task.externalRequest?.source];
   external.hidden=!source;
   const preview=external.hidden?'':'来自 '+source+' 的请求：\n'+task.externalRequest.text;
   if(external.textContent!==preview)external.textContent=preview;
@@ -978,7 +978,7 @@ function showPreferences(){
     ownerPreferences.pane:'session';
   mode.disabled=pane.disabled=preferencesBusy;
   const info=features.operatorSettings;
-  const names={slack:'Slack',feishu:'飞书',telegram:'Telegram'};
+  const names={slack:'Slack',feishu:'飞书',telegram:'Telegram',dingtalk:'钉钉'};
   const channels=(info?.channels??[]).map(channel=>names[channel]).filter(Boolean);
   const pluginNames=info?.plugins??[];
   find('settings-agent-status').textContent=info?.driver?'当前运行驱动：'+info.driver+'。'+
@@ -1034,7 +1034,7 @@ function newControlsView(){
     liveControls=controls;
     find('pause-agent-starts').checked=controls.pauseStarts;
     find('pause-agent-starts').disabled=false;
-    const labels={slack:'Slack',feishu:'飞书',telegram:'Telegram'};
+    const labels={slack:'Slack',feishu:'飞书',telegram:'Telegram',dingtalk:'钉钉'};
     const container=find('im-pause-list');
     for(const provider of features.operatorSettings.channels??[]){
       if(!Object.hasOwn(labels,provider))continue;

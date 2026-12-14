@@ -10,7 +10,9 @@ import {stats,round,until} from '../helpers/runtime-proof/base.mjs'
 const {RUNDO_BROWSER_TOOL:tool,RUNDO_BROWSER_EXECUTABLE:executablePath}=process.env
 const repetitions=Number(process.argv[2]??36)
 const flags=process.argv.slice(3)
-assert.ok(flags.every(s=>s==='--trace'||s==='--slow'))
+assert.ok(flags.every(s=>s==='--trace'||s==='--slow'||s==='--compare-activity'))
+const compare=flags.includes('--compare-activity')
+if(compare)assert.ok(repetitions>=4&&repetitions%4===0,'Use a multiple of four for ABBA blocks')
 const slow=flags.includes('--slow'),tracing=slow||flags.includes('--trace')
 // Delays are relative to the peer's session/new, in addition to spawn and
 // transport cost. Sweep either side of typical UI polling windows.
@@ -42,8 +44,17 @@ try{
       await l('#chat-connect button').click()
       // The page records the first frame with visible text, not the arrival
       // of the HTTP response or Playwright's next opportunity to poll.
-      await page.evaluate(tracing=>{
+      await page.evaluate(({tracing,compare})=>{
         document.addEventListener('click',event=>{
+          if(compare&&event.target.closest('#chat-send')){
+            const start=performance.now()
+            window.received=null
+            const frame=()=>{
+              if(document.querySelector('#chat-current details.approval')?.checkVisibility())window.received=performance.now()-start
+              else if(performance.now()-start<5000)requestAnimationFrame(frame)
+            }
+            requestAnimationFrame(frame)
+          }
           if(event.target.closest('button')?.textContent!=='批准执行')return
           const start=performance.now(),times=tracing?{start}:{}
           window.lastTurn=times
@@ -62,12 +73,21 @@ try{
           }
           requestAnimationFrame(sample)
         },true)
-      },tracing)
+      },{tracing,compare})
       for(let i=0;i<repetitions;i++){
         if(i)await l('#chat-new').click()
+        // Interleave closed and side-by-side views in the same browser and
+        // SQLite instance. Browsing is read-only. Never use the activity
+        // buttons to send or approve the foreground request.
+        const open=compare&&[1,2].includes(i%4)
+        if(open){
+          await l('#chat-activity').click()
+          await l('#chat-activity-rows button.item').first().waitFor()
+        }
         await l('#chat-message').fill('B')
         await l('#chat-send').click()
         await button('批准执行').waitFor()
+        if(compare)await page.waitForFunction(()=>window.received>0)
         const stall=slow?stalls[i%stalls.length]:0
         if(stall)await writeFile(join(dir,'hold'),'')
         await page.evaluate(trace=>{
@@ -85,6 +105,15 @@ try{
         const {first,done}=await page.evaluate(()=>window.lastTurn)
         assert.ok(done>=first&&first>0)
         const turn={first:round(first),done:round(done),reads:reads-before}
+        if(compare){
+          const received=await page.evaluate(()=>window.received)
+          assert.ok(received>0)
+          assert.equal(await l('#chat-activities').isVisible(),open)
+          // The committed foreground result should reach an idle Activity
+          // view even if the periodic inbox refresh is several seconds away.
+          if(open)await l('#chat-activity-rows .item[aria-current=true][data-state=history]').waitFor({timeout:2000})
+          Object.assign(turn,{open,received:round(received)})
+        }
         if(tracing){
           // Retain only phases and durations. Never write URLs, response bodies,
           // session IDs, task IDs or browser tokens into trace data.
@@ -113,7 +142,12 @@ try{
     assert.equal(writes,2*repetitions)
     assert.equal((await events()).filter(e=>e.what==='prompt-B').length,repetitions)
     assert.deepEqual(faults,[])
+    const group=open=>{
+      const views=turns.filter(t=>t.open===open)
+      return {sendToReview:stats(views.map(t=>t.received)),approveToReply:stats(views.map(t=>t.first)),approveToDone:stats(views.map(t=>t.done))}
+    }
     return {scope:'ms from click to first animation frame with visible reply and review control, synthetic immediate answer',
+      ...(compare?{closed:group(false),open:group(true)}:{}),
       browser:browser.version(),writes,streams,first:stats(turns.map(t=>t.first)),done:stats(turns.map(t=>t.done)),
       reads:stats(turns.map(t=>t.reads)),turns}
   })

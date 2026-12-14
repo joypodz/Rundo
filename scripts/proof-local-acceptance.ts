@@ -114,7 +114,10 @@ try{
         assert.match(storage??'',/^[a-f0-9-]{36}$/);
         await page.reload(); // The server committed; only the browser acknowledgement was dropped.
         await page.getByRole('button',{name:'批准执行'}).waitFor();
-        assert.equal(await page.locator('#chat-recent li').count(),1);
+        await page.locator('#chat-activity').click();
+        await page.locator('#chat-activity-rows .item').first().waitFor();
+        assert.equal(await page.locator('#chat-activity-rows .item').count(),1);
+        await page.locator('#chat-feed [data-close]').click();
         assert.equal(await page.evaluate(()=>sessionStorage.getItem('rundo:loopback-dev-pending')),null);
         assert.equal(posted,2);
       }else await page.getByRole('button',{name:'发送消息',exact:true}).click();

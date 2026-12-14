@@ -62,19 +62,33 @@ const closeButton=`<button class="icon-button" data-close type="button" aria-lab
 
 function dialogs(){
   return `<dialog id="chat-activities" class="sheet" aria-labelledby="activity-title">
-    <div class="sheet-head"><h2 id="activity-title">活动</h2>
-      <button id="chat-titles" class="icon-button" type="button" aria-pressed="false" aria-label="显示标题" title="本次打开期间显示任务标题" hidden>${icon('visible')}</button>
-      <button id="chat-refresh" class="icon-button" type="button" aria-label="刷新活动">${icon('refresh')}</button>${closeButton}</div>
-    <div class="switcher" role="group" aria-label="活动筛选">
-      <button type="button" data-lane="attention">待我处理</button>
-      <button type="button" data-lane="running">进行中</button>
-      <button type="button" data-lane="history">历史</button>
+    <div id="chat-feed" class="activity-pane">
+      <div class="sheet-head">
+        <button id="chat-activity-back" class="pane-back" type="button" hidden>${icon('back')}活动</button>
+        <h2 id="activity-title">活动</h2>
+        <select id="chat-channel-filter" aria-label="筛选活动来源" hidden></select>
+        <button id="chat-titles" class="icon-button" type="button" aria-pressed="false" aria-label="显示历史标题" title="本次查看期间显示网页历史标题" hidden>${icon('visible')}</button>
+        <button id="chat-refresh" class="icon-button" type="button" aria-label="刷新活动">${icon('refresh')}</button>${closeButton}
+      </div>
+      <p class="sub" id="chat-source-note" hidden></p>
+      <div class="sheet-content" id="chat-activity-rows"></div>
+      <div class="sheet-foot"><p role="status" id="chat-activity-note"></p><button type="button" id="chat-more" hidden>加载更多</button></div>
     </div>
-    <div class="sheet-content" id="chat-activity-rows"></div>
-    <div class="sheet-foot"><p role="status" id="chat-activity-note"></p><button id="chat-more" hidden>加载更多</button></div>
-  </dialog>
-  <dialog id="chat-progress" class="sheet" aria-labelledby="chat-progress-title">
-    <div class="sheet-head"><h2 id="chat-progress-title">任务动态</h2>
+    <section id="chat-inspector" class="activity-pane" aria-labelledby="chat-inspector-title" hidden>
+      <div class="sheet-head">
+        <button id="chat-inspector-back" class="pane-back" type="button">${icon('back')}活动</button>
+        <h2 id="chat-inspector-title">任务概览</h2>
+        <button id="chat-inspector-refresh" class="icon-button" type="button" aria-label="刷新任务概览">${icon('refresh')}</button>${closeButton}
+      </div>
+      <div class="sheet-content" id="chat-overview">
+        <div id="chat-facts"></div>
+        <p id="chat-inspector-note" role="status"></p>
+        <div id="chat-inspector-review"></div>
+        <div id="chat-inspector-result"></div>
+      </div>
+    </section>
+    <section id="chat-progress" class="activity-pane" aria-labelledby="chat-progress-title" hidden>
+    <div class="sheet-head"><button id="chat-progress-back" class="pane-back" type="button" hidden>${icon('back')}概览</button><h2 id="chat-progress-title">任务动态</h2>
       <button id="chat-progress-refresh" class="icon-button" type="button" aria-label="刷新记录">${icon('refresh')}</button>${closeButton}</div>
     <div class="switcher" role="group" aria-label="任务动态">
       <button type="button" data-pane="log">执行记录</button>
@@ -96,6 +110,7 @@ function dialogs(){
       </form>
     </div>
     <div class="sheet-foot"><p id="chat-progress-status" role="status"></p><a id="chat-progress-link" target="_blank" rel="noopener">工作台 ↗</a></div>
+    </section>
   </dialog>
   <dialog id="chat-extensions" class="sheet" aria-labelledby="extension-title">
     <div class="sheet-head"><h2 id="extension-title">扩展</h2>${closeButton}</div>
@@ -119,7 +134,6 @@ export function agentChatHtml(surface:ChatSurface){
     <button id="chat-hide-rail" type="button" class="icon-button" aria-label="收起侧栏" title="收起侧栏">${icon('panel')}</button></div>
   <button id="chat-rail-new" class="rail-item new" type="button" disabled>${icon('new')}换个话题</button>
   <nav id="chat-pages" aria-label="固定的扩展页面" hidden></nav>
-  <details id="chat-history" open><summary>最近任务 ${icon('down')}</summary><ol id="chat-recent"></ol></details>
   <div class="rail-bottom">
     <button id="chat-rail-manage" class="rail-item" type="button" aria-haspopup="dialog" hidden>${icon('widgets')}扩展与设置</button>
     <a class="rail-item workspace-link" href="${surface.workspacePath}" target="_blank" rel="noopener">${icon('work')}打开工作台${icon('arrow')}</a>
@@ -142,6 +156,7 @@ export function agentChatHtml(surface:ChatSurface){
 <span id="chat-copy-notice" class="sr" role="status"></span>
 <template id="chat-more-icon">${icon('more')}</template>
 <template id="chat-quote-icon">${icon('reply')}</template>
+<template id="chat-reference-icon">${icon('attach')}</template>
 <template id="chat-lane-cancelled">${icon('cancelled')}</template>
 <template id="chat-lane-failed">${icon('failed')}</template>
 <template id="chat-feedback-icon">${icon('like')}</template>
@@ -152,7 +167,7 @@ export function agentChatHtml(surface:ChatSurface){
 <main>
 <header>
   <div class="header-title">
-    <button id="chat-show-rail" type="button" class="icon-button" aria-label="打开侧栏" title="最近任务和扩展" aria-controls="chat-sidebar">${icon('panel')}</button>
+    <button id="chat-show-rail" type="button" class="icon-button" aria-label="打开侧栏" title="扩展与工作台" aria-controls="chat-sidebar">${icon('panel')}</button>
     <button id="chat-new" type="button" class="icon-button" aria-label="换个话题" title="换个话题" disabled>${icon('new')}</button>
     <button id="chat-home" type="button" class="icon-button" aria-label="回到主会话" title="回到主会话" hidden>${icon('back')}<span>主会话</span></button>
     <span class="tag">${surface.badge}</span><h1 class="sr" id="chat-heading">主会话</h1>
@@ -189,6 +204,7 @@ export function agentChatHtml(surface:ChatSurface){
 <div class="bubble you"><p id="chat-outgoing-text"></p></div>
 <div class="bubble agent"><p id="chat-outgoing-phase" class="working" role="status"></p></div></article></div>
 <div class="dock">
+<button type="button" id="chat-results" aria-live="polite" aria-controls="chat-thread" hidden></button>
 <button type="button" id="chat-latest" aria-label="回到最新回复" title="回到最新回复" hidden>${icon('arrow')}</button>
 <p id="chat-write-fault" role="alert" hidden>运行记录写入异常。新执行已暂停，正在运行的任务仍可请求取消。请核对运行端。</p>
 <div id="chat-context">

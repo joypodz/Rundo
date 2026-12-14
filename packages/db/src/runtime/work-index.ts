@@ -109,7 +109,7 @@ export function workRows(db:DatabaseSync,who:Principal,driverId:string,sources:R
   handoffOnly:boolean,workspace?:string,desktop=false){
   if(desktop&&!workspace)throw Error('未指定桌面工作区');
   const routes:[string,string][]=[['web','runtime']];
-  if(!desktop)for(const channel of ['slack','feishu','telegram'] as const){
+  if(!desktop)for(const channel of ['slack','feishu','telegram','dingtalk'] as const){
     const installation=sources[channel];
     if(installation)routes.push([channel,installation]);
   }
@@ -149,7 +149,7 @@ export function indexWebSubject(db:DatabaseSync,id:string,prompt:string,request:
 /** Seek over the owner's own index. All filters, including active read and input
  * reviews, run before the page limit. A cursor carries no authority. */
 export function webActivityPage(db:DatabaseSync,who:Principal,driver:string,workspace:string|undefined,
-  lane:ActivityLane,now:number,reads:readonly string[],cursor?:ActivityCursor,titles=false){
+  lane:ActivityLane,now:number,reads:readonly string[],cursor?:ActivityCursor,titles=false,handoffDriver?:string){
   if(reads.length>8||!Number.isSafeInteger(now)||now<0)throw Error('无效活动请求');
   const reading=reads.length?`t.id IN (${reads.map(()=>'?').join(',')})`:'0';
   const pending=`EXISTS(SELECT 1 FROM runtime_followups f WHERE f.task_id=t.id AND f.run_id=t.external_id
@@ -159,12 +159,15 @@ export function webActivityPage(db:DatabaseSync,who:Principal,driver:string,work
         CASE WHEN ${reading} THEN 'read' WHEN ${pending} THEN 'followup' END END`;
   const lanes=activityParts(lane,cursor);
   const fields: (string|number)[]=[];
-  // Each lane seeks directly into the scope index, including ties on expiry.
-  // At most 82 matching rows reach the merge, all in one database snapshot.
-  const branches=lanes.map(part=>{
+  // Each (driver,lane) seeks independently. A successor needs its own
+  // approval and verified lineage. Routine child progress stays on the root.
+  const drivers=handoffDriver&&handoffDriver!==driver?[driver,handoffDriver]:[driver];
+  const branches=drivers.flatMap(current=>lanes.map(part=>{
+    const handoff=current!==driver;
     const seek=cursor?.lane===part;
     const live=part===0;
     const query=`SELECT t.id,t.state,t.cancel_pending AS cancelPending,w.lane,w.expires_at AS expires,
+        ${handoff?1:0} AS handoff,n.parent_id IS NOT NULL AS child,
         ${live?attention:part===1?"CASE WHEN a.state='pending' THEN 'task' ELSE 'plan' END":'NULL'} AS attention,
         (SELECT at FROM runtime_timeline WHERE task_id=t.id AND kind='task' AND state='queued') AS created
         ${titles?`,(SELECT substr(t.text,s.start_pos,s.size) FROM runtime_web_subjects s
@@ -176,15 +179,17 @@ export function webActivityPage(db:DatabaseSync,who:Principal,driver:string,work
       WHERE w.tenant=? AND w.actor=? AND w.driver_id=? AND w.lane=? AND w.web=1 AND w.source_key=''
         AND t.channel='web' AND t.installation='runtime'
         ${workspace?'AND w.workspace=? AND n.workspace=w.workspace':''}
+        ${lane==='attention'?'':'AND n.parent_id IS NULL'}
+        ${handoff?`AND ${handoffInboxFilter('runtime_')}`:''}
         ${live?lane==='running'?'AND attention IS NULL':'AND attention IS NOT NULL':''}
         ${seek?'AND (w.expires_at,w.task_id)<(?,?)':''}
       ORDER BY w.expires_at DESC,w.task_id DESC LIMIT 41`;
     if(live)fields.push(...reads,now);
-    fields.push(who.tenant,who.actor,driver,part);
+    fields.push(who.tenant,who.actor,current,part);
     if(workspace)fields.push(workspace);
     if(seek)fields.push(cursor.expires,cursor.id);
     return `SELECT * FROM (${query})`;
-  });
+  }));
   const rows=branches.length?db.prepare(branches.join(' UNION ALL ')+' ORDER BY lane,expires DESC,id DESC LIMIT 41')
     .all(...fields) as unknown as ActivityRow[]:[];
   return activityPage(rows,lane,titles);

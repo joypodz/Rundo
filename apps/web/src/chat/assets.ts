@@ -3,7 +3,7 @@ import {mountRollbackReviewJs} from '../runtime/rollback-review.ts';
 import {composerProfilesJs} from './composer-profiles.ts';
 import {composerAddJs} from './composer-add.ts';
 import {operationApprovalJs} from './operation-approval.ts';
-import {readComposerPreferencesJs,localReplyJs,lookupJs,sendPlanJs,replyMarksJs,mountRecentJs,chatAcpJs,chatExtensionsJs} from './browser-sources.ts';
+import {readComposerPreferencesJs,localReplyJs,lookupJs,sendPlanJs,replyMarksJs,chatAcpJs,chatExtensionsJs} from './browser-sources.ts';
 
 import type {ChatSurface} from './shell.ts';
 export {agentChatHtml,runtimeChatSurface,type ChatSurface} from './shell.ts';
@@ -24,7 +24,7 @@ import {chatComposerJs} from './composer.ts';
 export {acpSelectionReviewJs,mountAcpChooserJs} from './browser-sources.ts';
 
 export function agentChatScript(config:ChatSurface){
-  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\n${chatAcpJs}\nconst localReply=(${localReplyJs});\nconst localLookup=(${lookupJs});\nconst planChatSend=(${sendPlanJs});\nconst replyMarks=(${replyMarksJs});\nconst mountRecent=(${mountRecentJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
+  return `'use strict';\nconst surface=${JSON.stringify(config)};\nconst production=surface.runtimeDetails;\n${chatAcpJs}\nconst localReply=(${localReplyJs});\nconst localLookup=(${lookupJs});\nconst planChatSend=(${sendPlanJs});\nconst replyMarks=(${replyMarksJs});\nconst mountRollbackReview=(${mountRollbackReviewJs});\nconst openManualHandoff=(${openManualHandoffJs});\n`+String.raw`
 const $=id=>document.getElementById('chat-'+id);
 const tasks=surface.taskPath,listPath=surface.listPath;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -47,7 +47,6 @@ const runningStates=new Set(['queued','submitting','running','cancel_requested']
 const labels={queued:'已接单',submitting:'等待启动确认',running:'执行中',cancel_requested:'等待停止确认',succeeded:'执行已完成',failed:'执行失败',cancelled:'已取消'};
 const statusText={queued:'任务已保存，等待执行。',submitting:'Rundo 已收到，正在等待执行端确认。',running:'Agent 正在后台处理，你可以发新的任务。',cancel_requested:'已请求取消，正在等待执行端确认。',succeeded:'执行已完成。',failed:'本次任务未能完成，可在工作台查看。',cancelled:'任务已取消。'};
 const rows=new Map();
-const recent=mountRecent($('recent'),id=>void open(id));
 let who,selected,draft,ticker,sending=false,connecting,polling,viewSignature='',lastHistory=0,focusTicket=0,lastItems=[],threadIds=[];
 let talks=[],topic,talkIndex=0;
 // The primary timeline belongs to this unlocked tab. A task detail is a
@@ -97,7 +96,7 @@ function ui(){
 }
 function lock(message='已断开。服务器上的任务不会因断开而停止。'){
   if(operationDialog.open)operationDialog.close();clearOperation();
-  stopEarlier();tailEnabled=false;tailRetry=0;
+  stopEarlier();tailEnabled=false;tailRetry=0;tailFailures=0;
   routingEnabled=false;forgetRoute();
   receiptFault=false;
   resetSendMode();availableTarget=lastEdit=undefined;preparedDraft=false;outgoing('','');
@@ -106,7 +105,7 @@ function lock(message='已断开。服务器上的任务不会因断开而停止
   viewingTask=false;mainScroll=undefined;
   talks=[];topic=undefined;talkIndex=0;chatModel=undefined;resetDestination();
   resetShell();forgetPreferences();clearAttachments();acp.reset();closeCapsules();clearExecutor();$('acceptance').hidden=true;$('acceptance-check').disabled=false;
-  recent([]);$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
+  $('results').hidden=true;$('thread').replaceChildren();$('thread').hidden=true;$('welcome').hidden=false;
   $('message').value='';$('token').value='';$('connect').querySelector('button').disabled=false;
   showStatus(message);ui();
 }
@@ -248,32 +247,30 @@ function remember(id){
   }
   return row;
 }
-function renderHistory(items){
-  for(const item of items)remember(item.id);
-  const old=Array.from(rows.values()).filter(r=>r.id===selected||r.text||r.loaded);
-  const order=new Map([...old.reverse(),...items].map(row=>[row.id,row]));
-  recent(Array.from(order.values()).slice(0,25).map(item=>{
-    const row=rows.get(item.id);
-    const name=row.text&&Array.from(row.text.replace(/\s+/g,' ')).slice(0,28).join('')||'任务 '+row.id.slice(0,8);
-    const status=row.loaded?(row.gate?'等你批准':row.planPending?'等你确认计划':row.phase==='unconfirmed'?'待核对':row.phase==='retrying'?'重试中':
-      row.state==='running'&&item.attention?describeLane(item):labels[row.state]):describeLane(item);
-    return {id:item.id,name,status,current:item.id===selected};
-  }));
+function rowDraft(row){return row?.pendingInput||row?.inputText;}
+function pruneRows(items){
+  // Only the current topic and its explicit reviews need mutable browser state.
   // History is bounded independently of the durable tasks on the server.
   for(const id of rows.keys()){
     if(rows.size<=50)break;
-    if(id!==selected&&!threadIds.includes(id)&&!items.some(item=>item.id===id))rows.delete(id);
+    if(id!==selected&&id!==progressView?.row.id&&!threadIds.includes(id)&&!items.some(item=>item.id===id)&&
+      !rowDraft(rows.get(id)))rows.delete(id);
   }
 }
 function updateHistory(value){
-  lastItems=parseHistory(value);lastHistory=Date.now();
+  const incoming=parseHistory(value);
+  // A stable Web inbox needs no second list request on every tick. Poll
+  // occasionally for changes beyond that bounded window and retry after focus.
+  const updateFeed=activities.open&&!$('feed').hidden&&!activityPage?.paged&&
+    (Date.now()>=nextActivityCheck||JSON.stringify(lastItems)!==JSON.stringify(incoming)||activityNote.dataset.failed);
+  lastItems=incoming;lastHistory=Date.now();
   const suspended=production&&value.receiptFault===true;
   tailEnabled=production&&!suspended&&value.chatTail===1;
   if(!tailEnabled)stopEarlier();
   if(receiptFault!==suspended){
     receiptFault=suspended;viewSignature='';
     if(suspended){
-      stopWatch();closeCapsules();
+      closeActivity();stopWatch();closeCapsules();
       if(statusTask?.kind==='read')showStatus('');
     }
     ui();
@@ -283,10 +280,11 @@ function updateHistory(value){
   acceptSendTarget(!suspended&&value.executionAvailability==='registered'?value.sendTarget:undefined);
   pagedActivity=production&&value.activityPages===1;
   activityInputs=pagedActivity&&value.activityInputs===true;
+  configureChannels(production&&!suspended&&value.originActivity===1);
   routingEnabled=activityInputs&&tailEnabled&&value.chatRouting===1;
   $('help-supplement').hidden=!activityInputs;
   configureExtensions(!suspended&&production&&value.webExtensions===1);
-  if($('activities').open)void loadActivity(false,true);
+  if(updateFeed)void loadActivity(false,true);
   for(const row of lastItems){
     const cached=remember(row.id);
     cached.operationPending=row.attention==='operation';
@@ -297,7 +295,7 @@ function updateHistory(value){
       cached.gate=undefined;cached.review='';
     }
   }
-  renderHistory(lastItems);paint();syncDestination();
+  pruneRows(lastItems);paint();syncDestination();
 }
 function add(parent,tag,text,cls){
   const element=document.createElement(tag);if(cls)element.className=cls;
@@ -307,14 +305,47 @@ function action(parent,label,fn,disabled=false){
   const btn=add(parent,'button',label);btn.type='button';btn.disabled=disabled;btn.addEventListener('click',fn);return btn;
 }
 ${threadJs}
+// Only an explicitly opened immutable snapshot can enable a launch. Apply the
+// same execution target and model checks in the conversation and in Activity.
+function bindApproval(row,task){
+  const a=task.approval,p=task.promptReview;
+  row.handoffReview=task.handoffReview;
+  row.agentReview=agentReview(task.agentTarget,row.expectedAgent);
+  row.acpReview=acpSelectionReview(task.acpSelection);
+  if(row.expectedAcp&&!sameSelection(row.expectedAcp,task.acpSelection,row.workerRevision))row.acpReview=null;
+  const snapshot=acpContract.selection(task.acpSelection);
+  row.fullAccess=snapshot?.permission==='full';
+  row.operationPending=task.operationPending===true;
+  if(snapshot?.permission)row.workerMode=snapshot.permission;
+  if(!row.workerDisplay&&row.agentReview!==null&&row.acpReview!==null){
+    const agent=task.agentTarget?.label||registry?.primary.label||availableTarget?.label||'原任务';
+    row.workerDisplay={name:[agent,snapshot?.model?.value].filter(Boolean).join(' · '),effort:snapshot?.effort?.value};
+  }
+  row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';
+  row.gate=task.registrationUnavailable!==true&&task.privateRulesUnavailable!==true&&task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
+    {approvalId:a.id,actionDigest:a.actionDigest}:undefined;
+}
 async function inspect(session,row,ticket=focusTicket,prior=false,tail){
   if(!prior)row.receiptDue=false;
   const generation=row.outputVersion;
   const inView=()=>same(session)&&rows.get(row.id)===row&&ticket===focusTicket&&generation===row.outputVersion&&
     (prior?inMain(session)&&row.inlineReply&&threadIds.includes(row.id):selected===row.id);
-  const value=await request(session,tasks+'/'+row.id);
+  const value=await request(session,tasks+'/'+row.id+(row.origin?'?view=origin':''));
   if(!inView())return;
   const task=record(value,row.id),a=task.approval,p=task.promptReview;
+  if(row.origin){
+    const source=value.origin;
+    if(!viewingTask||source?.id!==row.id||source.source!==row.origin.source||source.audience!==row.origin.audience||
+      source.source!==task.externalRequest?.source||row.inlineReply||p&&p.text!==task.externalRequest.text)
+      throw Error('origin mismatch');
+    row.origin=source;row.delivery=value.statusDelivery;
+    row.requestText=typeof task.externalRequest?.text==='string'?task.externalRequest.text:undefined;
+    // While this explicitly opened task is settling, follow the receipt
+    // without ever fetching historical output or issuing another send.
+    if(a?.state==='approved'&&!runningStates.has(task.state)&&source.mode!=='manual'&&
+      (row.delivery===null||row.delivery==='reserved'))row.trackDelivery??=Date.now()+15000;
+    else row.trackDelivery=undefined;
+  }
   const uncertain=task.localPhase==='unconfirmed'&&row.phase!=='unconfirmed';
   row.state=task.state;row.loaded=true;row.phase=task.localPhase;row.startApproved=a?.state==='approved';
   row.approvalId=row.startApproved&&task.driverId==='local-acp'&&uuid.test(a.id)?a.id:undefined;
@@ -341,30 +372,16 @@ async function inspect(session,row,ticket=focusTicket,prior=false,tail){
     if(statusTask.kind==='approve')showStatus('已记录批准。',{id:row.id,kind:'finished'});
     else if(statusTask.kind==='cancel')showStatus(row.state==='cancelled'?'已确认取消。':'任务已结束，请核对最后状态。',{id:row.id});
   }
-  row.handoffReview=task.handoffReview;
-  row.agentReview=agentReview(task.agentTarget,row.expectedAgent);
-  row.acpReview=acpSelectionReview(task.acpSelection);
-  if(row.expectedAcp&&!sameSelection(row.expectedAcp,task.acpSelection,row.workerRevision))row.acpReview=null;
-  const snapshot=acpContract.selection(task.acpSelection);
-  row.fullAccess=snapshot?.permission==='full';
-  row.operationPending=task.operationPending===true;
-  if(snapshot?.permission)row.workerMode=snapshot.permission;
-  if(!row.workerDisplay&&row.agentReview!==null&&row.acpReview!==null){
-    const agent=task.agentTarget?.label||registry?.primary.label||availableTarget?.label||'原任务';
-    row.workerDisplay={name:[agent,snapshot?.model?.value].filter(Boolean).join(' · '),effort:snapshot?.effort?.value};
-  }
+  bindApproval(row,task);
   row.handoffNext=uuid.test(task.handoffNext?.id??'')?task.handoffNext.id:undefined;
   if(!row.text&&!production&&typeof task.text==='string')row.text=task.text.slice(0,12000);
   row.incomplete=task.outputIncomplete===true;
   row.summary=typeof (production?task.executionSummary:task.summary)==='string'?(production?task.executionSummary:task.summary).slice(0,1000):'';
-  row.review=production&&typeof p?.text==='string'&&p.actionDigest===a?.actionDigest?p.text:'';
   if(task.privateRulesUnavailable===true)row.summary='私有规则与当前工作区登记不匹配；请恢复原登记，或重新提交新任务。';
   if(task.outputIncomplete===true)row.summary+=(row.summary?' · ':'')+'部分回复未能保存，内容不完整。';
   if(Number.isSafeInteger(task.unsentFollowups)&&task.unsentFollowups>0)row.summary+=(row.summary?' · ':'')+'有 '+task.unsentFollowups+' 条补充未发送。';
   if(task.registrationUnavailable===true)row.summary='无法确认原工作区和执行器。请恢复原登记或重新提交。';
-  row.gate=task.registrationUnavailable!==true&&task.privateRulesUnavailable!==true&&task.state==='queued'&&a?.state==='pending'&&uuid.test(a.id)&&digest.test(a.actionDigest)&&(!production||row.review)?
-    {approvalId:a.id,actionDigest:a.actionDigest}:undefined;
-  paint();renderHistory(lastItems);
+  paint();pruneRows(lastItems);
   if(activeProgress(progressView)&&progressView.row===row)syncProgress(progressView);
   if(receiptFault)return;
   // Only a submitted chat turn opts in to inline output. Browsing older tasks remains explicit.
@@ -437,10 +454,10 @@ async function schedule(session){
   const row=selected&&rows.get(selected);
   // No slow detail read may hold the other turns behind it.
   if(same(session)){syncEarlier(session,true);syncChatInputs(session);}
-  if(row&&!(row.nextRead>Date.now())&&(!row.loaded||runningStates.has(row.state)||needsReplyRead(row)))await refreshSelected();
+  if(row&&!(row.nextRead>Date.now())&&(!row.loaded||runningStates.has(row.state)||row.trackDelivery>Date.now()||needsReplyRead(row)))await refreshSelected();
   if(same(session)&&Date.now()-lastHistory>3000){
     try{const value=await request(session,listPath);if(same(session))updateHistory(value);}
-    catch(e){recover(session,e,'最近任务暂时无法更新。');}
+    catch(e){recover(session,e,'任务状态暂时无法更新。');}
   }
   if(scheduling===session)scheduling=undefined;
   planRefresh(session);
@@ -449,6 +466,7 @@ function releaseDetail(){
   stopWatch();stopEarlier();
   if(viewingTask)resetSendMode();
   if(!rows.get(selected)?.inlineReply)clearReply();
+  if(rows.get(selected)?.origin)rows.delete(selected);
   viewingTask=false;
 }
 function returnToMain(){
@@ -459,7 +477,7 @@ function returnToMain(){
   // Do not re-enable an approval saved before opening a task detail.
   if(row?.gate){row.loaded=false;row.gate=undefined;row.review='';}
   if(statusTask)showStatus('');
-  paint();renderHistory(lastItems);
+  paint();pruneRows(lastItems);
   if(mainScroll!==undefined){$('stage').scrollTop=mainScroll;syncLatest();}
   mainScroll=undefined;
   syncEarlier(who);
@@ -468,10 +486,11 @@ function returnToMain(){
 }
 $('home').addEventListener('click',()=>{
   if(!viewingTask||!who||sending||checking)return;
-  closeRail();closeCapsules();resetDestination();returnToMain();ui();
+  closeRail();closeCapsules();navigateDestination();returnToMain();ui();
   $('message').focus({preventScroll:true});
 });
-async function open(id,append=false){
+async function open(id,append=false,origin){
+  if(origin&&(append||origin.id!==id||threadIds.includes(id)))return;
   if(!who||!uuid.test(id))return;
   if(!append&&id===selected&&rows.get(id)?.loaded&&$('current')){
     // Focusing the same work is navigation, not a historical reopen. Keep
@@ -486,7 +505,7 @@ async function open(id,append=false){
   closeRail();
   if(!append&&!viewingTask)mainScroll=stickToEnd()?undefined:$('stage').scrollTop;
   releaseDetail();
-  if(!append){viewingTask=true;resetDestination();closeCapsules();}
+  if(!append){viewingTask=true;navigateDestination();closeCapsules();}
   else mainScroll=undefined;
   // A ninth send can sit in the queue while all eight writers are still
   // busy. Keep their replies in this topic, in addition to the recent eight.
@@ -505,10 +524,11 @@ async function open(id,append=false){
   selected=id;++focusTicket;polling=undefined;
   // Reopening a task moves it to the front. Polling never changes that order.
   const row=remember(id);rows.delete(id);rows.set(id,row);
+  if(origin)row.origin=origin;
   if(!append){
     row.loaded=false;row.gate=undefined;row.review='';ui();
   }else syncDestination();
-  paint();renderHistory(lastItems);
+  paint();pruneRows(lastItems);
   if(append&&row.inlineReply&&row.startApproved)watchOutput(who,row,true);
   if(append)syncEarlier(who);
   await refreshSelected();
@@ -521,7 +541,7 @@ function clearReply(row=selected&&rows.get(selected)){
   row.boundaries=undefined;row.parts=undefined;row.inputsFinal=false;row.wireTurns=undefined;
   row.readComplete=false;row.readFailures=0;row.nextRead=0;row.nextWatch=0;row.fastUntil=0;
   row.receiptDue=false;row.openedWhileStarting=false;
-  row.checkDetail=false;
+  row.checkDetail=false;row.newReply=false;
   row.outputVersion=(row.outputVersion??0)+1;
   if(statusTask?.id===row.id&&statusTask.kind==='read')showStatus('');
 }
@@ -551,11 +571,15 @@ async function mutate(row,suffix,body,pendingText){
   finally{
     row.acting=false;
     if(same(session)&&ticket===focusTicket){paint();followTransition(session,row);}
+    if(same(session)&&inspector?.id===row.id)void refreshInspector(inspector);
   }
+}
+function approvalBody(row,decision){
+  return {...row.gate,decision,...(decision==='approve'&&row.fullAccess?{confirmAccess:'full'}:{})};
 }
 function decide(row,decision){
   if(receiptFault||!row.gate||decision==='approve'&&(row.acpReview===null||row.agentReview===null))return;
-  return mutate(row,'/approval',{...row.gate,decision,...(decision==='approve'&&row.fullAccess?{confirmAccess:'full'}:{})},decision==='approve'?'已记录批准':'已记录拒绝。');
+  return mutate(row,'/approval',approvalBody(row,decision),decision==='approve'?'已记录批准':'已记录拒绝。');
 }
 function cancel(row){return mutate(row,'/cancel',{},'已提交取消请求，最终状态以执行端确认为准。');}
 async function checkPending(){
@@ -568,7 +592,10 @@ async function checkPending(){
     if(typeof taskId!=='string'||!uuid.test(taskId))throw Error('invalid receipt');
     const recovered=remember(taskId);
     recovered.inlineReply=true;
-    if(draft?.messageId===prior){recovered.text=draft.text;$('message').value='';}
+    if(draft?.messageId===prior){
+      recovered.text=draft.text;recovered.referenceNames=draft.referenceNames;recovered.workerDisplay=draft.workerDisplay;
+      recovered.workerRevision=draft.workerRevision;$('message').value='';
+    }
     if(draft?.acpChoice||draft?.acpPreset)recovered.expectedAcp=draft.acpChoice||draft.acpPreset;
     if(draft?.agentChoice)recovered.expectedAgent=draft.agentChoice;
     clearPending();draft=undefined;finishComposer();
@@ -685,9 +712,9 @@ async function openLoopbackBrowser(){
 $('lock').addEventListener('click',()=>{forgetPreferences(true);lock();$('token').focus();});
 function changeTopic(){
   if(sending||draft||!who)return;
-  closeRail();releaseDetail();mainScroll=undefined;onceProfile=undefined;forgetRoute();resetDestination();ui();clearThreadReplies();
+  closeRail();closeActivity();releaseDetail();mainScroll=undefined;onceProfile=undefined;forgetRoute();resetDestination();ui();clearThreadReplies();
   closeCapsules();
-  threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();renderHistory(lastItems);$('message').focus();
+  threadIds=[];talks=[];topic=undefined;talkIndex=0;selected=undefined;++focusTicket;paint();pruneRows(lastItems);$('message').focus();
   showStatus('已换话题。后台任务继续运行，可在「活动」中查看。',{kind:'local'});
 }
 $('new').addEventListener('click',changeTopic);

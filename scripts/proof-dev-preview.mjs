@@ -66,7 +66,12 @@ try{
   const refresh=page.getByRole('button',{name:'界面已更新，保存草稿后点此刷新'});
   await refresh.waitFor();
   assert.equal(await page.locator('#chat-message').inputValue(),'unsent fixture');
-  assert.equal(await page.locator('#chat-recent li').count(),0);
+  await page.locator('#chat-activity').click();
+  await page.getByText('暂时不用处理',{exact:true}).waitFor();
+  assert.equal(await page.locator('#chat-activity-rows .item').count(),0);
+  await page.locator('#chat-feed [data-close]').click();
+  assert.equal(await page.locator('#chat-message').inputValue(),'unsent fixture');
+  assert.equal(await page.locator('#chat-send').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight),true);
   await page.locator('#chat-message').fill('');await refresh.click();
   await page.waitForFunction(()=>document.title==='Rundo 聊天');
   await page.locator('#chat-message').waitFor();

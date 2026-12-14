@@ -87,18 +87,22 @@ if(tool&&executablePath)it('Chromium: intentional send is immediate, scoped to o
     expect(await mode.textContent()).toContain('请求审批');
     await input.fill('一条待发送的草稿');
     await mode.click();
+    expect(await l('#chat-permissions-scope').textContent()).toBe('First ACP · lab');
     await l('#chat-mode-more').click();
     expect(await l('#chat-permissions-details').isVisible()).toBe(true);
     await page.keyboard.press('Escape');
     expect(await mode.evaluate((el:Element)=>el===document.activeElement)).toBe(true);
     await l('#chat-executor').click();
     await l('#chat-executor-pill').waitFor();
+    // Wait for discovery, otherwise the scope depends on whether the ACP
+    // menu arrived between opening the popup and clicking back into the draft.
+    await expect.poll(()=>l('#chat-executor-name').textContent()).toContain('Worker A');
     await capture('executor');
     await input.click();
     expect(await l('#chat-executor-pill').isVisible()).toBe(false);
     expect(await input.inputValue()).toBe('一条待发送的草稿');
     await mode.click();
-    expect(await l('#chat-permissions-scope').textContent()).toContain('First ACP · lab');
+    expect(await l('#chat-permissions-scope').textContent()).toBe('First ACP · Worker A · light · lab');
     await capture('permissions');
     await l('#chat-approve-on-send').click();
     await l('#chat-executor').click();await page.keyboard.press('Escape');
@@ -124,13 +128,14 @@ if(tool&&executablePath)it('Chromium: intentional send is immediate, scoped to o
     await l('#chat-thread .local-reply').waitFor();
     await input.fill('下一条草稿');
     await l('#chat-thread .open-prior').click();
-    await l('#chat-home').waitFor();
-    expect(await l('#chat-thread .exchange').count()).toBe(1);
-    expect(await input.getAttribute('placeholder')).toBe('发到主会话…');
+    await l('#chat-inspector').getByText('执行已完成',{exact:false}).first().waitFor();
+    expect(await l('#chat-thread .exchange').count()).toBe(3);
+    expect(await l('#chat-home').isVisible()).toBe(false);
+    expect(await l('#chat-target').isVisible()).toBe(false);
     expect(await mode.textContent()).toContain('帮我审批');
     expect(await mode.getAttribute('title')).toContain('启动前确认');
     expect(await input.inputValue()).toBe('下一条草稿');
-    await l('#chat-home').click();
+    await l('#chat-inspector [data-close]').click();
     await l('#chat-thread .local-reply').waitFor();
     expect(await l('#chat-thread .exchange').count()).toBe(3);
     expect(await input.inputValue()).toBe('下一条草稿');

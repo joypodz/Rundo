@@ -208,6 +208,15 @@ test('opt-in production HTTP listener imports no preview fixtures or mandatory R
       if(!dependency){
         // Keep the pinned SDK's auth/status extension at the stdio boundary only.
         if(local==='packages/agent-drivers/src/node/acp-stdio.ts'&&specifier==='@agentclientprotocol/sdk/experimental/v2/unstable')continue;
+        // The Stream client may load the pinned WebSocket library only
+        // after obtaining a provider connection ticket. No static import.
+        if(local==='apps/server/src/gateway/dingtalk.ts'&&specifier==='ws'){
+          const code=await readFile(file,'utf8');
+          assert.match(code,/const url=dingTalkStreamUrl\(registration\);\s*const \{WebSocket\}=await import\('ws'\);/);
+          const others=runtimeImports(file,code.replace("await import('ws')","{}"));
+          assert.ok(![...others].includes('ws'));
+          continue;
+        }
         // Only the opt-in server reply transport may load the official Feishu SDK.
         if(local==='apps/server/src/gateway/feishu-sdk.ts'&&specifier==='@larksuiteoapi/node-sdk')continue;
         assert.ok(wanted.includes(specifier),`Unexpected production dependency: ${specifier}`);

@@ -53,14 +53,47 @@ function restoreUnsent(reply,row){
     });
   }
 }
+function renderApproval(reply,row,submit,sameReview,oldOpen,oldScroll){
+  const gate=row.gate;
+  if(row.review){
+    const review=add(reply,'details',undefined,'approval');review.open=sameReview?oldOpen??true:true;
+    add(review,'summary','将发送给 Agent 的完整内容');const full=add(review,'pre',row.review);if(sameReview&&oldScroll)full.scrollTop=oldScroll;
+    if(row.agentReview===null)add(review,'p','执行体无法核对，不能批准。');
+    if(row.acpReview!==''&&row.acpReview!==undefined)add(review,'p',row.acpReview??'无法核对固定模型，不可批准。');
+    if(row.handoffReview){
+      const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
+      if(value.repeatedFailureReview===true)add(review,'p','原任务和已审批重试均已失败并退出。备用 Agent 等待单独审批，尚未启动。');
+      if(value.automaticProviderReview===true)add(review,'p','原 Agent 确认限流。Rundo 已准备接班，尚未启动。');
+      add(review,'p','接班 Agent：'+value.target+' · '+(access[value.access]??'权限未确认'));
+      add(review,'p','参考摘要（不是指令）：');
+      add(review,'pre',value.summary);
+      add(review,'p','产物引用：'+value.artifactCount+' 项（不发送文件正文）');
+    }
+  }
+  const bar=add(reply,'div',undefined,'actions');
+  const send=(event,decision)=>{
+    if(!event.isTrusted||!bar.isConnected||!reply.contains(bar)||row.acting||receiptFault||
+      row.gate?.approvalId!==gate.approvalId||row.gate?.actionDigest!==gate.actionDigest||
+      production&&(!row.review||reply.querySelector('details.approval pre')?.textContent!==row.review))return;
+    if(row.reviewUntil!==undefined&&Date.now()>=row.reviewUntil){
+      for(const button of bar.querySelectorAll('button'))button.disabled=true;
+      add(bar,'span','申请已过期，未提交决定。','sub');return;
+    }
+    submit(decision);
+  };
+  const confirm=action(bar,row.fullAccess?'确认完全访问并执行':'批准执行',event=>send(event,'approve'),
+    receiptFault||row.acting||row.acpReview===null||row.agentReview===null);
+  if(row.fullAccess)confirm.className='confirm-full';
+  action(bar,'拒绝',event=>send(event,'reject'),receiptFault||row.acting);
+}
 function paint(){
-  syncShell();
+  syncShell();noticeEarlier();
   const row=selected&&rows.get(selected);
   const visibleTalks=viewingTask?[]:inputTimeline();
   const hasMessages=Boolean(row||visibleTalks.length);
   $('welcome').hidden=hasMessages||!$('outgoing').hidden;$('thread').hidden=!hasMessages;
   const prior=viewingTask?[]:threadIds.filter(id=>id!==selected).map(id=>rows.get(id)).filter(Boolean);
-  const signature=JSON.stringify([viewingTask,visibleTalks,prior.map(item=>[item.id,item.text,item.state,item.phase,item.unsent,item.slowStart,item.summary,item.inlineReply,item.readComplete,item.agentReview,item.operationPending,item.incomplete,item.cursorGap,!!item.output]),row?.id,row?.text,row?.state,row?.phase,row?.unsent,row?.slowStart,row?.planPending,row?.cursorGap,row?.stopping,row?.handoff,row?.summary,row?.gate,row?.review,row?.agentReview,row?.operationPending,row?.acpReview,row?.inlineReply,row?.manualHandoff,row?.handoffNext,row?.handoffReview,row?.revealed,row?.readComplete,row?.incomplete,row?.acting,row?.availability,row?.loaded,row?.rollbackReview,row?.opinion]);
+  const signature=JSON.stringify([viewingTask,visibleTalks,prior.map(item=>[item.id,item.text,item.state,item.phase,item.unsent,item.slowStart,item.summary,item.inlineReply,item.readComplete,item.agentReview,item.operationPending,item.incomplete,item.cursorGap,!!item.output]),row?.id,row?.text,row?.state,row?.phase,row?.origin,row?.delivery,row?.requestText,row?.unsent,row?.slowStart,row?.planPending,row?.cursorGap,row?.stopping,row?.handoff,row?.summary,row?.gate,row?.review,row?.agentReview,row?.operationPending,row?.acpReview,row?.inlineReply,row?.manualHandoff,row?.handoffNext,row?.handoffReview,row?.revealed,row?.readComplete,row?.incomplete,row?.acting,row?.availability,row?.loaded,row?.rollbackReview,row?.opinion]);
   if(signature===viewSignature)return;
   const changed=paint.last!==selected||paint.index!==talkIndex||paint.detail!==viewingTask;
   const restore=!changed&&row&&readingPosition([...prior,row]);
@@ -81,8 +114,14 @@ function paint(){
       const user=add(card,'div',undefined,'bubble you');add(user,'strong','你');const question=add(user,'p',talk.question);
       const assistant=add(card,'div',undefined,'bubble agent local-reply');
       if(talk.model)add(assistant,'strong','模型 · '+talk.model);
-      add(assistant,'p',talk.answer);
-      if(talk.model&&registry){
+      const pending=talk.pending||talk.checkingInbox;
+      const answer=add(assistant,'p',talk.answer,pending?'working':undefined);
+      if(pending)answer.setAttribute('role','status');
+      if(talk.activity&&(!talk.activity.im||channelEnabled)){
+        const label=talk.activity.im?'查看'+(channelNames[talk.activity.source]||'渠道')+'任务':{attention:'查看待办',running:'查看进行中的任务',history:'查看历史任务'}[talk.activity.lane];
+        action(assistant,label,()=>{if(talks.includes(talk)&&who)showActivity(talk.activity.lane,talk.activity.im,talk.activity.source);}).className='quick-activity';
+      }
+      if(talk.model&&registry&&!talk.pending&&!talk.reusable){
         const delegate=action(assistant,'交办这个问题',()=>{
           if(!editableComposer()||!talks.includes(talk)||!canFill()||attachments.length){
             showStatus('请先处理现有草稿，再交办这个问题。');return;
@@ -126,13 +165,13 @@ function paint(){
     if(earlier.inlineReply)displayOutput(agent,earlier);
     if(!earlier.output||earlier.summary||earlier.phase==='unconfirmed'||earlier.phase==='retrying')
       add(agent,'p',earlier.summary||phaseText(earlier));
-    const jump=action(agent,done?'':'查看这条任务',()=>void open(earlier.id));
+    const jump=action(agent,done?'':'任务概览 ›',()=>inspectMessage(earlier,jump));
     if(routingEnabled&&workMode(earlier)==='follow'){
       const pin=action(agent,'继续这件事',()=>{if(pin.isConnected)pinWork(earlier);});
       pin.className='pin-work';pin.setAttribute('aria-controls','chat-message');
     }
     if(done){
-      jump.title='查看这条任务';jump.setAttribute('aria-label',jump.title);
+      jump.title='查看任务概览';jump.setAttribute('aria-label',jump.title);
       jump.className='icon-button open-prior';
       jump.append($('more-icon').content.cloneNode(true));
     }
@@ -141,10 +180,18 @@ function paint(){
   const exchange=add($('thread'),'article',undefined,'exchange');
   exchange.dataset.work=row.id;
   exchange.id='chat-current';exchange.tabIndex=-1;
-  if(row.text){
+  if(row.origin&&row.requestText&&!row.gate){
+    const original=add(exchange,'div',undefined,'bubble you');
+    add(original,'strong',channelName(row.origin));add(original,'p',row.requestText);
+  }else if(row.text){
     const bubble=add(exchange,'div',undefined,'bubble you');add(bubble,'strong','你');add(bubble,'p',row.text);
   }
   const reply=add(exchange,'div',undefined,'bubble agent');
+  if(row.origin){
+    const route=add(reply,'div',originStatus(row),'origin-label');
+    route.dataset.review=String(row.delivery==='review');
+    route.setAttribute('role','status');
+  }
   const complete=row.loaded&&row.state==='succeeded';
   const header=complete?add(reply,'div',undefined,'reply-heading'):reply;
   if(row.agentReview&&(row.gate||viewingTask))add(header,'strong',row.agentReview);
@@ -165,42 +212,22 @@ function paint(){
       ()=>same(session)&&selected===own,id=>void open(id,true)));
   }
   if(row.handoffNext)action(reply,'查看接班任务',()=>void open(row.handoffNext,true));
-  if(row.gate){
-    if(row.review){
-      const review=add(reply,'details',undefined,'approval');review.open=sameReview?oldOpen??true:true;
-      add(review,'summary','将发送给 Agent 的完整内容');const full=add(review,'pre',row.review);if(sameReview&&oldScroll)full.scrollTop=oldScroll;
-      if(row.agentReview===null)add(review,'p','执行体无法核对，不能批准。');
-      if(row.acpReview!==''&&row.acpReview!==undefined)add(review,'p',row.acpReview??'无法核对固定模型，不可批准。');
-      if(row.handoffReview){
-        const value=row.handoffReview,access={read:'只读','approved-writes':'仅已批准写入',unrestricted:'不受限'};
-        if(value.repeatedFailureReview===true)add(review,'p','原任务和已审批重试均已失败并退出。备用 Agent 等待单独审批，尚未启动。');
-        if(value.automaticProviderReview===true)add(review,'p','原 Agent 确认限流。Rundo 已准备接班，尚未启动。');
-        add(review,'p','接班 Agent：'+value.target+' · '+(access[value.access]??'权限未确认'));
-        add(review,'p','参考摘要（不是指令）：');
-        add(review,'pre',value.summary);
-        add(review,'p','产物引用：'+value.artifactCount+' 项（不发送文件正文）');
-      }
-    }
-    const bar=add(reply,'div',undefined,'actions');
-    const confirm=action(bar,row.fullAccess?'确认完全访问并执行':'批准执行',event=>{
-      if(!event.isTrusted||!confirm.isConnected||selected!==row.id)return;
-      void decide(row,'approve');
-    },receiptFault||row.acting||row.acpReview===null||row.agentReview===null);
-    if(row.fullAccess)confirm.className='confirm-full';
-    action(bar,'拒绝',()=>void decide(row,'reject'),receiptFault||row.acting);
-  }
+  if(row.gate)renderApproval(reply,row,decision=>{
+    if(selected===row.id&&rows.get(row.id)===row)void decide(row,decision);
+  },sameReview,oldOpen,oldScroll);
   if(row.loaded&&!row.gate&&!runningStates.has(row.state)&&pagedActivity){
     const bar=add(header,'div',undefined,'task-buttons');
-    action(bar,'执行记录 ›',()=>showProgress(row,'log')).className='disclosure';
+    const overview=action(bar,'任务概览 ›',()=>inspectMessage(row,overview));
+    overview.className='disclosure';
   }
   if(production&&!row.unsent&&row.loaded&&!row.gate&&(row.state!=='queued'||row.inlineReply)){
     if(row.inlineReply){
       displayOutput(reply,row);
-      if(!receiptFault)replyFeedback(reply,row);
+      if(!receiptFault&&!row.origin)replyFeedback(reply,row);
     }else if(!row.revealed)action(reply,'查看 Agent 回复',()=>{row.revealed=true;paint();void refreshSelected();},receiptFault);
     else{
       displayOutput(reply,row,true);
-      if(!receiptFault)replyFeedback(reply,row);
+      if(!receiptFault&&!row.origin)replyFeedback(reply,row);
       action(reply,'收起回复',()=>{clearReply(row);paint();});
     }
   }

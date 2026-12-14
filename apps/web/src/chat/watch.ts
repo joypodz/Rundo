@@ -21,7 +21,43 @@ function anchorEnd(){
   stage.scrollTop=stage.scrollHeight;
   $('latest').hidden=true;
 }
+// A reply above the viewport deserves a way back, not a scroll jump or a
+// second copy of its text. Keep only tab-local flags on the active topic.
+let resultFrame;
+function noticeEarlier(){
+  if(resultFrame||$('results').hidden&&!threadIds.some(id=>rows.get(id)?.newReply))return;
+  resultFrame=requestAnimationFrame(()=>{
+    resultFrame=undefined;
+    const button=$('results');
+    const unread=who&&!viewingTask&&!document.hidden?threadIds.map(id=>rows.get(id)).filter(r=>r?.newReply&&r.inlineReply):[];
+    if(unread.length){
+      const top=$('stage').getBoundingClientRect().top+24;
+      const bottom=$('form').getBoundingClientRect().top-60;
+      for(const row of unread){
+        const visible=row.liveText?.getBoundingClientRect();
+        if(visible&&visible.height&&visible.top>=top&&visible.top<bottom)row.newReply=false;
+      }
+    }
+    const pending=unread.filter(row=>row.newReply);
+    button.hidden=!pending.length;
+    if(pending.length){
+      const text=pending.length+' 条新回复';
+      if(button.textContent!==text)button.textContent=text;
+    }
+  });
+}
+$('results').addEventListener('click',()=>{
+  if(!who||viewingTask)return;
+  const row=threadIds.map(id=>rows.get(id)).find(r=>r?.newReply&&r.inlineReply);
+  const article=row?.liveText?.closest('article');
+  if(article?.isConnected){
+    row.newReply=false;
+    article.tabIndex=-1;article.focus({preventScroll:true});article.scrollIntoView({block:'start'});
+  }
+  noticeEarlier();
+});
 function syncLatest(){
+  noticeEarlier();
   $('latest').hidden=!who||$('thread').hidden||stickToEnd();
 }
 $('stage').addEventListener('scroll',syncLatest,{passive:true});
@@ -205,6 +241,7 @@ function watchOutput(session,row,approved){
   return true;
 }
 document.addEventListener('visibilitychange',()=>{
+  noticeEarlier();
   if(document.hidden){stopWatch();stopEarlier();clearTimeout(ticker);ticker=undefined;}
   else if(who){lastHistory=0;clearTimeout(ticker);void schedule(who);}
 });

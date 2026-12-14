@@ -158,7 +158,7 @@ try{
   const saved=await (await body(url,'/v1/runtime/tasks?view=chat',{headers:headers(old)})).json();
   assert.equal(saved.items.length,1);assert.equal(saved.items[0].state,'succeeded');
   session.write('d');await session.wait(/桌面配对码 \d{4} \d{4} \d{4}/);
-  session.write('d');await session.wait(/桌面已断开/);
+  session.write('d');await session.wait(/Rundo 桌面连接已关闭。/);
   await finish();
   assert.match((await cli('doctor')).stdout,/自检通过/);
   const before=await readFile(file,'utf8');
