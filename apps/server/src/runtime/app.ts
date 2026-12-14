@@ -381,6 +381,7 @@ export function createRuntimeApp(options:Options){
       authorization:ownerHeaderPrefix+ownerToken,origin:localOrigin!,'sec-fetch-site':'same-origin','content-type':'application/json',
     },...(body?{body:JSON.stringify(body)}:{})}),
     ()=>paired()&&!!localOrigin&&!closed&&!devPaused&&options.localExecutionAvailable?.(owner)===true,
+    options.acpOptionSource?.agentLabel,
   ):undefined;
   return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev,desktopActivity,desktopChat});
 }

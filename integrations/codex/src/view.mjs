@@ -1,3 +1,4 @@
+import {pageDispatch,validDispatchText} from './page-dispatch.mjs';
 import {App,applyDocumentTheme,applyHostStyleVariables} from '@modelcontextprotocol/ext-apps';
 import {createElement,Activity,ArrowDown,ArrowUp,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
   CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,SquarePen,History} from 'lucide';
@@ -24,14 +25,40 @@ const view=key();
 let paired=false,working=false,epoch=0,items=[],selected=0,stamp='',timer,ready=false,refresh=true,starters=true;
 let nativeChat=false,turns=[],chatTimer,autoTimer,autoPaused=false,pendingSince=0;
 const draft=$('draft'),pair=$('pair'),drawer=$('drawer'),scroller=$('chat-scroll'),compose=$('composeBox');
-let resumeCompose=false;
+let resumeCompose=false,manualMode=false,suspended=false,dispatchMode='inactive',pageDraft=false,hostMode;
+const home=()=>root.dataset.surface==='home';
+const dispatch=pageDispatch({
+  modelContext:()=>document.modelContext,
+  eligible:()=>home()&&ready&&paired&&nativeChat&&!manualMode&&!suspended&&hostMode==='fullscreen'&&document.visibilityState==='visible',
+  onDraft(text){
+    pageDraft=text!==undefined;
+    $('pageProposal').hidden=!pageDraft;
+    $('pageProposalText').textContent=text??'';
+    $('confirmProposal').disabled=!pageDraft||working||turns.length>=20;
+    if(pageDraft)$('pageProposal').scrollIntoView({block:'nearest'});
+  },
+  onMode(mode){dispatchMode=mode;draw();},
+  updateContext:params=>app.updateModelContext(params,{timeout:1500}),
+});
+$('inputMode').onclick=()=>{
+  manualMode=!manualMode;
+  dispatch.sync();
+  if(manualMode)showCompose();
+  else if(compose.open)compose.close();
+};
+$('discardProposal').onclick=event=>{if(event.isTrusted)dispatch.discard();};
+$('confirmProposal').onclick=event=>{
+  if(!event.isTrusted||working||turns.length>=20)return;
+  const text=dispatch.consume();
+  if(text!==undefined)void submitChat(text);
+};
 function notice(text){
   $('notice').textContent=compose.open?'':text;
   $('draftNotice').textContent=compose.open?text:'';
   $('draftNotice').hidden=!compose.open||!text;
 }
 function showCompose(){
-  if(pair.open||drawer.open||compose.open)return;
+  if(pair.open||drawer.open||compose.open||$('write').hidden)return;
   compose.showModal();notice('');draft.focus();
 }
 $('write').onclick=showCompose;
@@ -112,7 +139,18 @@ function draw(){
   $('send').title=nativeChat?'在此页发起待批准任务':'在浏览器中核对，需手动发送';
   $('conversation').hidden=!turns.length;
   $('welcome').hidden=Boolean(turns.length);
-  $('starters').hidden=!starters||Boolean(draft.value);
+  const nativeInput=home()&&!manualMode;
+  $('write').hidden=nativeInput;
+  $('starters').hidden=nativeInput||!starters||Boolean(draft.value);
+  $('inputMode').hidden=!home();
+  $('inputMode').textContent=manualMode?'返回 Codex 原生输入':'切换手动输入';
+  $('nativeGuide').hidden=!nativeInput;
+  $('nativeGuide').textContent=!paired?'连接本机 Rundo 后，可检查原生输入委派。':dispatchMode==='native'?
+    '在 Codex 原生输入框说「交给 Rundo …」。草稿出现在本页，确认交办后再批准执行。':
+    dispatchMode==='pending'?'正在检查当前页面的原生委派能力。':
+      '此页面未能启用原生委派；可以主动切换手动输入。';
+  $('confirmProposal').disabled=!pageDraft||working||turns.length>=20;
+  for(const turn of turns)turn.approve.disabled=working;
   showLatest();
   renderFeed();
 }
@@ -135,15 +173,27 @@ function showPair(fromCompose=false){
   }
 }
 function clear(){
-  epoch++;items=[];paired=false;working=false;stamp='';
+  epoch++;items=[];paired=false;working=false;stamp='';dispatch.retire();dispatchMode='inactive';
   clearTimeout(timer);clearTimeout(chatTimer);nativeChat=false;turns=[];$('conversation').replaceChildren();draw();
 }
-async function call(name,args={}){
-  if(!ready)return {ok:false};
-  try{
-    const r=await app.callServerTool({name:'rundo.'+name,arguments:{view,...args}},{timeout:5500});
-    return r.structuredContent||{ok:false};
-  }catch{return {ok:false};}
+let callTail=Promise.resolve(),lastChatCall=-Infinity;
+function call(name,args={}){
+  const at=epoch;
+  const result=callTail.then(async()=>{
+    if(!ready||at!==epoch)return {ok:false};
+    if(name.startsWith('chat_')){
+      const delay=135-(performance.now()-lastChatCall);
+      if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+      if(at!==epoch||!paired||suspended||document.hidden)return {ok:false};
+      lastChatCall=performance.now();
+    }
+    try{
+      const r=await app.callServerTool({name:'rundo.'+name,arguments:{view,...args}},{timeout:5500});
+      return r.structuredContent||{ok:false};
+    }catch{return {ok:false};}
+  });
+  callTail=result.catch(()=>{});
+  return result;
 }
 async function disconnect(){
   const live=paired||working;clear();
@@ -191,7 +241,8 @@ function connected(result){
   draw();schedule();
   if(pair.open)pair.close();
   const resume=resumeCompose;resumeCompose=false;
-  if(resume)showCompose();
+  if(resume){manualMode=true;draw();showCompose();}
+  dispatch.sync();
   if(nativeChat)notice('已连接。消息先提交为待批准任务。');
   else if(!resume)showFeed();
 }
@@ -282,64 +333,69 @@ draft.onkeydown=e=>{
 };
 function queueChat(ms=800){
   clearTimeout(chatTimer);
-  if(nativeChat&&!document.hidden&&turns.some(t=>!t.done))chatTimer=setTimeout(readChat,ms);
+  if(nativeChat&&!suspended&&!document.hidden&&turns.some(t=>!t.done))chatTimer=setTimeout(readChat,ms);
 }
 function addTurn(text){
   const node=el('article','','turn'),question=el('p',text,'user-message');
-  const output=el('div','','agent-message'),status=el('p','正在核对提交…','fine');
+  const output=el('div','','agent-message'),status=el('p','正在核对提交…','fine'),executor=el('p','','executor');
+  executor.hidden=true;
   status.setAttribute('role','status');
   const approve=el('button','批准执行','approve');approve.type='button';approve.hidden=true;
-  node.append(question,output,status,approve);$('conversation').append(node);
-  const turn={ref:key(),text,after:0,offset:0,output,status,approve,done:false};
-  approve.onclick=async()=>{
-    if(working||!turn.review)return;
+  node.append(question,executor,output,status,approve);$('conversation').append(node);
+  const turn={ref:key(),text,after:0,offset:0,output,status,executor,approve,done:false,submissionUnknown:true};
+  approve.onclick=async event=>{
+    if(!event.isTrusted)return;
+    if(working||!turn.review){notice('正在核对任务，请稍后再批准。');return;}
     const at=epoch,review=turn.review;
-    working=true;turn.review=undefined;approve.hidden=true;
+    working=true;turn.review=undefined;approve.hidden=true;draw();
     const result=await call('chat_approve',{ref:turn.ref,review});
     if(at!==epoch)return;
     working=false;
     status.textContent=result.ok?'批准已记录，等待执行。':'审批结果待核对，不会自动重试。';
     if(!result.ok)turn.decisionUnknown=true;
-    queueChat(150);
+    draw();queueChat(150);
   };
   turns.push(turn);draw();scrollLatest();
   return turn;
 }
-async function submitChat(){
-  const original=draft.value,text=original.trim();
-  if(!text||working)return;
+async function submitChat(proposal){
+  const original=draft.value,text=validDispatchText(proposal??original);
+  if(working||!paired||suspended||document.hidden)return;
+  if(!text){notice('每条消息最多 6,000 字节，不允许控制字符。');return;}
   if(turns.some(t=>t.text===text&&t.submissionUnknown)){notice('同一条消息的提交尚未确认，请先核对原任务。');return;}
-  if(turns.length>=20){notice('本次配对已达到 20 条上限，请在 Web IM 核对现有记录。');return;}
-  if(new TextEncoder().encode(text).length>6000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)){
-    notice('每条消息最多 6,000 字节，不允许控制字符。');return;
-  }
+  if(turns.length>=20){notice('本次配对已达到 20 条上限，请先核对现有任务。');return;}
   const at=epoch,turn=addTurn(text);
-  working=true;
+  working=true;draw();
   const result=await call('chat_submit',{ref:turn.ref,text});
   if(at!==epoch)return;
   working=false;
-  if(result.ok&&draft.value===original){
+  // Do not announce "received" here: verify the original reference via chat_read.
+  if(proposal===undefined&&result.ok&&draft.value===original){
     draft.value='';
     if(compose.open)compose.close();
-    draw();
   }
-  if(!result.ok){turn.submissionUnknown=true;notice('提交结果待核对。请勿重复发送。');}
-  queueChat(150);
+  if(!result.ok){turn.uncertaintyShown=true;notice('提交结果待核对。请勿重复发送。');}
+  draw();queueChat(150);
 }
 let pollIndex=0;
 async function readChat(){
   const live=turns.filter(t=>!t.done);
-  if(!nativeChat||!live.length)return;
+  if(!nativeChat||suspended||document.hidden||!live.length)return;
   if(working){queueChat();return;}
   const turn=live[pollIndex++%live.length],at=epoch;
-  working=true;
+  working=true;draw();
   const result=await call('chat_read',{ref:turn.ref,after:turn.after,offset:turn.offset});
   if(at!==epoch)return;
   working=false;
-  if(result.ok){
+  // On old terminals chat_read only returns ok+state after it has looked up
+  // the owned task; chat_submit's old naked ok is never used as proof.
+  const confirmed=result.ok&&Object.hasOwn(labels,result.state)&&typeof result.pending==='boolean'&&
+    (result.receipt==='recorded'||result.receipt===undefined);
+  if(confirmed){
     const follow=nearBottom();
+    turn.executor.textContent='执行端：'+(result.executor||'本机默认 Agent');turn.executor.hidden=false;
     turn.misses=0;
-    if(turn.submissionUnknown){turn.submissionUnknown=false;notice('已核实原任务，未重复发送。');}
+    if(turn.submissionUnknown){turn.submissionUnknown=false;if(turn.uncertaintyShown)notice('已核实原任务，未重复发送。');}
     if(result.chunk&&result.chunk.seq>turn.after){
       turn.offset=result.chunk.offset;
       if(!turn.offset)turn.after=result.chunk.seq;
@@ -350,7 +406,7 @@ async function readChat(){
     turn.approve.hidden=!turn.review;
     if(!result.pending)turn.decisionUnknown=false;
     const status=expired?'审批已过期，未从此页启动。':result.pending?
-      turn.decisionUnknown?'审批结果待核对，请在 Web IM 查看原任务。':turn.review?'等待批准以上消息。':'本次审批请到 Web IM 核对。':
+      turn.decisionUnknown?'审批结果待核对，请在 Web IM 查看原任务。':turn.review?'已接单，等待批准以上消息。':'已接单；本次审批请到 Web IM 核对。':
       (result.attention?'有额外操作待核对，请在 Web IM 查看。':labels[result.state]?.[0]||'正在核对状态。')+
       (result.incomplete?' 部分输出可能不完整。':'');
     if(turn.status.textContent!==status)turn.status.textContent=status;
@@ -360,16 +416,27 @@ async function readChat(){
     turn.misses=(turn.misses||0)+1;
     turn.review=undefined;turn.approve.hidden=true;
     turn.status.textContent='尚未核实，请勿重复发送。若连接已断开，请在 Web IM 查找原任务。';
-    if(turn.misses>=5)turn.done=true;
+    if(turn.misses>=5){
+      turn.done=true;
+      if(!turn.lookup){
+        const lookup=el('button','重新核对原任务','approve');lookup.type='button';
+        lookup.onclick=()=>{turn.done=false;turn.misses=0;lookup.remove();turn.lookup=undefined;queueChat(150);};
+        turn.lookup=lookup;turn.status.after(lookup);
+      }
+    }
   }
-  queueChat(result.chunk?180:800);
+  draw();queueChat(result.chunk?180:800);
 }
 $('composer').onsubmit=e=>{
   e.preventDefault();
   if(nativeChat)void submitChat();
   else void openWeb(draft.value.trim()?draft.value:undefined);
 };
-document.addEventListener('visibilitychange',()=>{schedule();queueChat();queueAuto();});
+document.addEventListener('visibilitychange',()=>{dispatch.sync();schedule();queueChat();queueAuto();});
+document.addEventListener('freeze',()=>{suspended=true;dispatch.retire();});
+document.addEventListener('resume',()=>{suspended=false;dispatch.sync();queueChat();});
+window.addEventListener('pageshow',()=>{suspended=false;dispatch.sync();});
+window.addEventListener('pagehide',()=>{suspended=true;dispatch.retire();});
 let occludingRects;
 // The host composer is outside this iframe. Reserve the documented occlusion area
 // instead of touching host DOM, and keep a small inset on older fullscreen hosts.
@@ -387,6 +454,7 @@ function resizeForHost(){
 window.addEventListener('resize',resizeForHost);
 function theme(ctx={}){
   if(Array.isArray(ctx['openai/occludingRects']))occludingRects=ctx['openai/occludingRects'].slice(0,24);
+  if(typeof ctx.displayMode==='string'){hostMode=ctx.displayMode;dispatch.sync();}
   resizeForHost();
   if(ctx.styles?.variables)applyHostStyleVariables(ctx.styles.variables);
   applyDocumentTheme(ctx.theme||app.getHostContext()?.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
@@ -398,9 +466,9 @@ app.ontoolresult=({structuredContent:data})=>{
   if(data?.preferences){refresh=data.preferences.refresh;starters=data.preferences.starters;draw();schedule()}
   if(data?.surface==='activity')showFeed();
 };
-app.onteardown=async()=>{await disconnect();return {}};
+app.onteardown=async()=>{suspended=true;dispatch.retire();await disconnect();return {}};
 window.addEventListener('pagehide',()=>void disconnect());
 theme();draw();
 if(root.dataset.surface==='activity')showFeed();
-app.connect().then(()=>{ready=true;theme(app.getHostContext());queueAuto(450)})
+app.connect().then(()=>{ready=true;theme(app.getHostContext());dispatch.sync();queueAuto(450)})
   .catch(()=>notice('桌面未完成连接，请从插件页面重新打开 Rundo。'));

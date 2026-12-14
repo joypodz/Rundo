@@ -26,11 +26,19 @@
             <button data-start="请把下面的目标拆成可执行的步骤，写清依赖、风险和验收条件。&#10;&#10;目标："><i data-icon="Waypoints"></i>梳理计划</button>
           </div>
         </div>
+        <section id="pageProposal" aria-labelledby="pageProposalTitle" hidden>
+          <h2 id="pageProposalTitle">Codex 提议的 Rundo 任务</h2>
+          <p>这是待核对草稿，不是原生输入框原文的保证，也还没有创建任务。</p>
+          <pre id="pageProposalText"></pre>
+          <div><button type="button" id="discardProposal">丢弃草稿</button><button type="button" class="primary" id="confirmProposal">确认交办</button></div>
+        </section>
         <section id="conversation" aria-label="当前 Rundo 对话" hidden></section>
       </div>
       <div class="composer-dock">
         <button type="button" id="latest" hidden>跳到最新<i data-icon="ArrowDown"></i></button>
         <button type="button" id="write" aria-haspopup="dialog" aria-controls="composeBox"><i data-icon="SquarePen"></i>发消息给 Rundo</button>
+        <button type="button" id="inputMode" hidden>切换手动输入</button>
+        <p id="nativeGuide" hidden></p>
         <p role="status" id="notice"></p>
       </div>
     </section>

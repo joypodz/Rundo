@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {DesktopChatRequest} from '@rundo/core';
 
 // A pairing owns only tasks created here, never the IDs shown by the activity drawer.
-export function desktopChatSession(call:(path:string,body?:object)=>Promise<Response>,current:()=>boolean){
+export function desktopChatSession(call:(path:string,body?:object)=>Promise<Response>,current:()=>boolean,executor='本机默认 Agent'){
   type Entry={messageId:string;text:string;task?:string;decisionAttempted?:boolean;review?:{token:string;approvalId:string;actionDigest:string}};
   const entries=new Map<string,Entry>();
   const base='/v1/runtime/tasks';
@@ -24,9 +24,11 @@ export function desktopChatSession(call:(path:string,body?:object)=>Promise<Resp
       // Reserve before await; an uncertain write is resolved by receipt only, never replayed.
       const entry:Entry={messageId:randomUUID(),text:request.text};
       entries.set(ref,entry);
-      const data=await read<TaskReply>(base,{messageId:entry.messageId,text:entry.text});
+      // A reserved reference is not a task receipt. On an ambiguous transport
+      // outcome, preserve the same message ID for the read-only receipt lookup.
+      const data=await read<TaskReply>(base,{messageId:entry.messageId,text:entry.text}).catch(()=>undefined);
       if(typeof data?.task?.id==='string'&&data.duplicate===false)entry.task=data.task.id;
-      return {ok:true};
+      return entry.task?{ok:true,receipt:'recorded'}:{ok:false,reason:'unconfirmed'};
     }
     const entry=entries.get(ref);
     if(!entry)return {ok:false,reason:'unknown'};
@@ -64,7 +66,7 @@ export function desktopChatSession(call:(path:string,body?:object)=>Promise<Resp
     let end=Math.min(text.length,request.offset+1800);
     // Keep UTF-16 surrogate pairs whole while bounding even escaped JSON frames.
     if(end<text.length&&text.charCodeAt(end)>=0xdc00&&text.charCodeAt(end)<=0xdfff)end--;
-    return {ok:true,state:task.state,pending,expiresAt:pending?approval.expiresAt:undefined,
+    return {ok:true,receipt:'recorded',executor:executor.slice(0,120),state:task.state,pending,expiresAt:pending?approval.expiresAt:undefined,
       review:entry.review?.token,attention:task.operationPending===true||task.planPending===true,
       ...(chunk?{chunk:{seq:chunk.seq,text:text.slice(request.offset,end),offset:end<text.length?end:0}}:{}),
       incomplete:output.incomplete===true};

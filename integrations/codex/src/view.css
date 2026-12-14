@@ -109,3 +109,10 @@ dialog .primary,#leave{width:100%;margin-top:5px}
   #conversation{padding-block:8px 12px;gap:15px}.turn{gap:5px}
   #composer{padding-block:6px 5px}.composer-dock{padding-bottom:5px}
 }
+
+#pageProposal{margin:8px auto 10px;padding:13px 15px;width:min(100%,680px);border:1px solid var(--stroke);border-radius:14px;flex:none}
+#pageProposal p{margin:5px 0;font-size:.84rem}
+#pageProposal pre{font:inherit;color:var(--ink);margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:27vh;overflow:auto}
+#pageProposal div{display:flex;justify-content:flex-end;gap:7px}
+#nativeGuide{flex-basis:100%;text-align:right;margin:0;font-size:.81rem}
+.turn .executor{font-size:.8rem;color:var(--dim)}

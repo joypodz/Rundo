@@ -59,6 +59,8 @@ for(const [width,height,theme] of [[1180,770,'light'],[320,680,'dark'],[768,700,
   await noOverflow();
   if(inspect)await inspect(L('body'),'home');
   if(output)await page.screenshot({path:join(output,'home-'+width+'.png')});
+  assert.equal(await L('#starters').isVisible(),false);
+  await L('#inputMode').click();await L('#composeBox [data-close]').click();
   await L('#starters button').first().click();assert.match(await L('#draft').inputValue(),/审查/);
   await L('#draft').fill('检查当前改动\n保留原始文件');
   await L('#composeBox [data-close]').click();

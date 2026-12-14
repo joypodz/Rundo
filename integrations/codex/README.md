@@ -69,3 +69,26 @@ node integrations/codex/tests/chat-browser.mjs
 codex plugin remove rundo@rundo-desktop
 codex plugin marketplace remove rundo-desktop
 ```
+
+## 本地预览：Codex 原生输入框与 WebMCP
+
+此改动只作用于 **左侧全局 Rundo 首页**。先用现有流程配对。在支持 WebMCP 的全屏宿主中，在原生输入框明确说「交给 Rundo 审查当前改动，先不要修改代码」。Rundo 显示模型实际提议的文字；它可能不是用户输入的逐字转发。核对后点「确认交办」，看到执行端及「已接单，等待批准」再点「批准执行」。不提 Rundo 的普通消息不应调用委派工具；即使宿主误调用，也只能放入待核对草稿，不能创建任务。
+
+- 默认不显示 Rundo 的第二输入框或快捷起草。宿主不支持 WebMCP、页面未配对或视图不是全屏时，可主动「切换手动输入」。会话内的 Rundo 活动页维持原路径。
+- 草稿只保留在当前配对首页的内存。停用、隐藏、断开或销毁撤销页面工具并清掉草稿。即使旧回调被宿主缓存，也不能再放入草稿。当前公开 WebMCP 接口没有可靠的原生 Codex 聊天来源凭据，**工具本身永远不入账**。
+- 页面确认后复用现有桌面任务与审批。回执未知只查原引用，不重送。Worker 由现有运行端执行，结果由本页按任务归属读取，Codex 原生回合不轮询 Worker，也不会自动追加最终助手回复。
+
+### 本地验收记录
+
+先用隔离工作区与 `pnpm dev --driver=fake`，在真实 Codex 桌面安装当前源码构建的插件，确认顶部是全局首页。不要为测试改变实际文件，先用合成 Worker 再决定是否换真实 Agent。
+
+| 用例 | 应记录的实际结果 |
+| --- | --- |
+| 明确委派：「交给 Rundo 审查当前改动，先不要修改代码」 | 原始输入、页面草稿文字、是否真正入账；分别记录原生发送至草稿、点击确认至待批回执、批准至完成的耗时。 |
+| 泛指任务：「帮我审查当前改动」 | 是否调用页面工具、草稿是否出现、是否产生 Rundo 任务。未获得回执不称已交办。 |
+| 普通 Codex 会话或其他插件 | 不得出现 Rundo 草稿或创建 Rundo 任务。分别在新建与原已打开的会话测试，选中入口不等于工具可调用。 |
+| A 执行期间交办 B，B 先完成 | 批准前不启动；两张卡分别回显 A/B；原生 Codex 对话仍可继续。 |
+| 切页、工作区切换、旧回调、断开 | 不得误建任务。恢复后只核对原回执，不重发未知任务。 |
+| 无 WebMCP / 手动模式 | 原生委派明确不可用，用户主动切回手动输入；其他会话的活动面板不注册该工具。 |
+
+云端可用现有 Chromium 路径和 Playwright，运行 `node integrations/codex/tests/webmcp-chromium.mjs` 验证**真实 Chromium API**，并用 `node integrations/codex/tests/chat-browser.mjs --in-process --webmcp` 验证**模拟 Codex 宿主与合成 Worker**。两者都不能替代原生 Codex 真机验收。

@@ -22,7 +22,7 @@ describe('paired desktop chat',()=>{
     const ref='1'.repeat(32),body='a'.repeat(1799)+'🌍'+'\n'.repeat(2400);
     const app=desktopChatSession(async(path)=>Response.json(path.includes('/output?')?
       {chunks:[{seq:1,text:body}]}:{duplicate:false,task:{id:'fixture',state:'succeeded'}}),()=>true);
-    expect(await app({type:'chat-submit',ref,text:'hello'})).toMatchObject({ok:true});
+    expect(await app({type:'chat-submit',ref,text:'hello'})).toEqual({ok:true,receipt:'recorded'});
     let offset=0,value='';
     do{
       const response=await app({type:'chat-read',ref,after:0,offset}) as {chunk:{text:string;offset:number}};
@@ -31,6 +31,32 @@ describe('paired desktop chat',()=>{
       value+=response.chunk.text;offset=response.chunk.offset;
     }while(offset);
     expect(value).toBe(body);
+  });
+
+  it('distinguishes a reserved reference from a durable receipt and never repeats a lost write',async()=>{
+    const id='1'.repeat(32),taskId=randomUUID(),proposal={type:'chat-submit' as const,ref:id,text:'one'};
+    const lookup={type:'chat-read' as const,ref:id,after:0,offset:0};
+    let writes=0,key='',available=false;
+    const call=async(path:string,body?:object)=>{
+      if(body){
+        writes++;key=(body as {messageId:string}).messageId;
+        throw Error('response lost after submit');
+      }
+      if(path.includes('/submission-receipt')){
+        expect(path.endsWith('messageId='+key)).toBe(true);
+        return available?Response.json({taskId}):new Response(null,{status:404});
+      }
+      if(path.includes('/output?'))return Response.json({chunks:[]});
+      expect(path.endsWith(taskId)).toBe(true);
+      return Response.json({task:{id:taskId,state:'queued',approval:{id:'a',actionDigest:'digest',state:'pending'},promptReview:{text:'one',actionDigest:'digest'}}});
+    };
+    const session=desktopChatSession(call,()=>true,'Fixture Worker');
+    expect(await session(proposal)).toEqual({ok:false,reason:'unconfirmed'});
+    expect(await session(lookup)).toEqual({ok:false,reason:'unconfirmed'});
+    expect(await session(proposal)).toEqual({ok:false,reason:'limit'});
+    available=true;
+    expect(await session(lookup)).toMatchObject({ok:true,receipt:'recorded',state:'queued',pending:true,executor:'Fixture Worker'});
+    expect(writes).toBe(1);
   });
 
   it('creates only a pending task, scopes approval and visible result, and never replays',async()=>{
@@ -48,7 +74,7 @@ describe('paired desktop chat',()=>{
       const text='整理本周要核对的里程碑。';
       const external=await (await s.call('',{messageId:randomUUID(),text:'unrelated task'})).json();
       expect(await chat({...review,ref:external.task.id.replaceAll('-','')})).toEqual({ok:false,reason:'unknown'});
-      expect(await chat({type:'chat-submit',ref,text})).toEqual({ok:true});
+      expect(await chat({type:'chat-submit',ref,text})).toEqual({ok:true,receipt:'recorded'});
       expect(await chat({type:'chat-submit',ref,text})).toEqual({ok:false,reason:'limit'});
       expect(await other(review)).toEqual({ok:false,reason:'unknown'});
       expect(await readFile(join(lab.dir,'wire'),'utf8').catch(()=>'' )).toBe('');
