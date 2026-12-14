@@ -61,9 +61,12 @@ for(const [width,height,theme] of [[1180,770,'light'],[320,680,'dark'],[768,700,
   if(output)await page.screenshot({path:join(output,'home-'+width+'.png')});
   await L('#starters button').first().click();assert.match(await L('#draft').inputValue(),/审查/);
   await L('#draft').fill('检查当前改动\n保留原始文件');
+  await L('#composeBox [data-close]').click();
   await L('#activity').click();await L('#drawer').waitFor();await noOverflow();
   if(inspect)await inspect(L('body'),'empty');
-  await page.keyboard.press('Escape');assert.equal(await L('#draft').inputValue(),'检查当前改动\n保留原始文件');
+  await page.keyboard.press('Escape');
+  await L('#write').click();
+  assert.equal(await L('#draft').inputValue(),'检查当前改动\n保留原始文件');
   await L('#send').click();await L('#manualPair summary').click();await L('#code').waitFor();await noOverflow();
   if(inspect)await inspect(L('body'),'code');
   await L('#code').fill('12');await L('#attach').click();assert.match(await L('#pairError').textContent(),/12/);
@@ -73,7 +76,8 @@ for(const [width,height,theme] of [[1180,770,'light'],[320,680,'dark'],[768,700,
       .map((item,i)=>({...item,...(targets?{target:String(i+1).repeat(32)}:{})})),
     open:(draft,target)=>{opens.push({draft,target})},closed:()=>{end=true}
   },dir);
-  await L('#code').fill(session.code);await L('#attach').click();await L('#drawer').waitFor();
+  await L('#code').fill(session.code);await L('#attach').click();await L('#composeBox').waitFor();
+  await L('#composeBox [data-close]').click();await L('#activity').click();await L('#drawer').waitFor();
   assert.deepEqual(opens,[]);assert.match(await L('#feed').textContent(),/等待执行批准/);
   await L('[data-group="1"]').click();assert.match(await L('#feed').textContent(),/正在执行/);
   await L('[data-group="2"]').click();assert.match(await L('#feed').textContent(),/执行已结束/);
@@ -86,7 +90,7 @@ for(const [width,height,theme] of [[1180,770,'light'],[320,680,'dark'],[768,700,
   await L('#feedStatus').filter({hasText:'打开此任务'}).waitFor();
   assert.deepEqual(opens,[{draft:undefined,target:'1'.repeat(32)}]);
   await page.waitForTimeout(1550);
-  await L('#drawer [data-close]').click();await L('#send').click();
+  await L('#drawer [data-close]').click();await L('#write').click();await L('#send').click();
   await L('#notice').filter({hasText:'已请求'}).waitFor();
   assert.deepEqual(opens,[{draft:undefined,target:'1'.repeat(32)},{draft:'检查当前改动\n保留原始文件',target:undefined}]);
   await L('#connect').click();await L('#leave').click();await page.waitForTimeout(90);

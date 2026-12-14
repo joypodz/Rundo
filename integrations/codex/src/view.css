@@ -8,11 +8,11 @@
   --dim:var(--color-text-secondary,var(--secondary));--stroke:var(--color-border-primary,var(--line));
   --action-bg:var(--color-background-inverse,var(--focus));--action-fg:var(--color-text-inverse,var(--inverse));
   --ring:var(--color-ring-primary,var(--focus));
-  --safe-top:0px;--safe-left:0px;--safe-bottom:0px;--safe-right:0px;--gutter:clamp(14px,4vw,32px);
+  --host-dock:0px;--safe-top:0px;--safe-left:0px;--safe-bottom:0px;--safe-right:0px;--gutter:clamp(14px,4vw,32px);
   font:15px/1.55 var(--font-sans,-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif)
 }
 :root[data-theme="dark"]{color-scheme:dark;--surface:#212121;--raised:#252525;--subtle:#303030;--text:#f1f1f1;--secondary:#b4b4b4;--line:#484848;--focus:#f0f0f0;--inverse:#232323;--online:#69d39d;--error:#ffabba}
-body{margin:0;height:100dvh;color:var(--ink);background:var(--bg);display:flex;flex-direction:column;overflow:hidden;padding:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)}
+body{margin:0;height:100dvh;color:var(--ink);background:var(--bg);display:flex;flex-direction:column;overflow:hidden;padding:var(--safe-top) var(--safe-right) max(var(--safe-bottom),var(--host-dock)) var(--safe-left)}
 [hidden]{display:none!important}
 button,input,textarea{color:inherit;font:inherit;background:none;border:0}
 button{font-size:.88rem;cursor:pointer;padding:7px 11px;border-radius:10px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;gap:6px}
@@ -45,11 +45,13 @@ h1{font-size:clamp(1.42rem,3vw,1.85rem);font-weight:620;letter-spacing:-.035em;m
 .agent-message:empty{display:none}
 .turn .fine{margin:2px 0}
 .turn .approve{min-height:30px;padding:4px 10px;border:1px solid var(--stroke);border-radius:999px}
-.composer-dock{width:min(calc(100% - 2 * var(--gutter)),680px);flex:none;position:relative;margin:0 auto;padding:6px 0 10px}
+.composer-dock{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:5px 10px;width:min(calc(100% - 2 * var(--gutter)),680px);flex:none;position:relative;margin:0 auto;padding:6px 0 10px}
 #latest{position:absolute;right:0;top:-36px;border:1px solid var(--stroke);border-radius:999px;background:var(--bg);min-height:30px;padding:3px 9px}
+#write{border:1px solid var(--stroke);border-radius:999px;background:var(--sheet);min-height:35px}
+#write:hover:enabled{background:var(--wash)}
 #composer{display:flex;flex-direction:column;gap:5px;border:1px solid var(--stroke);border-radius:21px;background:var(--sheet);padding:9px 9px 7px 13px}
 #composer:focus-within{border-color:var(--ring)}
-textarea{display:block;line-height:1.5;width:100%;max-height:min(32vh,180px);min-height:30px;resize:none;padding:3px 2px;field-sizing:content;outline:0}
+textarea{display:block;line-height:1.5;width:100%;max-height:min(32vh,180px);min-height:72px;resize:none;padding:3px 2px;field-sizing:content;outline:0}
 textarea::placeholder,input::placeholder{color:var(--dim);opacity:1}
 .toolbar{justify-content:space-between;gap:8px}
 .caption,.fine,#notice,#feedStatus{font-size:.81rem;color:var(--dim)}
@@ -59,8 +61,16 @@ textarea::placeholder,input::placeholder{color:var(--dim);opacity:1}
 .primary:hover:enabled{background:color-mix(in srgb,var(--action-bg) 87%,var(--bg))}
 [data-native="true"] #send{width:34px;height:34px;min-height:34px;border-radius:50%;padding:0}
 [data-native="true"] #action{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#notice{min-height:1.25em;margin:4px 2px 0;text-align:center;overflow-wrap:anywhere}
+#notice,#draftNotice{font-size:.81rem;color:var(--dim);margin:0;overflow-wrap:anywhere}
+#notice:empty{display:none}
+#notice{flex-basis:100%;text-align:right}
+#draftNotice{margin-top:8px}
 dialog{margin:auto;background:var(--bg);color:var(--ink);border:1px solid var(--stroke);border-radius:16px;padding:19px;width:min(440px,calc(100% - 24px));max-height:calc(100dvh - 24px);box-shadow:0 12px 40px #0002}
+#composeBox{inset:var(--safe-top) var(--safe-right) max(var(--safe-bottom),var(--host-dock)) var(--safe-left);max-height:calc(100dvh - max(var(--safe-bottom),var(--host-dock)) - var(--safe-top) - 16px);width:min(580px,calc(100% - 24px))}
+#composeBox .head{margin-bottom:8px}
+#composeBox #send{width:auto;margin:0}
+[data-native="true"] #composeBox #send{width:34px}
+#composeBox textarea{max-height:min(27vh,180px)}
 dialog::backdrop{background:#0005}
 .head{justify-content:space-between;gap:4px}
 .head button{padding:6px}

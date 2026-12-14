@@ -4,12 +4,12 @@
 
 这是一个独立、本地的 stdio MCP App。宿主支持 [OpenAI Plugin Extensions](https://developers.openai.com/plugins/build/extensions) 时，`global` 入口用于左侧全屏页，`thread` 入口用于会话侧面板。两个入口都只加载 Rundo 的界面。设置支持开关“自动刷新活动”和“显示起草建议”。实际位置以及是否展示取决于宿主对[入口和设置规范](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints)的支持。插件无法修改 Dot、访问其历史或强制固定到特定位置。
 
-## 在本机验证 0.4.0
+## 在本机验证 0.4.1
 
-聊天采用宿主的浅色、深色和字体主题。消息和回复在同一列，输入框固定在下方，任务活动从页头打开；配对、审批和 Web IM 备用入口的行为不变。Enter 发送，Shift+Enter 换行，中文输入法确认候选时不发送。
+聊天采用宿主的浅色、深色和字体主题。消息和回复在同一列，点击「发消息给 Rundo」打开输入面板，任务活动从页头打开。在 Codex 全屏中，底部原生输入仍由宿主管理，不会转发给 Rundo；插件用宿主提供的遮挡区域避让；配对、审批和 Web IM 备用入口的行为不变。Enter 发送，Shift+Enter 换行，中文输入法确认候选时不发送。
 
 1. 先按下面命令构建、安装本机插件。已安装旧版时，先从本机市场移除旧安装（不是移除市场），再安装新版，并完全退出后重新打开 Codex 桌面端。
-2. **先验证宿主入口**：进入 Codex 模式，不发送消息，找左侧「Rundo」。点开应在原窗口显示 Rundo。如果插件列表显示 0.4.0，但左侧没有入口，请再检查会话侧面板；两个位置都不显示时，不判定为原生 UI 验收通过。若要定位是发现、挂载还是导航问题，请用同一桌面版本分别检查插件详情、同窗挂载和左栏显示；可用 OpenAI 的 [Bits & Bolts 本地 stdio 示例](https://github.com/openai/mcp-extensions/tree/main/plugins/bits-and-bolts) 作对照。CLI 安装成功、MCP 资源可读都不是侧栏可见性的证据。
+2. **先验证宿主入口**：进入 Codex 模式，不发送消息，找左侧「Rundo」。点开应在原窗口显示 Rundo。如果插件列表显示 0.4.1，但左侧没有入口，请再检查会话侧面板；两个位置都不显示时，不判定为原生 UI 验收通过。若要定位是发现、挂载还是导航问题，请用同一桌面版本分别检查插件详情、同窗挂载和左栏显示；可用 OpenAI 的 [Bits & Bolts 本地 stdio 示例](https://github.com/openai/mcp-extensions/tree/main/plugins/bits-and-bolts) 作对照。CLI 安装成功、MCP 资源可读都不是侧栏可见性的证据。
 3. **先测不调用真实 Agent 的流程**：在仓库根目录运行 `pnpm dev --driver=fake`，打开 Codex 的 Rundo 界面。首次核对插件和 Rundo 终端显示的同一段指纹，在终端按 `t` 信任，不用输入配对码。关闭再打开插件页面，应在该运行端自动连接。随后点击「发送」和独立的「批准执行」，确认回复在同一窗口出现。
 4. 换成真实 Codex 时，退出 Fake 服务，再在根目录运行 `pnpm dev:codex`。临时工作区与已登记工作区的信任独立，新工作区要确认一次。测试文本用「只回复 OK，不读取或修改文件」。看到插件内的 Agent 回复才算通过真实链路。首次若还没安装 Rundo 的根依赖，先运行 `npm run dev:setup` 并退出它打开的临时预览。
 5. 在终端按 `x` 可撤销当前工作区的信任并断开；插件内「断开连接」只关闭连接，不撤销长期信任。多实例、旧版或自动发现不可用时，终端按 `d`，在插件里选择「改用一次性配对码」。不要把配对码贴到普通 Codex 对话。按 `q` 退出开发服务前请先核对在途任务。

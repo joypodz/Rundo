@@ -1,8 +1,8 @@
 import {App,applyDocumentTheme,applyHostStyleVariables} from '@modelcontextprotocol/ext-apps';
 import {createElement,Activity,ArrowDown,ArrowUp,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
-  CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,History} from 'lucide';
+  CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,SquarePen,History} from 'lucide';
 const glyphs={Activity,ArrowDown,ArrowUp,ArrowUpRight,LockKeyhole,ScanSearch,ListChecks,Waypoints,X,RefreshCw,
-  CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,History};
+  CircleCheck,Clock3,CirclePause,Inbox,Link2,FileQuestion,CircleAlert,Square,SquarePen,History};
 const $=id=>document.getElementById(id);
 const el=(tag,text,css)=>{
   const node=document.createElement(tag);
@@ -23,8 +23,19 @@ const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toStrin
 const view=key();
 let paired=false,working=false,epoch=0,items=[],selected=0,stamp='',timer,ready=false,refresh=true,starters=true;
 let nativeChat=false,turns=[],chatTimer,autoTimer,autoPaused=false,pendingSince=0;
-const notice=text=>{$('notice').textContent=text};
-const draft=$('draft'),pair=$('pair'),drawer=$('drawer'),scroller=$('chat-scroll');
+const draft=$('draft'),pair=$('pair'),drawer=$('drawer'),scroller=$('chat-scroll'),compose=$('composeBox');
+let resumeCompose=false;
+function notice(text){
+  $('notice').textContent=compose.open?'':text;
+  $('draftNotice').textContent=compose.open?text:'';
+  $('draftNotice').hidden=!compose.open||!text;
+}
+function showCompose(){
+  if(pair.open||drawer.open||compose.open)return;
+  compose.showModal();notice('');draft.focus();
+}
+$('write').onclick=showCompose;
+
 const nearBottom=()=>scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<48;
 const showLatest=()=>{$('latest').hidden=!turns.length||nearBottom()};
 const scrollLatest=()=>{scroller.scrollTop=scroller.scrollHeight;showLatest()};
@@ -110,10 +121,14 @@ function schedule(){
   if(paired&&refresh&&!document.hidden)timer=setTimeout(()=>sync(false),10000);
 }
 function showFeed(){
-  if(!pair.open&&!drawer.open){renderFeed();drawer.showModal();}
+  if(!pair.open&&!drawer.open&&!compose.open){renderFeed();drawer.showModal();}
 }
-function showPair(){
-  if(!pair.open){
+function showPair(fromCompose=false){
+  if(!pair.open&&!drawer.open){
+    if(compose.open){
+      if(!fromCompose)return;
+      resumeCompose=true;compose.close();
+    }
     $('pairError').textContent='';
     pair.showModal();
     if(!paired)$('tryAuto').focus();
@@ -150,7 +165,7 @@ async function sync(manual){
 }
 async function openWeb(text,target){
   const message=value=>{if(target&&drawer.open)$('feedStatus').textContent=value;else notice(value)};
-  if(!paired){showPair();return;}
+  if(!paired){showPair(compose.open);return;}
   if(working){message('正在核对连接，请稍后再试。');return;}
   if(text&&(new TextEncoder().encode(text).length>12000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text))){
     notice('请去掉控制字符，草稿最多 12,000 字节。');return;
@@ -160,7 +175,10 @@ async function openWeb(text,target){
   $('send').disabled=false;
   if(at!==epoch)return;
   working=false;
-  if(result.ok)message(target?'已请求打开此任务。请在 Web IM 中核对。':text?'已请求打开浏览器。请核对草稿后手动发送。':'已请求在浏览器中打开 Web IM。');
+  if(result.ok){
+    if(text&&compose.open)compose.close();
+    message(target?'已请求打开此任务。请在 Web IM 中核对。':text?'已请求打开浏览器。请核对草稿后手动发送。':'已请求在浏览器中打开 Web IM。');
+  }
   else if(result.expired)message('这条活动已变更，请刷新后重新选择。');
   else if(result.busy)message('请求较频繁，请稍后重试。');
   else{clear();message('未能确认是否打开。请先查看浏览器，再重新配对。');}
@@ -172,8 +190,10 @@ function connected(result){
   pendingSince=0;clearTimeout(autoTimer);$('autoStatus').hidden=true;
   draw();schedule();
   if(pair.open)pair.close();
-  if(nativeChat){notice('已连接。消息先提交为待批准任务。');draft.focus();}
-  else showFeed();
+  const resume=resumeCompose;resumeCompose=false;
+  if(resume)showCompose();
+  if(nativeChat)notice('已连接。消息先提交为待批准任务。');
+  else if(!resume)showFeed();
 }
 function queueAuto(ms=5000){
   clearTimeout(autoTimer);
@@ -195,7 +215,7 @@ async function connectAuto(manual=false){
     status.textContent=expired?'本次信任请求已过期，点击上方按钮重试。':
       '指纹 '+result.fingerprint+'。与 Rundo 终端显示一致时，按 t 信任。';
     status.hidden=false;
-    if(!pair.open&&!drawer.open)showPair();
+    if(!pair.open&&!drawer.open&&!compose.open)showPair();
     if(!expired)queueAuto(1800);
     else autoPaused=true;
   }else if(result.state==='blocked'||result.state==='multiple'){
@@ -231,14 +251,14 @@ $('pairForm').onsubmit=async e=>{
   connected(result);
 };
 $('activity').onclick=showFeed;
-$('connect').onclick=showPair;
+$('connect').onclick=()=>showPair();
 $('refresh').onclick=()=>sync(true);
 $('detail').onclick=()=>{drawer.close();if(paired)openWeb();else showPair()};
 $('leave').onclick=()=>{autoPaused=true;clearTimeout(autoTimer);pair.close();void disconnect();notice('已断开，草稿保留在此页面。')};
 $('open').onclick=()=>{pair.close();void openWeb()};
-pair.onclose=()=>{$('code').value='';if(!paired){autoPaused=true;clearTimeout(autoTimer);if(working)void disconnect();}};
+pair.onclose=()=>{$('code').value='';if(!paired){resumeCompose=false;autoPaused=true;clearTimeout(autoTimer);if(working)void disconnect();}};
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
-for(const box of [drawer,pair])box.addEventListener('click',e=>{
+for(const box of [drawer,pair,compose])box.addEventListener('click',e=>{
   if(e.target!==box)return;
   const r=box.getBoundingClientRect();
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)box.close();
@@ -248,7 +268,7 @@ for(const b of document.querySelectorAll('[data-group]'))b.onclick=()=>{
 };
 for(const b of document.querySelectorAll('[data-start]'))b.onclick=()=>{
   if(!draft.value)draft.value=b.dataset.start;
-  draw();draft.focus();
+  draw();showCompose();
 };
 draft.oninput=()=>{notice('');draw()};
 let composing=false;
@@ -298,7 +318,11 @@ async function submitChat(){
   const result=await call('chat_submit',{ref:turn.ref,text});
   if(at!==epoch)return;
   working=false;
-  if(result.ok&&draft.value===original){draft.value='';draw();}
+  if(result.ok&&draft.value===original){
+    draft.value='';
+    if(compose.open)compose.close();
+    draw();
+  }
   if(!result.ok){turn.submissionUnknown=true;notice('提交结果待核对。请勿重复发送。');}
   queueChat(150);
 }
@@ -346,7 +370,24 @@ $('composer').onsubmit=e=>{
   else void openWeb(draft.value.trim()?draft.value:undefined);
 };
 document.addEventListener('visibilitychange',()=>{schedule();queueChat();queueAuto();});
+let occludingRects;
+// The host composer is outside this iframe. Reserve the documented occlusion area
+// instead of touching host DOM, and keep a small inset on older fullscreen hosts.
+function resizeForHost(){
+  const w=root.clientWidth,h=root.clientHeight;
+  let inset=occludingRects===undefined&&root.dataset.surface==='home'?76:0;
+  for(const rect of occludingRects??[]){
+    if(!rect||![rect.x,rect.y,rect.width,rect.height].every(Number.isFinite)||
+      rect.width<=0||rect.height<=0||rect.x>=w||rect.x+rect.width<=0||rect.y>=h||rect.y+rect.height<h*.55)continue;
+    inset=Math.max(inset,h-Math.max(rect.y,h*.40)+10);
+  }
+  root.style.setProperty('--host-dock',Math.min(inset,Math.max(0,h*.58))+'px');
+  showLatest();
+}
+window.addEventListener('resize',resizeForHost);
 function theme(ctx={}){
+  if(Array.isArray(ctx['openai/occludingRects']))occludingRects=ctx['openai/occludingRects'].slice(0,24);
+  resizeForHost();
   if(ctx.styles?.variables)applyHostStyleVariables(ctx.styles.variables);
   applyDocumentTheme(ctx.theme||app.getHostContext()?.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
   for(const [side,px] of Object.entries(ctx.safeAreaInsets||{}))if(Number.isFinite(px))root.style.setProperty('--safe-'+side,px+'px');

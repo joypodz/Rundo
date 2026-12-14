@@ -29,20 +29,25 @@
         <section id="conversation" aria-label="当前 Rundo 对话" hidden></section>
       </div>
       <div class="composer-dock">
-      <button type="button" id="latest" hidden>跳到最新<i data-icon="ArrowDown"></i></button>
-      <form id="composer">
-        <textarea id="draft" rows="1" aria-label="消息" placeholder="发消息给 Rundo" maxlength="12000"></textarea>
-        <div class="toolbar">
-          <div class="caption"><i data-icon="LockKeyhole"></i><span id="hint">仅此页可见</span></div>
-          <button class="primary" id="send" title="在浏览器中核对，需手动发送">
-            <span id="action">去 Rundo 核对</span><i data-icon="ArrowUpRight"></i>
-          </button>
-        </div>
-      </form>
-      <p role="status" id="notice"></p>
+        <button type="button" id="latest" hidden>跳到最新<i data-icon="ArrowDown"></i></button>
+        <button type="button" id="write" aria-haspopup="dialog" aria-controls="composeBox"><i data-icon="SquarePen"></i>发消息给 Rundo</button>
+        <p role="status" id="notice"></p>
       </div>
     </section>
   </main>
+  <dialog id="composeBox" aria-labelledby="composeTitle">
+    <div class="head"><h2 id="composeTitle">发消息给 Rundo</h2><button data-close title="关闭" aria-label="关闭"><i data-icon="X"></i></button></div>
+    <form id="composer">
+      <textarea id="draft" rows="3" aria-label="Rundo 消息" placeholder="输入给 Rundo 的消息" maxlength="12000"></textarea>
+      <div class="toolbar">
+        <div class="caption"><i data-icon="LockKeyhole"></i><span id="hint">仅此页可见</span></div>
+        <button class="primary" id="send" title="在浏览器中核对，需手动发送">
+          <span id="action">去 Rundo 核对</span><i data-icon="ArrowUpRight"></i>
+        </button>
+      </div>
+    </form>
+    <p id="draftNotice" role="status" hidden></p>
+  </dialog>
   <dialog id="pair" aria-labelledby="pairTitle">
     <div class="head"><h2 id="pairTitle">连接本机 Rundo</h2><button data-close title="关闭" aria-label="关闭"><i data-icon="X"></i></button></div>
     <section id="offline">
