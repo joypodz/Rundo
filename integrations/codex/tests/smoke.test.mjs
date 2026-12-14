@@ -17,7 +17,7 @@ test('entrypoints are empty-input, offline, app-only and network-free',async t=>
   const settings=client.getServerCapabilities().experimental['openai/settings'];
   assert.equal(settings.readTool,'rundo.settings_read');
   assert.equal(settings.updateTool,'rundo.settings_update');
-  assert.equal(tools.length,8);
+  assert.equal(tools.length,11);
   for(const tool of tools)assert.deepEqual(tool._meta.ui.visibility,['app']);
   for(const [name,type] of [['home','global'],['activity','thread']]){
     const tool=tools.find(t=>t.name==='rundo.'+name);
@@ -36,6 +36,10 @@ test('entrypoints are empty-input, offline, app-only and network-free',async t=>
     assert.doesNotMatch(doc.text,/<(script|img|link)\s[^>]*(src|href)\s*=/i);
   }
   for(const name of ['status','open','disconnect'])assert.deepEqual(await call(name,{view}),{ok:false});
+  const ref='2'.repeat(32);
+  assert.deepEqual(await call('chat_submit',{view,ref,text:'offline'}),{ok:false});
+  assert.deepEqual(await call('chat_read',{view,ref,after:0,offset:0}),{ok:false});
+  assert.deepEqual(await call('chat_approve',{view,ref,review:ref}),{ok:false});
   assert.deepEqual(await call('pair',{view,code:'123456781234'}),{ok:false});
   assert.deepEqual(await readdir(home),[]);
   assert.deepEqual((await call('settings_read')).values,{refresh:true,starters:true});

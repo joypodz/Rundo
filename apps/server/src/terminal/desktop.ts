@@ -1,4 +1,4 @@
-// The terminal owns the lifetime. One authenticated socket carries only the two core commands.
+// The terminal owns the lifetime. One authenticated socket carries scoped desktop commands.
 // No listener is created until the operator presses d. No HTTP, login token or project path crosses it.
 import {createServer,type Socket} from 'node:net';
 import {randomBytes,randomInt,timingSafeEqual} from 'node:crypto';
@@ -6,16 +6,17 @@ import {once} from 'node:events';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {lstat,mkdir,realpath} from 'node:fs/promises';
-import {desktopPairMs,desktopPairing,desktopRequest,desktopTargets,desktopViewMs} from '@rundo/core';
+import {desktopPairMs,desktopPairing,desktopRequest,desktopTargets,desktopViewMs,type DesktopChatRequest} from '@rundo/core';
 
-type Host=Readonly<{activity(targets?:boolean):unknown;open(draft?:string,target?:string):void|false;closed():void}>;
+type Chat=(request:DesktopChatRequest)=>Promise<object>;
+type Host=Readonly<{activity(targets?:boolean):unknown;chat?:Chat;open(draft?:string,target?:string):void|false;closed():void}>;
 const frameLimit=32768;
 const fail=()=>Error('本机桌面连接不可用，请检查私有目录或重新配对。');
 
 type DesktopRuntime=Readonly<{
   url:string;
   access:{mode?:'dev'|'browser';issueDesktop(draft?:string,select?:()=>string|undefined):string;revokeDesktop():void};
-  activity(targetFor?:(id:string)=>string):unknown;current():boolean;
+  activity(targetFor?:(id:string)=>string):unknown;chat?:(current:()=>boolean)=>Chat;current():boolean;
   launch(link:string):void;closed():void;
 }>;
 /** Keep the one-use link in the terminal process. The MCP application only
@@ -28,8 +29,9 @@ export function pairRuntimeView(runtime:DesktopRuntime,home?:string){
     if(includeTargets)return targets.capture(key=>runtime.activity(key));
     return runtime.activity();
   };
+  let active=true;
   return pairDesktop({
-    activity,
+    activity,chat:runtime.chat?.(()=>active&&runtime.current()),
     open(draft,target){
       let select:(()=>string|undefined)|undefined;
       if(target){
@@ -46,7 +48,7 @@ export function pairRuntimeView(runtime:DesktopRuntime,home?:string){
       runtime.launch(runtime.url+(runtime.access.mode==='browser'?'/chat#rundo-open=':'/chat#rundo-dev=')+grant);
     },
     closed(){
-      targets.clear();
+      active=false;targets.clear();
       runtime.access.revokeDesktop();
       runtime.closed();
     },
@@ -76,10 +78,10 @@ export async function pairDesktop(host:Host,home=homedir()){
     socket.setTimeout(5000,()=>socket.destroy());
     socket.on('error',()=>socket.destroy());
     socket.on('close',()=>{clients.delete(socket);if(peer===socket)close();});
-    let frame='',lastRead=-Infinity,rejected=false;
+    let frame='',lastRead=-Infinity,lastChat=-Infinity,rejected=false,pending=false;
     socket.setEncoding('utf8');
     socket.on('data',part=>{
-      if(done||rejected||!policy.active()||socket.destroyed){socket.destroy();return;}
+      if(done||rejected||pending||!policy.active()||socket.destroyed){socket.destroy();return;}
       frame+=part;
       if(Buffer.byteLength(frame)>frameLimit){socket.destroy();return;}
       if(!frame.includes('\n'))return;
@@ -107,7 +109,14 @@ export async function pairDesktop(host:Host,home=homedir()){
         if(request.type==='status'){
           if(now-lastRead<200){reply({ok:false});return;}
           lastRead=now;
-          reply({ok:true,items:host.activity(request.targets)});
+          reply({ok:true,items:host.activity(request.targets),...(request.chat&&host.chat?{chat:true}:{})});
+        }else if(request.type!=='open'){
+          if(!host.chat){reply({ok:false,reason:'unavailable'});return;}
+          if(now-lastChat<100){reply({ok:false,busy:true});return;}
+          lastChat=now;pending=true;
+          void host.chat(request).then(data=>{
+            if(!done&&policy.active()){pending=false;reply(data);}
+          },close);
         }else{
           const result=request.target?host.open(undefined,request.target):host.open(request.draft);
           reply(result===false?{ok:false,expired:true}:{ok:true});

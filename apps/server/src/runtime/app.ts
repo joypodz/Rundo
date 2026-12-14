@@ -1,3 +1,4 @@
+import {desktopChatSession} from './desktop-chat.ts';
 import {LocalModelChat,localModelChatRoutes} from '../gateway/model-chat.ts';
 import {createOutputHints} from '../session/output-stream.ts';
 import {createImAssociation} from '../gateway/im-association.ts';
@@ -375,5 +376,11 @@ export function createRuntimeApp(options:Options){
         t.state==='running'?(readApprovals?.view(t.id)?'read':pending.has(t.id)?'followup':null):null,
     }));
   }:undefined;
-  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev,desktopActivity});
+  const desktopChat=desktopActivity?(paired:()=>boolean)=>desktopChatSession(
+    async (path,body)=>app.request(localOrigin!+path,{method:body?'POST':'GET',headers:{
+      authorization:ownerHeaderPrefix+ownerToken,origin:localOrigin!,'sec-fetch-site':'same-origin','content-type':'application/json',
+    },...(body?{body:JSON.stringify(body)}:{})}),
+    ()=>paired()&&!!localOrigin&&!closed&&!devPaused&&options.localExecutionAvailable?.(owner)===true,
+  ):undefined;
+  return Object.freeze({app,pump,close,bindLoopback,startHandoff,pauseDev,desktopActivity,desktopChat});
 }

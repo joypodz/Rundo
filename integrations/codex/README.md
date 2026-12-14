@@ -4,24 +4,20 @@
 
 这是一个独立、本地的 stdio MCP App。宿主支持 [OpenAI Plugin Extensions](https://developers.openai.com/plugins/build/extensions) 时，`global` 入口用于左侧全屏页，`thread` 入口用于会话侧面板。两个入口都只加载 Rundo 的界面。设置支持开关“自动刷新活动”和“显示起草建议”。实际位置以及是否展示取决于宿主对[入口和设置规范](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints)的支持。插件无法修改 Dot、访问其历史或强制固定到特定位置。
 
-## 在本机试用
+## 在本机验证 0.3.0
 
-1. 已安装[本机包](../../apps/cli/INSTALL.md)时运行 `rundo`。开发时可在仓库根目录运行 `npm run dev:setup` 首次安装，或 `pnpm dev` 打开临时合成预览。`pnpm dev:codex` 选择本机 Codex。已登记的 SQLite 工作区可用 `pnpm dev --driver=registered`，该模式可能恢复已有可执行任务。
-2. 在交互终端按 `d`，获取 12 位一次性码。只在本机 Rundo 插件的“未连接”弹窗输入，避免粘贴到模型对话。配对成功后可以查看本机活动。0.2.0 起可直接点一行，在浏览器中打开对应 Web 任务。不会把草稿带进该任务，也不会自动批准或发送。
-3. 在 Rundo 桌面页写下草稿。点击打开后，浏览器进入本机 Web IM，草稿可以重新编辑。核对执行体、固定的模型和将发送的完整内容。按 Enter 或点发送箭头。用法和状态查询由网页直接回答，普通请求先保存为待批工作，点击「批准执行」才会启动。配对本身、填写草稿和查看活动均不提交任务。
-4. 关闭连接时在插件点断开，或在终端再按 `d`。按 `q` 退出本机服务。`o` 可直接打开同一个本机 Web IM，适用于宿主没有显示扩展界面的情况。
-
-已用锁文件安装依赖后，也可以在仓库根目录运行 `node scripts/dev.mjs --driver=fake`，直接进入相同的开发服务。在不能自动切换 pnpm 原生版本的 Intel Mac 上，这条命令可省去启动时的版本切换。
-
-0.2.1 提高了输入提示文字的对比度。新增的无障碍检查在本地测试进程运行，插件包没有新增依赖、工具或权限。
+1. 先按下面命令构建、安装本机插件。已安装旧版时，先从本机市场移除旧安装（不是移除市场），再安装新版，并完全退出后重新打开 Codex 桌面端。
+2. **先验证宿主入口**：进入 Codex 模式，不发送消息，找左侧「Rundo」。点开应在原窗口显示 Rundo。如果插件列表显示 0.3.0，但左侧没有入口，请再检查会话侧面板；两个位置都不显示时，不判定为原生 UI 验收通过。若要定位是发现、挂载还是导航问题，请用同一桌面版本分别检查插件详情、同窗挂载和左栏显示；可用 OpenAI 的 [Bits & Bolts 本地 stdio 示例](https://github.com/openai/mcp-extensions/tree/main/plugins/bits-and-bolts) 作对照。CLI 安装成功、MCP 资源可读都不是侧栏可见性的证据。
+3. **先测不调用真实 Agent 的流程**：在仓库根目录运行 `pnpm dev --driver=fake`，终端按 `d`，把一次性码输入插件的「未连接」弹窗，不要粘贴到 Codex 聊天。然后在插件输入一条消息，点击「发送」，看到待批任务后再点「批准执行」。应在原窗口看到回复和完成状态，中途不打开浏览器。活动和敏感操作仍可在 Web IM 中核对。
+4. 换成真实 Codex 时，退出 Fake 服务，再在根目录运行 `pnpm dev:codex`，重新配对。测试文本用「只回复 OK，不读取或修改文件」。看到插件内的 Agent 回复才算通过真实链路。首次若还没安装 Rundo 的根依赖，先运行 `npm run dev:setup` 并退出它打开的临时预览。
+5. 要断开，在插件点「断开连接」，或在终端按 `d`。旧版运行端没有内嵌聊天能力，插件会保留明确标记的 Web IM 备用入口。按 `q` 退出开发服务前请先核对在途任务。
 
 ## 数据边界
 
-- 默认不连接 Rundo、不读项目文件或历史对话。只读取插件自身的静态资源和可选偏好。偏好是 `~/.rundo-desktop/view-preferences-v1.json` 中的两个布尔值。草稿、配对码和状态不写入该文件。
-- 配对需要同一系统用户的私有目录和 Unix 域套接字。一次性码有效 2 分钟，最多 5 次失败尝试。一个连接只绑定一个页面，最长 30 分钟。当前支持 macOS 和 Linux 上的交互式本机开发入口。既有生产监听器不会自动暴露桌面通道。
-- 活动只含当前所有者、当前工作区最多 40 个 Web 根任务的 8 位短编号、执行状态、停止标记、待处理类别和随机行标记。标记按配对隔离，仅可用于导航，启动浏览器和兑换时都复核工作区与列表成员。不会通过短编号匹配任务。旧终端仍可显示只读列表。默认仅在已配对、页面可见时每 10 秒刷新。没有消息正文、文件名、完整任务 ID、登录令牌、原始工具数据或模型思考内容。
-- “打开”只由控制终端启动本机浏览器。浏览器获得与终端常规链接分开的单次授权，5 分钟内有效，URL 中不放草稿或任务编号。断开插件会撤销尚未兑换的桌面链接。已经登录的浏览器会话独立有效，最长 8 小时，重启开发服务会使其失效。断开网页仅清除当前标签页的会话状态。退出前注意自行核对在途任务。
-- 这里的工具只向应用开放。插件没有审批、执行、发送消息、读取其他会话或扩大权限的接口。不要把本机插件视为针对同一系统用户下恶意程序的沙箱。
+- 默认离线。配对使用同一系统用户的私有 Unix 套接字；一次性码两分钟有效，五次失败后关闭，每次只绑定一个页面，最长 30 分钟。没有新增监听地址或把令牌交给插件。
+- 每条消息复用 Rundo 现有任务账本、默认 Agent 和执行批准。此版只显示本次配对创建的任务及其回复，不读取既有会话，也不把上一条独立任务的内容注入下一条。页面关闭或重新配对不重放消息；现有任务可在 Web IM 查找。插件未接入文件、命令、完全访问、停止或附加操作权限，也不会代替用户授权。
+- 如果服务器应用了需要另行核对的规则、原登记不可用，或提交/审批回执不确定，不自动重试。到 Web IM 检查原任务。断开不取消已批准的工作；退出临时开发运行端和单纯断开插件不同。
+- 活动列表最多显示 40 个任务的短编号、状态和导航标记，不含正文或工具数据。一次最多 20 条桌面消息，每条最多 6,000 字节；较长输出会按块分段送回页面，已有账本保留上限仍适用。插件没有持久化对话内容。
 
 ## 从源码构建与安装
 
@@ -32,7 +28,9 @@ cd integrations/codex
 pnpm install --frozen-lockfile
 pnpm build
 pnpm test
+# 已添加 rundo-desktop 本机市场则跳过下一行
 codex plugin marketplace add "$PWD" --json
+# 仅升级已有安装时，先运行 codex plugin remove rundo@rundo-desktop
 codex plugin add rundo@rundo-desktop --json
 codex plugin list --marketplace rundo-desktop --json
 ```
@@ -54,9 +52,12 @@ RUNDO_BROWSER_TOOL=/absolute/playwright-project \
 RUNDO_BROWSER_EXECUTABLE=/absolute/chrome \
 RUNDO_BROWSER_PROOFS=/absolute/output \
 node integrations/codex/tests/handoff-browser.mjs
+RUNDO_BROWSER_TOOL=/absolute/playwright-project \
+RUNDO_BROWSER_EXECUTABLE=/absolute/chrome \
+node integrations/codex/tests/chat-browser.mjs
 ```
 
-`view-browser.mjs` 通过隔离宿主加载真实 MCP 资源，检查深浅色、四种宽度、默认离线、草稿、活动和断开。`handoff-browser.mjs` 将桌面打开请求交给隔离浏览器，验证首次草稿编辑、独立批准、模拟 ACP 收到准确的文字、仅回传状态和导航标记、点击任务不会批准、未兑换链接撤销和重载时不重复发送。两个测试都不能证明某个 Codex 客户端已渲染原生侧栏。CLI 安装状态、协议可用和原生可见性应分别记录。
+`view-browser.mjs` 通过隔离宿主加载真实 MCP 资源，检查深浅色、四种宽度、默认离线、草稿、活动和断开。`handoff-browser.mjs` 将桌面打开请求交给隔离浏览器，验证首次草稿编辑、独立批准、模拟 ACP 收到准确的文字、仅回传状态和导航标记、点击任务不会批准、未兑换链接撤销和重载时不重复发送。`chat-browser.mjs` 验证插件内发消息、独立审批、收回复，不打开浏览器、不读取其他任务。网络隔离环境可加 `--in-process`，此模式替换套接字传输，仅验证界面、任务账本和合成 Agent，不等同 IPC 验收。以上测试都不能证明某个 Codex 客户端已渲染原生侧栏。CLI 安装状态、协议可用和原生可见性应分别记录。
 
 卸载前先断开配对。以下两条命令仅适用于本扩展使用的独立市场。不会删除 Rundo 的工作区或数据。
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "rundo",
-  "version": "0.2.1",
-  "description": "在桌面侧栏整理草稿，手动配对本机 Rundo 后查看任务活动，打开 Web IM 核对并发送。",
+  "version": "0.3.0",
+  "description": "配对本机 Rundo 后在支持的桌面界面发起任务、批准执行并查看回复。",
   "author": {
     "name": "Rundo"
   },
@@ -11,7 +11,7 @@
       "interface": {
         "displayName": "Rundo",
         "shortDescription": "写下目标，查看本机任务进展",
-        "longDescription": "在本机整理工作草稿。输入终端配对码后，可查看当前工作区的 Web 任务状态。发送任务、授权和停止操作留在 Rundo 的原会话里。",
+        "longDescription": "输入本机配对码后，在插件中发起独立任务并查看回复。任务需要单独批准；敏感操作留在 Web IM。",
         "developerName": "Rundo",
         "category": "Productivity",
         "capabilities": [

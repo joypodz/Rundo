@@ -53,7 +53,7 @@ export async function startLocalRuntime(config:unknown,plugins?:RundoPluginRegis
       throw new LocalStartupFailure(errorCode(error)==='EADDRINUSE'?'PORT_IN_USE':'LISTENER');
     });
     let closing:Promise<void>|undefined;
-    return Object.freeze({url:listener.url,pauseDev:runtime.pauseDev,desktopActivity:runtime.desktopActivity,close(){
+    return Object.freeze({url:listener.url,pauseDev:runtime.pauseDev,desktopActivity:runtime.desktopActivity,desktopChat:runtime.desktopChat,close(){
       enrolled.close();wake.close();
       return closing??=listener.close().finally(()=>db.close());
     }});

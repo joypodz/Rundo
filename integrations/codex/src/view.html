@@ -21,6 +21,7 @@
         <div class="aurora" aria-hidden="true"><span class="orb"><!-- LOGO --></span></div>
         <h1>今天想做什么？</h1>
       </div>
+      <section id="conversation" aria-label="当前 Rundo 对话" hidden></section>
       <form id="composer">
         <textarea id="draft" rows="3" aria-label="任务草稿" placeholder="想让 Rundo 帮你做什么？" maxlength="12000"></textarea>
         <div class="toolbar">
@@ -41,17 +42,17 @@
   <dialog id="pair" aria-labelledby="pairTitle">
     <div class="head"><h2 id="pairTitle">连接本机 Rundo</h2><button data-close title="关闭" aria-label="关闭"><i data-icon="X"></i></button></div>
     <section id="offline">
-      <p>在 Rundo 项目终端运行 <code>pnpm dev</code>，准备好工作区后按 <kbd>d</kbd>，获取两分钟内有效的配对码。</p>
+      <p>在 Rundo 项目终端运行 <code>pnpm dev</code>，真机用 <code>pnpm dev:codex</code>，准备好后按 <kbd>d</kbd>，获取两分钟内有效的配对码。</p>
       <form id="pairForm" autocomplete="off">
         <label for="code">12 位桌面配对码</label>
         <input id="code" inputmode="numeric" type="password" maxlength="24" placeholder="••••  ••••  ••••" autocomplete="off" required>
-        <p class="fine">配对后只显示当前工作区的 Web 任务编号和状态，可打开浏览器编辑草稿。不会读取聊天正文、执行任务或代替你审批。</p>
+        <p class="fine">兼容的本机运行端允许在此页发起任务、单独批准执行并查看此页回复。不会读取其他聊天，也不会代替你批准敏感操作。</p>
         <p id="pairError" role="alert"></p>
-        <button id="attach" class="primary">配对并查看活动</button>
+        <button id="attach" class="primary">配对</button>
       </form>
     </section>
     <section id="online" hidden>
-      <p>此窗口可查看任务状态，配对最长持续 30 分钟。断开会清除当前活动，保留页面中的草稿。已登录的浏览器会话独立有效。</p>
+      <p>配对最长 30 分钟。断开会清除此页对话，不会取消已提交的任务；任务仍可在 Web IM 中核对。</p>
       <button id="open" class="primary">打开 Web IM<i data-icon="ArrowUpRight"></i></button>
       <button id="leave">断开连接</button>
     </section>

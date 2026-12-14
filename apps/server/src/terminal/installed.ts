@@ -38,11 +38,11 @@ async function serve(config:unknown,noOpen:boolean,env?:NodeJS.ProcessEnv,dbUrl?
       if(paired){paired.close();return;}
       pairing=true;
       try{
-        paired=await pairRuntimeView({access,url:handle.url,activity:handle.desktopActivity,
+        paired=await pairRuntimeView({access,url:handle.url,activity:handle.desktopActivity,chat:handle.desktopChat,
           current:()=>!stopping,launch:url=>openBrowser(url,openFailed),
           closed(){paired=undefined;if(!stopping)console.log('桌面已断开。');}});
         if(stopping){paired.close();return;}
-        console.log('桌面配对码 '+paired.code.match(/.{4}/g)!.join(' ')+'，2 分钟内有效，请勿分享。可查看任务状态及转交草稿，30 分钟后断开。');
+        console.log('桌面配对码 '+paired.code.match(/.{4}/g)!.join(' ')+'，2 分钟内有效，请勿分享。可在桌面发起待批任务、查看该会话回复，30 分钟后断开。');
       }catch{console.error('未能开启桌面配对。请检查本机私有目录后重试。');}
       finally{pairing=false;}
     }

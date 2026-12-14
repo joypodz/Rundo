@@ -11,7 +11,7 @@ const feed=ack.extend({items:z.array(z.strictObject({
   target:targetId.optional(),
   state:z.enum(['queued','submitting','running','cancel_requested','succeeded','failed','cancelled']),
   stopping:z.boolean(),attention:z.enum(['task','read','followup']).nullable()
-})).max(40)});
+})).max(40),chat:z.literal(true).optional()});
 const refused={ok:false};
 const unavailable=()=>new Error('Pair again');
 export const viewId=z.string().regex(/^[a-f0-9]{32}$/);
@@ -76,15 +76,19 @@ export function connection(){
       session.wire=dialogue(connect(address),()=>close(session));
       ack.parse(await session.wire.request(code.slice(4)));
       // Older terminals reject extra keys. Keep their read-only feed without inventing a target from a display ref.
-      session.status='{"type":"status","targets":true}';
+      session.status='{"type":"status","targets":true,"chat":true}';
       let reply=await session.wire.request(session.status);
+      if(reply?.ok===false){
+        session.status='{"type":"status","targets":true}';
+        reply=await session.wire.request(session.status);
+      }
       if(reply?.ok===false){
         session.status='{"type":"status"}';
         reply=await session.wire.request(session.status);
       }
       const data=feed.parse(reply);
       if(current!==session)return refused;
-      session.busy=false;
+      session.chat=data.chat===true;session.busy=false;
       return data;
     }catch{close(session);return refused;}
   }
@@ -106,5 +110,16 @@ export function connection(){
     }catch{close(session);return refused;}
     finally{session.busy=false;}
   }
-  return {pair,act,close:()=>close()};
+  async function chat(view,type,data){
+    const session=current;
+    if(!session||session.view!==view||!session.chat)return refused;
+    if(!session.wire||session.busy)return {ok:false,busy:true};
+    session.busy=true;
+    try{
+      const result=await session.wire.request(JSON.stringify({type,...data}));
+      return current===session&&typeof result?.ok==='boolean'?result:refused;
+    }catch{close(session);return refused;}
+    finally{session.busy=false;}
+  }
+  return {pair,act,chat,close:()=>close()};
 }

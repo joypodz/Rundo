@@ -38,6 +38,13 @@ command('status','查看配对工作区的活动状态',{},({view})=>local.act(v
 command('open','在本机浏览器中查看活动或核对草稿，草稿需要手动发送',
   {draft:draftText.optional(),target:targetId.optional()},({view,draft,target})=>local.act(view,'open',draft,target));
 command('disconnect','断开当前页面',{},({view})=>local.act(view,'disconnect'));
+const chatText=draftText.refine(text=>Buffer.byteLength(text.trim())<=6000);
+command('chat_submit','在此页面创建待批准的 Rundo 任务',{ref:targetId,text:chatText},
+  ({view,ref,text})=>local.chat(view,'chat-submit',{ref,text}));
+command('chat_read','读取此配对创建的任务与回复',{ref:targetId,after:z.number().int().min(0).max(128),offset:z.number().int().min(0).max(32000)},
+  ({view,ref,after,offset})=>local.chat(view,'chat-read',{ref,after,offset}),true);
+command('chat_approve','批准此页面已核对的任务',{ref:targetId,review:targetId},
+  ({view,ref,review})=>local.chat(view,'chat-approve',{ref,review}));
 installSettings(server);
 server.server.onclose=local.close;
 process.stdin.once('end',local.close);

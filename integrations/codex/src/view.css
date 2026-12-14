@@ -87,3 +87,11 @@ dialog .primary,#leave{width:100%;margin-top:6px}
 @media(max-width:359px){.caption i,#activity i{display:none}.caption{max-width:8em}}
 @media(max-height:520px){.aurora{display:none}main{padding-block:8px}.welcome h1{font-size:1.4rem;margin-bottom:14px}header{padding-block:8px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+#conversation{display:grid;gap:16px;width:100%;margin:0 auto 16px;text-align:start}
+#conversation[hidden],#conversation button[hidden]{display:none}
+.turn{min-width:0;display:grid;gap:8px;justify-items:start}
+.turn p{margin:0}
+.user-message,.agent-message{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.user-message{padding:9px 13px;border:1px solid currentColor;border-radius:12px;justify-self:end}
+.agent-message:empty{display:none}

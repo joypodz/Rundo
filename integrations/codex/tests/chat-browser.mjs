@@ -1,0 +1,117 @@
+// Real plugin bundle, browser UI, scoped Unix socket, Hono/SQLite and synthetic ACP.
+// A synthetic MCP Apps host cannot validate Codex Desktop's own sidebar placement.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdtemp,realpath,rm,readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {join} from 'node:path';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {desktopRequest} from '../../../packages/core/src/session/desktop.ts';
+import {startup} from './helpers/client.mjs';
+import {pairRuntimeView} from '../../../apps/server/src/terminal/desktop.ts';
+import {directoryLab} from '../../../tests/helpers/runtime-proof/directory.ts';
+import {listenRuntimeLoopback} from '../../../apps/server/src/runtime/loopback.ts';
+
+const {RUNDO_BROWSER_TOOL:tool,RUNDO_BROWSER_EXECUTABLE:executablePath}=process.env;
+if(!tool||!executablePath)throw Error('Set RUNDO_BROWSER_TOOL and RUNDO_BROWSER_EXECUTABLE.');
+const {chromium}=createRequire(join(tool,'proof.cjs'))('playwright-core');
+const home=await realpath(await mkdtemp('/tmp/rd-chat-'));
+const inProcess=process.argv.includes('--in-process');
+let mcp,browser,lab,session,listener,link;
+try{
+  mcp=await startup(home,process.env.RUNDO_PLUGIN_PROOF_ROOT);
+  lab=await directoryLab();
+  const peer=fileURLToPath(new URL('../../../tests/helpers/runtime-proof/hold-peer.mjs',import.meta.url));
+  session=await lab.start({...lab.config,agent:{...lab.config.agent,args:[peer,lab.dir]}});
+  const errors=[],opened=[];
+  const origin='http://127.0.0.1:18920';
+  if(inProcess)session.runtime.bindLoopback(origin);
+  else listener=await listenRuntimeLoopback(session.runtime,0,()=>errors.push('server'));
+  const otherMessage='unrelated web-only message';
+  const outside=await session.call('',{messageId:randomUUID(),text:otherMessage});
+  assert.equal(outside.status,201);
+  const {task:outsideTask}=await outside.json();
+  if(!inProcess)link=await pairRuntimeView({url:listener.url,access:session.devBrowser,activity:session.runtime.desktopActivity,
+    chat:session.runtime.desktopChat,current:()=>true,launch:url=>opened.push(url),closed(){}},home);
+  // Sandbox variant stubs only the socket transport; never substitute it when claiming an IPC pass.
+  const code=link?.code??'123456781234';
+  let simulatedView;
+  const chat=session.runtime.desktopChat(()=>Boolean(simulatedView));
+  async function invoke(name,args){
+    if(!inProcess)return mcp.call(name,args);
+    if(name==='pair'&&args.code===code&&!simulatedView){simulatedView=args.view;return {ok:true,items:[],chat:true};}
+    if(args.view!==simulatedView)return {ok:false};
+    if(name==='disconnect'){simulatedView=undefined;return {ok:true};}
+    if(name==='open'){opened.push('unexpected browser launch');return {ok:false};}
+    const {view,...payload}=args;
+    const request=desktopRequest({type:name.replaceAll('_','-'),...payload});
+    return request?.type.startsWith('chat-')?chat(request):{ok:false};
+  }
+
+  browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
+    args:['--disable-background-networking','--no-first-run','--disable-sync','--disable-component-update','--disable-extensions']});
+  const page=await browser.newPage({viewport:{width:780,height:700}});
+  page.setDefaultTimeout(8000);
+  page.on('pageerror',error=>errors.push(error.message));
+  const url='http://127.0.0.1:8109/test';
+  await page.route('**/*',route=>route.request().url()===url?route.fulfill({
+    contentType:'text/html',body:'<!doctype html><style>iframe{height:95vh;width:100%;border:0}</style><iframe></iframe>'
+  }):route.abort());
+  let pairedView,taskRef;
+  await page.exposeFunction('routeApp',async ({method,params})=>{
+    if(method==='ui/initialize')return {protocolVersion:params.protocolVersion,
+      hostInfo:{name:'Synthetic host',version:'1'},hostCapabilities:{serverTools:{},serverResources:{}},
+      hostContext:{displayMode:'fullscreen',availableDisplayModes:['fullscreen'],locale:'zh-CN',platform:'desktop'}};
+    if(method==='tools/call'){
+      if(params.name==='rundo.pair')pairedView=params.arguments.view;
+      if(params.name==='rundo.chat_submit')taskRef=params.arguments.ref;
+      return inProcess?{content:[],structuredContent:await invoke(params.name.slice(6),params.arguments)}:mcp.client.callTool(params);
+    }
+    return {};
+  });
+  const {tools}=await mcp.client.listTools();
+  const {contents:[doc]}=await mcp.client.readResource({uri:tools.find(t=>t.name==='rundo.home')._meta.ui.resourceUri});
+  await page.goto(url);
+  await page.evaluate(text=>{
+    const iframe=document.querySelector('iframe');
+    window.addEventListener('message',async e=>{
+      if(e.source!==iframe.contentWindow||!('id' in e.data))return;
+      const result=await window.routeApp(e.data);
+      e.source.postMessage({jsonrpc:'2.0',id:e.data.id,result},'*');
+    });
+    iframe.srcdoc=text;
+  },doc.text);
+  const frame=page.frameLocator('iframe'),L=s=>frame.locator(s);
+  await L('#connect').click();
+  await L('#code').fill(code);
+  await L('#attach').click();
+  await L('#state').filter({hasText:'已连接'}).waitFor();
+  assert.equal((await invoke('chat_read',{view:pairedView,ref:outsideTask.id.replaceAll('-',''),after:0,offset:0})).ok,false);
+  const text='整理本周要核对的里程碑。';
+  await L('#draft').fill(text);
+  await L('#send').click();
+  const approve=frame.getByRole('button',{name:'批准执行',exact:true});
+  await approve.waitFor();
+  assert.equal(await L('.user-message').textContent(),text);
+  assert.equal(await L('#draft').inputValue(),'');
+  assert.deepEqual(session.runtime.desktopActivity().map(t=>t.state),['queued','queued']);
+  assert.equal(await readFile(join(lab.dir,'wire'),'utf8').catch(e=>e.code==='ENOENT'?'':Promise.reject(e)),'');
+  assert.deepEqual(await invoke('chat_read',{view:randomBytes(16).toString('hex'),ref:taskRef,after:0,offset:0}),{ok:false});
+  await approve.click();
+  if(inProcess)for(let i=0;i<25;i++){await session.runtime.pump();await new Promise(r=>setTimeout(r,25));}
+  await L('.agent-message').filter({hasText:'本周有两项安排待确认'}).waitFor();
+  await L('.turn [role=status]').filter({hasText:'执行已结束'}).waitFor();
+  assert.deepEqual(opened,[]);
+  assert.equal(await L('#conversation').getByText(otherMessage).count(),0);
+  const wire=(await readFile(join(lab.dir,'wire'),'utf8')).trim().split('\n').map(line=>JSON.parse(line).what);
+  assert.deepEqual(wire.filter(x=>x.startsWith('prompt-')),['prompt-'+text]);
+  await L('#connect').click();await L('#leave').click();
+  await L('#state').filter({hasText:'未连接'}).waitFor();
+  assert.equal(await L('.turn').count(),0);
+  assert.deepEqual(await invoke('chat_read',{view:pairedView,ref:taskRef,after:0,offset:0}),{ok:false});
+  assert.deepEqual(errors,[]);
+  console.log('PASS desktop chat ('+(inProcess?'in-process transport fixture':'real Unix socket')+'): in-place reply; exactly one approved prompt; other task refused; no browser launch; pairing revoked.');
+}finally{
+  link?.close();await browser?.close();await mcp?.close();await listener?.close();
+  await session?.close();await lab?.close();await rm(home,{recursive:true,force:true});
+}

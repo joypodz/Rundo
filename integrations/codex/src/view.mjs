@@ -19,8 +19,10 @@ const icon=name=>{
 for(const mark of document.querySelectorAll('[data-icon]'))mark.replaceWith(icon(mark.dataset.icon));
 const root=document.documentElement;
 const app=new App({name:'Rundo',version:RUNDO_PLUGIN_VERSION},{},{autoResize:false});
-const view=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const view=key();
 let paired=false,working=false,epoch=0,items=[],selected=0,stamp='',timer,ready=false,refresh=true,starters=true;
+let nativeChat=false,turns=[],chatTimer;
 const notice=text=>{$('notice').textContent=text};
 const draft=$('draft'),pair=$('pair'),drawer=$('drawer');
 const labels={
@@ -85,8 +87,10 @@ function draw(){
   $('online').hidden=!paired;$('offline').hidden=paired;
   $('attach').disabled=working;
   $('open').disabled=working;
-  $('hint').textContent=paired?'浏览器内发送':'仅此页可见';
-  $('action').textContent=draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机';
+  $('hint').textContent=nativeChat?'先发起任务，再单独批准':paired?'浏览器内发送':'仅此页可见';
+  $('action').textContent=nativeChat?'发送':draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机';
+  $('send').title=nativeChat?'在此页发起待批准任务':'在浏览器中核对，需手动发送';
+  $('conversation').hidden=!turns.length;
   $('starters').hidden=!starters;$('starters').style.visibility=draft.value?'hidden':'visible';
   renderFeed();
 }
@@ -106,7 +110,7 @@ function showPair(){
 }
 function clear(){
   epoch++;items=[];paired=false;working=false;stamp='';
-  clearTimeout(timer);draw();
+  clearTimeout(timer);clearTimeout(chatTimer);nativeChat=false;turns=[];$('conversation').replaceChildren();draw();
 }
 async function call(name,args={}){
   if(!ready)return {ok:false};
@@ -166,9 +170,9 @@ $('pairForm').onsubmit=async e=>{
     $('pairError').textContent=ready?'配对失败。请核对终端配对码，或按 d 关闭旧连接后再试。':'桌面宿主尚未就绪，请重新打开 Rundo。';
     draw();$('code').focus();return;
   }
-  update(result.items);selected=items.some(t=>group(t)===0)?0:items.some(t=>group(t)===1)?1:items.length?2:0;
-  draw();schedule();pair.close();notice(draft.value?'已连接。点击“去 Rundo 核对”继续，草稿暂未发送。':'');
-  showFeed();
+  update(result.items);nativeChat=result.chat===true;selected=items.some(t=>group(t)===0)?0:items.some(t=>group(t)===1)?1:items.length?2:0;
+  draw();schedule();pair.close();notice(nativeChat?'已连接。消息先提交为待批准任务。':draft.value?'已连接。草稿暂未发送。':'');
+  if(!nativeChat)showFeed();
 };
 $('activity').onclick=showFeed;
 $('connect').onclick=showPair;
@@ -190,10 +194,91 @@ for(const b of document.querySelectorAll('[data-start]'))b.onclick=()=>{
   if(!draft.value)draft.value=b.dataset.start;
   draw();draft.focus();
 };
-draft.oninput=()=>{notice('');$('starters').style.visibility=draft.value?'hidden':'visible';$('action').textContent=draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机'};
+draft.oninput=()=>{notice('');$('starters').style.visibility=draft.value?'hidden':'visible';$('action').textContent=nativeChat?'发送':draft.value.trim()?'去 Rundo 核对':paired?'打开 Web IM':'连接本机'};
 draft.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('composer').requestSubmit()}};
-$('composer').onsubmit=e=>{e.preventDefault();void openWeb(draft.value.trim()?draft.value:undefined)};
-document.addEventListener('visibilitychange',schedule);
+function queueChat(ms=800){
+  clearTimeout(chatTimer);
+  if(nativeChat&&!document.hidden&&turns.some(t=>!t.done))chatTimer=setTimeout(readChat,ms);
+}
+function addTurn(text){
+  const node=el('article','','turn'),question=el('p',text,'user-message');
+  const output=el('div','','agent-message'),status=el('p','正在核对提交…','fine');
+  status.setAttribute('role','status');
+  const approve=el('button','批准执行','primary');approve.type='button';approve.hidden=true;
+  node.append(question,output,status,approve);$('conversation').append(node);
+  const turn={ref:key(),text,after:0,offset:0,output,status,approve,done:false};
+  approve.onclick=async()=>{
+    if(working||!turn.review)return;
+    const at=epoch,review=turn.review;
+    working=true;turn.review=undefined;approve.hidden=true;
+    const result=await call('chat_approve',{ref:turn.ref,review});
+    if(at!==epoch)return;
+    working=false;
+    status.textContent=result.ok?'批准已记录，等待执行。':'审批结果待核对，不会自动重试。';
+    if(!result.ok)turn.decisionUnknown=true;
+    queueChat(150);
+  };
+  turns.push(turn);draw();
+  return turn;
+}
+async function submitChat(){
+  const original=draft.value,text=original.trim();
+  if(!text||working)return;
+  if(turns.some(t=>t.text===text&&t.submissionUnknown)){notice('同一条消息的提交尚未确认，请先核对原任务。');return;}
+  if(turns.length>=20){notice('本次配对已达到 20 条上限，请在 Web IM 核对现有记录。');return;}
+  if(new TextEncoder().encode(text).length>6000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)){
+    notice('每条消息最多 6,000 字节，不允许控制字符。');return;
+  }
+  const at=epoch,turn=addTurn(text);
+  working=true;
+  const result=await call('chat_submit',{ref:turn.ref,text});
+  if(at!==epoch)return;
+  working=false;
+  if(result.ok&&draft.value===original){draft.value='';draw();}
+  if(!result.ok){turn.submissionUnknown=true;notice('提交结果待核对。请勿重复发送。');}
+  queueChat(150);
+}
+let pollIndex=0;
+async function readChat(){
+  const live=turns.filter(t=>!t.done);
+  if(!nativeChat||!live.length)return;
+  if(working){queueChat();return;}
+  const turn=live[pollIndex++%live.length],at=epoch;
+  working=true;
+  const result=await call('chat_read',{ref:turn.ref,after:turn.after,offset:turn.offset});
+  if(at!==epoch)return;
+  working=false;
+  if(result.ok){
+    turn.misses=0;
+    if(turn.submissionUnknown){turn.submissionUnknown=false;notice('已核实原任务，未重复发送。');}
+    if(result.chunk&&result.chunk.seq>turn.after){
+      turn.offset=result.chunk.offset;
+      if(!turn.offset)turn.after=result.chunk.seq;
+      turn.output.append(document.createTextNode(result.chunk.text));
+    }
+    const expired=Number.isFinite(result.expiresAt)&&result.expiresAt<=Date.now();
+    turn.review=result.review&&!expired&&!turn.decisionUnknown?result.review:undefined;
+    turn.approve.hidden=!turn.review;
+    if(!result.pending)turn.decisionUnknown=false;
+    turn.status.textContent=expired?'审批已过期，未从此页启动。':result.pending?
+      turn.decisionUnknown?'审批结果待核对，请在 Web IM 查看原任务。':turn.review?'等待批准以上消息。':'本次审批请到 Web IM 核对。':
+      (result.attention?'有额外操作待核对，请在 Web IM 查看。':labels[result.state]?.[0]||'正在核对状态。')+
+      (result.incomplete?' 部分输出可能不完整。':'');
+    turn.done=expired||(!result.chunk&&['succeeded','failed','cancelled'].includes(result.state));
+  }else if(!result.busy){
+    turn.misses=(turn.misses||0)+1;
+    turn.review=undefined;turn.approve.hidden=true;
+    turn.status.textContent='尚未核实，请勿重复发送。若连接已断开，请在 Web IM 查找原任务。';
+    if(turn.misses>=5)turn.done=true;
+  }
+  queueChat(result.chunk?180:800);
+}
+$('composer').onsubmit=e=>{
+  e.preventDefault();
+  if(nativeChat)void submitChat();
+  else void openWeb(draft.value.trim()?draft.value:undefined);
+};
+document.addEventListener('visibilitychange',()=>{schedule();queueChat();});
 function theme(ctx={}){
   if(ctx.styles?.variables)applyHostStyleVariables(ctx.styles.variables);
   applyDocumentTheme(ctx.theme||app.getHostContext()?.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));

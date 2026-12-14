@@ -44,7 +44,7 @@ try{
   service.stdin.write('d');
   const [,raw]=await observe(/Rundo 桌面配对码 (\d{4} \d{4} \d{4})/,'desktop pairing');
   const code=raw.replaceAll(' ','');
-  assert.deepEqual(await plugin.call('pair',{view,code}),{ok:true,items:[]});
+  assert.deepEqual(await plugin.call('pair',{view,code}),{ok:true,items:[],chat:true});
   const login=await fetch(url+'/v1/runtime/dev/connect',{method:'POST',headers:{origin:url,'sec-fetch-site':'same-origin','content-type':'application/json'},
     body:JSON.stringify({code:grant}),redirect:'error'});
   assert.equal(login.status,200);
@@ -58,7 +58,7 @@ try{
   const feed=await plugin.call('status',{view}),target=feed.items[0].target;
   assert.match(target,/^[a-f0-9]{32}$/);
   assert.notEqual(target,task.id.replaceAll('-',''));
-  assert.deepEqual(feed,{ok:true,items:[{ref:task.id.slice(0,8),state:'queued',stopping:false,attention:'task',target}]});
+  assert.deepEqual(feed,{ok:true,items:[{ref:task.id.slice(0,8),state:'queued',stopping:false,attention:'task',target}],chat:true});
   assert.deepEqual(await plugin.call('status',{view:randomUUID().replaceAll('-','')}),{ok:false});
   service.stdin.write('d');
   await observe(/Rundo 桌面连接已关闭/,'operator disconnection');

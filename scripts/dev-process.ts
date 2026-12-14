@@ -149,7 +149,7 @@ async function run(){
     busy=true;
     try{
       const connection=await pairRuntimeView({
-        url:current.handle.url,access:current.access,activity,current:()=>live===current&&!stopping&&!busy,
+        url:current.handle.url,access:current.access,activity,chat:current.handle.desktopChat,current:()=>live===current&&!stopping&&!busy,
         launch(url){
           openBrowser(url,()=>console.error('无法打开浏览器。请检查默认浏览器后再试。'));
         },
@@ -161,7 +161,7 @@ async function run(){
       desktop=connection;
       if(stopping||current!==live){desktop.close();return;}
       const code=connection.code.match(/.{4}/g)!.join(' ');
-      console.log('Rundo 桌面配对码 '+code+'（两分钟有效，请勿分享）。允许查看本工作区的 Web 任务状态、打开本机编辑草稿。30 分钟后断开，按 d 可立即关闭。');
+      console.log('Rundo 桌面配对码 '+code+'（两分钟有效，请勿分享）。允许在桌面聊天中发起待批任务、查看该会话回复。30 分钟后断开，按 d 可立即关闭。');
     }catch{console.error('无法配对。请检查本机私有目录或按 d 重试。');}
     finally{busy=false;}
   }

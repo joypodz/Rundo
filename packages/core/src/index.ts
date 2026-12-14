@@ -29,7 +29,7 @@ export {AcpV2FollowUpGate} from './session/acp-v2-follow-up-gate.ts';
 export {ChildLeaseMs,ChildLifetimeMs,messageWindowDueAt,childLeaseAtStart,childLeaseAfterRenewal} from './session/timing.ts';
 
 export {SessionToolNames,needsSessionTools,discoverSessionTools,sessionTools,permitsSessionTool,type SessionNode,type SessionToolName} from './session/policy.ts';
-export {desktopPairing,desktopRequest,desktopTargets,desktopPairMs,desktopViewMs,type DesktopRequest} from './session/desktop.ts';
+export {desktopPairing,desktopRequest,desktopTargets,desktopPairMs,desktopViewMs,type DesktopRequest,type DesktopChatRequest} from './session/desktop.ts';
 export {initialPromptWithRules,checkedInitialPrompt,firstTurnBudget,firstTurnLimit,PromptBudgetExceeded,ownerGlobalRuleScope} from './session/initial-rules.ts';
 export {memoryWorkerWakeBus,type WorkerWakeBus} from './bus/worker-wake.ts';
 export {createStateBus,memoryStateBus,stateBusWorkerWake,stateBusChannels,type StateBus,type StateBusChannel,type StateBusEvent,type StateLease,type ExpiringStateStore} from './bus/state.ts';
